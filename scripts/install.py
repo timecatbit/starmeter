@@ -5,6 +5,7 @@ import argparse
 import ctypes
 from datetime import datetime
 import errno
+import json
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 ENTRY = 'starmeter.30s.sh'
@@ -268,7 +270,43 @@ def main():
         print(detected.stdout.strip())
     if not args.no_refresh:
         subprocess.run(['open', '-g', 'swiftbar://refreshplugin?name=' + ENTRY.split('.')[0]], check=True)
+        resume_phone_panel(destination, relative_app, STATE)
     print('Installed:', destination / ENTRY)
+
+def phone_view_active(state):
+    """True when SwiftBar's 在手机上看 had any link on (local/proxy, VPN, or an unexpired Cloudflare link)."""
+    path = state / 'phone-swiftbar.json'
+    if not path.is_file():
+        return False
+    try:
+        kept = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(kept, dict):
+        return False
+    if kept.get('local') or kept.get('vpn'):
+        return True
+    until = kept.get('publicUntil')
+    return isinstance(until, (int, float)) and until > time.time()
+
+def resume_phone_panel(destination, relative_app, state):
+    """After an upgrade kills the old panel helper, restart the new one hidden if 在手机上看 was active."""
+    if not phone_view_active(state):
+        return
+    entry = str(destination / ENTRY)
+    paths = subprocess.run(['/bin/bash', '-p', entry, '--worker', 'paths'],
+                           capture_output=True, text=True, timeout=10, check=False)
+    try:
+        snapshot = json.loads(paths.stdout).get('snapshot') if paths.returncode == 0 else None
+    except ValueError:
+        snapshot = None
+    if not isinstance(snapshot, str) or not snapshot:
+        return
+    subprocess.run(
+        ['/usr/bin/open', '-g', '-a', str(destination / relative_app),
+         '--args', '--swiftbar-panel', '--background', '--plugin', entry, '--snapshot', snapshot],
+        capture_output=True, timeout=10, check=False,
+    )
 
 if __name__ == '__main__':
     main()

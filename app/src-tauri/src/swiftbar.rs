@@ -10,12 +10,23 @@
 //!   plugin's panel-open.json says whether a click asked for the homepage or the module list.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 use tauri::AppHandle;
+
+#[derive(Default)]
+struct LiveWakeState {
+    /// Last non-blocking live-wake timestamp in Unix ms (deduplicates concurrent web/phone viewers).
+    last_wake_ms: u64,
+    /// Snapshot mtime (Unix ms) observed when we issued `last_wake_ms`.
+    wake_base_mtime_ms: Option<u64>,
+    /// Snapshot mtime (Unix ms) of our own wake's writeback, once observed, so slow writebacks (0.4-1.0s at 1s or
+    /// 1.3-2.0s at 2s) are never mistaken for a fresh external write (`LIVE-POLL-2`).
+    own_writeback_mtime_ms: Option<u64>,
+}
 
 pub struct Files {
     snapshot: PathBuf,
@@ -29,10 +40,10 @@ pub struct Files {
     state: Mutex<(bool, f64)>,
     /// One action at a time, as the engine claims one request file.
     turn: tokio_mutex::Mutex,
-    /// Last non-blocking live-wake timestamp in Unix ms (deduplicates concurrent web/phone viewers).
-    last_wake_ms: AtomicU64,
-    /// Wakes the snapshot watcher immediately when the panel opens or an action/live tick starts.
-    watch_wake: (Mutex<()>, Condvar),
+    /// Tracks our own live-wake cadence and writeback separately from external snapshot writes.
+    live_wake: Mutex<LiveWakeState>,
+    /// Generation counter + Condvar: wakes the snapshot watcher immediately without losing wakeups.
+    watch_wake: (Mutex<u64>, Condvar),
     /// How long a claimed action is waited on: as long as a question the plugin asks (it may be waiting on the user),
     /// and no longer, for a plugin that quit before writing its receipt would otherwise hold every later action.
     claimed_limit: Duration,
@@ -132,8 +143,8 @@ impl Files {
             asked: Mutex::new(None),
             state: Mutex::new((false, 0.0)),
             turn: tokio_mutex::Mutex::default(),
-            last_wake_ms: AtomicU64::new(0),
-            watch_wake: (Mutex::new(()), Condvar::new()),
+            live_wake: Mutex::new(LiveWakeState::default()),
+            watch_wake: (Mutex::new(0), Condvar::new()),
             claimed_limit: CLAIMED_LIMIT,
         })
     }
@@ -148,8 +159,8 @@ impl Files {
             asked: Mutex::new(None),
             state: Mutex::new((false, 0.0)),
             turn: tokio_mutex::Mutex::default(),
-            last_wake_ms: AtomicU64::new(0),
-            watch_wake: (Mutex::new(()), Condvar::new()),
+            live_wake: Mutex::new(LiveWakeState::default()),
+            watch_wake: (Mutex::new(0), Condvar::new()),
             claimed_limit: CLAIMED_LIMIT,
         }
     }
@@ -161,7 +172,20 @@ impl Files {
 
     /// Wakes the snapshot watcher thread immediately (on panel open, pin, or action).
     pub fn wake_watcher(&self) {
+        let mut generation = self.watch_wake.0.lock().expect("the watcher wake lock");
+        *generation = generation.wrapping_add(1);
         self.watch_wake.1.notify_all();
+    }
+
+    fn note_snapshot_mtime_ms(&self, mtime_ms: u64) {
+        let mut live = self.live_wake.lock().expect("the live wake lock");
+        if live.last_wake_ms > 0
+            && live.own_writeback_mtime_ms.is_none()
+            && Some(mtime_ms) != live.wake_base_mtime_ms
+            && mtime_ms.saturating_add(50) >= live.last_wake_ms
+        {
+            live.own_writeback_mtime_ms = Some(mtime_ms);
+        }
     }
 
     /// The snapshot as it is, not taken as seen (the panel is still told of a new one): what a phone's last minutes keep.
@@ -253,6 +277,7 @@ impl Files {
         std::thread::Builder::new()
             .name("starmeter-snapshot".into())
             .spawn(move || {
+                let mut wake_seen = *files.watch_wake.0.lock().expect("the watcher wake lock");
                 loop {
                     let open = crate::engine::PANEL_OPEN.load(Ordering::SeqCst);
                     let pinned = crate::engine::PANEL_PINNED.load(Ordering::SeqCst);
@@ -263,10 +288,24 @@ impl Files {
                     } else {
                         Duration::from_secs(10)
                     };
-                    let guard = files.watch_wake.0.lock().expect("the watcher wake lock");
-                    let _ = files.watch_wake.1.wait_timeout(guard, wait);
+                    {
+                        let guard = files.watch_wake.0.lock().expect("the watcher wake lock");
+                        if *guard == wake_seen {
+                            let (guard, _) =
+                                files.watch_wake.1.wait_timeout(guard, wait).expect("the watcher wake lock");
+                            wake_seen = *guard;
+                        } else {
+                            wake_seen = *guard;
+                        }
+                    }
                     let open = crate::engine::PANEL_OPEN.load(Ordering::SeqCst);
                     let current = modified(&files.snapshot);
+                    if let Some(mtime_ms) = current
+                        .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as u64)
+                    {
+                        files.note_snapshot_mtime_ms(mtime_ms);
+                    }
                     let changed = {
                         let mut seen = files.seen.lock().expect("the seen lock");
                         let changed = current.is_some() && current != *seen;
@@ -328,21 +367,31 @@ impl Files {
         }
         let interval = interval_secs.clamp(1.0, 5.0);
         let min_gap_ms = ((interval - 0.25).max(0.75) * 1000.0) as u64;
-        let last_ms = self.last_wake_ms.load(Ordering::SeqCst);
-        if last_ms > 0 && now_ms.saturating_sub(last_ms) < min_gap_ms {
+        let mut live = self.live_wake.lock().expect("the live wake lock");
+        if live.last_wake_ms > 0 && now_ms.saturating_sub(live.last_wake_ms) < min_gap_ms {
             return false;
         }
         if let Some(mtime_ms) = snapshot_mtime_ms {
             let age_ms = now_ms.saturating_sub(mtime_ms);
             // First poll ever: skip if an external run already wrote a fresh snapshot within this interval.
-            if last_ms == 0 && age_ms < min_gap_ms {
-                return false;
-            }
-            // Subsequent polls: only skip if another path wrote a genuinely fresh snapshot well after our last wake
-            // (not the delayed writeback of our own previous wake).
-            let external_fresh_ms = ((interval * 0.35).min(1.5) * 1000.0) as u64;
-            if last_ms > 0 && age_ms < external_fresh_ms && mtime_ms > last_ms.saturating_add(min_gap_ms / 2) {
-                return false;
+            if live.last_wake_ms == 0 {
+                if age_ms < min_gap_ms {
+                    return false;
+                }
+            } else {
+                // First snapshot write at/after our wake is our own writeback regardless of latency (0.4-1.0s at 1s or
+                // 1.3-2.0s at 2s): record it and never skip the next scheduled poll because of it (LIVE-POLL-2).
+                if live.own_writeback_mtime_ms.is_none()
+                    && Some(mtime_ms) != live.wake_base_mtime_ms
+                    && mtime_ms.saturating_add(50) >= live.last_wake_ms
+                {
+                    live.own_writeback_mtime_ms = Some(mtime_ms);
+                }
+                // Only skip if a *subsequent* external write landed after our own writeback and is still fresh.
+                let external_fresh_ms = ((interval * 0.35).min(1.5) * 1000.0) as u64;
+                if live.own_writeback_mtime_ms.is_some_and(|own| mtime_ms > own) && age_ms < external_fresh_ms {
+                    return false;
+                }
             }
         }
         let Some(_turn) = self.turn.try_lock() else { return false };
@@ -350,16 +399,16 @@ impl Files {
         if request.exists() {
             return false;
         }
-        if self.last_wake_ms.compare_exchange(last_ms, now_ms, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-            let id = format!("live-{:x}-{:x}", std::process::id(), now_ms);
-            if write_private(
-                &request,
-                &json!({"id": id, "action": ["refresh-live"], "createdAt": now_ms as f64 / 1000.0}),
-            ) {
-                self.wake();
-                self.wake_watcher();
-                return true;
-            }
+        let id = format!("live-{:x}-{:x}", std::process::id(), now_ms);
+        if write_private(&request, &json!({"id": id, "action": ["refresh-live"], "createdAt": now_ms as f64 / 1000.0}))
+        {
+            live.last_wake_ms = now_ms;
+            live.wake_base_mtime_ms = snapshot_mtime_ms;
+            live.own_writeback_mtime_ms = None;
+            drop(live);
+            self.wake();
+            self.wake_watcher();
+            return true;
         }
         false
     }
@@ -609,7 +658,19 @@ mod tests {
 
     #[test]
     fn live_wake_hits_every_poll_tick_across_intervals_and_deduplicates_concurrent_viewers() {
-        for (interval, write_delay_ms) in [(1.0_f64, 350_u64), (2.0, 750), (5.0, 350), (5.0, 750), (5.0, 1500)] {
+        // LIVE-POLL-1 & LIVE-POLL-2: cover slow plugin writebacks including 0.4-1.0s at 1s and 1.3-2.0s at 2s.
+        for (interval, write_delay_ms) in [
+            (1.0_f64, 350_u64),
+            (1.0, 450),
+            (1.0, 700),
+            (1.0, 950),
+            (2.0, 750),
+            (2.0, 1500),
+            (2.0, 1900),
+            (5.0, 350),
+            (5.0, 750),
+            (5.0, 1500),
+        ] {
             let folder = folder().with_extension(format!("poll-{}-{}", interval as u64, write_delay_ms));
             std::fs::create_dir_all(&folder).expect("a folder");
             let snapshot = folder.join("panel-view.json");
@@ -641,12 +702,14 @@ mod tests {
                 );
                 // Plugin writes the updated snapshot after `write_delay_ms`.
                 mtime = t + write_delay_ms;
+                files.note_snapshot_mtime_ms(mtime);
             }
-            // An external refresh writing a fresh snapshot just 200ms before the next poll skips a redundant wake.
+            // A subsequent external refresh writing a fresh snapshot 200ms before the next poll skips a redundant wake.
             let next_t = base + 5 * step_ms;
+            let external_mtime = (next_t - 200).max(mtime + 1);
             assert!(
-                !files.request_live_if_stale_at(interval, next_t, Some(next_t - 200)),
-                "interval {interval}s fresh external write must skip redundant wake"
+                !files.request_live_if_stale_at(interval, next_t, Some(external_mtime)),
+                "interval {interval}s delay {write_delay_ms}ms fresh external write must skip redundant wake"
             );
             let _ = std::fs::remove_dir_all(folder);
         }

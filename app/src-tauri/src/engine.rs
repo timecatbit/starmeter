@@ -89,14 +89,17 @@ pub fn watched() -> bool {
     PANEL_OPEN.load(Ordering::SeqCst) || phone_active()
 }
 
-fn clock_wake() -> &'static (Mutex<()>, Condvar) {
-    static WAKE: OnceLock<(Mutex<()>, Condvar)> = OnceLock::new();
-    WAKE.get_or_init(|| (Mutex::new(()), Condvar::new()))
+fn clock_wake() -> &'static (Mutex<u64>, Condvar) {
+    static WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
+    WAKE.get_or_init(|| (Mutex::new(0), Condvar::new()))
 }
 
 /// Wakes the background clock immediately when the panel opens or a web viewer connects.
+/// Uses a generation counter so a wakeup arriving outside `wait_timeout` is never lost.
 pub fn wake_clock() {
-    let (_, wake) = clock_wake();
+    let (lock, wake) = clock_wake();
+    let mut generation = lock.lock().expect("the clock lock");
+    *generation = generation.wrapping_add(1);
     wake.notify_all();
 }
 
@@ -763,22 +766,43 @@ impl DesktopHost for AppHost {
 }
 
 /// The background clock: every minute what is due is read while watched (panel open or active web viewer), relaxed to
-/// every 5 minutes (15s wakeup check) while idle and closed to minimize CPU/disk wakeups. Pinned and web modes keep
-/// their fast live tick on top of this.
+/// ~3m20s on AC / ~5m20s on battery (10s wakeup check, with 20s slack above core's 180s/300s closed TTLs so sources
+/// never miss due threshold by a second and double to 6/10 min) while idle and closed. Switches back to 2s ticks
+/// automatically during post-wake network wait and follow-up.
 pub fn start_clock(engine: Arc<Engine>) {
     std::thread::Builder::new()
         .name("starmeter-clock".into())
         .spawn(move || {
             let mut clock = Clock::new(now());
             let (lock, wake) = clock_wake();
+            let mut seen = *lock.lock().expect("the clock lock");
+            let mut battery_checked = 0.0_f64;
+            let mut on_battery = false;
             loop {
                 let active = watched();
-                let step = if active { TICK } else { IDLE_TICK };
-                let guard = lock.lock().expect("the clock lock");
-                let _ = wake.wait_timeout(guard, Duration::from_secs_f64(step));
+                let step = if active || clock.recovering() { TICK } else { IDLE_TICK };
+                {
+                    let guard = lock.lock().expect("the clock lock");
+                    if *guard == seen {
+                        let (guard, _) =
+                            wake.wait_timeout(guard, Duration::from_secs_f64(step)).expect("the clock lock");
+                        seen = *guard;
+                    } else {
+                        seen = *guard;
+                    }
+                }
+                let moment = now();
                 let active = watched();
-                let period = if active { ACTIVE_REFRESH } else { IDLE_REFRESH };
-                match clock.tick_with(now(), step, period, online) {
+                let period = if active {
+                    ACTIVE_REFRESH
+                } else {
+                    if moment - battery_checked >= 60.0 || moment < battery_checked {
+                        on_battery = engine.runtime().on_battery();
+                        battery_checked = moment;
+                    }
+                    idle_refresh_period(on_battery)
+                };
+                match clock.tick_with(moment, step, period, online) {
                     Tick::Refresh => engine.refresh(),
                     Tick::AfterWake => engine.refresh_after_wake(),
                     Tick::Wait => {}
@@ -788,19 +812,26 @@ pub fn start_clock(engine: Arc<Engine>) {
         .expect("the clock thread");
 }
 
-/// The clock looks at the time this often while watched (panel open or active web viewer).
+/// The clock looks at the time this often while watched (panel open or active web viewer) or recovering from sleep.
 const TICK: f64 = 2.0;
-/// Relaxed wakeup interval while panel is closed and no web viewer is active (still < SLEPT for wake detection).
-const IDLE_TICK: f64 = 15.0;
+/// Relaxed wakeup interval while panel is closed and no web viewer is active.
+const IDLE_TICK: f64 = 10.0;
 const ACTIVE_REFRESH: f64 = 60.0;
-const IDLE_REFRESH: f64 = 300.0;
-/// The wall clock moving this much further than a tick: the machine slept. The clock's own sleep doesn't count the
+/// Closed-panel refresh periods with 20s slack above core's closed TTLs (180s AC / 300s battery), so cache timestamps
+/// written after a fetch completes always age past TTL on the very next cycle instead of skipping and doubling.
+const IDLE_REFRESH_AC: f64 = 200.0;
+const IDLE_REFRESH_BATTERY: f64 = 320.0;
+/// The wall clock moving this much further than a 2s tick: the machine slept. The clock's own sleep doesn't count the
 /// time asleep, the wall clock does.
 const SLEPT: f64 = 30.0;
 /// Back from sleep, the longest wait for the network before reading anyway.
 const NETWORK_WAIT: f64 = 30.0;
 /// After the read on waking, a second one this much later for anything the first found still joining the network.
 const FOLLOW_UP: f64 = 20.0;
+
+fn idle_refresh_period(on_battery: bool) -> f64 {
+    if on_battery { IDLE_REFRESH_BATTERY } else { IDLE_REFRESH_AC }
+}
 
 #[derive(Debug, PartialEq)]
 enum Tick {
@@ -809,9 +840,9 @@ enum Tick {
     AfterWake,
 }
 
-/// When the clock reads: every minute while watched (every 5 minutes when closed and idle); and on waking from sleep
-/// (the lid opened, or a maintenance wake), as soon as the network is back, so the panel shows current figures, not
-/// the failures of the minute the Wi-Fi was away.
+/// When the clock reads: every minute while watched (~3m20s AC / ~5m20s battery when closed and idle); and on waking
+/// from sleep (the lid opened, or a maintenance wake), as soon as the network is back, so the panel shows current
+/// figures, not the failures of the minute the Wi-Fi was away.
 struct Clock {
     last: f64,
     last_refresh: f64,
@@ -824,13 +855,19 @@ impl Clock {
         Clock { last: moment, last_refresh: moment, woke: None, follow_up: None }
     }
 
+    fn recovering(&self) -> bool {
+        self.woke.is_some() || self.follow_up.is_some()
+    }
+
     #[cfg(test)]
     fn tick(&mut self, moment: f64, online: impl FnOnce() -> bool) -> Tick {
         self.tick_with(moment, TICK, ACTIVE_REFRESH, online)
     }
 
     fn tick_with(&mut self, moment: f64, step: f64, period: f64, online: impl FnOnce() -> bool) -> Tick {
-        if moment - self.last > step + SLEPT {
+        // Keep sleep detection near 30s wall-gap even at IDLE_TICK=10s (TICK+SLEPT=32s, well above normal 10s waits).
+        let sleep_gap = (TICK + SLEPT).max(step + 20.0);
+        if moment - self.last > sleep_gap {
             self.woke = Some(moment);
             self.follow_up = None;
         } else if moment < self.last {
@@ -1043,17 +1080,57 @@ mod tests {
     }
 
     #[test]
-    fn idle_panel_relaxes_refresh_period_to_five_minutes() {
-        let mut clock = Clock::new(0.0);
-        let mut out = Vec::new();
-        let mut moment = IDLE_TICK;
-        while moment <= 600.0 {
-            let tick = clock.tick_with(moment, IDLE_TICK, IDLE_REFRESH, || true);
-            if tick != Tick::Wait {
-                out.push((moment, tick));
+    fn idle_panel_clears_core_ttls_without_doubling_on_ac_and_battery() {
+        // IDLE-BATTERY-1: core's closed TTLs are 180s (AC) and 300s (battery), stamped *after* each fetch completes.
+        // Idle refresh periods include 20s slack so sources are due on every single wakeup instead of doubling to 6/10m.
+        for (on_battery, core_ttl, expected) in
+            [(false, 180.0, vec![200.0, 400.0, 600.0]), (true, 320.0 - 20.0, vec![320.0, 640.0])]
+        {
+            let period = idle_refresh_period(on_battery);
+            let mut clock = Clock::new(0.0);
+            let mut out = Vec::new();
+            let mut fetched_at = 0.0_f64;
+            let mut moment = IDLE_TICK;
+            while moment <= 650.0 {
+                let tick = clock.tick_with(moment, IDLE_TICK, period, || true);
+                if tick == Tick::Refresh {
+                    // Simulate a 3s network fetch stamping fetchedAt after completion on the prior cycle.
+                    assert!(
+                        moment - fetched_at >= core_ttl,
+                        "battery={on_battery}: cache age {}s < {core_ttl}s at {moment}s would skip and double",
+                        moment - fetched_at
+                    );
+                    fetched_at = moment + 3.0;
+                    out.push(moment);
+                }
+                moment += IDLE_TICK;
             }
-            moment += IDLE_TICK;
+            assert_eq!(out, expected, "battery={on_battery}");
         }
-        assert_eq!(out, vec![(300.0, Tick::Refresh), (600.0, Tick::Refresh)]);
+    }
+
+    #[test]
+    fn idle_clock_detects_thirty_five_second_sleep_and_recovers_at_two_second_precision() {
+        let mut clock = Clock::new(0.0);
+        // Normal idle 10s ticks must not false-trigger sleep.
+        assert_eq!(clock.tick_with(10.0, IDLE_TICK, IDLE_REFRESH_AC, || true), Tick::Wait);
+        assert!(!clock.recovering());
+        // 35s wall jump (> 32s threshold, previously missed by 15+30=45s) triggers sleep recovery immediately.
+        let woke = 45.0;
+        assert_eq!(clock.tick_with(woke, IDLE_TICK, IDLE_REFRESH_AC, || false), Tick::Wait);
+        assert!(clock.recovering(), "must enter 2s recovery cadence while waiting for network");
+        // Recovery runs at TICK=2s so NETWORK_WAIT=30s and FOLLOW_UP=20s stay exact.
+        let ticks = run(&mut clock, woke + 2.0, woke + 52.0, |_| false);
+        assert_eq!(ticks, vec![(woke + 30.0, Tick::AfterWake), (woke + 50.0, Tick::AfterWake)]);
+        assert!(!clock.recovering(), "returns to idle cadence after follow-up completes");
+    }
+
+    #[test]
+    fn wake_clock_generation_prevents_lost_wakeups() {
+        let (lock, _) = clock_wake();
+        let before = *lock.lock().expect("the clock lock");
+        wake_clock();
+        let after = *lock.lock().expect("the clock lock");
+        assert_eq!(after, before.wrapping_add(1));
     }
 }

@@ -46,10 +46,11 @@ const PANEL_IDENTIFIER: &str = "cc.opencodex.swiftbar.panel";
 fn request(args: &[String], identifier: &str) -> Request {
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let swiftbar = has("--swiftbar-panel") || (has("--snapshot") && has("--plugin")) || identifier == PANEL_IDENTIFIER;
+    let background = has("--background");
     Request {
         mode: if swiftbar { Mode::SwiftBar } else { Mode::Standalone },
         modules: has("--modules"),
-        show: swiftbar || has("--show-panel") || std::env::var_os("STARMETER_SHOW_PANEL").is_some(),
+        show: !background && (swiftbar || has("--show-panel") || std::env::var_os("STARMETER_SHOW_PANEL").is_some()),
     }
 }
 
@@ -327,6 +328,9 @@ fn shortcut_pressed(app: &AppHandle) {
 /// A second launch (SwiftBar clicked again, or the app opened twice): show or hide the panel it asks for. Open on the
 /// same page, it closes; asked for the other page, it switches.
 fn relaunched(app: &AppHandle, args: Vec<String>) {
+    if args.iter().any(|a| a == "--background") {
+        return;
+    }
     let swiftbar = app.state::<panel::Panel>().mode == Mode::SwiftBar;
     let anchor = if swiftbar { pointer_anchor(app) } else { star_anchor(app, None) };
     match requested_modules(app, &args) {
@@ -536,6 +540,21 @@ mod tests {
         assert!(swiftbar.mode == Mode::SwiftBar);
         assert!(opens_at_launch(&swiftbar, false, || true), "SwiftBar's click always opens it");
         assert!(opens_at_launch(&swiftbar, true, || panic!("not asked: SwiftBar's panel opens anyway")));
+        // INSTALL-PHONE-1: upgrading SwiftBar restarts OpenCodexPanel silently with --background to resume 在手机上看.
+        let background = request(
+            &[
+                "OpenCodexPanel".to_string(),
+                "--swiftbar-panel".to_string(),
+                "--background".to_string(),
+                "--plugin".to_string(),
+                "/x/starmeter.30s.sh".to_string(),
+                "--snapshot".to_string(),
+                "/c/panel-view.json".to_string(),
+            ],
+            "cc.opencodex.swiftbar.panel",
+        );
+        assert!(background.mode == Mode::SwiftBar);
+        assert!(!opens_at_launch(&background, false, || false), "background resume must stay hidden");
     }
 
     #[test]

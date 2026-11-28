@@ -566,3 +566,19 @@ Gemini 按上一轮审查（8 个问题）改了一批，又加了几样新东�
 - 用独立 Magpie JSONL 和本次编译的 Rust 探针验证了原上报的 2 对命名空间价格、2 个未知蒸馏型号及完整 R1 和已收录的 7B 对照。3 个独立 WebKit 页面重放 Claude 停止、Magpie 同时输出的序列，第 5 秒总线与 Magpie 均约 329 Token/s，第 7 秒均约 277 Token/s，页面持续显示工作态。
 - 首页旧收起状态升级后三组均收起，旧展开状态升级后三组均展开，新版已单独折叠的 API 也能保留。原来 3 处「收起」定位器歧义已消失。定向 WebKit 首轮 10/11 通过，另 1 次点击模型列表收起后卡片仍有 15 张。该失败的断言是卡片数量。单独串行重跑 5/5 通过，加点击事件记录后另跑 6/6 通过，完整面板 `panel.spec.ts` 122/122 通过；本轮未确定这一次点击的失效原因。
 - Rust 工作区 217 项通过、3 项按测试定义忽略，格式检查与 Clippy 通过。Python 用量、Harness 与范围相关用例 50 项中 48 通过、2 项跳过；Svelte 静态检查及生产构建通过。使用 macOS 上的隔离 WebKit 和临时数据，未操作实际账号，也未复测安装包及 Windows、Linux 桌面。
+
+## 6.0.29 之后的代码复审与修复（2026-11-29）
+
+复审基线为 `37aa7bc`（覆盖 `a8f3ebb`、`1ebd0ef`、`8f0123f`、`9ffe217`、`098826d` 与 `6.0.29`）。全部发现项、决策项与次要项均已修复并自测（待复审）。
+
+| 编号 | 级别 / 状态 | 问题、修复与验收 |
+| --- | --- | --- |
+| IDLE-BATTERY-1 | P2 · 已修复并自测（Rust `idle_panel_clears_core_ttls_without_doubling_on_ac_and_battery` + `test_connections_power` / `test_status` 全绿） | **关面板用电池时后台刷新拉长到约 10 分钟（插电也从约 3–4 分钟放慢到 5 分钟）。** 根因：`engine.rs` 关面板时钟周期 `IDLE_REFRESH = 300s` 与核心电池 TTL `300s` 相等，而 `cached_fetch` 在读取完成后才写时间戳，300 秒后缓存年龄略小于 300 秒被跳过，被迫等到下一轮 600 秒才刷新。**修复**：`engine.rs` 将关面板刷新周期按电源状态分为 `IDLE_REFRESH_AC = 200s`（约 3 分 20 秒）与 `IDLE_REFRESH_BATTERY = 320s`（约 5 分 20 秒），较核心关面板 TTL（180s / 300s）各留 20 秒余量确保每轮首拍命中不翻倍；`start_clock` 本地缓存 60 秒电源状态避免 10 秒空闲轮询读盘；同步更新 `AGENTS.md` 第 34 行菜单栏空闲刷新口径。[后台时钟](app/src-tauri/src/engine.rs#L768) · [电源检测](crates/core/src/range_usage.rs#L488) · [文档口径](AGENTS.md#L34) |
+| LIVE-POLL-2 | P3 · 已修复并自测（Rust `live_wake_hits_every_poll_tick_across_intervals_and_deduplicates_concurrent_viewers` 扩展至 10 组间隔×延迟全绿） | **SwiftBar 模式下 1 秒采样在写回耗时 0.4–1.0 秒（2 秒采样在 1.3–2.0 秒）时仍隔拍跳过。** 根因：`swiftbar.rs` 原以 `mtime > last_ms + min_gap_ms / 2` 区分外部写入，将自身较慢写回误判为外部新快照。**修复**：`Files` 新增 `LiveWakeState` 记录 `wake_base_mtime_ms` 与 `own_writeback_mtime_ms`（并由 `watch()` 顺带记录），将本次唤醒后的首次快照更新识别为自身写回、不因此跳过下一拍；仅当自身写回之后又出现更新的外部快照且年龄低于外部新鲜阈值时才跳过冗余唤醒。单测覆盖 `(1s, 350/450/700/950ms)`、`(2s, 750/1500/1900ms)`、`(5s, 350/750/1500ms)`、双观看者去重与外部新鲜写入跳过。[采样状态机](app/src-tauri/src/swiftbar.rs#L20) · [唤醒节流](app/src-tauri/src/swiftbar.rs#L364) |
+| INSTALL-PHONE-1 | 决策项 · 已修复并自测（Rust `on_linux_the_first_launch_opens_the_panel_and_later_ones_stay_in_the_tray` 扩展 `--background` 断言 + `phone_view_active` 7 组状态校验通过） | **SwiftBar 升级结束旧 `OpenCodexPanel` 进程后，「在手机上看」随之停止直到人工再次点击星星。** 修复：`main.rs` 的 `request()` 与 `relaunched()` 支持 `--background` 参数，在 SwiftBar 模式下静默启动面板进程而不弹出窗口（照常执行 `phone::resume`）；`scripts/install.py` 新增 `phone_view_active()` 与 `resume_phone_panel()`，升级刷新插件后若 `phone-swiftbar.json` 中任一方式仍在开启（`local`、`vpn` 或未过期的 `publicUntil`），通过 `--worker paths` 取得快照路径并静默后台拉起新版 `OpenCodexPanel.app --swiftbar-panel --background`，局域网、反代、VPN 与未过期公网链接自动恢复，未开启时零启动开销。[静默参数](app/src-tauri/src/main.rs#L46) · [升级恢复](scripts/install.py#L276) |
+| WAKE-MINOR-1 | 次要三项 · 已修复并自测（Rust `wake_clock_generation_prevents_lost_wakeups`、`idle_clock_detects_thirty_five_second_sleep_and_recovers_at_two_second_precision` 全绿） | 1）**消除 Condvar 丢唤醒**：`engine.rs`（`clock_wake`）、`phone.rs`（`recorder_wake`）、`swiftbar.rs`（`watch_wake`）均由 `(Mutex<()>, Condvar)` 改为 `(Mutex<u64>, Condvar)` 代数计数，线程在非等待窗口收到的唤醒不再丢失；2）**关面板休眠判定与醒后恢复精度**：`IDLE_TICK` 由 15 秒调为 10 秒、休眠跳变门槛保持 `32s`（`TICK + SLEPT`），且 `Clock::recovering()` 在 `woke` 或 `follow_up` 期间自动切回 2 秒节拍，使 30 秒休眠判定、30 秒等网与 20 秒复读均保持精确；3）**非 macOS 免调用 `pmset`**：`Runtime::on_battery()` 在 `!cfg!(target_os = "macos")` 时直接返回 `false`。[时钟唤醒与恢复](app/src-tauri/src/engine.rs#L92) · [历史采样唤醒](app/src-tauri/src/phone.rs#L1848) · [快照监听唤醒](app/src-tauri/src/swiftbar.rs#L172) · [平台守卫](crates/core/src/range_usage.rs#L488) |
+
+**本轮验证记录**
+
+- `cargo fmt --all`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 与 `scripts/check.py` `unused_code()` 均零错误、零警告通过。
+- Rust 全工作区测试 220 项通过、3 项按测试定义忽略（其中 `starmeter-app` 71 通过 / 1 忽略，`starmeter-core` 118 通过 / 2 忽略，`starmeter-engine` 31 通过）；Python `test_connections_power` + `test_status` 38/38 通过；`install.phone_view_active` 7 组边界校验通过。

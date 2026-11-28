@@ -485,7 +485,10 @@ impl Runtime {
         if visible { base } else { base.max(if battery { 300.0 } else { 180.0 }) }
     }
 
-    fn on_battery(&self) -> bool {
+    pub fn on_battery(&self) -> bool {
+        if !cfg!(target_os = "macos") {
+            return false;
+        }
         let mut power = self.read_cache("power-state");
         let now = now();
         if now - power.get("checkedAt").and_then(Json::python_float).unwrap_or(0.0) > 300.0

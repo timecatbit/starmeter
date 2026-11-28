@@ -1845,14 +1845,17 @@ const RECENT_FOR: f64 = 400.0;
 const RECENT_EVERY: f64 = 2.0;
 const RECENT_IDLE: f64 = 30.0;
 
-fn recorder_wake() -> &'static (Mutex<()>, Condvar) {
-    static WAKE: OnceLock<(Mutex<()>, Condvar)> = OnceLock::new();
-    WAKE.get_or_init(|| (Mutex::new(()), Condvar::new()))
+fn recorder_wake() -> &'static (Mutex<u64>, Condvar) {
+    static WAKE: OnceLock<(Mutex<u64>, Condvar)> = OnceLock::new();
+    WAKE.get_or_init(|| (Mutex::new(0), Condvar::new()))
 }
 
 /// Wakes the live-history recorder immediately when the panel opens/pins or a web viewer connects.
+/// Uses a generation counter so a wakeup arriving during `sample_cached` is never lost.
 pub fn wake_recorder() {
-    let (_, wake) = recorder_wake();
+    let (lock, wake) = recorder_wake();
+    let mut generation = lock.lock().expect("the recorder lock");
+    *generation = generation.wrapping_add(1);
     wake.notify_all();
 }
 
@@ -1874,11 +1877,14 @@ pub fn keep_recording(app: AppHandle) {
         let mut cache = SampleCache::default();
         let (lock, wake) = recorder_wake();
         loop {
+            let seen = *lock.lock().expect("the recorder lock");
             let watched = crate::engine::watched();
             sample_cached(&app.state::<Data>(), &mut cache, watched);
             let wait = Duration::from_secs_f64(if watched { RECENT_EVERY } else { RECENT_IDLE });
             let guard = lock.lock().expect("the recorder lock");
-            let _ = wake.wait_timeout(guard, wait);
+            if *guard == seen {
+                let _ = wake.wait_timeout(guard, wait);
+            }
         }
     });
 }
