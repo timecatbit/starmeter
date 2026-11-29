@@ -569,7 +569,7 @@
     <div class="frame">
       <header class="bar" class:raised={!wide && raised}>
         <span class="brand">
-          <svg class="mark" class:reading={reading || live.trouble} viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <svg class="mark" class:reading={reading || live.trouble} viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
             {#each DOTS as [cx, cy, r], i (i)}
               <circle {cx} {cy} {r} style:--d={Math.hypot(cx - 12, cy - 12) / 4.67} />
             {/each}
@@ -907,7 +907,7 @@
   .rest { margin-top: 18px; }
   .stats, .stats-a, .stats-b { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .stats { margin-top: 10px; }
-  .stats-head { margin: 8px 2px -4px; font-size: var(--type-head); font-weight: 600; color: var(--ink-2); }
+  .stats-head { margin: 8px 2px -4px; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; color: var(--ink); }
 
   /* A phone on its side: the monitor held still on the left, the rest scrolling on the right. */
   /* As tall as what is seen of the page, not the window's height under Safari's bars. */
@@ -961,14 +961,14 @@
     align-items: start;
   }
   /* Preserve top safe-area inset on desktop so Safari fullscreen menu-bar reveal never clips the header under .edge.top. */
-  .desk .bar { grid-column: 1 / -1; margin: 0 -40px; padding: var(--safe-top) 40px 0; height: 64px; }
+  .desk .bar { grid-column: 1 / -1; margin: 0 -40px; padding: var(--safe-top) 40px 0; height: 72px; }
   /* The monitor as tall as what is beside it, its curve filling it; what happened reaching down to the same line. Never
      taller than what is seen under the bar, though: with many sessions and long titles beside it the curve would grow
      past the screen's foot, its 1 分钟前 · 现在 out of sight. */
   .desk .lead {
     grid-column: 1;
     align-self: stretch;
-    max-height: calc(var(--visible-h, 100dvh) - 64px - var(--safe-top) - 30px);
+    max-height: calc(var(--visible-h, 100dvh) - 72px - var(--safe-top) - 30px);
     display: flex;
     flex-direction: column;
     margin-top: 6px;
@@ -1032,24 +1032,33 @@
     box-shadow: 0 0.5px 0 var(--glass-edge);
   }
   .side .bar { position: relative; margin: 0; padding: 0; height: 50px; }
-  .brand { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; }
-  .mark { flex: none; fill: var(--ink); filter: drop-shadow(0 0 6px var(--halo)); }
+  .brand { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
+  .desk .brand { gap: 12px; }
+  .mark { flex: none; width: 26px; height: 26px; fill: var(--ink); filter: drop-shadow(0 0 6px var(--halo)); }
+  .side .mark { width: 24px; height: 24px; }
+  .desk .mark { width: 32px; height: 32px; }
   .mark circle { transform-box: fill-box; transform-origin: center; }
   .mark.reading circle { animation: ripple 1.25s ease-in-out infinite; animation-delay: calc(var(--d) * 0.13s); }
   @keyframes ripple {
     0%, 100% { opacity: 1; transform: scale(1); }
     40% { opacity: 0.25; transform: scale(0.55); }
   }
-  .titles { position: relative; flex: 1; min-width: 0; height: 22px; overflow: hidden; }
+  .titles { position: relative; flex: 1; min-width: 0; height: 26px; overflow: hidden; }
+  .side .titles { height: 24px; }
+  .desk .titles { height: 32px; }
   .word, .compact {
     position: absolute;
     left: 0;
     top: 0;
-    line-height: 22px;
+    line-height: 26px;
     white-space: nowrap;
     transition: transform 0.4s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s;
   }
-  .word { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+  .side .word, .side .compact { line-height: 24px; }
+  .desk .word, .desk .compact { line-height: 32px; }
+  .word { font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }
+  .side .word { font-size: 19px; }
+  .desk .word { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
   .word.away { transform: translateY(-100%); opacity: 0; }
   /* The figure whole; the word after it (正在工作, the range) gives way with an ellipsis on a narrow bar. */
   .compact { display: flex; align-items: baseline; max-width: 100%; font-family: var(--rounded); font-size: var(--fig-m); font-weight: 600; transform: translateY(100%); opacity: 0; }
@@ -1158,7 +1167,7 @@
   .tabs { display: flex; justify-content: center; margin-top: 4px; }
   /* A computer's screen: 统计's heading in a row of its own, the ranges under it and the cards' tabs beside them in rows
      as tall as each other, so what follows starts on one line in both columns. */
-  .desk .stats-head { display: flex; align-items: center; height: 24px; margin: 0 2px; }
+  .desk .stats-head { display: flex; align-items: center; height: 30px; margin: 0 2px; font-size: 20px; font-weight: 700; letter-spacing: -0.015em; color: var(--ink); }
   .desk .ranges, .desk .tabs { display: flex; align-items: center; }
   .desk .ranges { height: 38px; }
   .desk .ranges > :global(*) { flex: 1; min-width: 0; }
