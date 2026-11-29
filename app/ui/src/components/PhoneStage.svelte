@@ -648,7 +648,6 @@
               <!-- A computer's screen with no tabs to show: their row all the same, the cards starting where the figures do. -->
               <div class="tabs" aria-hidden="true"></div>
             {/if}
-            {#if !showingSessions && !regrouping && data.groupNote}<p class="note">{data.groupNote}</p>{/if}
 
             {#if showingSessions && sessions}
               <div class="list">

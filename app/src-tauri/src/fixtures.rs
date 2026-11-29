@@ -205,8 +205,7 @@ impl Fixtures {
         let has_cards = d["providers"].as_array().is_some_and(|p| !p.is_empty());
         if self.grouping != "tool" && has_cards {
             d["cards"] = self.data["cards"][range][&self.grouping].clone();
-            d["groupNote"] =
-                if self.grouping == "project" { json!("按客户端自己的记录") } else { Value::Null };
+            d["groupNote"] = Value::Null;
         }
         if self.cny {
             d["currency"] =

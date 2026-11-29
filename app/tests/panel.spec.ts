@@ -877,7 +877,7 @@ test('grouping by model or project swaps the cards, five of them and the rest be
   expect(Math.abs(fold.y - (last.y + last.height))).toBeLessThan(2);
   expect(Math.abs(list.y + list.height - (fold.y + fold.height + 6 + 4))).toBeLessThan(2);
   await page.getByRole('radio', { name: '项目' }).click();
-  await expect(page.locator('.tabs .note')).toHaveText('按客户端自己的记录');
+  await expect(page.locator('.tabs .note')).toHaveCount(0);
   await expect(page.locator('.card')).toHaveCount(5);
   await expect(page.locator('.card .name').first()).toHaveText('starmeter');
   await page.getByRole('button', { name: '查看更多 1 个项目' }).click();

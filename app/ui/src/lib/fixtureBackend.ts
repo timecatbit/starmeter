@@ -133,7 +133,7 @@ export async function dashboard(range: string): Promise<Dashboard> {
   d.grouping = state.grouping;
   if (state.grouping !== 'tool' && d.providers.length) {
     d.cards = structuredClone(f.cards[range]?.[state.grouping as 'model' | 'project'] ?? []);
-    d.groupNote = state.grouping === 'project' ? '按客户端自己的记录' : null;
+    d.groupNote = null;
   }
   if (state.cny) d.currency = { code: 'CNY', symbol: '¥', rate: 7.1, note: '欧洲央行 2026-11-18 参考汇率 7.1000' };
   return d;

@@ -451,9 +451,6 @@ pub fn render(report: &Report, view: View, width: usize, paint: &Paint) -> Strin
                 Some(groups) => {
                     let heading = words.say(if report.grouping == "model" { "模型" } else { "项目" }, &[]);
                     writer.table(groups, &heading, true, detail);
-                    if report.grouping == "project" {
-                        writer.note(&words.say("按客户端自己的记录", &[]));
-                    }
                 }
                 _ => writer.table(&report.tools, &words.say("工具", &[]), false, detail),
             }

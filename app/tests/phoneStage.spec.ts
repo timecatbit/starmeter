@@ -144,7 +144,7 @@ test('网页版: the ranges and groupings are the phone\'s own, the figures read
   await expect(page.locator('.stage .card .name').first()).toHaveText('Claude Opus 5.5');
   await tabs.getByRole('radio', { name: '项目' }).click();
   await expect(page.locator('.stage .card .name').first()).toHaveText('starmeter');
-  await expect(page.locator('.stage p.note').first()).toHaveText('按客户端自己的记录');
+  await expect(page.locator('.stage p.note', { hasText: '按客户端自己的记录' })).toHaveCount(0);
   await tabs.getByRole('radio', { name: '会话' }).click();
   await expect(page.locator('.stage .session').first()).toContainText('重做设置页的分段控件');
   await expect(page.getByText('这一轮完成时提醒')).toHaveCount(0);

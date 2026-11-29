@@ -223,7 +223,7 @@ fn the_overview_draws_the_grouping_asked_for_and_keeps_the_plans() {
     let report = build(&dashboard, &entries, "Asia/Shanghai", Words { english: true, traditional: false });
     let text = render(&report, View::Overview, 100, &Paint { colour: false });
     assert!(
-        text.contains("  Project") && text.contains("Clients' own logs") && text.contains("Plans and balances"),
+        text.contains("  Project") && !text.contains("Clients' own logs") && text.contains("Plans and balances"),
         "{text}"
     );
 }

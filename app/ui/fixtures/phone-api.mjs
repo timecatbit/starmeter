@@ -44,7 +44,7 @@ export function phoneAnswer(data, { pathname, params, given, key = PHONE_KEY, lo
   const group = swiftbar ? 'tool' : params.get('group') ?? 'tool';
   const dashboard = data.dashboards[range] ?? data.dashboards.today;
   const grouped = { ...dashboard, grouping: group, cards: group === 'tool' ? null : data.cards[range]?.[group] ?? [],
-    groupNote: group === 'project' ? '按客户端自己的记录' : null,
+    groupNote: null,
     ...(swiftbar ? { groupings: dashboard.groupings.filter((g) => g.key === group) } : {}) };
   const snapshot = { ...data.snapshot, dashboard: grouped, moduleOptions: [],
     // As phone.rs sends them: 会话 keeps its sessions and its mark, the rest their rows only.

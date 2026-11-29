@@ -1477,11 +1477,7 @@ impl Runtime {
             Json::Null
         };
         let label = RANGES.iter().find(|(range, _)| *range == key).map_or("", |(_, label)| *label);
-        let group_note = if grouping == "project" && !cards.is_null() {
-            Json::from("按客户端自己的记录")
-        } else {
-            Json::Null
-        };
+        let group_note = Json::Null;
         let mut payload = object! {
             "date" => iso(day_number(now, &zone)), "dates" => Json::from(labels),
             "providers" => Json::Array(providers.into_iter().map(Json::Object).collect()),

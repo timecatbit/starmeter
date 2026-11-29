@@ -4681,7 +4681,7 @@ def dashboard_payload(data):
     cards=(model_cards(selected,counting) if grouping=='model' else project_cards(selected) if grouping=='project' else None) if bundle else None
     return {'date':now.date().isoformat(),'dates':labels,'providers':providers,'rangeKey':key,'rangeLabel':RANGES[key],
             'grouping':grouping,'groupings':[{'key':k,'label':v} for k,v in GROUPINGS.items()],'cards':cards,'currency':currency_unit(data),
-            'groupNote':'按客户端自己的记录' if grouping=='project' and cards is not None else None,
+            'groupNote':None,
             'chartUnit':unit,'chartSpan':span,'period':period,'chartStatus':chart_status,'updated':updated,'fetchedAt':bundle.get('_fetchedAt'),'chartPositions':chart_positions,'chartPartial':chart_partial,
             'heatmap':heatmap_payload(bundle,key,now,selected,data.get('range_usage_error'),start,end) if module_enabled('heatmap') and selected else None,
             'showSummary':module_enabled('summary'),'allowCollapse':view_settings()['allowCollapse'],'expandedProviders':view_settings()['expandedProviders']}
