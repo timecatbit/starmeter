@@ -21,8 +21,14 @@ ENTRY = 'starmeter.30s.sh'
 # which SwiftBar ran as plugins.
 LEGACY = [Path('opencodex.30s.sh'), Path('token-monitor.30s.sh'), Path('assets/deepseek-logo.svg'), Path('assets/deepseek-logo.png'), Path('assets/logos')]
 LEGACY_DATA = ('auto-update.json', 'updates-notified.json')
+def state_dir():
+    """Effective user state directory: respects OCX_STATE_DIR when set, else SwiftBarToken under Application Support."""
+    custom = (os.environ.get('OCX_STATE_DIR') or '').strip()
+    return Path(custom).expanduser() if custom else Path.home() / 'Library/Application Support/SwiftBarToken'
+
 HERE = Path(__file__).resolve().parent
-BACKUPS = Path.home() / 'Library/Application Support/SwiftBarToken/backups'
+STATE = state_dir()
+BACKUPS = STATE / 'backups'
 # Each install backs up the version it replaces under a folder named for when it ran; the newest few are kept.
 BACKUP_NAME = re.compile(r'\d{8}-\d{6}-[0-9a-f]{6}')
 KEEP_BACKUPS = 5
@@ -31,7 +37,6 @@ ROOT = HERE if (HERE / ENTRY).is_file() else HERE.parent
 ENGINE = Path('build/starmeter-engine')
 # Parts earlier versions installed that the engine replaced: the Python library and its HTTP helper.
 RETIRED = [Path('.opencodex-panel/python')]
-STATE = Path.home() / 'Library/Application Support/SwiftBarToken'
 
 def data_files(folder, names):
     """lib/ ships only what the engine reads: the price tables and the licenses of the code they came with."""
@@ -200,7 +205,8 @@ def main():
     destination = args.plugin_dir.expanduser().resolve()
     if destination == ROOT:
         parser.error('Use the SwiftBar runtime directory, not the source directory.')
-    if args.config and (Path.home() / 'Library/Application Support/SwiftBarToken/config.local.sh').exists():
+    state = state_dir()
+    if args.config and (state / 'config.local.sh').exists():
         parser.error('User config already exists; edit it through connection settings.')
     if args.config and not args.config.expanduser().is_file():
         parser.error('--config must name an existing file.')
@@ -217,7 +223,7 @@ def main():
     paths = [Path(ENTRY), relative_app, relative_assets, local_config, Path('.opencodex-panel/lib'), relative_engine] + RETIRED + LEGACY
     previous = [p for p in paths if (destination / p).exists()]
     if previous:
-        print('Backup:', back_up(destination, previous))
+        print('Backup:', back_up(destination, previous, state / 'backups'))
     staging = stage(destination)
     # Only close an already running helper. Never launch SwiftBar via AppleScript.
     # Tauri's ExitRequested handler prevents AppleScript `quit` from exiting the tray helper, so follow up with
@@ -235,8 +241,7 @@ def main():
         swap([(staging / 'OpenCodexPanel.app', destination / relative_app), (staging / 'assets', destination / relative_assets),
               (staging / 'lib', destination / '.opencodex-panel/lib'), (staging / 'bin', destination / relative_engine)],
              staging, moved)
-        migrate_config(destination, STATE, args.config)
-        state = STATE
+        migrate_config(destination, state, args.config)
         # Update reminders used to live in SwiftBar's per-plugin data folder, which follows the file name.
         old_data = Path.home() / 'Library/Application Support/SwiftBar/Plugins/opencodex.30s.sh'
         for name in LEGACY_DATA:
@@ -270,7 +275,7 @@ def main():
         print(detected.stdout.strip())
     if not args.no_refresh:
         subprocess.run(['open', '-g', 'swiftbar://refreshplugin?name=' + ENTRY.split('.')[0]], check=True)
-        resume_phone_panel(destination, relative_app, STATE)
+        resume_phone_panel(destination, relative_app, state)
     print('Installed:', destination / ENTRY)
 
 def phone_view_active(state):

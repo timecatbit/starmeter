@@ -1872,15 +1872,25 @@ struct SampleCache {
 
 /// The last minutes recorded from the app's start: a reading every couple of seconds while the panel is open/pinned or
 /// a web viewer is actively reading (within 60s), and relaxed to 30s with zero redundant disk/JSON reads when idle.
+/// Normal idle samples are tagged `idle: true` (keeping continuous 30s heartbeats in memory so reopening a web page
+/// never mistakes standby for a gap), while real sleep/clock jumps tag the post-wake sample `gap: true`
+/// (`LIVE-IDLE-HISTORY-1`).
 pub fn keep_recording(app: AppHandle) {
     let _ = std::thread::Builder::new().name("starmeter-live-readings".into()).spawn(move || {
         let mut cache = SampleCache::default();
         let (lock, wake) = recorder_wake();
+        let mut prev_at = 0.0_f64;
+        let mut prev_wait = 0.0_f64;
         loop {
             let seen = *lock.lock().expect("the recorder lock");
+            let moment = starmeter_core::runtime::now();
+            let slept = prev_at > 0.0 && (moment - prev_at > prev_wait + 30.0 || moment < prev_at);
             let watched = crate::engine::watched();
-            sample_cached(&app.state::<Data>(), &mut cache, watched);
-            let wait = Duration::from_secs_f64(if watched { RECENT_EVERY } else { RECENT_IDLE });
+            sample_cached(&app.state::<Data>(), &mut cache, watched, slept);
+            let step = if watched { RECENT_EVERY } else { RECENT_IDLE };
+            prev_at = starmeter_core::runtime::now();
+            prev_wait = step;
+            let wait = Duration::from_secs_f64(step);
             let guard = lock.lock().expect("the recorder lock");
             if *guard == seen {
                 let _ = wake.wait_timeout(guard, wait);
@@ -1890,25 +1900,28 @@ pub fn keep_recording(app: AppHandle) {
 }
 
 /// A reading for the last minutes from what the source has cached: the app's today when its cache was written again
-/// (else the last reading's figures again while watched so the curve runs without a gap), SwiftBar's snapshot only
+/// (else the last reading's figures again in memory so the curve runs without a gap), SwiftBar's snapshot only
 /// re-read when its file mtime actually changed (zero disk read / JSON parse when idle and unchanged).
-fn sample_cached(data: &Data, cache: &mut SampleCache, watched: bool) {
+fn sample_cached(data: &Data, cache: &mut SampleCache, watched: bool, slept: bool) {
+    let idle = !watched;
     match data {
         Data::SwiftBar(files) => {
             let mtime = files.snapshot_modified();
             let changed = mtime.is_some() && mtime != cache.seen_snapshot;
             if !changed {
-                if !watched {
-                    return;
-                }
                 if let Some(dashboard) = cache.last_snapshot_dashboard.as_ref() {
                     let mut recent = RECENT.lock().expect("the live readings");
-                    keep_recent(
+                    keep_recent_with_flags(
                         &mut recent,
                         starmeter_core::runtime::now(),
                         dashboard,
                         cache.last_snapshot_sessions.as_ref(),
+                        idle,
+                        slept,
                     );
+                    return;
+                }
+                if !watched {
                     return;
                 }
             }
@@ -1919,7 +1932,14 @@ fn sample_cached(data: &Data, cache: &mut SampleCache, watched: bool) {
                 let sessions_opt = sessions.is_object().then_some(sessions);
                 let stored = {
                     let mut recent = RECENT.lock().expect("the live readings");
-                    keep_recent(&mut recent, starmeter_core::runtime::now(), &dashboard, sessions_opt.as_ref())
+                    keep_recent_with_flags(
+                        &mut recent,
+                        starmeter_core::runtime::now(),
+                        &dashboard,
+                        sessions_opt.as_ref(),
+                        idle,
+                        slept,
+                    )
                 };
                 if stored || changed {
                     cache.seen_snapshot = mtime;
@@ -1957,7 +1977,6 @@ fn sample_cached(data: &Data, cache: &mut SampleCache, watched: bool) {
     else {
         return;
     };
-    let sessions_changed = updated_sessions.is_some();
     if let Some(mut fresh) = updated_sessions {
         if fresh.is_object() {
             phone_sessions(&mut fresh);
@@ -1967,9 +1986,6 @@ fn sample_cached(data: &Data, cache: &mut SampleCache, watched: bool) {
         }
     }
     let fresh_today = engine.today_cached(cache.seen_today);
-    if !watched && fresh_today.is_none() && !sessions_changed {
-        return;
-    }
     let (dashboard, next_today) = match fresh_today {
         Some((dashboard, stamp)) => (dashboard, Some(stamp)),
         None => match fallback {
@@ -1980,7 +1996,7 @@ fn sample_cached(data: &Data, cache: &mut SampleCache, watched: bool) {
     let sessions = cache.last_sessions.as_ref();
     let stored = {
         let mut recent = RECENT.lock().expect("the live readings");
-        keep_recent(&mut recent, starmeter_core::runtime::now(), &dashboard, sessions)
+        keep_recent_with_flags(&mut recent, starmeter_core::runtime::now(), &dashboard, sessions, idle, slept)
     };
     // Advance seen_today only once the reading actually landed in RECENT (R10-9: never drop an update to the throttle).
     if stored && let Some(stamp) = next_today {
@@ -1991,6 +2007,17 @@ fn sample_cached(data: &Data, cache: &mut SampleCache, watched: bool) {
 /// A reading kept: when, the day and range, and each tool's figures the line counts (Summary's share, what a gateway
 /// alone logged). Returns true if stored, false if skipped/throttled.
 fn keep_recent(recent: &mut VecDeque<Value>, moment: f64, dashboard: &Value, sessions: Option<&Value>) -> bool {
+    keep_recent_with_flags(recent, moment, dashboard, sessions, false, false)
+}
+
+fn keep_recent_with_flags(
+    recent: &mut VecDeque<Value>,
+    moment: f64,
+    dashboard: &Value,
+    sessions: Option<&Value>,
+    idle: bool,
+    gap: bool,
+) -> bool {
     let Some(providers) = dashboard.get("providers").and_then(Value::as_array) else { return false };
     if recent.back().and_then(|last| last["at"].as_f64()).is_some_and(|at| moment - at < RECENT_EVERY && moment >= at) {
         return false;
@@ -2048,6 +2075,12 @@ fn keep_recent(recent: &mut VecDeque<Value>, moment: f64, dashboard: &Value, ses
     let mut reading = serde_json::json!({
         "at": moment, "date": dashboard["date"], "rangeKey": dashboard["rangeKey"], "providers": short,
     });
+    if idle {
+        reading["idle"] = json!(true);
+    }
+    if gap {
+        reading["gap"] = json!(true);
+    }
     // 会话 in short when it changed since the last reading kept: what a page opened late replays its 动态 from (a tool
     // called, a turn begun or done).
     if let Some(sessions) = sessions.map(short_sessions)

@@ -297,8 +297,8 @@ test('pinned, the live line opens with the last minutes the app kept: its speed 
   await page.getByRole('button', { name: '钉住面板', exact: true }).click();
   await expect.poll(async () => Number(await canvas.getAttribute('data-samples')), { timeout: 1200 }).toBeGreaterThan(10);
   await page.waitForTimeout(300);
-  // The 600,000 taken as a speed would read 60,000 a second.
-  expect(Number(await canvas.getAttribute('data-rate'))).toBeLessThan(60);
+  // The 600,000 taken as a speed would read ~200,000 a second (with RATE_TAU = 3s, normal live ticks peak under 150).
+  expect(Number(await canvas.getAttribute('data-rate'))).toBeLessThan(150);
 });
 
 test('pinned, the live line\'s end keeps its halo and ring inside the canvas, narrow and wide', async ({ page }) => {

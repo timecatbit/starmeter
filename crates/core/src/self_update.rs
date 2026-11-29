@@ -170,16 +170,31 @@ fn search(pattern: &str, text: &str) -> Option<Vec<String>> {
     Some((0..found.len()).map(|index| found.get(index).map_or(String::new(), |m| m.as_str().to_string())).collect())
 }
 
+/// True when SwiftBar's 在手机上看 had any active link (local/proxy, VPN, or unexpired Cloudflare public link).
+pub(crate) fn phone_view_active(state_dir: &str, moment: f64) -> bool {
+    let path = Path::new(state_dir).join("phone-swiftbar.json");
+    let Ok(bytes) = std::fs::read(&path) else {
+        return false;
+    };
+    let Ok(Json::Object(kept)) = Json::parse(&bytes) else {
+        return false;
+    };
+    let has_key = |field: &str| kept.get(field).and_then(Json::as_str).is_some_and(|s| !s.is_empty());
+    if has_key("local") || has_key("vpn") {
+        return true;
+    }
+    kept.get("publicUntil").and_then(Json::python_float).is_some_and(|until| until > moment)
+}
+
 /// The program, arguments and environment a run of the installer gets, with its output after at most ten minutes.
-fn run_installer(arguments: &[String]) -> Result<(i32, Vec<u8>, Vec<u8>), Failed> {
+fn run_installer(arguments: &[String], state_dir: &str) -> Result<(i32, Vec<u8>, Vec<u8>), Failed> {
     let (program, rest) = arguments.split_first().ok_or_else(|| Failed("安装失败：OSError".into()))?;
-    let mut child = Command::new(program)
-        .args(rest)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| Failed("安装失败：OSError".into()))?;
+    let mut cmd = Command::new(program);
+    cmd.args(rest).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if !state_dir.is_empty() {
+        cmd.env("OCX_STATE_DIR", state_dir);
+    }
+    let mut child = cmd.spawn().map_err(|_| Failed("安装失败：OSError".into()))?;
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
     let out = std::thread::spawn(move || {
@@ -454,7 +469,7 @@ impl Runtime {
                 ]
             };
             installer.extend(["--plugin-dir".to_string(), self.plugin_dir(), "--no-refresh".to_string()]);
-            let (code, out, err) = run_installer(&installer)?;
+            let (code, out, err) = run_installer(&installer, &self.state_dir)?;
             if let Some(parent) = Path::new(log).parent() {
                 files::make_directory(parent, 0o700).map_err(|_| Failed("安装失败：OSError".into()))?;
             }
@@ -501,10 +516,19 @@ impl Runtime {
             Ok(()) => {
                 self.set_self_update_state(object! { "status" => "done", "version" => version });
                 self.invalidate_caches(&["self_update"]);
-                // The running panel is the old build; it reopens from the new one on the next click.
+                // Stop the old OpenCodexPanel build: Tauri's ExitRequested prevents AppleScript quit, so follow up
+                // with pkill, refresh SwiftBar, and silently restart the new panel if 在手机上看 was on (INSTALL-PHONE-2).
                 let quit = "if application id \"cc.opencodex.swiftbar.panel\" is running then tell application id \"cc.opencodex.swiftbar.panel\" to quit";
                 let _ = shell::run(&["/usr/bin/osascript", "-e", quit], 8.0, None, None);
+                let _ = shell::run(
+                    &["/usr/bin/pkill", "-f", ".opencodex-panel/OpenCodexPanel.app/Contents/MacOS/OpenCodexPanel"],
+                    5.0,
+                    None,
+                    None,
+                );
                 self.notify(&format!("插件已更新到 {version}"), "Starmeter 插件更新");
+                self.refresh_swiftbar();
+                self.resume_phone_panel();
             }
             Err(Failed(reason)) => {
                 let reason = if reason.is_empty() { "更新失败".to_string() } else { reason };
@@ -512,10 +536,41 @@ impl Runtime {
                     object! { "status" => "failed", "version" => version, "reason" => reason.as_str() },
                 );
                 self.notify(&format!("插件更新失败：{reason}"), "详情见 SwiftBarToken/logs/self-update.log");
+                self.refresh_swiftbar();
             }
         }
-        self.refresh_swiftbar();
         0
+    }
+
+    /// Launches the newly installed SwiftBar panel hidden if 在手机上看 had any active link (`INSTALL-PHONE-2`).
+    fn resume_phone_panel(&self) {
+        if !phone_view_active(&self.state_dir, now()) {
+            return;
+        }
+        let app = self.panel_app();
+        if !Path::new(&app).is_dir() {
+            return;
+        }
+        let plugin = runtime::absolute(&self.plugin);
+        let snapshot = self.cache_path("panel-view");
+        let _ = shell::run(
+            &[
+                "/usr/bin/open",
+                "-g",
+                "-a",
+                &app,
+                "--args",
+                "--swiftbar-panel",
+                "--background",
+                "--plugin",
+                &plugin,
+                "--snapshot",
+                &snapshot,
+            ],
+            10.0,
+            None,
+            None,
+        );
     }
 
     // New app versions
@@ -668,6 +723,29 @@ mod mirror_tests {
             asset.get("url"),
             Some(&Json::from(format!("{REPOSITORY}/releases/download/v9.0.0/starmeter-9.0.0.zip").as_str()))
         );
+    }
+
+    #[test]
+    fn phone_view_active_detects_local_vpn_and_unexpired_public_links() {
+        let dir = std::env::temp_dir().join(format!("starmeter-phone-active-{}", runtime::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("phone-swiftbar.json");
+        let dir_str = dir.to_string_lossy().into_owned();
+        let moment = 1_700_000_000.0;
+        assert!(!phone_view_active(&dir_str, moment));
+        std::fs::write(&path, r#"{"fixed":{"local":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#).unwrap();
+        assert!(!phone_view_active(&dir_str, moment), "saved fixed key alone is off");
+        std::fs::write(&path, r#"{"local":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#).unwrap();
+        assert!(phone_view_active(&dir_str, moment));
+        std::fs::write(&path, r#"{"vpn":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#).unwrap();
+        assert!(phone_view_active(&dir_str, moment));
+        std::fs::write(&path, format!(r#"{{"publicUntil":{}}}"#, moment - 10.0)).unwrap();
+        assert!(!phone_view_active(&dir_str, moment));
+        std::fs::write(&path, format!(r#"{{"publicUntil":{}}}"#, moment + 600.0)).unwrap();
+        assert!(phone_view_active(&dir_str, moment));
+        std::fs::write(&path, "not-json").unwrap();
+        assert!(!phone_view_active(&dir_str, moment));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

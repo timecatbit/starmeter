@@ -3,21 +3,24 @@
 import { summaryPart } from './format';
 import type { Dashboard, LiveReading } from './types';
 
-/** Two readings further apart than this are either side of a gap (a page out of sight, the computer out of reach):
+/** Two live readings further apart than this are either side of a gap (a page out of sight, the computer out of reach):
  *  what was added between them happened at no moment the line knows. */
 export const GAP = 15_000;
-/** Exponential decay time constant for instantaneous output Token/s: each output burst peaks immediately on landing
- *  and decays naturally towards 0 when the session goes idle instead of holding a flat 60s plateau; sustained output
+/** Max step for normal low-frequency background standby recordings (`RECENT_IDLE = 30s` + 15s jitter): anything longer
+ *  (or explicitly marked `gap: true`) is a real sleep/offline gap (`LIVE-IDLE-HISTORY-1`). */
+export const IDLE_GAP = 45_000;
+/** Exponential decay time constant for instantaneous output Token/s: 3s so bursts drop noticeably within 3–5s and
+ *  settle near 0 within ~8–10s instead of dragging a 20–30s tail across the 60s window; sustained output still
  *  converges to its exact true Token/s because ∫(1/τ)e^(-u/τ)du = 1. */
-export const RATE_TAU = 10_000;
+export const RATE_TAU = 3_000;
 export const EASE = 15_000;
 const ATTACK_TAU = 150;
-const RELEASE_TAU = 1_600;
-/** Faster glide-down when a tracked session stops (raw drops to 0), so stopped curves settle in ~1.5–2s while active
+const RELEASE_TAU = 800;
+/** Faster glide-down when a tracked session stops (raw drops to 0), so stopped curves settle in ~1.5s while active
  *  waves keep rounded, organic hills instead of jagged sawtooth spikes. */
 const STOP_RELEASE_TAU = 350;
 const SMOOTH_STEP = 500;
-const SMOOTH_PASSES = 4;
+const SMOOTH_PASSES = 3;
 const RATE_FLOOR = 0.05;
 
 /** `values` at `times` (rising) eased twice over (two exponential moving averages in a row, each over `tau`): a step
@@ -85,7 +88,7 @@ function smoothLive(times: number[], values: (number | null)[]): number[] {
  *  models generated, the cost, and each source's tokens and output tokens (a line of its own for each tool). `cut`: a
  *  reading not comparable with the one before (a gap, a new range): the line stood still there, and what comes after
  *  is never spread back over it. */
-export interface Sample { at: number; total: number; output: number; cost: number; parts: Record<string, number>; outputs: Record<string, number>; cut?: boolean }
+export interface Sample { at: number; total: number; output: number; cost: number; parts: Record<string, number>; outputs: Record<string, number>; cut?: boolean; coarse?: boolean }
 
 /** One of the computer's last minutes (a kept reading) as a dashboard: the tools of `template` (the latest figures, for
  *  their names and shares), each with that moment's own figures, and a gateway's part only where that reading had one
@@ -151,8 +154,10 @@ export class LiveFeed {
   }
 
   /** `fresh`: a reading after a long gap (a phone's page out of sight, the computer out of reach): what was added while
-   *  nobody looked happened at no moment the line knows, so it adds nothing, as a new range doesn't. */
-  add(dashboard: Dashboard, at = Date.now(), fresh = false) {
+   *  nobody looked happened at no moment the line knows, so it adds nothing, as a new range doesn't. `coarse`: a normal
+   *  low-frequency standby reading (e.g. 30s idle recording), whose cumulative delta IS preserved without inventing a
+   *  short-tau instantaneous spike (`LIVE-IDLE-HISTORY-1`). */
+  add(dashboard: Dashboard, at = Date.now(), fresh = false, coarse = false) {
     const raw = new Map<string, Part>();
     for (const p of dashboard.providers) {
       const part = summaryPart(p);
@@ -192,18 +197,23 @@ export class LiveFeed {
       outputs: Object.fromEntries([...shifted].map(([id, part]) => [id, part.output])) };
     if (!comparable || !this.samples.length) this.offset = LiveFeed.latest(dashboard) - sample.total;
     if (!comparable && this.samples.length) sample.cut = true;
+    else if (coarse && this.samples.length) sample.coarse = true;
     this.keep(sample, at);
   }
 
   /** The computer's last minutes, before the readings to come: each as a dashboard of `template`'s tools (on this
-   *  clock: the computer's seconds less `skew`), a reading more than `gap` after the one before it taken as after a gap
-   *  (what was added in it happened at no moment the line knows). Returns when the last one was, on this clock. */
+   *  clock: the computer's seconds less `skew`), preserving normal 30s idle standby readings (`<= IDLE_GAP`) as coarse
+   *  while treating real sleeps/gaps (`reading.gap` or `> IDLE_GAP`) as cuts (`LIVE-IDLE-HISTORY-1`). */
   replay(template: Dashboard, history: LiveReading[], skew: number, gap: number): number {
     let last = this.samples.at(-1)?.at ?? 0;
+    const maxIdle = Math.max(gap, IDLE_GAP);
     for (const reading of history) {
       const at = reading.at * 1000 - skew;
       if (at <= last + 1) continue;
-      this.add(readingDashboard(template, reading), at, last > 0 && at - last > gap);
+      const dt = last > 0 ? at - last : 0;
+      const isGap = !!reading.gap || (last > 0 && dt > maxIdle);
+      const isCoarse = !isGap && last > 0 && (!!reading.idle || dt > gap);
+      this.add(readingDashboard(template, reading), at, isGap, isCoarse);
       last = at;
     }
     return last;
@@ -315,7 +325,10 @@ export class LiveFeed {
             const dt = Math.max(0, s.at - stateAt);
             if (dt > 0 && state > 0) state *= Math.exp(-dt / tauMs);
             const delta = Math.max(0, current - prevOut);
-            if (delta > 0) state += delta / tauSec;
+            if (delta > 0) {
+              const denom = s.coarse ? Math.max(tauSec, dt / 1000) : tauSec;
+              state += delta / denom;
+            }
             stateAt = s.at;
             prevOut = current;
           }

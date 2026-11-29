@@ -15,7 +15,7 @@
 import { backend, onPhone } from './backend';
 import { currency, legendName, money, summaryPart, tokens as tokenText } from './format';
 import { english, localize, source, t } from './i18n.svelte';
-import { GAP, LiveFeed, RATE_TAU, readingDashboard } from './live';
+import { GAP, IDLE_GAP, LiveFeed, RATE_TAU, readingDashboard } from './live';
 import type { Dashboard, Entry, LiveAnswer } from './types';
 
 /** Tokens added this recently still count as working, between requests of a turn that has no session to say so. */
@@ -319,7 +319,7 @@ export class PhoneLive {
 
   /** A reading taken at `now` (this phone's clock). `replay`: one of the computer's last minutes, given with a page's
    *  first reading, taken as it was then: its moments, its 动态; no banner, no waking, nothing landing now. */
-  take(answer: LiveAnswer, now: number, replay = false) {
+  take(answer: LiveAnswer, now: number, replay = false, meta?: { idle?: boolean; gap?: boolean }) {
     if (!replay && answer.ui) {
       if (this.uiTag !== null && this.uiTag !== answer.ui && typeof window !== 'undefined' && onPhone) {
         this.stop();
@@ -335,7 +335,9 @@ export class PhoneLive {
     const moment = Number.isFinite(answer.at) ? answer.at * 1000 : now;
     if (!replay && answer.history?.length) this.replay(answer);
     if (Number.isFinite(answer.at)) this.lastAt = answer.at;
-    const gap = this.lastTake > 0 && now - this.lastTake > GAP;
+    const dt = this.lastTake > 0 ? now - this.lastTake : 0;
+    const gap = !!meta?.gap || (this.lastTake > 0 && (replay ? dt > IDLE_GAP : dt > GAP));
+    const coarse = !gap && replay && this.lastTake > 0 && (!!meta?.idle || dt > GAP);
     this.lastTake = now;
     this.readAt = now;
     const shown = localize({ entries: answer.sessions ? [answer.sessions] : [], dashboard: answer.dashboard });
@@ -352,13 +354,14 @@ export class PhoneLive {
       // Only figures for the same day and range compare: the computer picking 近 30 天 on SwiftBar's panel is no usage.
       const before = this.before && this.beforeDay === day && this.beforeRange === dashboard.rangeKey ? this.before : null;
       if (before && !gap) {
+        const precision = coarse ? ' · ' + t('后台约 {s} 秒内', { s: Math.max(1, Math.round(dt / 1000)) }) : '';
         for (const [id, part] of now_) {
           const was = before.get(id);
           const added = was ? part.tokens - was.tokens : 0;
           if (added > 0.5) {
             landings.push({ id, tokens: added, at: now });
             const spent = part.cost - (was?.cost ?? part.cost);
-            event('usage', part.name, t('+{n} Token', { n: tokenText(added) }) + (worthSaying(spent) ? ' · ' + money(spent) : ''), id);
+            event('usage', part.name, t('+{n} Token', { n: tokenText(added) }) + (worthSaying(spent) ? ' · ' + money(spent) : '') + precision, id);
           }
         }
       }
@@ -366,7 +369,7 @@ export class PhoneLive {
       this.before = now_;
       this.beforeDay = day;
       this.beforeRange = dashboard.rangeKey;
-      this.feed.add(dashboard, now, gap);
+      this.feed.add(dashboard, now, gap, coarse);
       const costs = [...now_.values()].map((p) => p.cost), total = costs.reduce((a, b) => a + b, 0);
       if (!replay && before && !gap && this.cost !== null && worthSaying(total - this.cost)) this.costAdded = { amount: total - this.cost, at: now };
       // Work went on in the gap, when exactly unknown: the last activity is what the sessions say of themselves.
@@ -503,17 +506,21 @@ export class PhoneLive {
       // Only what came after the last reading taken here (back in sight, the panel opened again: the minutes missed).
       if (reading.at <= this.lastAt) continue;
       const at = reading.at * 1000 - this.skew;
-      this.take({ at: reading.at, dashboard: readingDashboard(template, reading), sessions, turns: {} }, at, true);
+      this.take({ at: reading.at, dashboard: readingDashboard(template, reading), sessions, turns: {} }, at, true, {
+        idle: reading.idle,
+        gap: reading.gap,
+      });
     }
   }
 
-  /** The readings since the last gap cover enough time for the speed to mean something: readings either side of a
-   *  gap (the page away, the computer out of reach, the phone server off) are no run of readings (STAGE-3). */
+  /** The readings since the last gap or low-frequency standby step cover enough fine-grained time for instantaneous
+   *  speed to mean something (STAGE-3, LIVE-IDLE-HISTORY-1): right after reopening from 30s standby, speed stays
+   *  unknown (`null`) until `READY` seconds of live readings accumulate. */
   ready(): boolean {
     const samples = this.feed.samples;
     if (samples.length < 2) return false;
     let from = samples.length - 1;
-    while (from > 0 && samples[from].at - samples[from - 1].at <= GAP) from--;
+    while (from > 0 && !samples[from].coarse && samples[from].at - samples[from - 1].at <= GAP) from--;
     return samples[samples.length - 1].at - samples[from].at >= READY;
   }
 

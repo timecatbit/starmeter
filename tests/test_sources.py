@@ -222,6 +222,17 @@ class SourceTests(unittest.TestCase):
         self.assertAlmostEqual(cost('gpt-5.6'),cost('gpt-5.6-sol'))
         self.assertAlmostEqual(cost('codex-auto-review',when=1785628800),cost('gpt-5.6-luna'))  # 2026-08-02
         self.assertAlmostEqual(cost('codex-auto-review',when=1767225600),cost('gpt-5.2-codex'))  # 2026-01-01
+        # PRICE-REGION-2: aliases and codex-auto-review keep exact pricing across gateway & cloud region wrappers.
+        for suffix in ('-sg', '-us-east-1', '-us-gov-west-1', '-ap-southeast-1'):
+            for prefix in ('', 'gateway/', 'cn:'):
+                self.assertAlmostEqual(cost(f'{prefix}gpt-reserve{suffix}'), cost('gpt-5.6-luna'))
+                self.assertAlmostEqual(cost(f'{prefix}gpt-5.3-spark{suffix}'), cost('gpt-5.3-codex-spark'))
+                self.assertAlmostEqual(cost(f'{prefix}gpt-5.6{suffix}'), cost('gpt-5.6-sol'))
+                self.assertAlmostEqual(cost(f'{prefix}codex-auto-review{suffix}', when=1785628800), cost('gpt-5.6-luna'))
+                self.assertAlmostEqual(cost(f'{prefix}codex-auto-review{suffix}', when=1767225600), cost('gpt-5.2-codex'))
+        self.assertAlmostEqual(cost('gateway/gpt-5.3-spark-us-west-2'), cost('gpt-5.3-codex-spark'))
+        self.assertIsNone(sources.model_cost({'model':'deepseek-r1-distill-qwen-1.5b','input':100000,'cached':0,'output':0,'writes':0}))
+        self.assertIsNone(sources.model_cost({'model':'deepseek-r1-distill-llama-8b-us-east-1','input':100000,'cached':0,'output':0,'writes':0}))
         self.assertIsNone(cost('private-gateway-model'))
     def test_codex_usage_is_priced_with_recorded_service_tier(self):
         rows=[{'type':'session_meta','payload':{'id':'s','model_provider':'openai'}},{'type':'turn_context','payload':{'model':'gpt-5.3-codex'}},

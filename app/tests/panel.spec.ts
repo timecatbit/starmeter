@@ -483,7 +483,7 @@ test('a request a gateway counts adds to the live line, however long its prompt 
   });
   expect(seen.carried).toBe(true);
   expect(seen.added).toBe(9000);
-  expect(seen.rate).toBeCloseTo(10 / 10, 5);
+  expect(seen.rate).toBeCloseTo(10 / 3, 5);
 });
 
 test('Token/s uses exponential decay over RATE_TAU instead of dividing by pin time or holding a flat 60s plateau', async ({ page }) => {
@@ -495,14 +495,14 @@ test('Token/s uses exponential decay over RATE_TAU instead of dividing by pin ti
     const out = (by: number) => ({ ...today, providers: today.providers.map((p) => (p.id === 'claude' ? { ...p, output: p.output + by, tokens: p.tokens + by * 50 } : p)) });
     const feed = new LiveFeed(), t = Date.now();
     feed.add(today, t);
-    // Two seconds after pinning, a request that wrote 4,000 tokens over its whole run is logged at once.
-    feed.add(out(4000), t + 2000);
-    // Peaks immediately at 4000 / 10s = 400 Token/s (not 4000 / 2s = 2000), then smoothly decays once idle.
-    return [feed.rateAt(t + 2000) ?? 0, feed.rateAt(t + 12_000) ?? 0, feed.rateAt(t + 32_000) ?? 0, feed.rateAt(t + 100_000) ?? 0];
+    // Two seconds after pinning, a request that wrote 3,000 tokens is logged at once -> 3000 / 3s = 1000 Token/s peak.
+    feed.add(out(3000), t + 2000);
+    // Decays with RATE_TAU = 3s: 368 at +3s, 50 at +9s, ~36 at +10s, and 0 by +40s.
+    return [feed.rateAt(t + 2000) ?? 0, feed.rateAt(t + 5000) ?? 0, feed.rateAt(t + 11_000) ?? 0, feed.rateAt(t + 42_000) ?? 0];
   });
-  expect(Math.round(rates[0])).toBe(400);
-  expect(Math.round(rates[1])).toBe(Math.round(400 * Math.exp(-1)));
-  expect(Math.round(rates[2])).toBe(Math.round(400 * Math.exp(-3)));
+  expect(Math.round(rates[0])).toBe(1000);
+  expect(Math.round(rates[1])).toBe(Math.round(1000 * Math.exp(-1)));
+  expect(Math.round(rates[2])).toBe(Math.round(1000 * Math.exp(-3)));
   expect(rates[3]).toBe(0);
 });
 
@@ -515,7 +515,7 @@ test('LiveFeed.markStopped drops rate to 0 within 2s while preserving earlier hi
     const out = (by: number) => ({ ...today, providers: today.providers.map((p) => (p.id === 'claude' ? { ...p, output: p.output + by, tokens: p.tokens + by * 50 } : p)) });
     const feed = new LiveFeed(), t = Date.now();
     feed.add(today, t);
-    feed.add(out(4000), t + 2000);
+    feed.add(out(3000), t + 2000);
     // Session stops at t + 4000: historical peak at t + 2000 remains, rate glides to 0 immediately after stop.
     feed.markStopped(t + 4000, 'claude');
     feed.markStopped(t + 4000);
@@ -526,10 +526,10 @@ test('LiveFeed.markStopped drops rate to 0 within 2s while preserving earlier hi
       toolRaw: feed.rateSeries(times, 'claude'),
     };
   });
-  expect(Math.round(result.raw[0] ?? 0)).toBe(400);
+  expect(Math.round(result.raw[0] ?? 0)).toBe(1000);
   expect(result.raw[1]).toBe(0);
   expect(result.toolRaw[1]).toBe(0);
-  expect(result.smooth[3]).toBeLessThan(15);
+  expect(result.smooth[3]).toBeLessThan(20);
 });
 
 test('shared liveCurve keeps linear scale when another tool only has a pre-window decaying tail', async ({ page }) => {
@@ -3435,9 +3435,9 @@ test('PERF-10: LiveFeed.smoothRates reacts immediately on landing without 10s de
       dates: ['09:00', '10:00'],
     };
     const t0 = 1_700_000_000_000;
-    // Steady baseline for 60s, then a sudden 1000-token output burst lands at t0 + 60_000 (= 100 Token/s instantaneous peak).
+    // Steady baseline for 60s, then a sudden 3000-token output burst lands at t0 + 60_000 (= 1000 Token/s instantaneous peak with RATE_TAU = 3s).
     for (let s = 0; s < 60; s += 2) feed.add(base as never, t0 + s * 1000);
-    const burst = { ...base, providers: [{ ...base.providers[0], tokens: 2000, output: 2000, requests: 2 }] };
+    const burst = { ...base, providers: [{ ...base.providers[0], tokens: 4000, output: 4000, requests: 2 }] };
     feed.add(burst as never, t0 + 60_000);
     // Right at landing (t = t0 + 60_000): leading edge jumps immediately (>= 60% of raw peak).
     const timesAtLand = Array.from({ length: 61 }, (_, i) => t0 + i * 1000);
@@ -3448,31 +3448,35 @@ test('PERF-10: LiveFeed.smoothRates reacts immediately on landing without 10s de
     const fracTimes = [...timesAtLand, fracNow];
     const fracCurveEnd = feed.smoothRates(fracTimes).at(-1)!;
     const fracHeadline = feed.rate(fracNow)!;
-    // Two seconds later: crests smoothly; 20 seconds later with no more output: clearly decaying (no 60s flat plateau).
+    // Decays briskly with RATE_TAU = 3s: settled below 12% by +8s and below 6% by +10s (no 20-30s lingering tail).
     feed.add(burst as never, t0 + 62_000);
     const times = Array.from({ length: 81 }, (_, i) => t0 + i * 1000);
     const smoothed = feed.smoothRates(times);
     const raw60 = feed.rateSeries([t0 + 60_000])[0] ?? 0;
-    const at2s = smoothed[62];
+    const at1s = smoothed[61];
+    const at8s = smoothed[68];
+    const at10s = smoothed[70];
     const at20s = smoothed[80];
     const solo = feed.rate(t0 + 80_000)!;
-    // Fractional tail smoothness check: a 120ms tail point (t0 + 70_120) must follow the exact smooth decay slope
+    // Fractional tail smoothness check: a 120ms tail point (t0 + 64_120) must follow the exact smooth decay slope
     // instead of creating a shelf + steep vertical cliff kink.
-    const tailTimes = [t0 + 68_000, t0 + 69_000, t0 + 70_000, t0 + 70_120, t0 + 71_000];
+    const tailTimes = [t0 + 62_000, t0 + 63_000, t0 + 64_000, t0 + 64_120, t0 + 65_000];
     const tail = feed.smoothRates(tailTimes);
     const prevSlope = Math.abs(tail[2] - tail[1]);
     const fracSlope = Math.abs((tail[3] - tail[2]) / 0.12);
     const nextSlope = Math.abs((tail[4] - tail[3]) / 0.88);
-    return { raw60, atLand, fracCurveEnd, fracHeadline, at2s, at20s, solo, minVal: Math.min(...smoothed), prevSlope, fracSlope, nextSlope };
+    return { raw60, atLand, fracCurveEnd, fracHeadline, at1s, at8s, at10s, at20s, solo, minVal: Math.min(...smoothed), prevSlope, fracSlope, nextSlope };
   });
-  expect(result.raw60).toBeCloseTo(100, 1);
-  // Immediate onset: >= 60% of raw peak visible at landing (t=0) and >= 75% crest by t=+2s.
+  expect(result.raw60).toBeCloseTo(1000, 1);
+  // Immediate onset: >= 60% of raw peak visible at landing (t=0) and strong crest at t=+1s.
   expect(result.atLand / result.raw60).toBeGreaterThanOrEqual(0.6);
-  expect(result.at2s / result.raw60).toBeGreaterThanOrEqual(0.75);
+  expect(result.at1s / result.raw60).toBeGreaterThanOrEqual(0.65);
   // Headline rate and curve endpoint agree identically even at fractional milliseconds right after landing.
   expect(Math.abs(result.fracHeadline - result.fracCurveEnd)).toBeLessThan(0.01);
-  // Natural decay once idle (after 20s, down below 25% of peak instead of staying flat for 60s).
-  expect(result.at20s).toBeLessThan(result.at2s * 0.25);
+  // Fast natural decay once idle: from 1000 Token/s, down below 120 by +8s and below 60 by +10s.
+  expect(result.at8s).toBeLessThan(120);
+  expect(result.at10s).toBeLessThan(60);
+  expect(result.at20s).toBeLessThan(5);
   // Headline rate (solo) stays consistent with curve endpoint and curve is non-negative.
   expect(Math.abs(result.solo - result.at20s)).toBeLessThan(0.05);
   expect(result.minVal).toBeGreaterThanOrEqual(0);
@@ -3975,4 +3979,96 @@ test('FOLD-MIGRATE-1: upgrades preserve legacy home-rows fold state while keepin
   await expect(tab3.locator('.rows-fold[data-section="home-apis"]')).toHaveAttribute('aria-expanded', 'false');
   await expect(tab3.locator('.rows-fold[data-section="home-services"]')).toHaveAttribute('aria-expanded', 'true');
   await tab3.close();
+});
+
+test('LIVE-IDLE-HISTORY-1: standby 30s history preserves usage with precision while real sleep stays cut and post-sleep request resumes cleanly', async ({ page }) => {
+  await open(page);
+  const res = await page.evaluate(async () => {
+    const { backend } = await import('/src/lib/backend.ts');
+    const { PhoneLive } = await import('/src/lib/phoneLive.svelte.ts');
+    const today = (await backend.snapshot()).dashboard!;
+    const makeProviders = (out: number) => today.providers.map((p) => (
+      p.id === 'magpie'
+        ? { id: p.id, available: true, summaryIncluded: true, tokens: p.tokens + out * 10, output: p.output + out, cost: (p.cost ?? 0) + out * 0.0001 }
+        : { id: p.id, available: p.available, summaryIncluded: p.summaryIncluded, tokens: p.tokens, output: p.output, cost: p.cost }
+    ));
+    const makeDash = (out: number) => ({
+      ...today,
+      providers: today.providers.map((p) => (
+        p.id === 'magpie'
+          ? { ...p, tokens: p.tokens + out * 10, output: p.output + out, cost: (p.cost ?? 0) + out * 0.0001 }
+          : p
+      )),
+    });
+    const t0 = 1_700_000_000;
+
+    // 1. Normal 30s idle standby: +1000 output at 30s and +1000 at 60s, page opens at 61s.
+    const standby = new PhoneLive();
+    standby.take({
+      at: t0 + 61,
+      dashboard: makeDash(2000),
+      sessions: null,
+      turns: {},
+      history: [
+        { at: t0, date: today.date, rangeKey: today.rangeKey, providers: makeProviders(0), idle: true },
+        { at: t0 + 30, date: today.date, rangeKey: today.rangeKey, providers: makeProviders(1000), idle: true },
+        { at: t0 + 60, date: today.date, rangeKey: today.rangeKey, providers: makeProviders(2000), idle: true },
+      ],
+    }, (t0 + 61) * 1000);
+    const standbyUsageEvents = standby.events.filter((e) => e.kind === 'usage');
+    const standbyCumulativeOut = standby.feed.samples.at(-1)!.output - standby.feed.samples[0].output;
+    const standbyRateAtOpen = standby.rate((t0 + 61) * 1000);
+    const standbyStateAtOpen = standby.state;
+    // After 4s of fine-grained live readings, instantaneous speed becomes ready again.
+    standby.take({ at: t0 + 63, dashboard: makeDash(2000), sessions: null, turns: {} }, (t0 + 63) * 1000);
+    standby.take({ at: t0 + 65, dashboard: makeDash(2000), sessions: null, turns: {} }, (t0 + 65) * 1000);
+    const standbyReadyLater = standby.ready();
+
+    // 2. Real sleep (120s jump, +5000 during sleep) + first fine-grained request after wake (+500 at 122s).
+    const slept = new PhoneLive();
+    slept.take({
+      at: t0 + 121,
+      dashboard: makeDash(5000),
+      sessions: null,
+      turns: {},
+      history: [
+        { at: t0, date: today.date, rangeKey: today.rangeKey, providers: makeProviders(0), idle: true },
+        { at: t0 + 120, date: today.date, rangeKey: today.rangeKey, providers: makeProviders(5000), gap: true },
+      ],
+    }, (t0 + 121) * 1000);
+    const sleptEventsBeforeWakeReq = slept.events.filter((e) => e.kind === 'usage').length;
+    const sleptOutBeforeWakeReq = slept.feed.samples.at(-1)!.output - slept.feed.samples[0].output;
+    const sleptRateBeforeWakeReq = slept.rate((t0 + 121) * 1000);
+    // First real request after waking adds +500 output: must be counted cleanly (500, not 5500 and not 0).
+    slept.take({ at: t0 + 123, dashboard: makeDash(5500), sessions: null, turns: {} }, (t0 + 123) * 1000);
+    const sleptEventsAfterWakeReq = slept.events.filter((e) => e.kind === 'usage');
+    const sleptOutAfterWakeReq = slept.feed.samples.at(-1)!.output - slept.feed.samples[0].output;
+
+    return {
+      standbyUsageCount: standbyUsageEvents.length,
+      standbyPrecisionNote: standbyUsageEvents.every((e) => e.what.includes('后台约 30 秒内')),
+      standbyCumulativeOut,
+      standbyRateAtOpen,
+      standbyStateAtOpen,
+      standbyReadyLater,
+      sleptEventsBeforeWakeReq,
+      sleptOutBeforeWakeReq,
+      sleptRateBeforeWakeReq,
+      sleptEventsAfterCount: sleptEventsAfterWakeReq.length,
+      sleptOutAfterWakeReq,
+      sleptStateAfter: slept.state,
+    };
+  });
+  expect(res.standbyUsageCount).toBe(2);
+  expect(res.standbyPrecisionNote).toBe(true);
+  expect(res.standbyCumulativeOut).toBe(2000);
+  expect(res.standbyRateAtOpen).toBeNull();
+  expect(res.standbyStateAtOpen).toBe('working');
+  expect(res.standbyReadyLater).toBe(true);
+  expect(res.sleptEventsBeforeWakeReq).toBe(0);
+  expect(res.sleptOutBeforeWakeReq).toBe(0);
+  expect(res.sleptRateBeforeWakeReq).toBeNull();
+  expect(res.sleptEventsAfterCount).toBe(1);
+  expect(res.sleptOutAfterWakeReq).toBe(500);
+  expect(res.sleptStateAfter).toBe('working');
 });

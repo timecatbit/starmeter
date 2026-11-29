@@ -229,6 +229,10 @@ export interface LiveReading {
   providers: (Partial<Omit<ProviderUsage, 'counted'>> & { id: string; counted?: { tokens?: number; output?: number; cost?: number | null } })[];
   /** 会话 in short, when it changed: each session's title, key, light and state, and its latest turn's line. */
   sessions?: { label: string; key?: string; statusLight?: string; detail?: string; children?: { label: string; detail?: string }[] }[];
+  /** True when sampled during normal low-frequency standby (RECENT_IDLE=30s) rather than live 2s polling. */
+  idle?: boolean;
+  /** True when the background recorder detected a real sleep / clock jump before this reading. */
+  gap?: boolean;
 }
 
 /** What an action left behind: done, failed (with why) or cancelled (a dialog was dismissed). */

@@ -220,22 +220,23 @@ def _lookup_exact_or_variant(models, candidate):
     return None
 
 
-def lookup_model_key(models, raw):
-    candidates = _wrapper_candidates(raw)
-    for candidate in candidates:
-        hit = _lookup_exact_or_variant(models, candidate)
-        if hit:
-            return hit
-    for candidate in candidates:
+def _modifier_candidates(raw):
+    wrappers = _wrapper_candidates(raw)
+    out = []
+    def push(item):
+        if item and item not in out:
+            out.append(item)
+    for candidate in wrappers:
+        push(candidate)
+    for candidate in wrappers:
         cur = re.sub(r'-(?:\d{4}-\d{2}-\d{2}|\d{8})$', '', candidate)
+        push(cur)
         while True:
             head = _strip_compound_region(cur)
             if head is not None:
                 if not head or head in _BARE_VENDORS:
                     break
-                hit = _lookup_exact_or_variant(models, head)
-                if hit:
-                    return hit
+                push(head)
                 cur = head
                 continue
             if '-' not in cur:
@@ -243,26 +244,73 @@ def lookup_model_key(models, raw):
             head, tail = cur.rsplit('-', 1)
             if (tail not in _TRAILING_MODIFIERS and not _is_date_tag(tail)) or not head or head in _BARE_VENDORS:
                 break
-            hit = _lookup_exact_or_variant(models, head)
-            if hit:
-                return hit
+            push(head)
             cur = head
+    return out
+
+
+def lookup_model_key(models, raw):
+    for candidate in _modifier_candidates(raw):
+        hit = _lookup_exact_or_variant(models, candidate)
+        if hit:
+            return hit
+    return None
+
+
+def _lookup_alias(aliases, candidate):
+    base = re.sub(r'-(?:\d{4}-\d{2}-\d{2}|\d{8})$', '', candidate)
+    for text in (candidate, base):
+        target = aliases.get(text)
+        if isinstance(target, str) and target:
+            return target
+        dashed = _swap_version_sep(text, '.', '-')
+        if dashed != text and isinstance(aliases.get(dashed), str) and aliases[dashed]:
+            return aliases[dashed]
+        dotted = _swap_version_sep(text, '-', '.')
+        if dotted != text and isinstance(aliases.get(dotted), str) and aliases[dotted]:
+            return aliases[dotted]
     return None
 
 
 def codex_cost(event):
-    """API-equivalent estimate with ccusage's Codex rules; unknown models stay unpriced."""
-    table = pricing('codex-pricing.json'); model = normalize_model(event.get('model') or '')
-    if model == 'codex-auto-review':
+    """API-equivalent estimate with ccusage's Codex rules; unknown models stay unpriced.
+    Resolves codex-auto-review and aliases across wrapper/region-stripped candidates (PRICE-REGION-2)."""
+    table = pricing('codex-pricing.json')
+    raw = str(event.get('model') or '')
+    aliases = table.get('aliases', {})
+    models = table.get('models', {})
+    def auto_review_target():
         # The reviewer bills as the newest model released by the request's (UTC) day; a request read live is today's.
         stamp = event.get('timestamp')
         day = (datetime.fromtimestamp(stamp, timezone.utc) if isinstance(stamp, (int, float)) else datetime.now(timezone.utc)).date().isoformat()
-        model = next((row['model'] for row in table.get('autoReviewFallbacks', []) if day >= row['releasedOn']), 'gpt-5')
-    base = re.sub(r'-(?:\d{4}-\d{2}-\d{2}|\d{8})$', '', model)
-    resolved = table.get('aliases', {}).get(base, base); models = table.get('models', {})
-    matched = lookup_model_key(models, resolved) or lookup_model_key(models, base)
-    price = models.get(matched) if matched else None
-    if not price: return None
+        return next((row['model'] for row in table.get('autoReviewFallbacks', []) if day >= row['releasedOn']), 'gpt-5')
+    found = None
+    for candidate in _modifier_candidates(raw):
+        base = re.sub(r'-(?:\d{4}-\d{2}-\d{2}|\d{8})$', '', candidate)
+        if base == 'codex-auto-review':
+            fallback = auto_review_target()
+            resolved = _lookup_alias(aliases, fallback) or fallback
+            matched = lookup_model_key(models, resolved)
+            if matched:
+                found = (matched, resolved, base)
+                break
+            continue
+        target = _lookup_alias(aliases, candidate)
+        if target:
+            matched = lookup_model_key(models, target)
+            if matched:
+                found = (matched, target, base)
+                break
+        matched = _lookup_exact_or_variant(models, candidate)
+        if matched:
+            found = (matched, base, base)
+            break
+    if not found:
+        return None
+    matched, resolved, base = found
+    price = models.get(matched)
+    if not price:
+        return None
     rate = table.get('multipliers', {}).get(event.get('tier') or 'standard', {})
     return priced(price, event, rate.get(matched, rate.get(resolved, rate.get(base, 1.0))))
 

@@ -200,6 +200,24 @@ class ConfigMigrationTests(unittest.TestCase):
             module.migrate_config(self.dest,self.state);self.assert_migrated()
         self.each(check)
 
+    def test_custom_ocx_state_dir_resumes_phone_panel_after_install(self):
+        # INSTALL-PHONE-2: install.py respects OCX_STATE_DIR when deciding whether to resume 在手机上看.
+        custom_state = Path(self.temp.name) / 'custom-state'
+        custom_state.mkdir()
+        (custom_state / 'phone-swiftbar.json').write_text('{"local":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}', encoding='utf-8')
+        with patch.dict(install.os.environ, {'OCX_STATE_DIR': str(custom_state)}):
+            self.assertEqual(install.state_dir(), custom_state)
+            self.assertTrue(install.phone_view_active(install.state_dir()))
+            calls = []
+            def fake_run(cmd, *args, **kwargs):
+                calls.append(cmd)
+                if '--worker' in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout='{"snapshot":"/tmp/snap/panel-view.json"}\n', stderr='')
+                return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+            with patch.object(install.subprocess, 'run', side_effect=fake_run):
+                install.resume_phone_panel(Path(self.temp.name) / 'plugins', Path('.opencodex-panel/OpenCodexPanel.app'), install.state_dir())
+            self.assertTrue(any('--background' in c and '/tmp/snap/panel-view.json' in c for c in calls), calls)
+
 
 if __name__=='__main__':
     unittest.main()

@@ -392,26 +392,29 @@ fn lookup_exact_or_variant(models: &Object, candidate: &str) -> Option<String> {
     None
 }
 
-/// Resolves a model key in `models` layer-by-layer: after peeling each explicit wrapper (`/`, `@`, `:`, leading `.`),
-/// checks exact/undated/version-separator matches before stripping further (`PRICE-WRAP-1`). Only if no wrapped or
-/// unwrapped exact match exists does it strip explicit trailing region/effort/date modifiers (`PRICE-DISTILL-1`).
-pub fn lookup_key(models: &Object, raw: &str) -> Option<String> {
-    let candidates = wrapper_candidates(raw);
-    for candidate in &candidates {
-        if let Some(hit) = lookup_exact_or_variant(models, candidate) {
-            return Some(hit);
+/// Candidate model names in priority order: first each wrapper-peeled form (`PRICE-WRAP-1`), then iteratively stripped
+/// of undated suffix, compound cloud regions (`PRICE-REGION-1`), and explicit trailing modifiers/date tags
+/// (`PRICE-DISTILL-1`), stopping before bare vendor names.
+fn modifier_candidates(raw: &str) -> Vec<String> {
+    let wrappers = wrapper_candidates(raw);
+    let mut out = Vec::new();
+    let mut push = |item: String| {
+        if !item.is_empty() && !out.contains(&item) {
+            out.push(item);
         }
+    };
+    for candidate in &wrappers {
+        push(candidate.clone());
     }
-    for candidate in &candidates {
+    for candidate in &wrappers {
         let mut cur = undated(candidate).to_string();
+        push(cur.clone());
         loop {
             if let Some(head) = strip_compound_region(&cur) {
                 if BARE_VENDORS.contains(&head) || head.is_empty() {
                     break;
                 }
-                if let Some(hit) = lookup_exact_or_variant(models, head) {
-                    return Some(hit);
-                }
+                push(head.to_string());
                 cur = head.to_string();
                 continue;
             }
@@ -424,25 +427,59 @@ pub fn lookup_key(models: &Object, raw: &str) -> Option<String> {
             {
                 break;
             }
-            if let Some(hit) = lookup_exact_or_variant(models, head) {
-                return Some(hit);
-            }
+            push(head.to_string());
             cur = head.to_string();
+        }
+    }
+    out
+}
+
+/// Resolves a model key in `models` layer-by-layer: after peeling each explicit wrapper (`/`, `@`, `:`, leading `.`),
+/// checks exact/undated/version-separator matches before stripping further (`PRICE-WRAP-1`). Only if no wrapped or
+/// unwrapped exact match exists does it strip explicit trailing region/effort/date modifiers (`PRICE-DISTILL-1`).
+pub fn lookup_key(models: &Object, raw: &str) -> Option<String> {
+    for candidate in modifier_candidates(raw) {
+        if let Some(hit) = lookup_exact_or_variant(models, &candidate) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn lookup_alias(aliases: &Object, candidate: &str) -> Option<String> {
+    let base = undated(candidate);
+    for text in [candidate, base] {
+        if let Some(target) = aliases.get(text).and_then(Json::as_str) {
+            return Some(target.to_string());
+        }
+        let dashed = swap_version_sep(text, b'.', b'-');
+        if dashed != text
+            && let Some(target) = aliases.get(&dashed).and_then(Json::as_str)
+        {
+            return Some(target.to_string());
+        }
+        let dotted = swap_version_sep(text, b'-', b'.');
+        if dotted != text
+            && let Some(target) = aliases.get(&dotted).and_then(Json::as_str)
+        {
+            return Some(target.to_string());
         }
     }
     None
 }
 
 /// API-equivalent estimate with ccusage's Codex rules; unknown models stay unpriced.
+/// Resolves `codex-auto-review` and `aliases` at every wrapper/region-stripped candidate (`PRICE-REGION-2`).
 pub fn codex_cost(event: &Object) -> Option<f64> {
     let table = table("codex-pricing.json");
     let raw = py::str(Some(&py::or(event.get("model"), Json::from(""))));
-    let mut model = normalize_model(&raw);
-    if model == "codex-auto-review" {
+    let aliases = table.get("aliases").and_then(Json::as_object).cloned().unwrap_or_default();
+    let models = table.get("models").and_then(Json::as_object).cloned().unwrap_or_default();
+    let auto_review_target = || -> String {
         // The reviewer bills as the newest model released by the request's (UTC) day; a request read live is today's.
         let when = event.get("timestamp").and_then(Json::number).unwrap_or_else(now);
         let day = utc_day(when);
-        model = table
+        table
             .get("autoReviewFallbacks")
             .and_then(Json::as_array)
             .and_then(|rows| {
@@ -450,12 +487,32 @@ pub fn codex_cost(event: &Object) -> Option<f64> {
             })
             .and_then(|row| row.get("model").and_then(Json::as_str))
             .unwrap_or("gpt-5")
-            .to_string();
+            .to_string()
+    };
+    let mut found: Option<(String, String, String)> = None;
+    for candidate in modifier_candidates(&raw) {
+        let base = undated(&candidate).to_string();
+        if base == "codex-auto-review" {
+            let fallback = auto_review_target();
+            let resolved = lookup_alias(&aliases, &fallback).unwrap_or(fallback);
+            if let Some(matched) = lookup_key(&models, &resolved) {
+                found = Some((matched, resolved, base));
+                break;
+            }
+            continue;
+        }
+        if let Some(target) = lookup_alias(&aliases, &candidate)
+            && let Some(matched) = lookup_key(&models, &target)
+        {
+            found = Some((matched, target, base));
+            break;
+        }
+        if let Some(matched) = lookup_exact_or_variant(&models, &candidate) {
+            found = Some((matched, base.clone(), base));
+            break;
+        }
     }
-    let base = undated(&model);
-    let resolved = table.get("aliases").and_then(|aliases| aliases.get(base)).and_then(Json::as_str).unwrap_or(base);
-    let models = table.get("models").and_then(Json::as_object).cloned().unwrap_or_default();
-    let matched = lookup_key(&models, resolved).or_else(|| lookup_key(&models, base))?;
+    let (matched, resolved, base) = found?;
     let price = nonempty_object(models.get(&matched))?;
     let tier = py::or(event.get("tier"), Json::from("standard"));
     let rates = tier
@@ -467,8 +524,8 @@ pub fn codex_cost(event: &Object) -> Option<f64> {
     let multiplier = rates
         .get(&matched)
         .and_then(Json::number)
-        .or_else(|| rates.get(resolved).and_then(Json::number))
-        .or_else(|| rates.get(base).and_then(Json::number))
+        .or_else(|| rates.get(&resolved).and_then(Json::number))
+        .or_else(|| rates.get(&base).and_then(Json::number))
         .unwrap_or(1.0);
     Some(priced(price, event, multiplier))
 }
@@ -610,5 +667,46 @@ mod tests {
         assert_eq!(lookup_key(&table, "gpt-5-super-pro"), None);
         assert_eq!(lookup_key(&table, "gpt-5-unknown-mini"), None);
         assert_eq!(lookup_key(&table, "default-model"), None);
+    }
+
+    #[test]
+    fn codex_aliases_and_auto_review_keep_pricing_with_region_and_gateway_wrappers() {
+        let req = |model: &str, when: f64| {
+            object! {
+                "model" => model,
+                "input" => 1_000_000.0,
+                "cached" => 0.0,
+                "output" => 0.0,
+                "writes" => 0.0,
+                "timestamp" => when,
+            }
+        };
+        let aug_2026 = 1_785_628_800.0; // 2026-08-02 -> gpt-5.6-luna
+        let jan_2026 = 1_767_225_600.0; // 2026-01-01 -> gpt-5.2-codex
+        let reserve_base = codex_cost(&req("gpt-reserve", aug_2026)).expect("gpt-reserve priced");
+        let spark_base = codex_cost(&req("gpt-5.3-codex-spark", aug_2026)).expect("gpt-5.3-codex-spark priced");
+        let sol_base = codex_cost(&req("gpt-5.6-sol", aug_2026)).expect("gpt-5.6-sol priced");
+        let review_aug = codex_cost(&req("codex-auto-review", aug_2026)).expect("review aug priced");
+        let review_jan = codex_cost(&req("codex-auto-review", jan_2026)).expect("review jan priced");
+        assert!((review_aug - reserve_base).abs() < 1e-9);
+        assert!((review_jan - codex_cost(&req("gpt-5.2-codex", jan_2026)).unwrap()).abs() < 1e-9);
+
+        for suffix in ["-sg", "-us-east-1", "-us-gov-west-1", "-ap-southeast-1"] {
+            for prefix in ["", "gateway/", "cn:"] {
+                let r = format!("{prefix}gpt-reserve{suffix}");
+                assert_eq!(model_cost(&req(&r, aug_2026)), Some(reserve_base), "{r}");
+                let sp = format!("{prefix}gpt-5.3-spark{suffix}");
+                assert_eq!(model_cost(&req(&sp, aug_2026)), Some(spark_base), "{sp}");
+                let s56 = format!("{prefix}gpt-5.6{suffix}");
+                assert_eq!(model_cost(&req(&s56, aug_2026)), Some(sol_base), "{s56}");
+                let rev_a = format!("{prefix}codex-auto-review{suffix}");
+                assert_eq!(model_cost(&req(&rev_a, aug_2026)), Some(review_aug), "{rev_a} aug");
+                assert_eq!(model_cost(&req(&rev_a, jan_2026)), Some(review_jan), "{rev_a} jan");
+            }
+        }
+        assert_eq!(model_cost(&req("gateway/gpt-5.3-spark-us-west-2", aug_2026)), Some(spark_base));
+        // Unknown distilled sizes stay unpriced.
+        assert_eq!(model_cost(&req("deepseek-r1-distill-qwen-1.5b", aug_2026)), None);
+        assert_eq!(model_cost(&req("deepseek-r1-distill-llama-8b-us-east-1", aug_2026)), None);
     }
 }
