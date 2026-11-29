@@ -440,8 +440,7 @@ impl Engine {
             if after_wake {
                 runtime.retry_after_wake();
             }
-            if refresh {
-                runtime.background_refresh(true);
+            if refresh && (runtime.background_refresh(true) || after_wake) {
                 crate::data::changed(&self.app);
             }
         }
@@ -766,9 +765,10 @@ impl DesktopHost for AppHost {
 }
 
 /// The background clock: every minute what is due is read while watched (panel open or active web viewer), relaxed to
-/// ~3m20s on AC / ~5m20s on battery (10s wakeup check, with 20s slack above core's 180s/300s closed TTLs so sources
-/// never miss due threshold by a second and double to 6/10 min) while idle and closed. Switches back to 2s ticks
-/// automatically during post-wake network wait and follow-up.
+/// a 110s check (10s wakeup tick) while idle and closed so 3-minute AC sources refresh every ~3m40s (40s fetch slack)
+/// and 5-minute AC / all battery sources refresh every ~5m30s (30s fetch slack, catching up in 110s if a slow network
+/// fetch ever exceeds 30s). Core's `refresh_ttl` alone decides AC vs battery TTL with no extra clock-side battery cache.
+/// Switches back to 2s ticks automatically during post-wake network wait and follow-up.
 pub fn start_clock(engine: Arc<Engine>) {
     std::thread::Builder::new()
         .name("starmeter-clock".into())
@@ -776,8 +776,6 @@ pub fn start_clock(engine: Arc<Engine>) {
             let mut clock = Clock::new(now());
             let (lock, wake) = clock_wake();
             let mut seen = *lock.lock().expect("the clock lock");
-            let mut battery_checked = 0.0_f64;
-            let mut on_battery = false;
             loop {
                 let active = watched();
                 let step = if active || clock.recovering() { TICK } else { IDLE_TICK };
@@ -793,15 +791,7 @@ pub fn start_clock(engine: Arc<Engine>) {
                 }
                 let moment = now();
                 let active = watched();
-                let period = if active {
-                    ACTIVE_REFRESH
-                } else {
-                    if moment - battery_checked >= 60.0 || moment < battery_checked {
-                        on_battery = engine.runtime().on_battery();
-                        battery_checked = moment;
-                    }
-                    idle_refresh_period(on_battery)
-                };
+                let period = if active { ACTIVE_REFRESH } else { IDLE_REFRESH };
                 match clock.tick_with(moment, step, period, online) {
                     Tick::Refresh => engine.refresh(),
                     Tick::AfterWake => engine.refresh_after_wake(),
@@ -817,10 +807,9 @@ const TICK: f64 = 2.0;
 /// Relaxed wakeup interval while panel is closed and no web viewer is active.
 const IDLE_TICK: f64 = 10.0;
 const ACTIVE_REFRESH: f64 = 60.0;
-/// Closed-panel refresh periods with 20s slack above core's closed TTLs (180s AC / 300s battery), so cache timestamps
-/// written after a fetch completes always age past TTL on the very next cycle instead of skipping and doubling.
-const IDLE_REFRESH_AC: f64 = 200.0;
-const IDLE_REFRESH_BATTERY: f64 = 320.0;
+/// Closed-panel check period: 2×110s = 220s (~3m40s, 40s slack) for 180s AC sources and 3×110s = 330s (~5m30s, 30s
+/// slack) for 300s AC and battery sources. No-op ticks when nothing is due exit in <1ms without notifying the UI.
+const IDLE_REFRESH: f64 = 110.0;
 /// The wall clock moving this much further than a 2s tick: the machine slept. The clock's own sleep doesn't count the
 /// time asleep, the wall clock does.
 const SLEPT: f64 = 30.0;
@@ -829,10 +818,6 @@ const NETWORK_WAIT: f64 = 30.0;
 /// After the read on waking, a second one this much later for anything the first found still joining the network.
 const FOLLOW_UP: f64 = 20.0;
 
-fn idle_refresh_period(on_battery: bool) -> f64 {
-    if on_battery { IDLE_REFRESH_BATTERY } else { IDLE_REFRESH_AC }
-}
-
 #[derive(Debug, PartialEq)]
 enum Tick {
     Wait,
@@ -840,9 +825,9 @@ enum Tick {
     AfterWake,
 }
 
-/// When the clock reads: every minute while watched (~3m20s AC / ~5m20s battery when closed and idle); and on waking
-/// from sleep (the lid opened, or a maintenance wake), as soon as the network is back, so the panel shows current
-/// figures, not the failures of the minute the Wi-Fi was away.
+/// When the clock reads: every minute while watched (110s checks when closed and idle so 3m/5m sources hit at ~3m40s
+/// and ~5m30s); and on waking from sleep (the lid opened, or a maintenance wake), as soon as the network is back, so
+/// the panel shows current figures, not the failures of the minute the Wi-Fi was away.
 struct Clock {
     last: f64,
     last_refresh: f64,
@@ -1080,44 +1065,45 @@ mod tests {
     }
 
     #[test]
-    fn idle_panel_clears_core_ttls_without_doubling_on_ac_and_battery() {
-        // IDLE-BATTERY-1: core's closed TTLs are 180s (AC) and 300s (battery), stamped *after* each fetch completes.
-        // Idle refresh periods include 20s slack so sources are due on every single wakeup instead of doubling to 6/10m.
-        for (on_battery, core_ttl, expected) in
-            [(false, 180.0, vec![200.0, 400.0, 600.0]), (true, 320.0 - 20.0, vec![320.0, 640.0])]
-        {
-            let period = idle_refresh_period(on_battery);
+    fn idle_panel_hits_three_and_five_minute_sources_with_slack_and_quick_slow_network_catchup() {
+        // Unified 110s idle check:
+        // - 180s AC sources refresh every 220s (~3m40s) even with a 35s fetch;
+        // - 300s AC and battery sources refresh every 330s (~5m30s) even with a 25s fetch (never slower on AC than battery);
+        // - a slow-network source taking >30s (e.g. 35s) catches up 110s later at 440s (~7m20s) instead of doubling to 10m40s.
+        let simulate = |core_ttl: f64, fetch_secs: f64, limit: f64| -> Vec<f64> {
             let mut clock = Clock::new(0.0);
-            let mut out = Vec::new();
             let mut fetched_at = 0.0_f64;
+            let mut refreshed = Vec::new();
             let mut moment = IDLE_TICK;
-            while moment <= 650.0 {
-                let tick = clock.tick_with(moment, IDLE_TICK, period, || true);
-                if tick == Tick::Refresh {
-                    // Simulate a 3s network fetch stamping fetchedAt after completion on the prior cycle.
-                    assert!(
-                        moment - fetched_at >= core_ttl,
-                        "battery={on_battery}: cache age {}s < {core_ttl}s at {moment}s would skip and double",
-                        moment - fetched_at
-                    );
-                    fetched_at = moment + 3.0;
-                    out.push(moment);
+            while moment <= limit {
+                if clock.tick_with(moment, IDLE_TICK, IDLE_REFRESH, || true) == Tick::Refresh
+                    && moment - fetched_at >= core_ttl
+                {
+                    fetched_at = moment + fetch_secs;
+                    refreshed.push(moment);
                 }
                 moment += IDLE_TICK;
             }
-            assert_eq!(out, expected, "battery={on_battery}");
-        }
+            refreshed
+        };
+        assert_eq!(simulate(180.0, 35.0, 700.0), vec![220.0, 440.0, 660.0], "180s AC source with 35s fetch");
+        assert_eq!(simulate(300.0, 25.0, 700.0), vec![330.0, 660.0], "300s AC/battery source with 25s fetch");
+        assert_eq!(
+            simulate(300.0, 35.0, 800.0),
+            vec![330.0, 770.0],
+            "300s source >30s fetch catches up in +110s, not +320s"
+        );
     }
 
     #[test]
     fn idle_clock_detects_thirty_five_second_sleep_and_recovers_at_two_second_precision() {
         let mut clock = Clock::new(0.0);
         // Normal idle 10s ticks must not false-trigger sleep.
-        assert_eq!(clock.tick_with(10.0, IDLE_TICK, IDLE_REFRESH_AC, || true), Tick::Wait);
+        assert_eq!(clock.tick_with(10.0, IDLE_TICK, IDLE_REFRESH, || true), Tick::Wait);
         assert!(!clock.recovering());
         // 35s wall jump (> 32s threshold, previously missed by 15+30=45s) triggers sleep recovery immediately.
         let woke = 45.0;
-        assert_eq!(clock.tick_with(woke, IDLE_TICK, IDLE_REFRESH_AC, || false), Tick::Wait);
+        assert_eq!(clock.tick_with(woke, IDLE_TICK, IDLE_REFRESH, || false), Tick::Wait);
         assert!(clock.recovering(), "must enter 2s recovery cadence while waiting for network");
         // Recovery runs at TICK=2s so NETWORK_WAIT=30s and FOLLOW_UP=20s stay exact.
         let ticks = run(&mut clock, woke + 2.0, woke + 52.0, |_| false);

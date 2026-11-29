@@ -797,8 +797,8 @@ impl Runtime {
         Some(result)
     }
 
-    /// One worker at a time, however often the menu is refreshed.
-    pub fn background_refresh(&self, wait: bool) {
+    /// One worker at a time, however often the menu is refreshed. Returns true if any source was due and ran.
+    pub fn background_refresh(&self, wait: bool) -> bool {
         let started = self
             .with_lock("refresh.lock", wait, || {
                 let mut work: Vec<Box<dyn FnOnce() + Send + '_>> = Vec::new();
@@ -825,6 +825,7 @@ impl Runtime {
         if started {
             self.refresh_swiftbar();
         }
+        started
     }
 
     /// Back from sleep, with the network up again: what failed while it was away (just before the lid closed, or in a
