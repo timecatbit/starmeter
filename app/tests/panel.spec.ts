@@ -490,7 +490,7 @@ test('Token/s uses exponential decay over RATE_TAU instead of dividing by pin ti
   await open(page);
   const rates = await page.evaluate(async () => {
     const { backend } = await import('/src/lib/backend.ts');
-    const { LiveFeed } = await import('/src/lib/live.ts');
+    const { LiveFeed, rateText } = await import('/src/lib/live.ts');
     const today = (await backend.snapshot()).dashboard!;
     const out = (by: number) => ({ ...today, providers: today.providers.map((p) => (p.id === 'claude' ? { ...p, output: p.output + by, tokens: p.tokens + by * 50 } : p)) });
     const feed = new LiveFeed(), t = Date.now();
@@ -498,12 +498,16 @@ test('Token/s uses exponential decay over RATE_TAU instead of dividing by pin ti
     // Two seconds after pinning, a request that wrote 3,000 tokens is logged at once -> 3000 / 3s = 1000 Token/s peak.
     feed.add(out(3000), t + 2000);
     // Decays with RATE_TAU = 3s: 368 at +3s, 50 at +9s, ~36 at +10s, and 0 by +40s.
-    return [feed.rateAt(t + 2000) ?? 0, feed.rateAt(t + 5000) ?? 0, feed.rateAt(t + 11_000) ?? 0, feed.rateAt(t + 42_000) ?? 0];
+    return {
+      series: [feed.rateAt(t + 2000) ?? 0, feed.rateAt(t + 5000) ?? 0, feed.rateAt(t + 11_000) ?? 0, feed.rateAt(t + 42_000) ?? 0],
+      formatted: [rateText(0), rateText(0.4), rateText(0.6), rateText(3.4), rateText(9.8), rateText(999.6), rateText(1240)],
+    };
   });
-  expect(Math.round(rates[0])).toBe(1000);
-  expect(Math.round(rates[1])).toBe(Math.round(1000 * Math.exp(-1)));
-  expect(Math.round(rates[2])).toBe(Math.round(1000 * Math.exp(-3)));
-  expect(rates[3]).toBe(0);
+  expect(Math.round(rates.series[0])).toBe(1000);
+  expect(Math.round(rates.series[1])).toBe(Math.round(1000 * Math.exp(-1)));
+  expect(Math.round(rates.series[2])).toBe(Math.round(1000 * Math.exp(-3)));
+  expect(rates.series[3]).toBe(0);
+  expect(rates.formatted).toEqual(['0', '0', '1', '3', '10', '1K', '1.2K']);
 });
 
 test('LiveFeed.markStopped drops rate to 0 within 2s while preserving earlier history', async ({ page }) => {

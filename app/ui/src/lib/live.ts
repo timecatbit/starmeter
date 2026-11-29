@@ -362,12 +362,11 @@ function between(a: Sample, b: Sample, f: number, at: number): Sample {
   return { at, total: mix(a.total, b.total), output: mix(a.output, b.output), cost: mix(a.cost, b.cost), parts: each(a.parts, b.parts), outputs: each(a.outputs ?? {}, b.outputs ?? {}) };
 }
 
-/** A rate as the header writes it: 1.2K, 340, 12, 3.4, 0. */
+/** A rate as the header writes it: 1.2K, 340, 12, 3, 0 (whole integers below 1K so the tail never spins decimals). */
 export function rateText(value: number): string {
-  if (value >= 1000) return compact(Math.round(value / 100) * 100);
-  if (value >= 10) return String(Math.round(value));
-  if (value > 0) return value.toFixed(1).replace(/\.0$/, '');
-  return '0';
+  const rounded = Math.round(Math.max(0, value));
+  if (rounded >= 1000) return compact(Math.round(rounded / 100) * 100);
+  return String(rounded);
 }
 
 /** A round top for the scale, close above the highest value so the line fills the chart. */
