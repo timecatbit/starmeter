@@ -68,8 +68,6 @@
       </div>
       <div class="about">
         {#if s.model}<span class="model">{s.model}</span>{/if}
-        {#if s.context !== null}<span class="context" title={t('上下文 {n}%', { n: Math.round(s.context * 100) })}><span class="meter" aria-hidden="true"><span style:width="{Math.round(s.context * 100)}%"></span></span><span
-            class="share num">{Math.round(s.context * 100)}%</span></span>{/if}
         {#if spent}<span class="spent num">{spent}</span>{/if}
       </div>
     </div>
@@ -120,10 +118,6 @@
   .about { display: flex; gap: 8px; min-width: 0; padding-left: 22px; height: 16px; line-height: 16px; color: var(--secondary); white-space: nowrap; }
   .model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .spent { flex: none; color: var(--label); }
-  .context { flex: none; display: inline-flex; align-items: center; gap: 4px; }
-  .meter { width: 22px; height: 3px; border-radius: 1.5px; background: var(--separator); overflow: hidden; }
-  .meter span { display: block; height: 100%; border-radius: 1.5px; background: var(--accent); }
-  .share { font-family: var(--rounded); font-size: 10px; font-weight: 600; }
   .sign { flex: none; }
   .quiet { margin: 2px 0 4px; line-height: 18px; color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .feed { list-style: none; margin: 0; padding: 0; }

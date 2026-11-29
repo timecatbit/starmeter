@@ -329,12 +329,6 @@ impl Runtime {
                 .map(|model| dashboard::model_title(&dashboard::model_key(Some(model))))
                 .map(|title| title.strip_prefix("Claude ").map(String::from).unwrap_or(title))
                 .unwrap_or_default();
-            let context = session
-                .get("context")
-                .filter(|context| !context.is_null())
-                .and_then(Json::number)
-                .map(|share| format!("上下文 {}%", (share * 100.0).round_ties_even() as i64))
-                .unwrap_or_default();
             let effort = py::str(Some(&py::or(session.get("effort"), Json::from(""))));
             let running = session.get("state") == Some(&Json::from("running"));
             let turns: Vec<Object> = session
@@ -373,11 +367,10 @@ impl Runtime {
                 .filter(|rounds| *rounds > 0)
                 .map(|rounds| format!("{rounds} 轮"))
                 .unwrap_or_default();
-            let detail: Vec<&str> =
-                [state.as_str(), model.as_str(), effort.as_str(), context.as_str(), rounds.as_str()]
-                    .into_iter()
-                    .filter(|p| !p.is_empty())
-                    .collect();
+            let detail: Vec<&str> = [state.as_str(), model.as_str(), effort.as_str(), rounds.as_str()]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect();
             // The live figure: what the session cost in the range the panel shows, as the other tabs count, rising as
             // it works; 全部 (or a reading from before ranges were kept) the whole session. This turn's tokens until
             // the cost is read. The whole session's cost heads its turns.

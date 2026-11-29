@@ -3285,8 +3285,7 @@ def sessions_lines(data):
         # A session whose record keeps no requests (the Gemini app's) counts the user's messages instead.
         rounds=s.get('rounds')
         rounds='%d 轮'%rounds if isinstance(rounds,int) and not isinstance(rounds,bool) and rounds>0 else ''
-        detail=' · '.join(part for part in (state,model,s.get('effort') or '',
-                                              '上下文 %d%%'%round(100*s['context']) if s.get('context') is not None else '',rounds) if part)
+        detail=' · '.join(part for part in (state,model,s.get('effort') or '',rounds) if part)
         # The live figure: what the session cost in the range the panel shows, as the other tabs count, rising as it
         # works; 全部 (or a reading from before ranges were kept) the whole session. This turn's tokens until the cost
         # is read. The whole session's cost heads its turns.

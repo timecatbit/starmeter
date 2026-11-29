@@ -152,7 +152,7 @@ class SessionPanelTests(unittest.TestCase):
         self.assertIn('badge="1 运行中 · 1 空闲"', lines[0])
         self.assertTrue(lines[1].startswith('--starmeter |'), 'Without a title, the project folder names it')
         # Running or not: no "waiting for input"; a running one with no request yet says so where its tokens go.
-        self.assertIn('paneldetail="运行中 · Opus 5.5 · 上下文 38%"', lines[1]); self.assertIn('panelstatus=new', lines[1])
+        self.assertIn('paneldetail="运行中 · Opus 5.5"', lines[1]); self.assertIn('panelstatus=new', lines[1])
         self.assertIn('badge=运行中', lines[1]); self.assertIn('image=', lines[1], 'Each session wears its tool\'s logo')
         self.assertTrue(lines[2].startswith('--未命名对话 |'), 'Neither title nor project: an untitled chat'); self.assertIn('paneldetail="空闲 3 分钟"', lines[2])
         self.assertIn('panelkey=b', lines[2], 'Two sessions can share a name: the panel tells them apart by this')
@@ -163,7 +163,7 @@ class SessionPanelTests(unittest.TestCase):
                    'context': 0.54, 'at': now, 'id': 'c', 'turns': [{'at': None, 'requests': 1, 'tokens': 10, 'cost': 0.0, 'unpriced': 0, 'tools': {}}]}]
         lines = self.m.sessions_lines({'sessions': {'sessions': titled}})
         self.assertTrue(lines[1].startswith('--服务器管理 |'), 'A session goes by the title its client gave it')
-        self.assertIn('paneldetail="运行中 · gpt-6.2-sol · xhigh · 上下文 54%"', lines[1])
+        self.assertIn('paneldetail="运行中 · gpt-6.2-sol · xhigh"', lines[1])
         self.assertIn('badge="10 Token"', lines[1], 'The live figure is this turn\'s tokens')
         self.assertTrue(lines[2].startswith('----ops · 最近 1 轮'), 'The project folder heads its turns')
         self.assertIn('badge=没有会话', self.m.sessions_lines({'sessions': {'sessions': []}})[0])

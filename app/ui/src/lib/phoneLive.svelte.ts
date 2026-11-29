@@ -106,8 +106,7 @@ function readSession(
   const said = source(e), detail = said.detail ?? '';
   const running = e.statusLight === 'new';
   const shownParts = (e.detail ?? '').split(' · ');
-  const about = shownParts.slice(1).join(' · ');
-  const context = /上下文 (\d+)%/.exec(detail);
+  const about = shownParts.slice(1).filter((part) => !/%/.test(part)).join(' · ');
   const turn = running && pendingTurn ? undefined : e.children.find((c) => c.detail !== undefined);
   const turnSaid = turn ? source(turn) : null;
   const labelParts = (turn?.label ?? '').split(' · ');
@@ -139,7 +138,7 @@ function readSession(
   }
   return {
     key, tool: sessionTool(e), title: e.label, image: e.image, template: e.template, symbol: e.symbol, running, about,
-    model: shownParts.slice(1).filter((part) => !/%/.test(part)).slice(0, 2).join(' · '), context: context ? Number(context[1]) / 100 : null,
+    model: shownParts.slice(1).filter((part) => !/%/.test(part)).slice(0, 2).join(' · '), context: null,
     began, exact, turnTokens: labelParts.length >= 3 ? labelParts[labelParts.length - 2] : null, turnCost: labelParts.length >= 3 ? labelParts[labelParts.length - 1] : null,
     requests: requests ? Number(requests[1]) : (running && pendingTurn ? 0 : null), tools: [...tools].sort((a, b) => b[1] - a[1]), called, value: e.value ?? '',
     idle: !running && detail.startsWith('空闲') ? shownParts[0] : null,

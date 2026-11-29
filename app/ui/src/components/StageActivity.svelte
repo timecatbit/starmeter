@@ -49,12 +49,9 @@
               <span class="idle">{s.idle}</span>
             {/if}
           </div>
-          {#if s.model || s.context !== null}
-            <!-- The model and effort, then how full the context is: its meter and share (as the panel's 实时 has them). -->
+          {#if s.model}
             <div class="about">
-              {#if s.model}<span class="about-text">{s.model}</span>{/if}
-              {#if s.context !== null}<span class="context" title={t('上下文 {n}%', { n: Math.round(s.context * 100) })}><span class="meter" aria-hidden="true"><span style:width="{Math.round(s.context * 100)}%"></span></span><span
-                  class="share num">{Math.round(s.context * 100)}%</span></span>{/if}
+              <span class="about-text">{s.model}</span>
             </div>
           {/if}
           {#if spent}<div class="turn"><span class="turn-figures num">{spent}</span></div>{/if}
@@ -164,10 +161,6 @@
   .timer-words { font-size: var(--type-small, 11px); font-weight: 500; }
   .about { display: flex; align-items: center; gap: 10px; padding-left: 44px; font-size: 11.5px; color: var(--ink-2); min-width: 0; }
   .about-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .context { flex: none; display: inline-flex; align-items: center; gap: 5px; }
-  .meter { width: 40px; height: 4px; border-radius: 2px; background: var(--line-faint); overflow: hidden; }
-  .meter span { display: block; height: 100%; border-radius: 2px; background: var(--star); }
-  .share { font-family: var(--rounded); font-weight: 600; color: var(--ink-2); }
   .turn { padding-left: 44px; font-size: 11.5px; color: var(--ink-2); }
   .turn-figures { color: var(--ink); font-weight: 600; }
   .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-left: 44px; margin-top: -1px; }

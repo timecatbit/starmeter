@@ -99,13 +99,21 @@
   /** The height the page is seen at: on its side, Safari's tab and address bars over the top of the screen leave less
    *  than the window's height (100dvh where the browser can't say), and the monitor held still must fit in it. */
   let visible = $state<number | null>(null);
+  let topInset = $state(0);
   onMount(() => {
     const view = window.visualViewport;
     if (!view) return;
-    const measure = () => { visible = view.height; };
+    const measure = () => {
+      visible = view.height;
+      topInset = Math.max(0, Math.round(view.offsetTop));
+    };
     measure();
     view.addEventListener('resize', measure);
-    return () => view.removeEventListener('resize', measure);
+    view.addEventListener('scroll', measure);
+    return () => {
+      view.removeEventListener('resize', measure);
+      view.removeEventListener('scroll', measure);
+    };
   });
   let asleep = $state(false);
   /** The clock the turns' timers and "6 分钟前" read: each second while the page shows. */
@@ -503,7 +511,8 @@
 <svelte:window bind:innerWidth={screenW} bind:innerHeight={screenH} />
 
 <div class="stage {layout} {pane}" class:light={!panel.dark} class:sketch class:wide class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
-  style:--visible-h={visible ? `${visible}px` : null}>
+  style:--visible-h={visible ? `${visible}px` : null}
+  style:--vp-top={topInset ? `${topInset}px` : null}>
   <div class="sky" aria-hidden="true">
     <!-- The lights fade out at the top and the foot, so the edges stay the flat colour the browser's bars take. -->
     <div class="lights">
@@ -709,6 +718,8 @@
     /* The edges' colours: the sky's top and its foot, flat, for the browser's bars to take. */
     --edge-top: var(--sky-top);
     --edge-bottom: var(--sky-low);
+    /* Clears both iOS notch/Dynamic Island and macOS Safari fullscreen toolbar/menu-bar overlay. */
+    --safe-top: max(env(safe-area-inset-top), var(--vp-top, 0px));
     /* One scale for the page, as the panel's: figures in the rounded face (Figure.svelte), at 600; words in the panel's
        own face (system, PingFang SC or TC by language; by hand in 手绘). */
     --text-face: inherit;
@@ -767,7 +778,7 @@
   }
   .edge { position: absolute; left: 0; right: 0; z-index: 6; pointer-events: none; }
   .taps { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 35; pointer-events: none; }
-  .edge.top { top: 0; height: max(1px, env(safe-area-inset-top)); background: var(--edge-top); }
+  .edge.top { top: 0; height: max(1px, var(--safe-top)); background: var(--edge-top); }
   .edge.bottom { bottom: 0; height: max(1px, env(safe-area-inset-bottom)); background: var(--edge-bottom); }
   .aurora {
     position: absolute;
@@ -828,7 +839,7 @@
   .turn-done {
     position: absolute;
     left: 50%;
-    top: calc(12px + env(safe-area-inset-top));
+    top: calc(12px + var(--safe-top));
     z-index: 40;
     transform: translateX(-50%);
     width: min(440px, calc(100% - 28px));
@@ -880,7 +891,7 @@
     max-width: none;
     height: 100%;
     box-sizing: border-box;
-    padding: env(safe-area-inset-top) max(20px, env(safe-area-inset-right)) 0 max(20px, env(safe-area-inset-left));
+    padding: var(--safe-top) max(20px, env(safe-area-inset-right)) 0 max(20px, env(safe-area-inset-left));
     display: grid;
     grid-template-columns: minmax(320px, 56%) minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -924,14 +935,15 @@
     column-gap: 28px;
     align-items: start;
   }
-  .desk .bar { grid-column: 1 / -1; margin: 0 -40px; padding: 0 40px; height: 64px; }
+  /* Preserve top safe-area inset on desktop so Safari fullscreen menu-bar reveal never clips the header under .edge.top. */
+  .desk .bar { grid-column: 1 / -1; margin: 0 -40px; padding: var(--safe-top) 40px 0; height: 64px; }
   /* The monitor as tall as what is beside it, its curve filling it; what happened reaching down to the same line. Never
      taller than what is seen under the bar, though: with many sessions and long titles beside it the curve would grow
      past the screen's foot, its 1 分钟前 · 现在 out of sight. */
   .desk .lead {
     grid-column: 1;
     align-self: stretch;
-    max-height: calc(var(--visible-h, 100dvh) - 64px - 30px);
+    max-height: calc(var(--visible-h, 100dvh) - 64px - var(--safe-top) - 30px);
     display: flex;
     flex-direction: column;
     margin-top: 6px;
@@ -984,8 +996,8 @@
     gap: 10px;
     height: 54px;
     margin: 0 -18px;
-    padding: env(safe-area-inset-top) 18px 0;
-    transition: background-color 0.3s, box-shadow 0.3s;
+    padding: var(--safe-top) 18px 0;
+    transition: background-color 0.3s, box-shadow 0.3s, padding-top 0.15s;
   }
   /* Scrolled, the bar is the status bar's own colour carried down: one band at the top of the screen. */
   .bar.raised {
@@ -1236,7 +1248,7 @@
   .stage.sketch .bar.raised { background: var(--paper); box-shadow: inset 0 -1px var(--separator); }
   /* The wobble filter on what stands still only (worked out again whenever what it covers is drawn): the live chart draws
      its lines twice by hand itself, and the trend's end stops breathing. */
-  .stage.sketch :global(:is(.chart svg, .ring svg, .dial svg, .bar .fill, .model-fill, .window-fill, .context span)) { filter: url(#hand); }
+  .stage.sketch :global(:is(.chart svg, .ring svg, .dial svg, .bar .fill, .model-fill, .window-fill)) { filter: url(#hand); }
   .stage.sketch :global(.chart .pulse) { animation: none; }
   .stage.sketch :global(.pills .pill) {
     background: transparent;
