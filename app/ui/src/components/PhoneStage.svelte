@@ -100,20 +100,45 @@
    *  than the window's height (100dvh where the browser can't say), and the monitor held still must fit in it. */
   let visible = $state<number | null>(null);
   let topInset = $state(0);
+  let displayFullscreen = $state(false);
+  /** In macOS native fullscreen, hovering at the top slides the menu bar + Safari's toolbar down ~28-32px over the
+   *  viewport without updating env(safe-area-inset-top) or visualViewport. Reserve 32px above the desktop header so
+   *  the title and action buttons stay completely unclipped when the menu bar reveals. */
+  const macFullscreen = $derived.by(() => {
+    void screenW; void screenH;
+    if (typeof window === 'undefined' || !desk) return false;
+    if (!/Mac/i.test(navigator.platform || navigator.userAgent)) return false;
+    if (displayFullscreen) return true;
+    const sw = window.screen.width, sh = window.screen.height;
+    if (!sw || !sh) return false;
+    const chrome = sh - window.innerHeight;
+    return window.outerWidth >= sw - 2 && window.outerHeight >= sh - 2 && chrome >= 20 && chrome <= 180;
+  });
+  const effectiveTopInset = $derived(Math.max(topInset, macFullscreen ? 32 : 0));
   onMount(() => {
+    const cleanups: (() => void)[] = [];
+    const mql = window.matchMedia?.('(display-mode: fullscreen)');
+    if (mql) {
+      const sync = () => { displayFullscreen = mql.matches; };
+      sync();
+      mql.addEventListener('change', sync);
+      cleanups.push(() => mql.removeEventListener('change', sync));
+    }
     const view = window.visualViewport;
-    if (!view) return;
-    const measure = () => {
-      visible = view.height;
-      topInset = Math.max(0, Math.round(view.offsetTop));
-    };
-    measure();
-    view.addEventListener('resize', measure);
-    view.addEventListener('scroll', measure);
-    return () => {
-      view.removeEventListener('resize', measure);
-      view.removeEventListener('scroll', measure);
-    };
+    if (view) {
+      const measure = () => {
+        visible = view.height;
+        topInset = Math.max(0, Math.round(view.offsetTop));
+      };
+      measure();
+      view.addEventListener('resize', measure);
+      view.addEventListener('scroll', measure);
+      cleanups.push(() => {
+        view.removeEventListener('resize', measure);
+        view.removeEventListener('scroll', measure);
+      });
+    }
+    return () => { for (const fn of cleanups) fn(); };
   });
   let asleep = $state(false);
   /** The clock the turns' timers and "6 分钟前" read: each second while the page shows. */
@@ -512,7 +537,7 @@
 
 <div class="stage {layout} {pane}" class:light={!panel.dark} class:sketch class:wide class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
   style:--visible-h={visible ? `${visible}px` : null}
-  style:--vp-top={topInset ? `${topInset}px` : null}>
+  style:--vp-top={effectiveTopInset ? `${effectiveTopInset}px` : null}>
   <div class="sky" aria-hidden="true">
     <!-- The lights fade out at the top and the foot, so the edges stay the flat colour the browser's bars take. -->
     <div class="lights">
@@ -778,7 +803,7 @@
   }
   .edge { position: absolute; left: 0; right: 0; z-index: 6; pointer-events: none; }
   .taps { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 35; pointer-events: none; }
-  .edge.top { top: 0; height: max(1px, var(--safe-top)); background: var(--edge-top); }
+  .edge.top { top: 0; height: max(1px, env(safe-area-inset-top)); background: var(--edge-top); }
   .edge.bottom { bottom: 0; height: max(1px, env(safe-area-inset-bottom)); background: var(--edge-bottom); }
   .aurora {
     position: absolute;
