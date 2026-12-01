@@ -12,7 +12,7 @@
   import { chartAxis, chartPositions, seriesOf, smoothCurves, summaryProviders, tracePath, type Point } from '../lib/chart';
   import { tokens } from '../lib/format';
   import { compact, easeTwice, nice, rateText, type LiveFeed, type Sample, type Scale } from '../lib/live';
-  import { axisShare, buildTimeGrid, buildToolLines, evaluateRates, shouldUseLogScale, stickyRateCeiling } from '../lib/liveCurve';
+  import { buildTimeGrid, buildToolLines, evaluateRates, stickyRateCeiling } from '../lib/liveCurve';
   import { drawLines, gridLine, halo, LINE } from '../lib/liveLines';
   import { font, ROUNDED, SANS, width } from '../lib/measure';
   import { style } from '../lib/style.svelte';
@@ -99,8 +99,6 @@
     const scale = window.devicePixelRatio || 1;
     canvas.height = H * scale;
     let shown: Scale | null = null, seen: number | null = null, ripple: number | null = null, frame = 0, last = 0, left = false;
-    // A log scale while the tools' lines are far apart in size, so a small one doesn't lie along the bottom.
-    let logNow = false;
     let ratePeakCeiling = 5;
     let lowStreakMs = 0;
     let idleBlend = 0;
@@ -155,12 +153,7 @@
       const toolRates = rateEval
         ? rateEval.toolRates.map((tool) => ({ id: tool.id, points: times.map((t, i): [number, number] => [t, tool.values[i]]) }))
         : [];
-      // Switch to log scale only when multiple tools *actively added* tokens/output inside this window at >= 20x spread
-      // (a previously stopped tool's decaying tail from before the window never trips log scale).
-      const newestSample = points.at(-1);
-      const nextLog = shouldUseLogScale(feed, times, order, base, newestSample, rating, logNow);
-      if (nextLog !== logNow) { logNow = nextLog; shown = null; ratePeakCeiling = 5; }
-      setAttr(canvas.dataset, 'scale', logNow ? 'log' : 'linear');
+      setAttr(canvas.dataset, 'scale', 'linear');
       // Room over the highest the line reaches (LINE.headroom), held sticky while winding down so earlier peaks
       // scrolling off the left edge never abruptly stretch smaller bumps taller, with gentle recovery in long sessions.
       const frameDt = lastDrawNow ? Math.min(250, Math.max(0, now - lastDrawNow)) : 33;
@@ -178,10 +171,7 @@
       const range: Scale = zoom || !shown ? target
         : { lo: shown.lo + (target.lo - shown.lo) * 0.12, height: shown.height + (target.height - shown.height) * 0.12 };
       shown = range;
-      // Where a value stands on the axis, 0 at the bottom and 1 at the top: straight, or by its logarithm from a floor
-      // a thousandth (Token/s) or a ten-thousandth (Token) of the top, so four decades or three fill the height.
-      const floor = rating ? Math.max(0.1, range.height / 1000) : Math.max(1, range.height / 10_000);
-      const share = (value: number) => axisShare(value, range.lo, range.height, logNow, floor);
+      const share = (value: number) => Math.max(0, value - range.lo) / range.height;
       const y = (value: number) => bottom - share(value) * plot.h;
       const secondary = labelColour(dark, dark ? 0.55 : 0.5), tertiary = labelColour(dark, dark ? 0.25 : 0.26);
       const accentColour = starAccent(dark), total = summaryColour(dark);
@@ -263,19 +253,7 @@
           else gridLine(ctx, level, plot.x, plot.x + plot.w, labelColour(dark, 1));
         };
         const apart = Math.min(1, Math.max(0, (Math.abs(y(range.lo) - y(range.lo + range.height / 2)) - 8) / 6));
-        if (logNow) {
-          // A mark at each power of ten, plus the top ceiling when the last power sits well below it.
-          mark('0', range.lo, true);
-          let highestPower = 0;
-          for (let power = Math.ceil(Math.log10(floor * 10)); 10 ** power <= range.height * 1.0001; power++) {
-            highestPower = 10 ** power;
-            mark((rating ? '' : '+') + compact(highestPower), range.lo + highestPower, false);
-          }
-          if (highestPower < range.height * 0.65) {
-            mark((rating ? '' : '+') + compact(target.height), range.lo + range.height, false);
-          }
-          text(t('对数'), plot.x + 3, plot.y - 1, 7.5, tertiary);
-        } else if (rating) {
+        if (rating) {
           mark('0', 0, true);
           mark(compact(target.height / 2), range.height / 2, false, apart);
           mark(compact(target.height), range.height, false, apart);

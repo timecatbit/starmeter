@@ -1,8 +1,8 @@
 // Shared live-curve math used by both the pinned panel (LiveChart) and the web stage (StageLiveChart), so both views
-// build the exact same time grid, smoothed rate series, linear/log scale decision, Y-axis easing, and tool lines.
+// build the exact same time grid, smoothed rate series, linear Y-axis easing, and tool lines.
 import type { Point } from './chart';
 import { toolColour } from './colors';
-import { nice, type LiveFeed, type Sample } from './live';
+import { nice, type LiveFeed } from './live';
 import { LINE, type ToolLine } from './liveLines';
 
 /** Integer-second time grid covering `[start, end]`, plus optional `aheadSec` whole seconds past `ceil(end)` for smooth
@@ -72,40 +72,6 @@ export function easeCeiling(shown: number, target: number, highest: number, dtMs
   if (still) return target;
   const next = Math.max(highest * 1.04, shown + (target - shown) * (1 - Math.exp(-Math.min(250, Math.max(0, dtMs)) / tauMs)));
   return Math.abs(target - next) < target * 0.002 ? target : next;
-}
-
-/** Whether a chart with multiple active tools should switch to a log scale (20x spread to enter, < 10x to leave).
- *  Crucially, only tools that *actually added* tokens/output inside the current window `[base, newest]` are compared:
- *  a previously finished tool's tiny decaying tail from before the window never tricks the chart into log scale. */
-export function shouldUseLogScale(
-  feed: LiveFeed,
-  times: number[],
-  ids: string[],
-  base: Sample | undefined,
-  newest: Sample | undefined,
-  rating: boolean,
-  wasLog: boolean,
-): boolean {
-  if (!base || !newest || ids.length < 2) return false;
-  const activeIds = ids.filter((id) =>
-    rating
-      ? (newest.outputs?.[id] ?? 0) - (base.outputs?.[id] ?? 0) > 0.5
-      : (newest.parts[id] ?? 0) - (base.parts[id] ?? 0) > 0.5,
-  );
-  if (activeIds.length < 2) return false;
-  const amounts = rating
-    ? activeIds.map((id) => Math.max(0, ...feed.rateSeries(times, id).map((r) => r ?? 0))).filter((r) => r > 0)
-    : activeIds.map((id) => (newest.parts[id] ?? 0) - (base.parts[id] ?? 0)).filter((a) => a > 0);
-  const spread = amounts.length > 1 ? Math.max(...amounts) / Math.min(...amounts) : 1;
-  if (!wasLog && spread >= 20) return true;
-  if (wasLog && spread < 10) return false;
-  return wasLog;
-}
-
-/** Maps a value to `[0, 1]` along the linear or log plot axis. */
-export function axisShare(value: number, lo: number, height: number, log: boolean, floor: number): number {
-  const above = Math.max(0, value - lo);
-  return log ? Math.log1p(above / floor) / Math.log1p(height / floor) : above / height;
 }
 
 /** Builds the `ToolLine[]` array expected by `drawLines()` (`liveLines.ts`) from per-tool point series and running state. */
