@@ -194,13 +194,13 @@
             <th>{t('时间')}</th>
             <th>AGENT</th>
             <th>{t('模型')}</th>
-            <th class="r">{t('输入')}</th>
-            <th class="r">{t('输出')}</th>
-            <th class="r">{t('缓存命中')}</th>
-            <th class="r">{t('费用')}</th>
-            {#if hasMs}<th class="r">{t('耗时')}</th>{/if}
-            {#if hasSpeed}<th class="r">{t('速度')}</th>{/if}
-            {#if hasStatus}<th class="r">{t('状态')}</th>{/if}
+            <th>{t('输入')}</th>
+            <th>{t('输出')}</th>
+            <th>{t('缓存命中')}</th>
+            <th>{t('费用')}</th>
+            {#if hasMs}<th>{t('耗时')}</th>{/if}
+            {#if hasSpeed}<th>{t('速度')}</th>{/if}
+            {#if hasStatus}<th>{t('状态')}</th>{/if}
           </tr>
         </thead>
         <tbody>
@@ -218,14 +218,14 @@
                 {row.model}
                 {#if row.archived}<span class="tag">{t('归档')}</span>{/if}
               </td>
-              <td class="r num">{historyTokens(row.input)}</td>
-              <td class="r num">{historyTokens(row.output)}</td>
-              <td class="r num">{historyCacheRate(row.cacheRate)}</td>
-              <td class="r num strong">{historyCost(row.cost)}</td>
-              {#if hasMs}<td class="r num" title={row.ttftMs != null ? `${t('首字耗时')} ${historySec(row.ttftMs)}` : ''}>{historySec(row.ms)}</td>{/if}
-              {#if hasSpeed}<td class="r num">{historySpeed(row.speed)}</td>{/if}
+              <td class="num">{historyTokens(row.input)}</td>
+              <td class="num">{historyTokens(row.output)}</td>
+              <td class="num">{historyCacheRate(row.cacheRate)}</td>
+              <td class="num strong">{historyCost(row.cost)}</td>
+              {#if hasMs}<td class="num" title={row.ttftMs != null ? `${t('首字耗时')} ${historySec(row.ttftMs)}` : ''}>{historySec(row.ms)}</td>{/if}
+              {#if hasSpeed}<td class="num">{historySpeed(row.speed)}</td>{/if}
               {#if hasStatus}
-                <td class="r num nowrap">
+                <td class="num nowrap">
                   {#if row.status != null}
                     <span class="status {statusKind}"><span class="status-dot"></span>{row.status}</span>
                   {:else}
@@ -337,13 +337,16 @@
   }
   .history-table { width: 100%; border-collapse: collapse; font-size: 12.5px; color: var(--ink); }
   .history-table th {
-    padding: 12px 10px; text-align: left; font-size: 11px; font-weight: 600;
+    padding: 12px 10px; text-align: center; font-size: 11px; font-weight: 600;
     color: var(--ink-3); border-bottom: 0.5px solid var(--glass-edge); white-space: nowrap;
   }
-  .history-table td { padding: 10px; border-bottom: 0.5px solid color-mix(in srgb, var(--glass-edge) 60%, transparent); vertical-align: middle; }
+  .history-table td {
+    padding: 10px; text-align: center;
+    border-bottom: 0.5px solid color-mix(in srgb, var(--glass-edge) 60%, transparent);
+    vertical-align: middle;
+  }
   .history-table tbody tr:last-child td { border-bottom: 0; }
   .history-table tbody tr:hover { background: color-mix(in srgb, var(--glass-strong) 45%, transparent); }
-  .r { text-align: right !important; }
   .nowrap { white-space: nowrap; }
   .muted { color: var(--ink-2); }
   .strong { font-weight: 600; }
