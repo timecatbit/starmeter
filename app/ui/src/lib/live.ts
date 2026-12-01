@@ -9,11 +9,15 @@ export const GAP = 15_000;
 /** Max step for normal low-frequency background standby recordings (`RECENT_IDLE = 30s` + 15s jitter): anything longer
  *  (or explicitly marked `gap: true`) is a real sleep/offline gap (`LIVE-IDLE-HISTORY-1`). */
 export const IDLE_GAP = 45_000;
-/** Step-hold window for instantaneous output Token/s: each burst holds its rate steady for 5s before dropping (or
- *  updating when newer output lands), while `smoothLive` rounds the plotted curve's shoulders into organic hills.
- *  Sustained output converges to its exact true Token/s because the sliding window averages total output over 5s. */
-export const RATE_HOLD = 5_000;
+/** Rolling average & hold window for output Token/s: 15 seconds bridges normal 8–14s agent tool-call cycles without
+ *  dropping to 0 mid-turn, smooths out polling jitter, and prevents turn-end batch flushes from spiking to absurd
+ *  multi-thousand Token/s figures (while `markStopped` still glides stopped sessions smoothly to 0 in ~1.5s). */
+export const RATE_HOLD = 15_000;
 export const RATE_TAU = RATE_HOLD;
+/** Single-tick output jump above which we know a multi-second thinking/generation turn flushed in one write rather
+ *  than streaming within a 2s poll; spread across up to `LiveFeed.window` (60s) preserving exact total tokens. */
+const BATCH_FLUSH_TOKENS = 3_000;
+const BATCH_FLUSH_BASE_RATE = 250;
 export const EASE = 15_000;
 const ATTACK_TAU = 150;
 const RELEASE_TAU = 800;
@@ -247,28 +251,27 @@ export class LiveFeed {
 
   span() { return LiveFeed.window; }
 
-  /** Effective step-hold window in ms: at least `rateTau` (5s) and wide enough to bridge two polling cycles plus
-   *  writeback jitter (`LIVE-HOLD-1`), so continuous output at 5s refresh or after a skipped beat never flashes 0. */
+  /** Effective rolling/hold window in ms: 15s in live mode (30s for SwiftBar slow cadence), always wide enough to
+   *  bridge 1–5s polling jitter and skipped beats without flashing 0 (`LIVE-HOLD-1`, `LIVE-HOLD-2`). */
   effectiveHoldMs(): number {
     return Math.max(this.rateTau, this.intervalMs * 2 + 1_500);
   }
 
-  /** Instantaneous output tokens a second, held steady for `effectiveHoldMs()` so the displayed headline figure
-   *  stays rock-steady between requests and steps cleanly when new output arrives, expires, or the session stops. */
+  /** Rolling output tokens a second over `effectiveHoldMs()` (15s in live mode), staying steady across tool-call
+   *  pauses and stopping cleanly when `markStopped` fires. */
   rate(now: number): number | null {
     if (!this.samples.length) return null;
     return this.rateAt(now) ?? 0;
   }
 
-  /** Unsmoothed step-held output rate at a moment `at`; with a source, that source's own. */
+  /** Unsmoothed rolling output rate at a moment `at`; with a source, that source's own. */
   rateAt(at: number, id?: string): number | null {
     return this.rateSeries([at], id)[0] ?? null;
   }
 
-  /** Smoothed rate series for plotting rounded hills on the live curve (whereas `rate(now)` intentionally reads the
-   *  step-held `rateAt(now)` so the headline number holds steady for 5s+ instead of ticking every frame). Always
-   *  evaluated on a strictly uniform 500ms grid with causal warmup on the left and `SMOOTH_PASSES` trailing steps
-   *  on the right so no fractional sliver or boundary kink distorts the curve. */
+  /** Smoothed rate series for plotting rounded hills on the live curve (whereas `rate(now)` reads `rateAt(now)` so
+   *  the headline figure stays steady). Always evaluated on a strictly uniform 500ms grid with causal warmup on the
+   *  left and `SMOOTH_PASSES` trailing steps on the right so no fractional sliver or boundary kink distorts the curve. */
   smoothRates(times: number[], id?: string): number[] {
     if (!times.length) return [];
     const warmSpan = Math.ceil((Math.max(ATTACK_TAU, RELEASE_TAU) * 8) / SMOOTH_STEP) * SMOOTH_STEP + SMOOTH_PASSES * SMOOTH_STEP;
@@ -289,17 +292,18 @@ export class LiveFeed {
     });
   }
 
-  /** Step-held output rate at each of `times` (rising) in O(samples + times) single-pass sweep; null before the first
-   *  sample. Each tool tracks non-overlapping per-interval step-hold segments (`delta / elapsed`, held steady until
-   *  the next output lands, `holdMs` elapses, or `markStopped` fires) so continuous output holds its exact true
-   *  Token/s without 0.76x/1.15x overlap oscillation (`LIVE-HOLD-1`, `LIVE-HOLD-2`). Coarse 30s idle standby readings
-   *  are evenly spread across `[prevAt, s.at]` with no 5s comb teeth. */
+  /** Continuous 15s rolling average output rate at each of `times` (rising) in O(samples + times).
+   *  - Normal & 30s standby intervals interpolate output linearly across `[prevAt, s.at]` so steady streams at any
+   *    cadence (1s, 2.1s, 5s+jitter, skipped beat, 30s standby) produce exact constant Token/s with zero oscillation
+   *    and zero 0-flashes (`LIVE-HOLD-1`, `LIVE-HOLD-2`).
+   *  - Large single-tick turn-end batch flushes (`> 3,000` output tokens in one poll, e.g. a 60s thinking turn written
+   *    atomically at completion) are spread over `min(60s, max(15s, delta / 250))` preserving exact token conservation
+   *    so Token/s never spikes to unrealistic 5,000+ values.
+   *  - Per-tool `markStopped` timestamps cleanly zero out stopped tools without affecting sibling tools (`LIVE-MIX-1`). */
   rateSeries(times: number[], id?: string): (number | null)[] {
     const list = this.samples;
     if (!times.length) return [];
     if (!list.length) return times.map(() => null);
-    // Sum per-tool step-hold series for the total curve whenever per-tool outputs exist so simultaneous tools never
-    // truncate each other's held steps and stopping one tool never erases another (`LIVE-MIX-1`, `LIVE-HOLD-2`).
     if (id === undefined && !this.stops.has('')) {
       const toolIds = new Set<string>();
       for (const s of list) for (const key of Object.keys(s.outputs ?? {})) toolIds.add(key);
@@ -318,81 +322,129 @@ export class LiveFeed {
     }
     const output = (s: Sample) => (id === undefined ? s.output : s.outputs?.[id] ?? 0);
     const stopList = this.stops.get(id ?? '') ?? [];
-    const holdMs = this.effectiveHoldMs(), holdSec = holdMs / 1000;
-    const minSpanMs = Math.max(1_000, this.intervalMs * 0.75);
+    const winMs = this.effectiveHoldMs(), winSec = winMs / 1000;
     const firstSampleAt = list[0].at;
-    const minNeeded = times[0];
-    const maxNeeded = times[times.length - 1];
 
-    // Build non-overlapping held rate segments in one pass over `list`.
-    type Segment = { start: number; end: number; rate: number };
-    const segments: Segment[] = [];
+    // Build piecewise-linear cumulative output curve for normal/standby streaming, plus additive batch segments for
+    // huge single-tick turn-end flushes (> BATCH_FLUSH_TOKENS) so every token is conserved without 2s/5s division spikes.
+    type Knot = { at: number; cum: number };
+    type BatchSeg = { start: number; end: number; rate: number };
+    const knots: Knot[] = [{ at: firstSampleAt, cum: 0 }];
+    const batches: BatchSeg[] = [];
     let prevAt = firstSampleAt;
     let prevOut = output(list[0]);
-    let lastOutputAt: number | null = null;
+    let cum = 0;
+    let normalLandings = 0;
+    let firstNormalAt: number | null = null;
     for (let i = 1; i < list.length; i++) {
       const s = list[i];
       const current = output(s);
       const dt = Math.max(0, s.at - prevAt);
       const delta = Math.max(0, current - prevOut);
       if (s.cut) {
-        lastOutputAt = null;
+        knots.push({ at: s.at, cum });
+        firstNormalAt = null;
+        normalLandings = 0;
       } else if (delta > 0) {
-        let start = s.at;
-        let end = s.at + holdMs;
-        let rate: number;
-        if (s.coarse && dt > 0) {
-          // Evenly spread 30s standby/coarse reading across `[prevAt, s.at]`, extending by `holdMs` only at the tail.
-          start = prevAt;
-          end = i === list.length - 1 ? s.at + holdMs : s.at;
-          rate = delta / Math.max(holdSec, dt / 1000);
-        } else if (lastOutputAt !== null && s.at - lastOutputAt <= holdMs) {
-          // Continuous output stream: exact rate over actual elapsed time since previous output, replacing previous
-          // held step at `s.at` so steady streams show exact constant Token/s without overlap oscillation (`LIVE-HOLD-2`).
-          const spanMs = Math.max(minSpanMs, s.at - lastOutputAt);
-          rate = delta / (spanMs / 1000);
+        if (!s.coarse && delta > BATCH_FLUSH_TOKENS) {
+          // Turn-end batch flush: spread across [s.at, s.at + batchMs] (15s–60s) with exact conservation.
+          const batchMs = Math.min(LiveFeed.window, Math.max(winMs, (delta / BATCH_FLUSH_BASE_RATE) * 1000));
+          batches.push({ start: s.at, end: s.at + batchMs, rate: delta / (batchMs / 1000) });
+          knots.push({ at: s.at, cum });
         } else {
-          // First burst after silence/startup/gap: spread over baseline `RATE_HOLD` (5s).
-          rate = delta / (RATE_HOLD / 1000);
+          // Normal or 30s standby interval: interpolate linearly across [prevAt, s.at].
+          if (knots[knots.length - 1].at < prevAt) knots.push({ at: prevAt, cum });
+          cum += delta;
+          knots.push({ at: s.at, cum });
+          if (s.coarse && i === list.length - 1 && dt > 0) {
+            // Extend tail coarse standby rate smoothly for `winMs` past `s.at` until the first live tick arrives.
+            const tailRate = delta / Math.max(winSec, dt / 1000);
+            batches.push({ start: s.at, end: s.at + winMs, rate: tailRate });
+          }
+          if (firstNormalAt === null) firstNormalAt = prevAt;
+          normalLandings++;
         }
-        if (segments.length) {
-          const prevSeg = segments[segments.length - 1];
-          if (prevSeg.end > start) prevSeg.end = start;
-        }
-        segments.push({ start, end, rate });
-        lastOutputAt = s.at;
+      } else if (s.at > knots[knots.length - 1].at) {
+        knots.push({ at: s.at, cum });
       }
       prevAt = s.at;
       prevOut = current;
     }
 
-    // Apply stop markers: any segment that started at or before `tStop` ends no later than `tStop`.
-    if (stopList.length && segments.length) {
+    // Apply stop markers to batch segments: any batch started <= tStop ends at tStop.
+    if (stopList.length && batches.length) {
       let si = 0;
-      for (const seg of segments) {
-        while (si < stopList.length && stopList[si] < seg.start) si++;
-        if (si < stopList.length && stopList[si] < seg.end) {
-          seg.end = stopList[si];
-        }
+      for (const b of batches) {
+        while (si < stopList.length && stopList[si] < b.start) si++;
+        if (si < stopList.length && stopList[si] < b.end) b.end = stopList[si];
       }
     }
 
-    // Single-pass sweep over `times` (segments are non-overlapping & strictly ordered by `start`), O(samples + times).
+    // Helper: evaluate piecewise-linear `cum` at timestamp `t` using a monotonic cursor `k`.
+    const evalCum = (t: number, cursor: { idx: number }): number => {
+      const n = knots.length;
+      if (t <= knots[0].at) return knots[0].cum;
+      while (cursor.idx + 1 < n && knots[cursor.idx + 1].at <= t) cursor.idx++;
+      const i = cursor.idx;
+      if (i + 1 >= n) return knots[n - 1].cum;
+      const a = knots[i], b = knots[i + 1];
+      if (b.at <= a.at) return b.cum;
+      const f = (t - a.at) / (b.at - a.at);
+      return a.cum + (b.cum - a.cum) * f;
+    };
+
     const out = new Array<number | null>(times.length);
-    let segIdx = 0;
+    const curHi = { idx: 0 };
+    const curLo = { idx: 0 };
+    let stopIdx = 0;
+    let lastStop = -Infinity;
+    let batchIdx = 0;
+    const activeBatches: BatchSeg[] = [];
+    let activeBatchSum = 0;
     for (let ti = 0; ti < times.length; ti++) {
       const at = times[ti];
       if (at < firstSampleAt) {
         out[ti] = null;
         continue;
       }
-      while (segIdx < segments.length && (segments[segIdx].end <= at || segments[segIdx].end <= minNeeded)) {
-        segIdx++;
+      while (stopIdx < stopList.length && stopList[stopIdx] <= at) {
+        lastStop = stopList[stopIdx++];
       }
-      const seg = segIdx < segments.length && segments[segIdx].start <= at && at < segments[segIdx].end && segments[segIdx].start <= maxNeeded
-        ? segments[segIdx]
-        : null;
-      out[ti] = seg && seg.rate >= RATE_FLOOR ? seg.rate : 0;
+      // Rolling window `[lo, at]` bounded below by `lastStop` so stopped sessions drop immediately to 0!
+      const lo = Math.max(at - winMs, lastStop);
+      // During the startup ramp of a steady multi-tick stream (< winMs elapsed), divide by actual elapsed time
+      // so the figure reaches true speed immediately instead of ramping slowly over 15s.
+      const streamElapsed = firstNormalAt !== null && normalLandings >= 2 ? at - firstNormalAt : winMs;
+      const denomSec = Math.max(1, Math.min(winMs, Math.max(at - lo, 0), streamElapsed > 0 ? streamElapsed : winMs)) / 1000;
+      const rolling = at > lo ? Math.max(0, evalCum(at, curHi) - evalCum(lo, curLo)) / (lastStop > at - winMs ? winSec : denomSec) : 0;
+
+      // Single-pass active batch sum.
+      while (batchIdx < batches.length && batches[batchIdx].start <= at) {
+        const b = batches[batchIdx++];
+        if (b.end > at) {
+          activeBatches.push(b);
+          activeBatchSum += b.rate;
+        }
+      }
+      if (activeBatches.length) {
+        let w = 0;
+        let removed = false;
+        for (let ai = 0; ai < activeBatches.length; ai++) {
+          const b = activeBatches[ai];
+          if (b.end <= at) {
+            activeBatchSum -= b.rate;
+            removed = true;
+          } else {
+            activeBatches[w++] = b;
+          }
+        }
+        if (removed) {
+          activeBatches.length = w;
+          if (w === 0) activeBatchSum = 0;
+        }
+      }
+      const totalRate = rolling + activeBatchSum;
+      out[ti] = totalRate < RATE_FLOOR ? 0 : totalRate;
     }
     return out;
   }

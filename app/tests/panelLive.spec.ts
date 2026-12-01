@@ -426,3 +426,51 @@ test('stickyRateCeiling rises for taller peaks, locks while winding down, gently
   expect(res.afterLongActive).toBeGreaterThan(40);
   expect(res.afterFlat).toBe(4);
 });
+
+test('large turn-end batch flushes never spike to 5000+ Token/s, 15s hold bridges tool pauses, and fast steady streams stay exact', async ({ page }) => {
+  await open(page);
+  const res = await page.evaluate(async () => {
+    const liveModPath = '/src/lib/live.ts';
+    const { LiveFeed } = await import(/* @vite-ignore */ liveModPath);
+    const dash = (output: number) => ({
+      date: '2026-12-01',
+      rangeKey: 'today',
+      rangeLabel: '今天',
+      dates: ['16:00'],
+      providers: [{
+        id: 'claude', name: 'Claude', available: true, summaryIncluded: true,
+        tokens: output * 10, output, cost: output * 0.0001, requests: 1, history: [output * 10],
+      }],
+    });
+    const t0 = 1_760_000_000_000;
+
+    // 1) Large 15,000-token thinking turn flushing 2s after a prior step must NOT divide by 2s (7,500 tok/s) or 5s (3,000 tok/s).
+    const burst = new LiveFeed();
+    burst.add(dash(0), t0);
+    burst.add(dash(200), t0 + 2_000);
+    burst.add(dash(15_200), t0 + 4_000);
+    const burstPeak = burst.rate(t0 + 5_000) ?? 0;
+
+    // 2) Single 1,500-token reply holds steady at ~100 Token/s past 10s (15s rolling window, not 5s drop).
+    const single = new LiveFeed();
+    single.add(dash(0), t0);
+    single.add(dash(0), t0 + 8_000);
+    single.add(dash(1_500), t0 + 10_000);
+    const at12s = single.rate(t0 + 12_000) ?? 0;
+    const at20s = single.rate(t0 + 20_000) ?? 0;
+    const at26s = single.rate(t0 + 26_000) ?? 0;
+
+    // 3) Fast steady 300 tok/s stream (600 tokens every 2s) stays exact at 300 tok/s.
+    const fast = new LiveFeed();
+    for (let k = 0; k <= 10; k++) fast.add(dash(k * 600), t0 + k * 2_000);
+    const fastRate = fast.rate(t0 + 20_000) ?? 0;
+
+    return { burstPeak, at12s, at20s, at26s, fastRate };
+  });
+  expect(res.burstPeak).toBeGreaterThan(200);
+  expect(res.burstPeak).toBeLessThan(500);
+  expect(res.at12s).toBeCloseTo(100, 0);
+  expect(res.at20s).toBeCloseTo(100, 0);
+  expect(res.at26s).toBe(0);
+  expect(res.fastRate).toBeCloseTo(300, 0);
+});
