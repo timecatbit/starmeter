@@ -134,7 +134,7 @@ pub fn save_json_overrides(state: &str, values: &[(String, String)]) -> Result<(
 }
 
 /// The variables config.local.sh leaves set, sourced by bash as the SwiftBar entry does; None when it couldn't run.
-fn sourced(path: &str, environment: &HashMap<String, String>) -> Option<HashMap<String, String>> {
+pub fn sourced(path: &str, environment: &HashMap<String, String>) -> Option<HashMap<String, String>> {
     let mut child = Command::new("/bin/bash")
         .args(["-p", "-c", "source \"$1\" >/dev/null 2>&1; exec /usr/bin/env -0", "starmeter", path])
         .env_clear()

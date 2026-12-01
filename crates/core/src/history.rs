@@ -272,9 +272,9 @@ fn stable_claude_id(
     w5: i64,
     w1: i64,
     cached: i64,
-) -> (String, bool) {
+) -> String {
     if let Some(key) = stable_key.filter(|k| !k.is_empty()) {
-        return (format!("claude:k:{}", crate::claude_usage::hex(key)), true);
+        return format!("claude:k:{}", crate::claude_usage::hex(key));
     }
     let session_hex = session.map(crate::claude_usage::hex).unwrap_or_default();
     let digest = crate::claude_usage::digest(vec![
@@ -288,7 +288,7 @@ fn stable_claude_id(
         Json::Int(w1),
         Json::Int(cached),
     ]);
-    (format!("claude:c:{}", crate::claude_usage::hex(&digest)), false)
+    format!("claude:c:{}", crate::claude_usage::hex(&digest))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -380,6 +380,7 @@ pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: boo
     let has_magpie_index = index_files.iter().any(|(_, src, _)| *src == "magpie");
 
     let mut wrote_any = false;
+    let mut retired_legacy: u64 = 0;
     let mut min_touched_ts = f64::INFINITY;
     let mut max_touched_ts = 0.0_f64;
 
@@ -401,7 +402,7 @@ pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: boo
             wrote_any = true;
         }
 
-        let mut synced_keyed_claude = false;
+        let mut ran_claude_key_upgrade = false;
         for (path, source, file_name) in &index_files {
             // Cache-scoped watermark so standalone & SwiftBar caches never overwrite each other (`HIST-1`).
             let wm_key = format!("wm:{cache_tag}:{file_name}");
@@ -425,17 +426,14 @@ pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: boo
                     meta_f64(&db, &wm_key).unwrap_or(0.0)
                 };
             let since = (watermark - WATERMARK_OVERLAP_SECS).max(0.0);
-            let (max_ts, changed, keyed_claude) = if *source == "claude" {
+            let (max_ts, changed) = if *source == "claude" {
                 sync_claude_index(&db, path, since, cutoff)?
             } else {
-                let (m, c) = sync_harness_index(&db, path, source, since, cutoff)?;
-                (m, c, false)
+                sync_harness_index(&db, path, source, since, cutoff)?
             };
-            if keyed_claude {
-                synced_keyed_claude = true;
-            }
             if need_claude_key_upgrade {
                 set_meta(&db, &upgraded_key, "1")?;
+                ran_claude_key_upgrade = true;
                 wrote_any = true;
             }
             if changed > 0 {
@@ -450,10 +448,23 @@ pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: boo
             }
         }
 
-        // Retire legacy sequential / content-hash keys whenever unified `claude:k:` rows exist (`HIST-1`, `HIST-8`).
-        if needs_backfill || synced_keyed_claude {
-            retire_legacy_keys(&db, "requests")?;
-            retire_legacy_keys(&db, "archived_requests")?;
+        // Retire legacy sequential / content-hash keys ONLY on schema backfill, one-time Claude key upgrade, or
+        // first run before the one-time retirement marker is recorded (`HIST-1`, `HIST-8`, `HIST-11`).
+        let legacy_retired_flag = db
+            .first("SELECT value FROM meta WHERE key='legacy_keys_retired_v1'", &[])
+            .ok()
+            .flatten()
+            .and_then(|r| database::text(&r[0]).map(|s| s == "1"))
+            .unwrap_or(false);
+        if needs_backfill || ran_claude_key_upgrade || !legacy_retired_flag {
+            retired_legacy = retire_legacy_keys(&db)?;
+            if retired_legacy > 0 {
+                wrote_any = true;
+            }
+            if !legacy_retired_flag {
+                set_meta(&db, "legacy_keys_retired_v1", "1")?;
+                wrote_any = true;
+            }
         }
 
         // Mark gateway-proxied client rows so "全部来源" doesn't double-count (`HIST-4`).
@@ -489,8 +500,8 @@ pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: boo
         Ok(())
     })?;
 
-    // Reclaim dropped index & migration free pages once after a schema version bump (`HIST-10`).
-    if needs_backfill {
+    // Reclaim dropped index & migration free pages once after a schema version bump or bulk key retirement (`HIST-10`, `HIST-11`).
+    if needs_backfill || retired_legacy > 0 {
         let _ = db.execute("VACUUM");
     }
 
@@ -589,48 +600,81 @@ fn row_matches_params(row: &[Value], params: &[Value]) -> bool {
         && project_matches
 }
 
-fn retire_legacy_keys(db: &Database, table: &str) -> Fallible<()> {
-    // Retire any non-`claude:k:` Claude rows (v1/v2 `claude:<digits>`, v3 content-hash `claude:<hex>`, fallback
-    // `claude:c:<hex>`) ONLY when a unified `claude:k:<hex>` row with identical signature exists in either table,
-    // preserving ancient rows whose transcripts are gone (`HIST-1`, `HIST-8`).
+fn retire_legacy_keys(db: &Database) -> Fallible<u64> {
+    // Fast exit when no legacy Claude or Magpie rows exist in either table (`HIST-11`).
+    let has_legacy = db
+        .first(
+            "SELECT 1 FROM requests
+             WHERE (source = 'claude' AND id NOT LIKE 'claude:k:%')
+                OR (source = 'magpie' AND LENGTH(id) < 35)
+             UNION ALL
+             SELECT 1 FROM archived_requests
+             WHERE (source = 'claude' AND id NOT LIKE 'claude:k:%')
+                OR (source = 'magpie' AND LENGTH(id) < 35)
+             LIMIT 1",
+            &[],
+        )
+        .ok()
+        .flatten()
+        .is_some();
+    if !has_legacy {
+        return Ok(0);
+    }
+
+    // Build an indexed temp table of unified keyed signatures in O(N) so deleting legacy rows is O(N log N)
+    // instead of an O(N^2) correlated subquery (`HIST-1`, `HIST-8`, `HIST-11`), preserving ancient rows whose
+    // transcripts are gone.
+    db.execute(
+        "CREATE TEMP TABLE IF NOT EXISTS _keyed_sigs (
+            source TEXT NOT NULL,
+            ts_ms INTEGER NOT NULL,
+            model TEXT NOT NULL,
+            input INTEGER NOT NULL,
+            output INTEGER NOT NULL,
+            cached INTEGER NOT NULL,
+            writes INTEGER NOT NULL,
+            PRIMARY KEY (source, ts_ms, model, input, output, cached, writes)
+        ) WITHOUT ROWID;
+        DELETE FROM _keyed_sigs;",
+    )?;
     db.run(
-        &format!(
-            "DELETE FROM {table} WHERE source = 'claude' AND id NOT LIKE 'claude:k:%' AND EXISTS (
-                SELECT 1 FROM requests r2
-                WHERE r2.source = 'claude' AND r2.id LIKE 'claude:k:%'
-                  AND ABS(r2.ts - {table}.ts) < 1e-3 AND r2.model = {table}.model
-                  AND r2.input = {table}.input AND r2.output = {table}.output
-                  AND r2.cached = {table}.cached AND r2.writes = {table}.writes
-                UNION ALL
-                SELECT 1 FROM archived_requests a2
-                WHERE a2.source = 'claude' AND a2.id LIKE 'claude:k:%'
-                  AND ABS(a2.ts - {table}.ts) < 1e-3 AND a2.model = {table}.model
-                  AND a2.input = {table}.input AND a2.output = {table}.output
-                  AND a2.cached = {table}.cached AND a2.writes = {table}.writes
-            )"
-        ),
+        "INSERT OR IGNORE INTO _keyed_sigs (source, ts_ms, model, input, output, cached, writes)
+         SELECT source, CAST(ROUND(ts * 1000.0) AS INTEGER), model, input, output, cached, writes
+         FROM requests
+         WHERE (source = 'claude' AND id LIKE 'claude:k:%') OR (source = 'magpie' AND LENGTH(id) >= 35)
+         UNION ALL
+         SELECT source, CAST(ROUND(ts * 1000.0) AS INTEGER), model, input, output, cached, writes
+         FROM archived_requests
+         WHERE (source = 'claude' AND id LIKE 'claude:k:%') OR (source = 'magpie' AND LENGTH(id) >= 35)",
         &[],
     )?;
-    // Legacy Magpie ids were `magpie:<24-char identity>` (length 31); stable v3+ Magpie ids are `magpie:<32-char hex>` (length 39).
-    db.run(
-        &format!(
-            "DELETE FROM {table} WHERE source = 'magpie' AND LENGTH(id) < 35 AND EXISTS (
-                SELECT 1 FROM requests r2
-                WHERE r2.source = 'magpie' AND LENGTH(r2.id) >= 35
-                  AND ABS(r2.ts - {table}.ts) < 1e-3 AND r2.model = {table}.model
-                  AND r2.input = {table}.input AND r2.output = {table}.output
-                  AND r2.cached = {table}.cached AND r2.writes = {table}.writes
-                UNION ALL
-                SELECT 1 FROM archived_requests a2
-                WHERE a2.source = 'magpie' AND LENGTH(a2.id) >= 35
-                  AND ABS(a2.ts - {table}.ts) < 1e-3 AND a2.model = {table}.model
-                  AND a2.input = {table}.input AND a2.output = {table}.output
-                  AND a2.cached = {table}.cached AND a2.writes = {table}.writes
-            )"
-        ),
-        &[],
-    )?;
-    Ok(())
+    let has_keyed = db.first("SELECT 1 FROM _keyed_sigs LIMIT 1", &[]).ok().flatten().is_some();
+    let mut retired = 0u64;
+    if has_keyed {
+        for table in ["requests", "archived_requests"] {
+            db.run(
+                &format!(
+                    "DELETE FROM {table}
+                     WHERE ((source = 'claude' AND id NOT LIKE 'claude:k:%')
+                            OR (source = 'magpie' AND LENGTH(id) < 35))
+                       AND EXISTS (
+                           SELECT 1 FROM _keyed_sigs s
+                           WHERE s.source = {table}.source
+                             AND s.ts_ms = CAST(ROUND({table}.ts * 1000.0) AS INTEGER)
+                             AND s.model = {table}.model
+                             AND s.input = {table}.input
+                             AND s.output = {table}.output
+                             AND s.cached = {table}.cached
+                             AND s.writes = {table}.writes
+                       )"
+                ),
+                &[],
+            )?;
+            retired += db.changes();
+        }
+    }
+    let _ = db.execute("DROP TABLE IF EXISTS _keyed_sigs");
+    Ok(retired)
 }
 
 fn claude_index_has_complete_keys(index_path: &Path) -> bool {
@@ -654,8 +698,8 @@ fn claude_index_has_complete_keys(index_path: &Path) -> bool {
     total > 0 && keyed >= total
 }
 
-fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64) -> Fallible<(f64, usize, bool)> {
-    let Ok(src) = Database::open(index_path, 2.0, Mode::ReadOnly) else { return Ok((since, 0, false)) };
+fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64) -> Fallible<(f64, usize)> {
+    let Ok(src) = Database::open(index_path, 2.0, Mode::ReadOnly) else { return Ok((since, 0)) };
     let has_keys_table = src
         .first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='canonical_keys'", &[])
         .ok()
@@ -670,11 +714,10 @@ fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64
          FROM canonical WHERE ts >= ? ORDER BY ts ASC"
     };
     let Ok(rows) = src.rows(sql, &[Value::Real(since)]) else {
-        return Ok((since, 0, false));
+        return Ok((since, 0));
     };
     let mut max_ts = since;
     let mut changed = 0usize;
-    let mut saw_keyed = false;
     for row in rows {
         let Some(ts) = database::double(&row[1]) else { continue };
         let model = database::text(&row[2]).unwrap_or("").to_string();
@@ -697,10 +740,7 @@ fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64
         let project = database::text(&row[12]).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
         let session = database::blob(&row[13]);
         let stable_key = database::blob(&row[14]);
-        let (id, is_keyed) = stable_claude_id(stable_key, session, ts, &model, input, output, w5, w1, cached);
-        if is_keyed {
-            saw_keyed = true;
-        }
+        let id = stable_claude_id(stable_key, session, ts, &model, input, output, w5, w1, cached);
         let params = [
             Value::Text(id.clone()),
             Value::Real(ts),
@@ -730,7 +770,7 @@ fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64
             max_ts = ts;
         }
     }
-    Ok((max_ts, changed, saw_keyed))
+    Ok((max_ts, changed))
 }
 
 fn sync_harness_index(
@@ -2038,6 +2078,91 @@ mod tests {
                 .and_then(Json::as_str),
             Some("my-proj")
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn retire_legacy_keys_runs_in_linear_time_once_and_skips_steady_syncs() {
+        let root = temp_dir("hist-11");
+        let state = root.join("state");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+
+        let db = open_rw(&state).unwrap();
+        let now = 1_760_000_000.0;
+        let pair_count = 5_000usize;
+        let orphan_count = 20usize;
+        transaction(&db, || {
+            for i in 0..pair_count {
+                let table = if i < 4_000 { "requests" } else { "archived_requests" };
+                let ts = if i < 4_000 { now - (i as f64) * 5.0 } else { now - 40.0 * 86_400.0 - (i as f64) * 5.0 };
+                let legacy_id = format!("claude:c:legacy{i:08x}");
+                let keyed_id = format!("claude:k:keyed{i:08x}");
+                for id in [legacy_id, keyed_id] {
+                    db.run(
+                        &format!(
+                            "INSERT INTO {table}(id,ts,source,agent,model,input,output,cached,writes) VALUES (?,?,?,?,?,?,?,?,?)"
+                        ),
+                        &[
+                            Value::Text(id),
+                            Value::Real(ts),
+                            Value::Text("claude".into()),
+                            Value::Text("Claude".into()),
+                            Value::Text("claude-sonnet-4-5-20250929".into()),
+                            Value::Integer(100 + i as i64),
+                            Value::Integer(50),
+                            Value::Integer(0),
+                            Value::Integer(0),
+                        ],
+                    )?;
+                }
+            }
+            for i in 0..orphan_count {
+                db.run(
+                    "INSERT INTO archived_requests(id,ts,source,agent,model,input,output,cached,writes) VALUES (?,?,?,?,?,?,?,?,?)",
+                    &[
+                        Value::Text(format!("claude:c:orphan{i:08x}")),
+                        Value::Real(now - 90.0 * 86_400.0 - (i as f64)),
+                        Value::Text("claude".into()),
+                        Value::Text("Claude".into()),
+                        Value::Text("claude-sonnet-4-5-20250929".into()),
+                        Value::Integer(999 + i as i64),
+                        Value::Integer(77),
+                        Value::Integer(0),
+                        Value::Integer(0),
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let started = std::time::Instant::now();
+        let retired = transaction(&db, || retire_legacy_keys(&db)).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(retired, pair_count as u64);
+        assert!(elapsed.as_secs_f64() < 3.0, "retire_legacy_keys took too long: {elapsed:?}");
+
+        // All keyed rows + all orphaned legacy rows remain intact.
+        let hot = count_where(&db, "requests", "1=1");
+        let arch = count_where(&db, "archived_requests", "1=1");
+        assert_eq!(hot, 4_000);
+        assert_eq!(arch, 1_000 + orphan_count);
+        drop(db);
+
+        // Steady-state sync marks `legacy_keys_retired_v1 = 1` once, then skips retirement on subsequent syncs even
+        // when orphaned legacy rows remain.
+        sync_and_archive(&state, &cache, now, true).unwrap();
+        let db = open_ro(&state).unwrap();
+        let first_sync = meta_f64(&db, "last_sync_at").unwrap();
+        drop(db);
+
+        sync_and_archive(&state, &cache, now + 10.0, false).unwrap();
+        let db = open_ro(&state).unwrap();
+        let second_sync = meta_f64(&db, "last_sync_at").unwrap();
+        drop(db);
+        assert!((second_sync - first_sync).abs() < 1e-9, "steady sync rewrote DB unexpectedly");
 
         let _ = std::fs::remove_dir_all(&root);
     }

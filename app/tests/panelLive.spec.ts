@@ -342,7 +342,7 @@ test('历史 tab in desktop panel shows 5 rows by default, expands details, filt
   await expect(history.locator('.row .model').first()).toHaveText('claude-sonnet-5-5');
 });
 
-test('LIVE-HOLD-1: 5s refresh with writeback jitter, skipped beat, and 30s standby replay never flash 0 during steady output', async ({ page }) => {
+test('LIVE-HOLD-1 & LIVE-HOLD-2: chronological real-time polling at 2.1s/5.2s never dips between polls, turn 2 ramps immediately, and turn-end batch flush stays visible on stop', async ({ page }) => {
   await open(page);
   const res = await page.evaluate(async () => {
     const liveModPath = '/src/lib/live.ts';
@@ -357,29 +357,82 @@ test('LIVE-HOLD-1: 5s refresh with writeback jitter, skipped beat, and 30s stand
         tokens: output * 10, output, cost: output * 0.0001, requests: 1, history: [output * 10],
       }],
     });
-    const feed = new LiveFeed();
-    feed.intervalMs = 5_000;
     const t0 = 1_760_000_000_000;
-    const ticks: [number, number][] = [
+
+    // 1) Chronological 5.2s+jitter & skipped beat at 20 tok/s, queried every 0.1s BEFORE future readings arrive!
+    const feed5s = new LiveFeed();
+    feed5s.intervalMs = 5_000;
+    const ticks5s: [number, number][] = [
       [0, 0],
-      [5_400, 108],
-      [11_700, 234], // 6.3s jittered interval -> 126 / 6.3 = 20 tok/s
-      [17_200, 344], // 5.5s jittered interval -> 110 / 5.5 = 20 tok/s
-      [27_600, 552], // 10.4s skipped beat -> 208 / 10.4 = 20 tok/s
-      [33_100, 662], // 5.5s next reading -> 110 / 5.5 = 20 tok/s
+      [5_200, 104],
+      [10_400, 208],
+      [15_600, 312],
+      [26_000, 520], // 10.4s skipped beat
+      [31_200, 624],
     ];
-    for (const [ms, out] of ticks) feed.add(dash(out), t0 + ms);
-    const liveRates: number[] = [];
-    // After the initial ramp tick, steady output holds exact 20 tok/s without 0-flash or 0.90x/1.36x oscillation (LIVE-HOLD-2).
-    for (let sec = 12; sec <= 33; sec++) liveRates.push(feed.rate(t0 + sec * 1000) ?? -1);
+    const rates5s: number[] = [];
+    for (let i = 0; i < ticks5s.length; i++) {
+      const [ms, out] = ticks5s[i];
+      feed5s.add(dash(out), t0 + ms);
+      if (i >= 2) {
+        const nextMs = i + 1 < ticks5s.length ? ticks5s[i + 1][0] : ms + 4_000;
+        for (let t = ms; t < nextMs; t += 100) rates5s.push(feed5s.rate(t0 + t) ?? -1);
+      }
+    }
 
-    // 2.1s cadence steady 25 tok/s: zero 0.76x/1.15x overlap oscillation.
-    const steady2s = new LiveFeed();
-    steady2s.intervalMs = 2_000;
-    for (let k = 0; k <= 8; k++) steady2s.add(dash(k * 52.5), t0 + k * 2_100);
-    const steadyRates: number[] = [];
-    for (let sec = 5; sec <= 16; sec++) steadyRates.push(steady2s.rate(t0 + sec * 1000) ?? -1);
+    // 2) Chronological 2.1s cadence at 25 tok/s, queried every 0.1s BEFORE future readings arrive!
+    const feed2s = new LiveFeed();
+    feed2s.intervalMs = 2_000;
+    const rates2s: number[] = [];
+    for (let k = 0; k <= 10; k++) {
+      const ms = k * 2_100;
+      feed2s.add(dash(k * 52.5), t0 + ms);
+      if (k >= 2) {
+        for (let t = ms; t < ms + 2_100; t += 100) rates2s.push(feed2s.rate(t0 + t) ?? -1);
+      }
+    }
 
+    // 3) Multi-turn warm-up: Turn 1 at 100 tok/s -> 40s pause -> Turn 2 at 100 tok/s must reach 100 tok/s by 4s!
+    const turns = new LiveFeed();
+    turns.intervalMs = 2_000;
+    let total = 0;
+    let turn1At4s = 0;
+    let turn2At4s = 0;
+    for (let s = 0; s <= 12; s += 2) {
+      if (s > 0) total += 200;
+      turns.add(dash(total), t0 + s * 1000);
+      if (s === 4) turn1At4s = turns.rate(t0 + s * 1000) ?? 0;
+    }
+    for (let s = 14; s <= 52; s += 2) {
+      turns.add(dash(total), t0 + s * 1000);
+    }
+    const quietRate = turns.rate(t0 + 52_000) ?? -1;
+    for (let s = 54; s <= 64; s += 2) {
+      total += 200;
+      turns.add(dash(total), t0 + s * 1000);
+      if (s === 56) turn2At4s = turns.rate(t0 + s * 1000) ?? 0;
+    }
+
+    // 4) Turn-end flush arriving on the SAME refresh as `markStopped`: 15,000 tokens must peak well above 2,000 tokens!
+    const runTurnEnd = (finalDelta: number) => {
+      const f = new LiveFeed();
+      let acc = 0;
+      for (let s = 0; s <= 18; s += 2) {
+        if (s > 0) acc += 40; // 20 tok/s steady
+        f.add(dash(acc), t0 + s * 1000);
+      }
+      acc += finalDelta;
+      f.add(dash(acc), t0 + 20_000);
+      f.markStopped(t0 + 20_000, 'claude');
+      const grid: number[] = [];
+      for (let t = 0; t <= 24_000; t += 500) grid.push(t0 + t);
+      const curve = f.smoothRates(grid);
+      return { peak: Math.max(...curve), end: curve[curve.length - 1] };
+    };
+    const end2k = runTurnEnd(2_000);
+    const end15k = runTurnEnd(15_000);
+
+    // 5) 30s standby replay stays smooth at 20 tok/s across the full span.
     const standby = new LiveFeed();
     standby.history = 300_000;
     standby.add(dash(0), t0, false, false);
@@ -388,16 +441,25 @@ test('LIVE-HOLD-1: 5s refresh with writeback jitter, skipped beat, and 30s stand
     standby.add(dash(1800), t0 + 90_000, false, true);
     const probes = [5, 15, 25, 35, 45, 55, 65, 75, 85].map((s) => t0 + s * 1000);
     const standbyRates: (number | null)[] = standby.rateSeries(probes);
-    return { liveRates, steadyRates, standbyRates };
+
+    return {
+      min5s: Math.min(...rates5s), max5s: Math.max(...rates5s),
+      min2s: Math.min(...rates2s), max2s: Math.max(...rates2s),
+      turn1At4s, quietRate, turn2At4s,
+      end2k, end15k, standbyRates,
+    };
   });
-  for (const r of res.liveRates) {
-    expect(r).toBeGreaterThan(19);
-    expect(r).toBeLessThan(21);
-  }
-  for (const r of res.steadyRates) {
-    expect(r).toBeGreaterThan(24);
-    expect(r).toBeLessThan(26);
-  }
+  expect(res.min5s).toBeGreaterThan(19.5);
+  expect(res.max5s).toBeLessThan(20.5);
+  expect(res.min2s).toBeGreaterThan(24.5);
+  expect(res.max2s).toBeLessThan(25.5);
+  expect(res.turn1At4s).toBeCloseTo(100, 0);
+  expect(res.quietRate).toBe(0);
+  expect(res.turn2At4s).toBeCloseTo(100, 0);
+  expect(res.end15k.peak).toBeGreaterThan(res.end2k.peak * 1.8);
+  expect(res.end15k.peak).toBeGreaterThan(220);
+  expect(res.end15k.peak).toBeLessThan(500);
+  expect(res.end15k.end).toBe(0);
   for (const r of res.standbyRates) {
     expect(r).not.toBeNull();
     expect(r!).toBeGreaterThan(18);

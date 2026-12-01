@@ -17,6 +17,8 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 use tauri::AppHandle;
 
+type HistoryEnv = (Option<PathBuf>, Option<String>);
+
 #[derive(Default)]
 struct LiveWakeState {
     /// Last non-blocking live-wake timestamp in Unix ms (deduplicates concurrent web/phone viewers).
@@ -44,6 +46,9 @@ pub struct Files {
     turn: tokio_mutex::Mutex,
     /// Tracks our own live-wake cadence and writeback separately from external snapshot writes.
     live_wake: Mutex<LiveWakeState>,
+    /// Cached `(config.local.sh mtime, (codex_home, timezone))` sourced via bash so repeated history queries avoid
+    /// re-spawning `/bin/bash` while still picking up edits (`HIST-10`).
+    history_env: Mutex<Option<(Option<SystemTime>, HistoryEnv)>>,
     /// Generation counter + Condvar: wakes the snapshot watcher immediately without losing wakeups.
     watch_wake: (Mutex<u64>, Condvar),
     /// How long a claimed action is waited on: as long as a question the plugin asks (it may be waiting on the user),
@@ -149,6 +154,7 @@ impl Files {
             state: Mutex::new((false, 0.0)),
             turn: tokio_mutex::Mutex::default(),
             live_wake: Mutex::new(LiveWakeState::default()),
+            history_env: Mutex::new(None),
             watch_wake: (Mutex::new(0), Condvar::new()),
             claimed_limit: CLAIMED_LIMIT,
         })
@@ -166,6 +172,7 @@ impl Files {
             state: Mutex::new((false, 0.0)),
             turn: tokio_mutex::Mutex::default(),
             live_wake: Mutex::new(LiveWakeState::default()),
+            history_env: Mutex::new(None),
             watch_wake: (Mutex::new(0), Condvar::new()),
             claimed_limit: CLAIMED_LIMIT,
         }
@@ -180,42 +187,34 @@ impl Files {
         PathBuf::from(starmeter_core::desktop::state_dir(starmeter_core::desktop::Shell::current(), &env))
     }
 
-    /// Reads optional `OCX_TIMEZONE` and `CODEX_HOME` overrides from `<state_dir>/config.local.sh` (falling back to
-    /// process environment) so SwiftBar's panel honors plugin-level settings even when launched via `open -a` (`HIST-10`).
+    /// Reads optional `OCX_TIMEZONE` and `CODEX_HOME` overrides from `<state_dir>/config.local.sh` via the same bash
+    /// sourcing helper used by the standalone macOS app (properly handling inline comments and `$HOME` expansion),
+    /// cached by `config.local.sh` mtime so repeated history polls incur only a single `stat` (`HIST-10`).
     pub fn history_context(&self) -> (Option<PathBuf>, Option<String>) {
-        let state = self.state_dir();
-        let mut overrides = std::collections::HashMap::new();
-        if let Ok(text) = std::fs::read_to_string(state.join("config.local.sh")) {
-            for line in text.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') {
-                    continue;
-                }
-                let body = trimmed.strip_prefix("export ").map(str::trim).unwrap_or(trimmed);
-                if let Some((k, raw)) = body.split_once('=') {
-                    let key = k.trim();
-                    if matches!(key, "OCX_TIMEZONE" | "TZ" | "CODEX_HOME") {
-                        let val = raw.trim().trim_matches('"').trim_matches('\'').trim();
-                        if !val.is_empty() {
-                            overrides.insert(key.to_string(), val.to_string());
-                        }
-                    }
-                }
-            }
+        let config_path = self.state_dir().join("config.local.sh");
+        let mtime = modified(&config_path);
+        if let Ok(guard) = self.history_env.lock()
+            && let Some((cached_mtime, ref cached)) = *guard
+            && cached_mtime == mtime
+        {
+            return cached.clone();
         }
-        let codex_home = overrides
-            .get("CODEX_HOME")
-            .cloned()
-            .or_else(|| std::env::var("CODEX_HOME").ok().filter(|s| !s.trim().is_empty()))
-            .map(PathBuf::from)
-            .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".codex")));
-        let tz = overrides
-            .get("OCX_TIMEZONE")
-            .or_else(|| overrides.get("TZ"))
-            .cloned()
-            .or_else(|| std::env::var("OCX_TIMEZONE").ok().filter(|s| !s.trim().is_empty()))
-            .or_else(|| std::env::var("TZ").ok().filter(|s| !s.trim().is_empty()));
-        (codex_home, tz)
+        let mut env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        if config_path.is_file()
+            && let Some(loaded) = starmeter_core::desktop::sourced(&config_path.to_string_lossy(), &env)
+        {
+            env = loaded;
+        }
+        let non_empty = |key: &str| env.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()).map(str::to_string);
+        let codex_home = non_empty("CODEX_HOME")
+            .map(|raw| starmeter_core::files::paths::expand_user(&raw))
+            .or_else(|| non_empty("HOME").map(|h| PathBuf::from(h).join(".codex")));
+        let tz = non_empty("OCX_TIMEZONE").or_else(|| non_empty("TZ"));
+        let result = (codex_home, tz);
+        if let Ok(mut guard) = self.history_env.lock() {
+            *guard = Some((mtime, result.clone()));
+        }
+        result
     }
 
     /// Modification timestamp of the snapshot file (single `stat`, zero file read/JSON parse).
@@ -784,5 +783,35 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(folder);
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn history_context_sources_config_local_sh_with_comments_and_home_expansion() {
+        let root = folder().with_extension("hist-ctx");
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).expect("state dir");
+        let snapshot = root.join("panel-view.json");
+        std::fs::write(&snapshot, b"{}").expect("snapshot");
+        std::fs::write(
+            state.join("config.local.sh"),
+            "export OCX_TIMEZONE=\"Asia/Taipei\"  # Default: system timezone.\nexport CODEX_HOME=\"$HOME/custom-codex\"  # Custom path\n",
+        )
+        .expect("config.local.sh");
+        let args = vec![
+            "app".to_string(),
+            "--plugin".into(),
+            "/x/starmeter.30s.sh".into(),
+            "--snapshot".into(),
+            snapshot.to_string_lossy().into_owned(),
+            "--state-dir".into(),
+            state.to_string_lossy().into_owned(),
+        ];
+        let files = Files::from_args(&args).expect("panel mode");
+        let (codex_home, tz) = files.history_context();
+        assert_eq!(tz.as_deref(), Some("Asia/Taipei"));
+        let expected_codex = PathBuf::from(std::env::var("HOME").expect("HOME")).join("custom-codex");
+        assert_eq!(codex_home.as_deref(), Some(expected_codex.as_path()));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

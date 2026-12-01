@@ -293,12 +293,16 @@ export class LiveFeed {
   }
 
   /** Continuous 15s rolling average output rate at each of `times` (rising) in O(samples + times).
-   *  - Normal & 30s standby intervals interpolate output linearly across `[prevAt, s.at]` so steady streams at any
-   *    cadence (1s, 2.1s, 5s+jitter, skipped beat, 30s standby) produce exact constant Token/s with zero oscillation
-   *    and zero 0-flashes (`LIVE-HOLD-1`, `LIVE-HOLD-2`).
+   *  - Normal & 30s standby intervals interpolate output linearly across `[prevAt, s.at]` and anchor the rolling
+   *    window end to `min(at, lastSampleAt)` (until `at - lastSampleAt >= winMs`) so steady streams at any cadence
+   *    (1s, 2.1s, 5.2s+jitter, skipped beat, 30s standby) produce exact constant Token/s between polls with zero
+   *    sawtooth dip and zero 0-flashes (`LIVE-HOLD-1`, `LIVE-HOLD-2`).
+   *  - Each output burst tracks its own start so turn 2, turn 3, ... after a pause or stop reach true speed on their
+   *    second tick instead of ramping slowly over 15s (`LIVE-HOLD-2`).
    *  - Large single-tick turn-end batch flushes (`> 3,000` output tokens in one poll, e.g. a 60s thinking turn written
-   *    atomically at completion) are spread over `min(60s, max(15s, delta / 250))` preserving exact token conservation
-   *    so Token/s never spikes to unrealistic 5,000+ values.
+   *    atomically at completion) are spread backward over `[max(s.at - batchMs, prevBarrier), s.at]` (15s–60s) so
+   *    even when the session stops on the exact same poll, the turn's output stays visible on the curve without
+   *    spiking to unrealistic 5,000+ values or bleeding into earlier turns (`LIVE-HOLD-2`).
    *  - Per-tool `markStopped` timestamps cleanly zero out stopped tools without affecting sibling tools (`LIVE-MIX-1`). */
   rateSeries(times: number[], id?: string): (number | null)[] {
     const list = this.samples;
@@ -324,45 +328,61 @@ export class LiveFeed {
     const stopList = this.stops.get(id ?? '') ?? [];
     const winMs = this.effectiveHoldMs(), winSec = winMs / 1000;
     const firstSampleAt = list[0].at;
+    const lastSampleAt = list[list.length - 1].at;
 
-    // Build piecewise-linear cumulative output curve for normal/standby streaming, plus additive batch segments for
-    // huge single-tick turn-end flushes (> BATCH_FLUSH_TOKENS) so every token is conserved without 2s/5s division spikes.
+    // Build piecewise-linear cumulative output curves for normal/standby streaming and backward-spread batch flushes,
+    // plus per-burst start markers so every new turn ramps cleanly from elapsed time.
     type Knot = { at: number; cum: number };
+    type Burst = { start: number; landings: number; steady: boolean };
     type BatchSeg = { start: number; end: number; rate: number };
     const knots: Knot[] = [{ at: firstSampleAt, cum: 0 }];
+    const bursts: Burst[] = [];
     const batches: BatchSeg[] = [];
     let prevAt = firstSampleAt;
     let prevOut = output(list[0]);
     let cum = 0;
-    let normalLandings = 0;
-    let firstNormalAt: number | null = null;
+    let lastCutAt = -Infinity;
+    let currentBurst: Burst | null = null;
+    let lastBurstEnd = -Infinity;
+    let stopScan = 0;
+    let lastStopBeforePrev = -Infinity;
     for (let i = 1; i < list.length; i++) {
       const s = list[i];
+      while (stopScan < stopList.length && stopList[stopScan] <= prevAt) {
+        lastStopBeforePrev = stopList[stopScan++];
+      }
       const current = output(s);
-      const dt = Math.max(0, s.at - prevAt);
       const delta = Math.max(0, current - prevOut);
       if (s.cut) {
         knots.push({ at: s.at, cum });
-        firstNormalAt = null;
-        normalLandings = 0;
+        lastCutAt = s.at;
+        currentBurst = null;
+        lastBurstEnd = -Infinity;
       } else if (delta > 0) {
         if (!s.coarse && delta > BATCH_FLUSH_TOKENS) {
-          // Turn-end batch flush: spread across [s.at, s.at + batchMs] (15s–60s) with exact conservation.
+          // Turn-end batch flush: spread backward over `[start, s.at]` (15s–60s), clamped by any prior cut or stop,
+          // so the curve reflects the full flush even when `markStopped(s.at)` fires on the exact same poll.
           const batchMs = Math.min(LiveFeed.window, Math.max(winMs, (delta / BATCH_FLUSH_BASE_RATE) * 1000));
-          batches.push({ start: s.at, end: s.at + batchMs, rate: delta / (batchMs / 1000) });
-          knots.push({ at: s.at, cum });
+          const barrier = Math.max(lastCutAt, lastStopBeforePrev);
+          const rawStart = s.at - batchMs;
+          const start = barrier > rawStart && barrier < s.at ? barrier : rawStart;
+          const spanSec = Math.max(1, (s.at - start) / 1000);
+          batches.push({ start, end: s.at, rate: delta / spanSec });
+          if (s.at > knots[knots.length - 1].at) knots.push({ at: s.at, cum });
         } else {
-          // Normal or 30s standby interval: interpolate linearly across [prevAt, s.at].
+          // Normal or 30s standby interval: interpolate linearly across `[prevAt, s.at]`.
           if (knots[knots.length - 1].at < prevAt) knots.push({ at: prevAt, cum });
           cum += delta;
           knots.push({ at: s.at, cum });
-          if (s.coarse && i === list.length - 1 && dt > 0) {
-            // Extend tail coarse standby rate smoothly for `winMs` past `s.at` until the first live tick arrives.
-            const tailRate = delta / Math.max(winSec, dt / 1000);
-            batches.push({ start: s.at, end: s.at + winMs, rate: tailRate });
+          const stoppedSinceLastBurst = lastStopBeforePrev >= lastBurstEnd && lastStopBeforePrev <= prevAt;
+          if (!currentBurst || stoppedSinceLastBurst || prevAt - lastBurstEnd >= winMs) {
+            currentBurst = { start: prevAt, landings: 1, steady: !!s.coarse };
+            bursts.push(currentBurst);
+          } else {
+            currentBurst.landings++;
+            if (currentBurst.landings >= 2) currentBurst.steady = true;
           }
-          if (firstNormalAt === null) firstNormalAt = prevAt;
-          normalLandings++;
+          lastBurstEnd = s.at;
         }
       } else if (s.at > knots[knots.length - 1].at) {
         knots.push({ at: s.at, cum });
@@ -371,23 +391,42 @@ export class LiveFeed {
       prevOut = current;
     }
 
-    // Apply stop markers to batch segments: any batch started <= tStop ends at tStop.
-    if (stopList.length && batches.length) {
-      let si = 0;
+    // Convert backward batch segments into a single piecewise-linear cumulative curve via sweep line.
+    const batchKnots: Knot[] = [];
+    if (batches.length) {
+      const events: { at: number; dr: number }[] = [];
       for (const b of batches) {
-        while (si < stopList.length && stopList[si] < b.start) si++;
-        if (si < stopList.length && stopList[si] < b.end) b.end = stopList[si];
+        events.push({ at: b.start, dr: b.rate });
+        events.push({ at: b.end, dr: -b.rate });
+      }
+      events.sort((a, b) => a.at - b.at);
+      let rate = 0;
+      let bCum = 0;
+      let prevT = events[0].at;
+      batchKnots.push({ at: prevT, cum: 0 });
+      for (let i = 0; i < events.length; ) {
+        const t = events[i].at;
+        if (t > prevT) {
+          bCum += rate * ((t - prevT) / 1000);
+          batchKnots.push({ at: t, cum: bCum });
+          prevT = t;
+        }
+        while (i < events.length && events[i].at === t) {
+          rate += events[i].dr;
+          i++;
+        }
       }
     }
 
-    // Helper: evaluate piecewise-linear `cum` at timestamp `t` using a monotonic cursor `k`.
-    const evalCum = (t: number, cursor: { idx: number }): number => {
-      const n = knots.length;
-      if (t <= knots[0].at) return knots[0].cum;
-      while (cursor.idx + 1 < n && knots[cursor.idx + 1].at <= t) cursor.idx++;
+    // Helper: evaluate piecewise-linear cumulative curve at timestamp `t` using a monotonic cursor.
+    const evalKnot = (ks: Knot[], t: number, cursor: { idx: number }): number => {
+      const n = ks.length;
+      if (!n) return 0;
+      if (t <= ks[0].at) return ks[0].cum;
+      while (cursor.idx + 1 < n && ks[cursor.idx + 1].at <= t) cursor.idx++;
       const i = cursor.idx;
-      if (i + 1 >= n) return knots[n - 1].cum;
-      const a = knots[i], b = knots[i + 1];
+      if (i + 1 >= n) return ks[n - 1].cum;
+      const a = ks[i], b = ks[i + 1];
       if (b.at <= a.at) return b.cum;
       const f = (t - a.at) / (b.at - a.at);
       return a.cum + (b.cum - a.cum) * f;
@@ -396,11 +435,11 @@ export class LiveFeed {
     const out = new Array<number | null>(times.length);
     const curHi = { idx: 0 };
     const curLo = { idx: 0 };
+    const bCurHi = { idx: 0 };
+    const bCurLo = { idx: 0 };
     let stopIdx = 0;
     let lastStop = -Infinity;
-    let batchIdx = 0;
-    const activeBatches: BatchSeg[] = [];
-    let activeBatchSum = 0;
+    let burstIdx = 0;
     for (let ti = 0; ti < times.length; ti++) {
       const at = times[ti];
       if (at < firstSampleAt) {
@@ -410,40 +449,29 @@ export class LiveFeed {
       while (stopIdx < stopList.length && stopList[stopIdx] <= at) {
         lastStop = stopList[stopIdx++];
       }
-      // Rolling window `[lo, at]` bounded below by `lastStop` so stopped sessions drop immediately to 0!
-      const lo = Math.max(at - winMs, lastStop);
-      // During the startup ramp of a steady multi-tick stream (< winMs elapsed), divide by actual elapsed time
-      // so the figure reaches true speed immediately instead of ramping slowly over 15s.
-      const streamElapsed = firstNormalAt !== null && normalLandings >= 2 ? at - firstNormalAt : winMs;
-      const denomSec = Math.max(1, Math.min(winMs, Math.max(at - lo, 0), streamElapsed > 0 ? streamElapsed : winMs)) / 1000;
-      const rolling = at > lo ? Math.max(0, evalCum(at, curHi) - evalCum(lo, curLo)) / (lastStop > at - winMs ? winSec : denomSec) : 0;
-
-      // Single-pass active batch sum.
-      while (batchIdx < batches.length && batches[batchIdx].start <= at) {
-        const b = batches[batchIdx++];
-        if (b.end > at) {
-          activeBatches.push(b);
-          activeBatchSum += b.rate;
-        }
+      // Once no new reading has arrived for `winMs`, the held rate expires to 0.
+      if (at - lastSampleAt >= winMs) {
+        out[ti] = 0;
+        continue;
       }
-      if (activeBatches.length) {
-        let w = 0;
-        let removed = false;
-        for (let ai = 0; ai < activeBatches.length; ai++) {
-          const b = activeBatches[ai];
-          if (b.end <= at) {
-            activeBatchSum -= b.rate;
-            removed = true;
-          } else {
-            activeBatches[w++] = b;
-          }
-        }
-        if (removed) {
-          activeBatches.length = w;
-          if (w === 0) activeBatchSum = 0;
-        }
+      // Anchor the rolling window end at the latest reading so real-time rate stays steady between polls (`LIVE-HOLD-2`).
+      const evalAt = Math.min(at, lastSampleAt);
+      const lo = Math.max(evalAt - winMs, lastStop);
+      if (evalAt <= lo) {
+        out[ti] = 0;
+        continue;
       }
-      const totalRate = rolling + activeBatchSum;
+      // Track active burst so turn 2, turn 3, ... reach true speed immediately on their 2nd tick instead of waiting 15s.
+      while (burstIdx + 1 < bursts.length && bursts[burstIdx + 1].start <= evalAt) burstIdx++;
+      const burst = bursts.length && bursts[burstIdx].start <= evalAt ? bursts[burstIdx] : null;
+      const inBurstRamp =
+        !!burst && burst.steady && burst.start >= lastStop && evalAt - burst.start < winMs && evalAt > burst.start;
+      const denomSec = inBurstRamp ? Math.max(1, Math.min(winMs, evalAt - burst.start)) / 1000 : winSec;
+      const normalRolling = Math.max(0, evalKnot(knots, evalAt, curHi) - evalKnot(knots, lo, curLo)) / denomSec;
+      const batchRolling = batchKnots.length
+        ? Math.max(0, evalKnot(batchKnots, evalAt, bCurHi) - evalKnot(batchKnots, lo, bCurLo)) / winSec
+        : 0;
+      const totalRate = normalRolling + batchRolling;
       out[ti] = totalRate < RATE_FLOOR ? 0 : totalRate;
     }
     return out;
