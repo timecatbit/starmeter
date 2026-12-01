@@ -66,6 +66,10 @@
     if (next.has(id)) next.delete(id); else next.add(id);
     opened = next;
   }
+
+  const hasMs = $derived(items.some((row) => row.ms != null && row.ms > 0));
+  const hasSpeed = $derived(items.some((row) => row.speed != null && row.speed > 0));
+  const hasStatus = $derived(items.some((row) => row.status != null));
 </script>
 
 <div class="stage-history" class:desk>
@@ -110,22 +114,23 @@
       <table class="history-table">
         <thead>
           <tr>
+            <th>{t('时间')}</th>
             <th>AGENT</th>
             <th>{t('模型')}</th>
             <th class="r">{t('输入')}</th>
             <th class="r">{t('输出')}</th>
             <th class="r">{t('缓存命中')}</th>
             <th class="r">{t('费用')}</th>
-            <th class="r">{t('耗时')}</th>
-            <th class="r">{t('速度')}</th>
-            <th class="r">{t('状态')}</th>
-            <th class="r">{t('时间')}</th>
+            {#if hasMs}<th class="r">{t('耗时')}</th>{/if}
+            {#if hasSpeed}<th class="r">{t('速度')}</th>{/if}
+            {#if hasStatus}<th class="r">{t('状态')}</th>{/if}
           </tr>
         </thead>
         <tbody>
           {#each items as row (row.id)}
             {@const statusKind = historyStatusKind(row.status)}
             <tr>
+              <td class="num muted nowrap">{historyTime(row.ts)}</td>
               <td class="nowrap">
                 <span class="agent-cell">
                   <span class="tool-dot" style:background={toolColour(row.source, panel.dark)} aria-hidden="true"></span>
@@ -140,16 +145,17 @@
               <td class="r num">{historyTokens(row.output)}</td>
               <td class="r num">{historyCacheRate(row.cacheRate)}</td>
               <td class="r num strong">{historyCost(row.cost)}</td>
-              <td class="r num" title={row.ttftMs != null ? `${t('首字耗时')} ${historySec(row.ttftMs)}` : ''}>{historySec(row.ms)}</td>
-              <td class="r num">{historySpeed(row.speed)}</td>
-              <td class="r num nowrap">
-                {#if row.status != null}
-                  <span class="status {statusKind}"><span class="status-dot"></span>{row.status}</span>
-                {:else}
-                  <span class="muted">—</span>
-                {/if}
-              </td>
-              <td class="r num muted nowrap">{historyTime(row.ts)}</td>
+              {#if hasMs}<td class="r num" title={row.ttftMs != null ? `${t('首字耗时')} ${historySec(row.ttftMs)}` : ''}>{historySec(row.ms)}</td>{/if}
+              {#if hasSpeed}<td class="r num">{historySpeed(row.speed)}</td>{/if}
+              {#if hasStatus}
+                <td class="r num nowrap">
+                  {#if row.status != null}
+                    <span class="status {statusKind}"><span class="status-dot"></span>{row.status}</span>
+                  {:else}
+                    <span class="muted">—</span>
+                  {/if}
+                </td>
+              {/if}
             </tr>
           {/each}
         </tbody>

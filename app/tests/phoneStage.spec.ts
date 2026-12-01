@@ -265,16 +265,21 @@ test('网页版 for SwiftBar\'s panel: the computer\'s range and grouping only, 
   await expect(page.getByRole('radiogroup', { name: '卡片分组' }).getByRole('radio')).toHaveText(['工具', '会话', '历史']);
 });
 
-test('网页版 历史: full-width 10-column request log table on desktop with Magpie latency, search, and archive scope', async ({ page }) => {
+test('网页版 历史: full-width request log table starts with 时间, hides empty latency/speed/status columns, and supports search & archive scope', async ({ page }) => {
   await phone(page, { width: 1440, height: 900 });
   const tabs = page.getByRole('radiogroup', { name: '卡片分组' });
   await tabs.getByRole('radio', { name: '历史' }).click();
   await expect(page.locator('.stage .history-full-pane')).toBeVisible();
-  await expect(page.locator('.stage .history-table thead th')).toHaveText(['AGENT', '模型', '输入', '输出', '缓存命中', '费用', '耗时', '速度', '状态', '时间']);
+  await expect(page.locator('.stage .history-table thead th')).toHaveText(['时间', 'AGENT', '模型', '输入', '输出', '缓存命中', '费用', '耗时', '速度', '状态']);
   await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(5);
   await expect(page.locator('.stage .history-table')).toContainText('gemini-4-carbon');
   await expect(page.locator('.stage .history-table')).toContainText('63 token/秒');
-  // Filter to archived only
+  // Filter to Claude (no latency/speed/status): empty columns are hidden automatically.
+  await page.locator('.stage .stage-history').getByRole('button', { name: 'Claude', exact: true }).click();
+  await expect(page.locator('.stage .history-table thead th')).toHaveText(['时间', 'AGENT', '模型', '输入', '输出', '缓存命中', '费用']);
+  await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(1);
+  // Filter back to all sources, then archived only
+  await page.locator('.stage .stage-history').getByRole('button', { name: '全部来源', exact: true }).click();
   await page.locator('.stage .stage-history').getByRole('button', { name: '已归档', exact: true }).click();
   await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(1);
   await expect(page.locator('.stage .history-table')).toContainText('claude-sonnet-5-5');
