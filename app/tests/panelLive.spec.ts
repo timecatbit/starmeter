@@ -486,6 +486,7 @@ test('stickyRateCeiling rises for taller peaks, locks while winding down, gently
   expect(res.afterTailResting).toBe(res.high);
   expect(res.afterLongActive).toBeLessThan(res.high);
   expect(res.afterLongActive).toBeGreaterThan(40);
+  expect(Number.isInteger(res.afterLongActive)).toBe(true);
   expect(res.afterFlat).toBe(4);
 });
 

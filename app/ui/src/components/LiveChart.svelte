@@ -167,9 +167,11 @@
       }
       const target = rating ? { lo: 0, height: ratePeakCeiling }
         : { lo: 0, height: nice(Math.max(2000, ...points.map((s) => (feed.value(s) - from) * LINE.headroom))) };
-      // While zooming the live scale stands still; afterwards it eases to each new window.
+      // While zooming the live scale stands still; afterwards it eases to each new window (gentler when recovering down
+      // so the curve expands calmly while the round Y-axis label changes cleanly once).
+      const easeK = shown && target.height < shown.height ? 1 - Math.exp(-frameDt / 600) : 0.12;
       const range: Scale = zoom || !shown ? target
-        : { lo: shown.lo + (target.lo - shown.lo) * 0.12, height: shown.height + (target.height - shown.height) * 0.12 };
+        : { lo: shown.lo + (target.lo - shown.lo) * easeK, height: shown.height + (target.height - shown.height) * easeK };
       shown = range;
       const share = (value: number) => Math.max(0, value - range.lo) / range.height;
       const y = (value: number) => bottom - share(value) * plot.h;

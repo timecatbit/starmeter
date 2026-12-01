@@ -203,9 +203,9 @@
     ctx.font = `9.5px ${faces.text}`;
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'left';
-    // The top's rate over its line, once there is a speed to scale (a page just opened has none: no "4 Token/s" over
-    // nothing).
-    if (live.ready()) ctx.fillText(`${rateText(shownTop)} Token/s`, 0, y(shownTop) - 4);
+    // The top's round target rate over its line, once there is a speed to scale (using `top` instead of `shownTop`
+    // keeps the axis label calm instead of spinning through intermediate integers during easing).
+    if (live.ready()) ctx.fillText(`${rateText(top)} Token/s`, 0, y(shownTop) - 4);
     const ago = Math.round(span / 60_000);
     ctx.fillText(t('{n} 分钟前', { n: ago }), 0, H - 3);
     ctx.textAlign = 'right';

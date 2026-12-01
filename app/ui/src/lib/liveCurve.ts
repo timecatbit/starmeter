@@ -47,30 +47,33 @@ export function targetRateCeiling(highest: number, floor = 4): number {
 
 /** Sticky Y-axis ceiling: while winding down after a turn ends, the ceiling only rises and NEVER shrinks as an earlier
  *  taller peak scrolls off the left edge (eliminating sudden amplitude jumps). During a long active session where the
- *  visible peak has stayed well below the locked ceiling (`< 0.55 * prev`) for `>= 8s`, it gently recovers so steady
- *  active output doesn't stay glued to the bottom forever (`LIVE-HOLD-2`). Once flat (`highest <= 0.05`), resets to `floor`. */
+ *  visible peak has stayed well below the locked ceiling (`< 0.55 * prev`) for `>= 8s`, it steps cleanly once to the
+ *  new round `nice()` ceiling (never returning unrounded intermediate floats that would make Y-axis tick labels flash
+ *  every frame), while `easeCeiling` / `shown` glides the plotted curve smoothly (`LIVE-HOLD-2`). Once flat
+ *  (`highest <= 0.05`), resets to `floor`. */
 export function stickyRateCeiling(
   prev: number,
   highest: number,
   floor = 4,
   active = false,
   lowMs = 0,
-  dtMs = 0,
+  _dtMs = 0,
 ): number {
   if (highest <= 0.05) return floor;
   const needed = targetRateCeiling(highest, floor);
   if (needed >= prev) return needed;
-  if (active && lowMs >= 8_000 && needed < prev * 0.55 && dtMs > 0) {
-    const k = 1 - Math.exp(-Math.min(250, dtMs) / 6_000);
-    return Math.max(needed, prev + (needed - prev) * k);
+  if (active && lowMs >= 8_000 && needed < prev * 0.55) {
+    return needed;
   }
   return prev;
 }
 
-/** Frame-rate independent exponential easing toward `target`, never dipping under `highest * 1.04`. */
-export function easeCeiling(shown: number, target: number, highest: number, dtMs: number, still: boolean, tauMs = 120): number {
+/** Frame-rate independent exponential easing toward `target`, never dipping under `highest * 1.04`.
+ *  Rises snappily (`120ms`) so new peaks never clip, and eases down gently (`600ms`) when recovering in long sessions. */
+export function easeCeiling(shown: number, target: number, highest: number, dtMs: number, still: boolean, tauMs?: number): number {
   if (still) return target;
-  const next = Math.max(highest * 1.04, shown + (target - shown) * (1 - Math.exp(-Math.min(250, Math.max(0, dtMs)) / tauMs)));
+  const tau = tauMs ?? (target < shown ? 600 : 120);
+  const next = Math.max(highest * 1.04, shown + (target - shown) * (1 - Math.exp(-Math.min(250, Math.max(0, dtMs)) / tau)));
   return Math.abs(target - next) < target * 0.002 ? target : next;
 }
 
