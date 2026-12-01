@@ -180,6 +180,44 @@ impl Files {
         PathBuf::from(starmeter_core::desktop::state_dir(starmeter_core::desktop::Shell::current(), &env))
     }
 
+    /// Reads optional `OCX_TIMEZONE` and `CODEX_HOME` overrides from `<state_dir>/config.local.sh` (falling back to
+    /// process environment) so SwiftBar's panel honors plugin-level settings even when launched via `open -a` (`HIST-10`).
+    pub fn history_context(&self) -> (Option<PathBuf>, Option<String>) {
+        let state = self.state_dir();
+        let mut overrides = std::collections::HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(state.join("config.local.sh")) {
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                let body = trimmed.strip_prefix("export ").map(str::trim).unwrap_or(trimmed);
+                if let Some((k, raw)) = body.split_once('=') {
+                    let key = k.trim();
+                    if matches!(key, "OCX_TIMEZONE" | "TZ" | "CODEX_HOME") {
+                        let val = raw.trim().trim_matches('"').trim_matches('\'').trim();
+                        if !val.is_empty() {
+                            overrides.insert(key.to_string(), val.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let codex_home = overrides
+            .get("CODEX_HOME")
+            .cloned()
+            .or_else(|| std::env::var("CODEX_HOME").ok().filter(|s| !s.trim().is_empty()))
+            .map(PathBuf::from)
+            .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".codex")));
+        let tz = overrides
+            .get("OCX_TIMEZONE")
+            .or_else(|| overrides.get("TZ"))
+            .cloned()
+            .or_else(|| std::env::var("OCX_TIMEZONE").ok().filter(|s| !s.trim().is_empty()))
+            .or_else(|| std::env::var("TZ").ok().filter(|s| !s.trim().is_empty()));
+        (codex_home, tz)
+    }
+
     /// Modification timestamp of the snapshot file (single `stat`, zero file read/JSON parse).
     pub fn snapshot_modified(&self) -> Option<SystemTime> {
         modified(&self.snapshot)

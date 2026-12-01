@@ -119,6 +119,8 @@
 
   // The scale eases to a new top (a third of a second, up or down) instead of jumping; never under what is drawn.
   let shownTop = 4;
+  /** How long the visible peak has stayed well below `top` during an active long session (`LIVE-HOLD-2`). */
+  let lowStreakMs = 0;
   /** The highest the line reaches now. */
   let highest = 0;
   let frame = 0;
@@ -177,7 +179,13 @@
       if (tAt >= end - span && tAt <= end && totals[i] > visiblePeak) visiblePeak = totals[i];
     }
     highest = visiblePeak;
-    top = stickyRateCeiling(top, visiblePeak, 4);
+    const activelyStreaming = runningIds.size > 0 || (totals.at(-1) ?? 0) > 0.5;
+    if (activelyStreaming && visiblePeak > 0.05 && visiblePeak * LINE.headroom < top * 0.55) {
+      lowStreakMs += dt;
+    } else {
+      lowStreakMs = 0;
+    }
+    top = stickyRateCeiling(top, visiblePeak, 4, activelyStreaming, lowStreakMs, dt);
     shownTop = easeCeiling(shownTop, top, highest, dt, still);
     // The plot the whole width: the end's halo (8) and a reading's ripple in LINE.end at the right; the top's rate written
     // over its grid line inside, the times under the bottom.

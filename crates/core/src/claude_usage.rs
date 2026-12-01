@@ -821,7 +821,14 @@ fn index(
         .collect();
     added.sort_by(|a, b| a.file.cmp(&b.file).then(a.offset.cmp(&b.offset)).then(a.slot.cmp(&b.slot)));
     let is_isolated = !added.is_empty() && isolated(db, &added, allowed.as_ref())?;
+    // Backfill `canonical_keys` from already-indexed `records` when upgrading an older v5 DB (no transcript re-reads, HIST-8).
+    let missing_keys = db
+        .first("SELECT (SELECT COUNT(*) FROM canonical) > (SELECT COUNT(*) FROM canonical_keys)", &[])?
+        .and_then(|row| database::int(&row[0]))
+        .unwrap_or(0)
+        != 0;
     let needs_rebuild = rebuild
+        || missing_keys
         || old_scope.as_deref() != Some(scope.as_str())
         || (!added.is_empty() && !is_isolated && !patch_canonical(db, &added, allowed.as_ref())?);
     if needs_rebuild {

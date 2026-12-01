@@ -247,7 +247,7 @@
                 <div class="kv"><span>{t('速度')}</span><span>{historySpeed(row.speed)}</span></div>
               {/if}
               {#if row.project}
-                <div class="kv"><span>{t('项目')}</span><span>{row.project}</span></div>
+                <div class="kv"><span>{t('项目')}</span><span>{row.project === 'ChatGPT 项目' || row.project === 'ChatGPT 对话' ? t(row.project) : row.project}</span></div>
               {/if}
             </div>
           {/if}

@@ -217,7 +217,7 @@
                   <span>{row.agent || row.toolName}</span>
                 </span>
               </td>
-              <td class="mono clip" title={[row.requestedModel && row.requestedModel !== row.model ? `${t('请求模型')}: ${row.requestedModel}` : null, row.provider, row.account, row.project].filter(Boolean).join(' · ') || row.model}>
+              <td class="mono clip" title={[row.requestedModel && row.requestedModel !== row.model ? `${t('请求模型')}: ${row.requestedModel}` : null, row.provider, row.account, row.project ? (row.project === 'ChatGPT 项目' || row.project === 'ChatGPT 对话' ? t(row.project) : row.project) : null].filter(Boolean).join(' · ') || row.model}>
                 {row.model}
                 {#if row.archived}<span class="tag">{t('归档')}</span>{/if}
               </td>
@@ -283,7 +283,7 @@
                 <div class="kv"><span>{t('状态')}</span><span class="status {statusKind}"><span class="status-dot"></span>{row.status}</span></div>
               {/if}
               {#if row.project}
-                <div class="kv"><span>{t('项目')}</span><span>{row.project}</span></div>
+                <div class="kv"><span>{t('项目')}</span><span>{row.project === 'ChatGPT 项目' || row.project === 'ChatGPT 对话' ? t(row.project) : row.project}</span></div>
               {/if}
             </div>
           {/if}

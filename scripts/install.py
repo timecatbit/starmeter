@@ -309,7 +309,8 @@ def resume_phone_panel(destination, relative_app, state):
         return
     subprocess.run(
         ['/usr/bin/open', '-g', '-a', str(destination / relative_app),
-         '--args', '--swiftbar-panel', '--background', '--plugin', entry, '--snapshot', snapshot],
+         '--args', '--swiftbar-panel', '--background', '--plugin', entry, '--snapshot', snapshot,
+         '--state-dir', str(state)],
         capture_output=True, timeout=10, check=False,
     )
 

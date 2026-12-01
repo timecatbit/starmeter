@@ -290,13 +290,17 @@ export class LiveFeed {
   }
 
   /** Step-held output rate at each of `times` (rising) in O(samples + times) single-pass sweep; null before the first
-   *  sample. Coarse 30s idle standby readings are evenly spread across `[prevAt, s.at]` (no 5s comb teeth); normal
-   *  readings hold for `effectiveHoldMs()` and truncate cleanly at per-tool `markStopped` timestamps (`LIVE-HOLD-1`,
-   *  `LIVE-MIX-1`, `HIST-6`). */
+   *  sample. Each tool tracks non-overlapping per-interval step-hold segments (`delta / elapsed`, held steady until
+   *  the next output lands, `holdMs` elapses, or `markStopped` fires) so continuous output holds its exact true
+   *  Token/s without 0.76x/1.15x overlap oscillation (`LIVE-HOLD-1`, `LIVE-HOLD-2`). Coarse 30s idle standby readings
+   *  are evenly spread across `[prevAt, s.at]` with no 5s comb teeth. */
   rateSeries(times: number[], id?: string): (number | null)[] {
     const list = this.samples;
     if (!times.length) return [];
-    if (id === undefined && this.stops.size > 0 && !this.stops.has('')) {
+    if (!list.length) return times.map(() => null);
+    // Sum per-tool step-hold series for the total curve whenever per-tool outputs exist so simultaneous tools never
+    // truncate each other's held steps and stopping one tool never erases another (`LIVE-MIX-1`, `LIVE-HOLD-2`).
+    if (id === undefined && !this.stops.has('')) {
       const toolIds = new Set<string>();
       for (const s of list) for (const key of Object.keys(s.outputs ?? {})) toolIds.add(key);
       if (toolIds.size > 0) {
@@ -312,99 +316,83 @@ export class LiveFeed {
         });
       }
     }
-    if (!list.length) return times.map(() => null);
     const output = (s: Sample) => (id === undefined ? s.output : s.outputs?.[id] ?? 0);
     const stopList = this.stops.get(id ?? '') ?? [];
     const holdMs = this.effectiveHoldMs(), holdSec = holdMs / 1000;
+    const minSpanMs = Math.max(1_000, this.intervalMs * 0.75);
     const firstSampleAt = list[0].at;
     const minNeeded = times[0];
     const maxNeeded = times[times.length - 1];
 
-    // Build impulses in one pass over `list` and apply per-tool stop truncations in O(samples + stops).
-    type Impulse = { start: number; end: number; rate: number };
-    const impulses: Impulse[] = [];
+    // Build non-overlapping held rate segments in one pass over `list`.
+    type Segment = { start: number; end: number; rate: number };
+    const segments: Segment[] = [];
     let prevAt = firstSampleAt;
     let prevOut = output(list[0]);
+    let lastOutputAt: number | null = null;
     for (let i = 1; i < list.length; i++) {
       const s = list[i];
       const current = output(s);
       const dt = Math.max(0, s.at - prevAt);
       const delta = Math.max(0, current - prevOut);
-      if (delta > 0) {
+      if (s.cut) {
+        lastOutputAt = null;
+      } else if (delta > 0) {
         let start = s.at;
         let end = s.at + holdMs;
-        let rate = delta / holdSec;
+        let rate: number;
         if (s.coarse && dt > 0) {
-          // Evenly spread standby/coarse reading across the interval `[prevAt, s.at]` it represents, extending past
-          // `s.at` by `holdMs` only if it is the tail reading (no subsequent sample follows immediately).
+          // Evenly spread 30s standby/coarse reading across `[prevAt, s.at]`, extending by `holdMs` only at the tail.
           start = prevAt;
-          const isTail = i === list.length - 1;
-          end = isTail ? s.at + holdMs : s.at;
+          end = i === list.length - 1 ? s.at + holdMs : s.at;
           rate = delta / Math.max(holdSec, dt / 1000);
+        } else if (lastOutputAt !== null && s.at - lastOutputAt <= holdMs) {
+          // Continuous output stream: exact rate over actual elapsed time since previous output, replacing previous
+          // held step at `s.at` so steady streams show exact constant Token/s without overlap oscillation (`LIVE-HOLD-2`).
+          const spanMs = Math.max(minSpanMs, s.at - lastOutputAt);
+          rate = delta / (spanMs / 1000);
+        } else {
+          // First burst after silence/startup/gap: spread over baseline `RATE_HOLD` (5s).
+          rate = delta / (RATE_HOLD / 1000);
         }
-        if (end > minNeeded && start <= maxNeeded) {
-          impulses.push({ start, end, rate });
+        if (segments.length) {
+          const prevSeg = segments[segments.length - 1];
+          if (prevSeg.end > start) prevSeg.end = start;
         }
+        segments.push({ start, end, rate });
+        lastOutputAt = s.at;
       }
       prevAt = s.at;
       prevOut = current;
     }
 
-    // Apply stop markers: any impulse that started at or before `tStop` ends no later than `tStop`.
-    if (stopList.length && impulses.length) {
-      for (const imp of impulses) {
-        // Binary search or linear scan (stopList is tiny: only stops within `history` window).
-        for (let si = 0; si < stopList.length; si++) {
-          const tStop = stopList[si];
-          if (tStop >= imp.start) {
-            if (tStop < imp.end) imp.end = tStop;
-            break;
-          }
+    // Apply stop markers: any segment that started at or before `tStop` ends no later than `tStop`.
+    if (stopList.length && segments.length) {
+      let si = 0;
+      for (const seg of segments) {
+        while (si < stopList.length && stopList[si] < seg.start) si++;
+        if (si < stopList.length && stopList[si] < seg.end) {
+          seg.end = stopList[si];
         }
       }
     }
 
-    // Ensure impulses are sorted by `start` (coarse impulses start at `prevAt`, which is still monotonic except when
-    // preceded by a normal impulse at `prevAt`, so a fast sort handles every case cleanly).
-    impulses.sort((a, b) => a.start - b.start);
-
-    // Single-pass sweep over `times`, expiring finished impulses in O(1) amortized time.
+    // Single-pass sweep over `times` (segments are non-overlapping & strictly ordered by `start`), O(samples + times).
     const out = new Array<number | null>(times.length);
-    const active: Impulse[] = [];
-    let impIdx = 0;
-    let activeSum = 0;
+    let segIdx = 0;
     for (let ti = 0; ti < times.length; ti++) {
       const at = times[ti];
       if (at < firstSampleAt) {
         out[ti] = null;
         continue;
       }
-      while (impIdx < impulses.length && impulses[impIdx].start <= at) {
-        const imp = impulses[impIdx++];
-        if (imp.end > at) {
-          active.push(imp);
-          activeSum += imp.rate;
-        }
+      while (segIdx < segments.length && (segments[segIdx].end <= at || segments[segIdx].end <= minNeeded)) {
+        segIdx++;
       }
-      if (active.length) {
-        let write = 0;
-        let removed = false;
-        for (let ai = 0; ai < active.length; ai++) {
-          const imp = active[ai];
-          if (imp.end <= at) {
-            activeSum -= imp.rate;
-            removed = true;
-          } else {
-            active[write++] = imp;
-          }
-        }
-        if (removed) {
-          active.length = write;
-          // Recompute on drain to eliminate accumulated floating-point drift.
-          if (write === 0) activeSum = 0;
-        }
-      }
-      out[ti] = activeSum < RATE_FLOOR ? 0 : activeSum;
+      const seg = segIdx < segments.length && segments[segIdx].start <= at && at < segments[segIdx].end && segments[segIdx].start <= maxNeeded
+        ? segments[segIdx]
+        : null;
+      out[ti] = seg && seg.rate >= RATE_FLOOR ? seg.rate : 0;
     }
     return out;
   }

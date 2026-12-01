@@ -102,6 +102,9 @@
     // A log scale while the tools' lines are far apart in size, so a small one doesn't lie along the bottom.
     let logNow = false;
     let ratePeakCeiling = 5;
+    let lowStreakMs = 0;
+    let idleBlend = 0;
+    let lastDrawNow = 0;
     let drawnMode = modeNow, drawnOffset = feed.offset;
     // progress runs from 0 (the trend) to 1 (live): up when pinning, back down when unpinning.
     let zoom: { from: number; to: number; start: number; trend: Trend } | null = null;
@@ -158,9 +161,17 @@
       const nextLog = shouldUseLogScale(feed, times, order, base, newestSample, rating, logNow);
       if (nextLog !== logNow) { logNow = nextLog; shown = null; ratePeakCeiling = 5; }
       setAttr(canvas.dataset, 'scale', logNow ? 'log' : 'linear');
-      // Room over the highest the line reaches (LINE.headroom), held sticky while any wave is visible so earlier peaks
-      // scrolling off the left edge never abruptly stretch smaller bumps taller.
-      if (rating) ratePeakCeiling = stickyRateCeiling(ratePeakCeiling, rateEval?.highest ?? 0, 5);
+      // Room over the highest the line reaches (LINE.headroom), held sticky while winding down so earlier peaks
+      // scrolling off the left edge never abruptly stretch smaller bumps taller, with gentle recovery in long sessions.
+      const frameDt = lastDrawNow ? Math.min(250, Math.max(0, now - lastDrawNow)) : 33;
+      lastDrawNow = now;
+      if (rating) {
+        const peak = rateEval?.highest ?? 0;
+        const activeNow = runningSet.size > 0 || (rateEval?.totals.at(-1) ?? 0) > 0.5;
+        if (activeNow && peak > 0.05 && peak * LINE.headroom < ratePeakCeiling * 0.55) lowStreakMs += frameDt;
+        else lowStreakMs = 0;
+        ratePeakCeiling = stickyRateCeiling(ratePeakCeiling, peak, 5, activeNow, lowStreakMs, frameDt);
+      }
       const target = rating ? { lo: 0, height: ratePeakCeiling }
         : { lo: 0, height: nice(Math.max(2000, ...points.map((s) => (feed.value(s) - from) * LINE.headroom))) };
       // While zooming the live scale stands still; afterwards it eases to each new window.
@@ -355,6 +366,98 @@
         ctx.beginPath(); ctx.rect(liveRight - opened, plot.y - 10, opened + LINE.end, plot.h + 20); ctx.clip();
         const drawn = drawLines(ctx, { total: totalLine, tools: toolLines, base: bottom, plotTop: plot.y, totalColour: total, areaColour: total, dark, now, still: panel.reduceMotion });
         liveTip = drawn.end;
+
+        // Pinned & idle standby ambient wave: when no session is running and the live curve lies completely flat at 0,
+        // paint a serene drifting starry ripple, a gliding 4-point Starmeter star with soft stardust trail, and a quiet
+        // breathing caption so the pinned widget feels alive while waiting for the next request.
+        const idleAdded = base ? Math.max(0, (samples.at(-1)?.total ?? base.total) - base.total) : 0;
+        const idleNow = !zoom && runningSet.size === 0 && (rating ? (rateEval?.highest ?? 0) <= 0.05 : idleAdded <= 0.5);
+        const stepIn = idleNow ? Math.min(1, frameDt / 600) : -Math.min(1, frameDt / 240);
+        idleBlend = panel.reduceMotion ? (idleNow ? 1 : 0) : clamp(idleBlend + stepIn);
+        if (idleBlend > 0.01 && plot.w > 60) {
+          const tSec = now / 1000;
+          const waveY = (px: number, phase: number, amp: number, lift: number) => {
+            const u = (px - plot.x) / Math.max(1, liveRight - plot.x);
+            const env = Math.sin(u * Math.PI);
+            const s1 = Math.sin(u * Math.PI * 3.2 - tSec * 1.35 + phase);
+            const s2 = Math.sin(u * Math.PI * 6.0 - tSec * 2.1 + phase * 1.7) * 0.35;
+            return bottom - lift - env * (amp * (0.65 + 0.35 * (s1 + s2)));
+          };
+          if (!panel.reduceMotion) {
+            // Secondary faint harmonic wave
+            ctx.save();
+            ctx.beginPath();
+            const steps = 48;
+            for (let i = 0; i <= steps; i++) {
+              const px = plot.x + (i / steps) * (liveRight - plot.x);
+              const py = waveY(px, 1.4, 7.5, 4.5);
+              if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+            }
+            ctx.strokeStyle = alpha(accentColour, (dark ? 0.17 : 0.14) * idleBlend);
+            ctx.lineWidth = 1;
+            ctx.setLineDash([2.5, 3.5]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Primary serene starry wave + soft wash
+            ctx.beginPath();
+            for (let i = 0; i <= steps; i++) {
+              const px = plot.x + (i / steps) * (liveRight - plot.x);
+              const py = waveY(px, 0, 10, 6);
+              if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+            }
+            ctx.strokeStyle = alpha(accentColour, (dark ? 0.34 : 0.28) * idleBlend);
+            ctx.lineWidth = 1.25;
+            ctx.lineCap = 'round';
+            ctx.stroke();
+            ctx.lineTo(liveRight, bottom);
+            ctx.lineTo(plot.x, bottom);
+            ctx.closePath();
+            const wash = ctx.createLinearGradient(0, bottom - 22, 0, bottom);
+            wash.addColorStop(0, alpha(accentColour, (dark ? 0.1 : 0.08) * idleBlend));
+            wash.addColorStop(1, alpha(accentColour, 0));
+            ctx.fillStyle = wash;
+            ctx.fill();
+
+            // Gliding 4-point star + fading stardust dots surfing the primary standby wave
+            const travel = (tSec * 0.11) % 1;
+            const easedU = 0.08 + 0.84 * (0.5 - 0.5 * Math.cos(travel * Math.PI * 2));
+            const starX = plot.x + easedU * (liveRight - plot.x);
+            const starY = waveY(starX, 0, 10, 6);
+            const dir = Math.sin(travel * Math.PI * 2) >= 0 ? 1 : -1;
+            for (let k = 1; k <= 5; k++) {
+              const trailU = clamp(easedU - dir * k * 0.032);
+              const tx = plot.x + trailU * (liveRight - plot.x);
+              const ty = waveY(tx, 0, 10, 6);
+              ctx.fillStyle = alpha(accentColour, (0.45 - k * 0.075) * idleBlend);
+              ctx.beginPath();
+              ctx.arc(tx, ty, Math.max(0.7, 1.8 - k * 0.22), 0, Math.PI * 2);
+              ctx.fill();
+            }
+            const twinkle = 0.82 + 0.24 * Math.sin(tSec * 3.4);
+            const r = 4.2 * twinkle;
+            const inner = r * 0.34;
+            ctx.fillStyle = alpha(accentColour, (dark ? 0.22 : 0.16) * idleBlend);
+            ctx.beginPath();
+            ctx.arc(starX, starY, r * 1.9, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = alpha(accentColour, (dark ? 0.9 : 0.85) * idleBlend);
+            ctx.beginPath();
+            for (let pIdx = 0; pIdx < 8; pIdx++) {
+              const ang = (pIdx * Math.PI) / 4;
+              const rad = pIdx % 2 === 0 ? r : inner;
+              const vx = starX + Math.cos(ang) * rad;
+              const vy = starY + Math.sin(ang) * rad;
+              if (pIdx === 0) ctx.moveTo(vx, vy); else ctx.lineTo(vx, vy);
+            }
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+          }
+          // Quiet breathing standby prompt in upper-middle of the empty plot
+          const captionPulse = panel.reduceMotion ? 0.55 : 0.42 + 0.22 * (0.5 + 0.5 * Math.sin(tSec * 1.8));
+          text(t('静候下一笔请求…'), plot.x + plot.w / 2, plot.y + 18, 8.5, labelColour(dark, captionPulse * idleBlend), 'center', 400);
+        }
         ctx.restore();
         setAttr(canvas.dataset, 'under', drawn.under.join(','));
         setAttr(canvas.dataset, 'ends', JSON.stringify(Object.fromEntries(drawn.dots.map((id) => [id, [Math.round(liveRight * 10) / 10, Math.round(drawn.ends[id] * 10) / 10]]))));

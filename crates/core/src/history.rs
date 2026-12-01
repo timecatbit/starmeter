@@ -27,7 +27,8 @@ const GATEWAY_MATCH_WINDOW_SECS: f64 = 120.0;
 /// Bumped when enrichment or key schema changes:
 /// - v2: compute Claude API cost estimates when canonical.cost is NULL
 /// - v3: stable request-derived keys (HIST-1), cross-table dedup cleanup (HIST-2), gateway dedup column (HIST-4)
-const HISTORY_SYNC_VERSION: &str = "3";
+/// - v4: unified `claude:k:` key migration & dedup (HIST-8), drop redundant prefix indexes + VACUUM (HIST-10)
+const HISTORY_SYNC_VERSION: &str = "4";
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 200;
 
@@ -63,9 +64,7 @@ CREATE TABLE IF NOT EXISTS requests(
     project TEXT,
     via_gateway INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts DESC);
 CREATE INDEX IF NOT EXISTS requests_ts_id ON requests(ts DESC, id DESC);
-CREATE INDEX IF NOT EXISTS requests_source_ts ON requests(source, ts DESC);
 CREATE INDEX IF NOT EXISTS requests_source_ts_id ON requests(source, ts DESC, id DESC);
 CREATE TABLE IF NOT EXISTS archived_requests(
     id TEXT PRIMARY KEY,
@@ -89,9 +88,7 @@ CREATE TABLE IF NOT EXISTS archived_requests(
     project TEXT,
     via_gateway INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS archived_requests_ts ON archived_requests(ts DESC);
 CREATE INDEX IF NOT EXISTS archived_requests_ts_id ON archived_requests(ts DESC, id DESC);
-CREATE INDEX IF NOT EXISTS archived_requests_source_ts ON archived_requests(source, ts DESC);
 CREATE INDEX IF NOT EXISTS archived_requests_source_ts_id ON archived_requests(source, ts DESC, id DESC);
 ";
 
@@ -191,28 +188,25 @@ fn set_meta(db: &Database, key: &str, value: &str) -> Fallible<()> {
     Ok(())
 }
 
-/// Identifies which source a cache SQLite index file belongs to.
+/// Identifies which source a cache SQLite index file belongs to using `harness::index_version` so index version bumps
+/// never silently break history sync (`HIST-10`).
 fn classify_index(name: &str) -> Option<&'static str> {
     if !name.ends_with(".sqlite3") {
         return None;
     }
     if name.starts_with("claude-app-usage-v5-") {
-        Some("claude")
-    } else if name.starts_with("harness-v7-magpie-") {
-        Some("magpie")
-    } else if name.starts_with("harness-v6-codex-") {
-        Some("codex")
-    } else if name.starts_with("harness-v6-qoder-") {
-        Some("qoder")
-    } else if name.starts_with("harness-v4-workbuddy-") {
-        Some("workbuddy")
-    } else if name.starts_with("harness-v4-deepseek-harness-") {
-        Some("deepseek-harness")
-    } else if name.starts_with("harness-gemini-v5-") {
-        Some("gemini")
-    } else {
-        None
+        return Some("claude");
     }
+    if name.starts_with("harness-gemini-v5-") {
+        return Some("gemini");
+    }
+    for source in ["magpie", "codex", "qoder", "workbuddy", "deepseek-harness"] {
+        let prefix = format!("harness-v{}-{source}-", harness::index_version(source));
+        if name.starts_with(&prefix) {
+            return Some(source);
+        }
+    }
+    None
 }
 
 /// Canonical display label for each source id.
@@ -278,9 +272,9 @@ fn stable_claude_id(
     w5: i64,
     w1: i64,
     cached: i64,
-) -> String {
+) -> (String, bool) {
     if let Some(key) = stable_key.filter(|k| !k.is_empty()) {
-        return format!("claude:{}", crate::claude_usage::hex(key));
+        return (format!("claude:k:{}", crate::claude_usage::hex(key)), true);
     }
     let session_hex = session.map(crate::claude_usage::hex).unwrap_or_default();
     let digest = crate::claude_usage::digest(vec![
@@ -294,7 +288,7 @@ fn stable_claude_id(
         Json::Int(w1),
         Json::Int(cached),
     ]);
-    format!("claude:{}", crate::claude_usage::hex(&digest))
+    (format!("claude:c:{}", crate::claude_usage::hex(&digest)), false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -390,7 +384,7 @@ pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: boo
     let mut max_touched_ts = 0.0_f64;
 
     transaction(&db, || {
-        // One-time v3 cleanup for pre-existing cross-table duplicates (`HIST-2`).
+        // One-time v4 cleanup: cross-table dedup (`HIST-2`) + drop redundant prefix indexes (`HIST-10`).
         if needs_backfill {
             db.run(
                 "DELETE FROM requests WHERE id IN (SELECT id FROM archived_requests) AND ts < ?",
@@ -401,38 +395,63 @@ pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: boo
                 &[Value::Real(cutoff)],
             )?;
             db.run("DELETE FROM requests WHERE id IN (SELECT id FROM archived_requests)", &[])?;
+            for idx in ["requests_ts", "requests_source_ts", "archived_requests_ts", "archived_requests_source_ts"] {
+                let _ = db.execute(&format!("DROP INDEX IF EXISTS {idx}"));
+            }
             wrote_any = true;
         }
 
+        let mut synced_keyed_claude = false;
         for (path, source, file_name) in &index_files {
             // Cache-scoped watermark so standalone & SwiftBar caches never overwrite each other (`HIST-1`).
             let wm_key = format!("wm:{cache_tag}:{file_name}");
-            let watermark = if needs_backfill && (*source == "claude" || *source == "magpie") {
-                0.0
-            } else {
-                meta_f64(&db, &wm_key).unwrap_or(0.0)
-            };
+            let upgraded_key = format!("claude-k-ready:{cache_tag}:{file_name}");
+            let mut need_claude_key_upgrade = false;
+            if *source == "claude" {
+                let already_upgraded = db
+                    .first("SELECT value FROM meta WHERE key=?", &[Value::Text(upgraded_key.clone())])
+                    .ok()
+                    .flatten()
+                    .and_then(|r| database::text(&r[0]).map(|s| s == "1"))
+                    .unwrap_or(false);
+                if !already_upgraded && claude_index_has_complete_keys(path) {
+                    need_claude_key_upgrade = true;
+                }
+            }
+            let watermark =
+                if (needs_backfill && (*source == "claude" || *source == "magpie")) || need_claude_key_upgrade {
+                    0.0
+                } else {
+                    meta_f64(&db, &wm_key).unwrap_or(0.0)
+                };
             let since = (watermark - WATERMARK_OVERLAP_SECS).max(0.0);
-            let (max_ts, changed) = if *source == "claude" {
+            let (max_ts, changed, keyed_claude) = if *source == "claude" {
                 sync_claude_index(&db, path, since, cutoff)?
             } else {
-                sync_harness_index(&db, path, source, since, cutoff)?
+                let (m, c) = sync_harness_index(&db, path, source, since, cutoff)?;
+                (m, c, false)
             };
+            if keyed_claude {
+                synced_keyed_claude = true;
+            }
+            if need_claude_key_upgrade {
+                set_meta(&db, &upgraded_key, "1")?;
+                wrote_any = true;
+            }
             if changed > 0 {
                 wrote_any = true;
                 min_touched_ts = min_touched_ts.min(since);
                 max_touched_ts = max_touched_ts.max(max_ts);
             }
-            if max_ts > watermark {
-                set_meta(&db, &wm_key, &format!("{max_ts:.3}"))?;
+            // Full microsecond precision + tolerance so rounding never causes spurious idle writes (`HIST-9`).
+            if max_ts > watermark + 1e-6 {
+                set_meta(&db, &wm_key, &format!("{max_ts:.6}"))?;
                 wrote_any = true;
             }
         }
 
-        // One-time v3 legacy-key retirement: remove old sequential `claude:<digits>` rows that now have a matching
-        // stable-key row with identical (ts, model, input, output, cached, writes), keeping any ancient rows whose
-        // source transcripts are already gone (`HIST-1`).
-        if needs_backfill {
+        // Retire legacy sequential / content-hash keys whenever unified `claude:k:` rows exist (`HIST-1`, `HIST-8`).
+        if needs_backfill || synced_keyed_claude {
             retire_legacy_keys(&db, "requests")?;
             retire_legacy_keys(&db, "archived_requests")?;
         }
@@ -463,12 +482,17 @@ pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: boo
             set_meta(&db, "sync_version", HISTORY_SYNC_VERSION)?;
             wrote_any = true;
         }
-        // Only write `last_sync_at` to SQLite when something actually changed (`HIST-6`).
+        // Only write `last_sync_at` to SQLite when something actually changed (`HIST-6`, `HIST-9`).
         if wrote_any {
-            set_meta(&db, "last_sync_at", &format!("{now:.3}"))?;
+            set_meta(&db, "last_sync_at", &format!("{now:.6}"))?;
         }
         Ok(())
     })?;
+
+    // Reclaim dropped index & migration free pages once after a schema version bump (`HIST-10`).
+    if needs_backfill {
+        let _ = db.execute("VACUUM");
+    }
 
     last_sync_map().lock().unwrap_or_else(|e| e.into_inner()).insert(throttle_key, now);
     Ok(())
@@ -515,6 +539,7 @@ fn upsert_row(db: &Database, cutoff: f64, ts: f64, id: &str, params: &[Value]) -
         .ok()
         .flatten()
         .is_some();
+    let existing_project = existing.as_ref().and_then(|row| database::text(&row[10]).map(String::from));
     if let Some(row) = existing
         && !other_exists
         && row_matches_params(&row, params)
@@ -524,7 +549,16 @@ fn upsert_row(db: &Database, cutoff: f64, ts: f64, id: &str, params: &[Value]) -
     if other_exists {
         db.run(&format!("DELETE FROM {other_table} WHERE id = ?"), std::slice::from_ref(&id_val))?;
     }
-    db.run(sql, params)?;
+    // Preserve gateway-enriched project when source record carries NULL project (`HIST-9`).
+    if matches!(params[18], Value::Null)
+        && let Some(proj) = existing_project
+    {
+        let mut preserved = params.to_vec();
+        preserved[18] = Value::Text(proj);
+        db.run(sql, &preserved)?;
+    } else {
+        db.run(sql, params)?;
+    }
     Ok(true)
 }
 
@@ -537,6 +571,11 @@ fn row_matches_params(row: &[Value], params: &[Value]) -> bool {
     let p_f64 = |i: usize| database::double(&params[i]);
     let p_i64 = |i: usize| database::int(&params[i]);
     let p_str = |i: usize| database::text(&params[i]);
+    // If incoming source row has no project (`None`), keep any gateway-enriched project on the existing row (`HIST-9`).
+    let project_matches = match p_str(18) {
+        None => true,
+        incoming => database::text(&row[10]) == incoming,
+    };
     same_opt_f64(database::double(&row[0]), p_f64(1))
         && database::text(&row[1]) == p_str(4)
         && database::int(&row[2]) == p_i64(10)
@@ -547,23 +586,24 @@ fn row_matches_params(row: &[Value], params: &[Value]) -> bool {
         && same_opt_f64(database::double(&row[7]), p_f64(15))
         && same_opt_f64(database::double(&row[8]), p_f64(16))
         && database::int(&row[9]) == p_i64(17)
-        && database::text(&row[10]) == p_str(18)
+        && project_matches
 }
 
 fn retire_legacy_keys(db: &Database, table: &str) -> Fallible<()> {
-    // Legacy v1/v2 Claude ids were `claude:<digits>` (<= 10 decimal digits); stable v3 keys are 32-char hex.
-    // Delete a legacy row ONLY if a stable v3 row with identical signature exists in either table.
+    // Retire any non-`claude:k:` Claude rows (v1/v2 `claude:<digits>`, v3 content-hash `claude:<hex>`, fallback
+    // `claude:c:<hex>`) ONLY when a unified `claude:k:<hex>` row with identical signature exists in either table,
+    // preserving ancient rows whose transcripts are gone (`HIST-1`, `HIST-8`).
     db.run(
         &format!(
-            "DELETE FROM {table} WHERE source = 'claude' AND LENGTH(id) < 30 AND EXISTS (
+            "DELETE FROM {table} WHERE source = 'claude' AND id NOT LIKE 'claude:k:%' AND EXISTS (
                 SELECT 1 FROM requests r2
-                WHERE r2.source = 'claude' AND LENGTH(r2.id) >= 30
+                WHERE r2.source = 'claude' AND r2.id LIKE 'claude:k:%'
                   AND ABS(r2.ts - {table}.ts) < 1e-3 AND r2.model = {table}.model
                   AND r2.input = {table}.input AND r2.output = {table}.output
                   AND r2.cached = {table}.cached AND r2.writes = {table}.writes
                 UNION ALL
                 SELECT 1 FROM archived_requests a2
-                WHERE a2.source = 'claude' AND LENGTH(a2.id) >= 30
+                WHERE a2.source = 'claude' AND a2.id LIKE 'claude:k:%'
                   AND ABS(a2.ts - {table}.ts) < 1e-3 AND a2.model = {table}.model
                   AND a2.input = {table}.input AND a2.output = {table}.output
                   AND a2.cached = {table}.cached AND a2.writes = {table}.writes
@@ -571,7 +611,7 @@ fn retire_legacy_keys(db: &Database, table: &str) -> Fallible<()> {
         ),
         &[],
     )?;
-    // Legacy Magpie ids were `magpie:<24-char identity>` (length 31); stable v3 Magpie ids are `magpie:<32-char hex>` (length 39).
+    // Legacy Magpie ids were `magpie:<24-char identity>` (length 31); stable v3+ Magpie ids are `magpie:<32-char hex>` (length 39).
     db.run(
         &format!(
             "DELETE FROM {table} WHERE source = 'magpie' AND LENGTH(id) < 35 AND EXISTS (
@@ -593,8 +633,29 @@ fn retire_legacy_keys(db: &Database, table: &str) -> Fallible<()> {
     Ok(())
 }
 
-fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64) -> Fallible<(f64, usize)> {
-    let Ok(src) = Database::open(index_path, 2.0, Mode::ReadOnly) else { return Ok((since, 0)) };
+fn claude_index_has_complete_keys(index_path: &Path) -> bool {
+    let Ok(src) = Database::open(index_path, 2.0, Mode::ReadOnly) else { return false };
+    let has_table = src
+        .first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='canonical_keys'", &[])
+        .ok()
+        .flatten()
+        .is_some();
+    if !has_table {
+        return false;
+    }
+    let total =
+        src.first("SELECT COUNT(*) FROM canonical", &[]).ok().flatten().and_then(|r| database::int(&r[0])).unwrap_or(0);
+    let keyed = src
+        .first("SELECT COUNT(*) FROM canonical_keys", &[])
+        .ok()
+        .flatten()
+        .and_then(|r| database::int(&r[0]))
+        .unwrap_or(0);
+    total > 0 && keyed >= total
+}
+
+fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64) -> Fallible<(f64, usize, bool)> {
+    let Ok(src) = Database::open(index_path, 2.0, Mode::ReadOnly) else { return Ok((since, 0, false)) };
     let has_keys_table = src
         .first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='canonical_keys'", &[])
         .ok()
@@ -609,10 +670,11 @@ fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64
          FROM canonical WHERE ts >= ? ORDER BY ts ASC"
     };
     let Ok(rows) = src.rows(sql, &[Value::Real(since)]) else {
-        return Ok((since, 0));
+        return Ok((since, 0, false));
     };
     let mut max_ts = since;
     let mut changed = 0usize;
+    let mut saw_keyed = false;
     for row in rows {
         let Some(ts) = database::double(&row[1]) else { continue };
         let model = database::text(&row[2]).unwrap_or("").to_string();
@@ -635,7 +697,10 @@ fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64
         let project = database::text(&row[12]).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
         let session = database::blob(&row[13]);
         let stable_key = database::blob(&row[14]);
-        let id = stable_claude_id(stable_key, session, ts, &model, input, output, w5, w1, cached);
+        let (id, is_keyed) = stable_claude_id(stable_key, session, ts, &model, input, output, w5, w1, cached);
+        if is_keyed {
+            saw_keyed = true;
+        }
         let params = [
             Value::Text(id.clone()),
             Value::Real(ts),
@@ -665,7 +730,7 @@ fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64
             max_ts = ts;
         }
     }
-    Ok((max_ts, changed))
+    Ok((max_ts, changed, saw_keyed))
 }
 
 fn sync_harness_index(
@@ -1839,6 +1904,140 @@ mod tests {
         assert_eq!(underscore.get("total").and_then(Json::integer), Some(1));
         let percent = query(&state, &HistoryQuery { q: Some("100%".into()), ..Default::default() });
         assert_eq!(percent.get("total").and_then(Json::integer), Some(1));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn upgrades_old_claude_index_without_keys_to_unified_stable_keys_with_zero_duplicates() {
+        let root = temp_dir("hist-8");
+        let state = root.join("state");
+        let cache = root.join("cache");
+        let logs = root.join("logs");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&logs).unwrap();
+
+        let claude_db = cache.join("claude-app-usage-v5-112233445566.sqlite3");
+        let log1 = logs.join("s1.jsonl");
+        std::fs::write(
+            &log1,
+            "{\"type\":\"assistant\",\"sessionId\":\"s1\",\"timestamp\":\"2026-11-10T10:00:00Z\",\"requestId\":\"req_1\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-sonnet-4-5-20250929\",\"usage\":{\"input_tokens\":100,\"output_tokens\":25}}}\n",
+        )
+        .unwrap();
+        let files = vec![log1.to_string_lossy().into_owned()];
+        crate::claude_usage::read_events(&files, &claude_db, None, 0.0, f64::INFINITY, None).unwrap();
+
+        // Simulate an older v5 index that had `canonical` + `records` but NO `canonical_keys` rows yet.
+        let cdb = Database::open(&claude_db, 5.0, Mode::ReadWrite).unwrap();
+        cdb.run("DELETE FROM canonical_keys", &[]).unwrap();
+        drop(cdb);
+
+        let now = 1_794_500_000.0;
+        sync_and_archive(&state, &cache, now, true).unwrap();
+        let before = query(&state, &HistoryQuery::default());
+        assert_eq!(before.get("total").and_then(Json::integer), Some(1));
+        let old_id = before.get("items").and_then(Json::as_array).unwrap()[0]
+            .as_object()
+            .unwrap()
+            .get("id")
+            .and_then(Json::as_str)
+            .unwrap()
+            .to_string();
+        assert!(old_id.starts_with("claude:c:"), "expected fallback content id, got {old_id}");
+
+        // Next Claude read backfills `canonical_keys` from `records` (without re-reading unchanged transcript).
+        crate::claude_usage::read_events(&files, &claude_db, None, 0.0, f64::INFINITY, None).unwrap();
+        assert!(claude_index_has_complete_keys(&claude_db));
+
+        // Next sync detects complete keys, upgrades all rows to `claude:k:`, and retires `claude:c:` with ZERO duplicates.
+        sync_and_archive(&state, &cache, now + 10.0, true).unwrap();
+        let after = query(&state, &HistoryQuery::default());
+        assert_eq!(after.get("total").and_then(Json::integer), Some(1));
+        let new_id = after.get("items").and_then(Json::as_array).unwrap()[0]
+            .as_object()
+            .unwrap()
+            .get("id")
+            .and_then(Json::as_str)
+            .unwrap()
+            .to_string();
+        assert!(new_id.starts_with("claude:k:"), "expected unified stable key id, got {new_id}");
+
+        // Even resetting watermarks to 0 and syncing again yields exact same 1 row!
+        let db = open_rw(&state).unwrap();
+        db.run("DELETE FROM meta WHERE key LIKE 'wm:%'", &[]).unwrap();
+        drop(db);
+        sync_and_archive(&state, &cache, now + 20.0, true).unwrap();
+        let rerun = query(&state, &HistoryQuery::default());
+        assert_eq!(rerun.get("total").and_then(Json::integer), Some(1));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn idle_resync_does_not_rewrite_magpie_project_or_microsecond_watermarks() {
+        let root = temp_dir("hist-9");
+        let state = root.join("state");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+
+        let now = 1_760_000_000.0;
+        // Timestamp with microseconds that would round down at 3 decimals (.9114 -> .911).
+        let ts = now - 30.0 + 0.9114;
+
+        let magpie_db =
+            cache.join(format!("harness-v{}-magpie-abcdef123456.sqlite3", harness::index_version("magpie")));
+        let mdb = Database::open(&magpie_db, 5.0, Mode::ReadWrite).unwrap();
+        mdb.execute("CREATE TABLE events(id TEXT, file TEXT, ts REAL, data TEXT)").unwrap();
+        let me = object! {
+            "id" => "m1", "timestamp" => ts, "agent" => "Claude Code", "model" => "claude-sonnet-4-5-20250929",
+            "provider" => "Anthropic", "input" => 1000, "output" => 250, "cached" => 50000, "writes" => 0,
+            "cost" => 0.02, "ms" => 4000.0, "ttftMs" => 1000.0, "status" => 200,
+        };
+        mdb.run(
+            "INSERT INTO events VALUES ('m1','f1',?,?)",
+            &[Value::Real(ts), Value::Text(Json::Object(me).to_string())],
+        )
+        .unwrap();
+        drop(mdb);
+
+        let claude_db = cache.join("claude-app-usage-v5-abcdef123456.sqlite3");
+        let cdb = Database::open(&claude_db, 5.0, Mode::ReadWrite).unwrap();
+        cdb.execute(
+            "CREATE TABLE canonical(id INTEGER PRIMARY KEY,ts REAL,model TEXT,i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,speed TEXT,geo TEXT,tier TEXT,session BLOB,project TEXT);",
+        )
+        .unwrap();
+        cdb.run(
+            "INSERT INTO canonical VALUES (0,?,'claude-sonnet-4-5-20250929',1000,250,0,0,50000,0.02,'standard','global','standard',X'01','my-proj')",
+            &[Value::Real(ts + 0.5)],
+        )
+        .unwrap();
+        drop(cdb);
+
+        sync_and_archive(&state, &cache, now, true).unwrap();
+        let db = open_ro(&state).unwrap();
+        let first_sync = meta_f64(&db, "last_sync_at").unwrap();
+        drop(db);
+
+        // Second sync 10 seconds later with NO new requests: `last_sync_at` must NOT be rewritten, and project stays intact!
+        sync_and_archive(&state, &cache, now + 10.0, false).unwrap();
+        let db = open_ro(&state).unwrap();
+        let second_sync = meta_f64(&db, "last_sync_at").unwrap();
+        drop(db);
+        assert!(
+            (second_sync - first_sync).abs() < 1e-9,
+            "idle sync should not rewrite DB: {first_sync} vs {second_sync}"
+        );
+
+        let all = query(&state, &HistoryQuery::default());
+        assert_eq!(all.get("total").and_then(Json::integer), Some(1));
+        assert_eq!(
+            all.get("items").and_then(Json::as_array).unwrap()[0]
+                .as_object()
+                .unwrap()
+                .get("project")
+                .and_then(Json::as_str),
+            Some("my-proj")
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

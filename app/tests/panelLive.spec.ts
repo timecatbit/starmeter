@@ -363,14 +363,22 @@ test('LIVE-HOLD-1: 5s refresh with writeback jitter, skipped beat, and 30s stand
     const ticks: [number, number][] = [
       [0, 0],
       [5_400, 108],
-      [11_700, 234], // 6.3s jittered interval
-      [17_200, 344], // 5.5s jittered interval
-      [27_600, 552], // 10.4s skipped beat
-      [33_100, 662], // 5.5s next reading
+      [11_700, 234], // 6.3s jittered interval -> 126 / 6.3 = 20 tok/s
+      [17_200, 344], // 5.5s jittered interval -> 110 / 5.5 = 20 tok/s
+      [27_600, 552], // 10.4s skipped beat -> 208 / 10.4 = 20 tok/s
+      [33_100, 662], // 5.5s next reading -> 110 / 5.5 = 20 tok/s
     ];
     for (const [ms, out] of ticks) feed.add(dash(out), t0 + ms);
     const liveRates: number[] = [];
-    for (let sec = 6; sec <= 33; sec++) liveRates.push(feed.rate(t0 + sec * 1000) ?? -1);
+    // After the initial ramp tick, steady output holds exact 20 tok/s without 0-flash or 0.90x/1.36x oscillation (LIVE-HOLD-2).
+    for (let sec = 12; sec <= 33; sec++) liveRates.push(feed.rate(t0 + sec * 1000) ?? -1);
+
+    // 2.1s cadence steady 25 tok/s: zero 0.76x/1.15x overlap oscillation.
+    const steady2s = new LiveFeed();
+    steady2s.intervalMs = 2_000;
+    for (let k = 0; k <= 8; k++) steady2s.add(dash(k * 52.5), t0 + k * 2_100);
+    const steadyRates: number[] = [];
+    for (let sec = 5; sec <= 16; sec++) steadyRates.push(steady2s.rate(t0 + sec * 1000) ?? -1);
 
     const standby = new LiveFeed();
     standby.history = 300_000;
@@ -380,9 +388,16 @@ test('LIVE-HOLD-1: 5s refresh with writeback jitter, skipped beat, and 30s stand
     standby.add(dash(1800), t0 + 90_000, false, true);
     const probes = [5, 15, 25, 35, 45, 55, 65, 75, 85].map((s) => t0 + s * 1000);
     const standbyRates: (number | null)[] = standby.rateSeries(probes);
-    return { liveRates, standbyRates };
+    return { liveRates, steadyRates, standbyRates };
   });
-  for (const r of res.liveRates) expect(r).toBeGreaterThan(5);
+  for (const r of res.liveRates) {
+    expect(r).toBeGreaterThan(19);
+    expect(r).toBeLessThan(21);
+  }
+  for (const r of res.steadyRates) {
+    expect(r).toBeGreaterThan(24);
+    expect(r).toBeLessThan(26);
+  }
   for (const r of res.standbyRates) {
     expect(r).not.toBeNull();
     expect(r!).toBeGreaterThan(18);
@@ -390,7 +405,7 @@ test('LIVE-HOLD-1: 5s refresh with writeback jitter, skipped beat, and 30s stand
   }
 });
 
-test('stickyRateCeiling rises for taller peaks, never shrinks while waves remain visible, and resets once flat', async ({ page }) => {
+test('stickyRateCeiling rises for taller peaks, locks while winding down, gently recovers in long active sessions, and resets once flat', async ({ page }) => {
   await open(page);
   const res = await page.evaluate(async () => {
     const curveModPath = '/src/lib/liveCurve.ts';
@@ -398,13 +413,16 @@ test('stickyRateCeiling rises for taller peaks, never shrinks while waves remain
     const high = stickyRateCeiling(4, 200, 4);
     return {
       high,
-      afterSmall: stickyRateCeiling(high, 40, 4),
-      afterTail: stickyRateCeiling(high, 3, 4),
-      afterFlat: stickyRateCeiling(high, 0, 4),
+      afterSmallResting: stickyRateCeiling(high, 40, 4, false, 10_000, 250),
+      afterTailResting: stickyRateCeiling(high, 3, 4, false, 10_000, 250),
+      afterLongActive: stickyRateCeiling(high, 40, 4, true, 10_000, 250),
+      afterFlat: stickyRateCeiling(high, 0, 4, false, 0, 250),
     };
   });
   expect(res.high).toBeGreaterThanOrEqual(200);
-  expect(res.afterSmall).toBe(res.high);
-  expect(res.afterTail).toBe(res.high);
+  expect(res.afterSmallResting).toBe(res.high);
+  expect(res.afterTailResting).toBe(res.high);
+  expect(res.afterLongActive).toBeLessThan(res.high);
+  expect(res.afterLongActive).toBeGreaterThan(40);
   expect(res.afterFlat).toBe(4);
 });

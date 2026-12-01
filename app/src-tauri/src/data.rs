@@ -136,7 +136,8 @@ pub fn query_history(app: &AppHandle, params: HistoryParams) -> Value {
         }
         Data::SwiftBar(files) => {
             let state = files.state_dir();
-            core_to_value(history::query(&state, &query))
+            let (codex_root, tz) = files.history_context();
+            core_to_value(history::query_with_options(&state, &query, codex_root.as_deref(), tz.as_deref()))
         }
         Data::Fixtures(_) => json!({
             "items": [],

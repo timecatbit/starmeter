@@ -15,7 +15,7 @@ export const phrases: Record<string, string> = {
   取消钉住面板: 'Unpin the panel', 取消钉住: 'Unpin', '钉住，每 {n} 秒刷新': 'Pin, refreshing every {n} s', 返回: 'Back', 完成: 'Done',
   'API 估算': 'API estimate', '已知 API 估算': 'Known API estimate', 'Token 用量': 'Tokens', 请求: 'Requests',
   每小时: 'Hourly', 每天: 'Daily', 部分图表数据不可用: 'Some chart data is unavailable', 此时段暂无调用: 'No calls in this range',
-  实时: 'Live', 历史: 'History', 现在: 'Now', '1 分钟前': '1 min ago', '正在读取第一笔数据…': 'Reading the first figures…', 实时用量图: 'Live usage chart',
+  实时: 'Live', 历史: 'History', 现在: 'Now', '1 分钟前': '1 min ago', '正在读取第一笔数据…': 'Reading the first figures…', '静候下一笔请求…': 'Waiting for the next request…', 实时用量图: 'Live usage chart',
   实时图显示: 'Live chart shows', 用量趋势图: 'Usage trend', 按客户端自己的记录: 'Clients\' own logs',
   // Request history
   请求记录: 'Request history', 范围: 'Range', 通道: 'Channel', 全部记录: 'All', 全部来源: 'All tools', 已归档: 'Archived', '搜索模型、供应商、项目…': 'Search model, provider, project…',
