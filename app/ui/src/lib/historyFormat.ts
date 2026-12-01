@@ -33,17 +33,51 @@ export function mergeHistoryHead(existing: HistoryItem[], fresh: HistoryItem[]):
   return merged;
 }
 
-/** Local timestamp: HH:MM:SS for today, MM/DD HH:MM:SS for this year, YYYY/MM/DD HH:MM for earlier years. */
-export function historyTime(ts: number): string {
-  const date = new Date(ts * 1000);
-  const now = new Date();
+const zonePartsCache = new Map<string, Intl.DateTimeFormat>();
+
+function datePartsInZone(date: Date, timeZone?: string): { y: string; m: string; d: string; hh: string; mm: string; ss: string } {
+  if (timeZone) {
+    try {
+      let fmt = zonePartsCache.get(timeZone);
+      if (!fmt) {
+        fmt = new Intl.DateTimeFormat('en-US', {
+          timeZone,
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hourCycle: 'h23',
+        });
+        zonePartsCache.set(timeZone, fmt);
+      }
+      const parts = fmt.formatToParts(date);
+      const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+      return { y: get('year'), m: get('month'), d: get('day'), hh: get('hour'), mm: get('minute'), ss: get('second') };
+    } catch { /* fall back to local Date if an unrecognized IANA zone is passed */ }
+  }
   const pad = (n: number) => String(n).padStart(2, '0');
-  const hms = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-  const sameDay = date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
-  if (sameDay) return hms;
-  const md = `${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
-  if (date.getFullYear() === now.getFullYear()) return `${md} ${hms}`;
-  return `${date.getFullYear()}/${md} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return {
+    y: String(date.getFullYear()),
+    m: pad(date.getMonth() + 1),
+    d: pad(date.getDate()),
+    hh: pad(date.getHours()),
+    mm: pad(date.getMinutes()),
+    ss: pad(date.getSeconds()),
+  };
+}
+
+/** Timestamp formatted in the computer's counting timezone (`timeZone` when provided, else local): HH:MM:SS for today,
+ *  MM/DD HH:MM:SS for this year, YYYY/MM/DD HH:MM for earlier years (`HIST-7`). */
+export function historyTime(ts: number, timeZone?: string): string {
+  const p = datePartsInZone(new Date(ts * 1000), timeZone);
+  const n = datePartsInZone(new Date(), timeZone);
+  const hms = `${p.hh}:${p.mm}:${p.ss}`;
+  if (p.y === n.y && p.m === n.m && p.d === n.d) return hms;
+  const md = `${p.m}/${p.d}`;
+  if (p.y === n.y) return `${md} ${hms}`;
+  return `${p.y}/${md} ${p.hh}:${p.mm}`;
 }
 
 /** Compact token count: exact integer under 1K (4, 271, 544), 1 decimal under 10K (2.2K), rounded K/M above (410K). */

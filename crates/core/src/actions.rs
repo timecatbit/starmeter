@@ -928,7 +928,18 @@ impl Runtime {
                     let plugin = runtime::absolute(&self.plugin);
                     let snapshot = self.cache_path("panel-view");
                     let _ = shell::run(
-                        &["/usr/bin/open", "-a", &app, "--args", "--plugin", &plugin, "--snapshot", &snapshot],
+                        &[
+                            "/usr/bin/open",
+                            "-a",
+                            &app,
+                            "--args",
+                            "--plugin",
+                            &plugin,
+                            "--snapshot",
+                            &snapshot,
+                            "--state-dir",
+                            &self.state_dir,
+                        ],
                         5.0,
                         None,
                         None,

@@ -45,6 +45,15 @@ export function targetRateCeiling(highest: number, floor = 4): number {
   return nice(Math.max(floor, highest * LINE.headroom));
 }
 
+/** Sticky Y-axis ceiling: while any wave is still visible on screen (`highest > 0.05`), the ceiling only rises to fit
+ *  taller peaks and NEVER shrinks as an earlier taller peak scrolls off the left edge (which would otherwise abruptly
+ *  stretch remaining smaller bumps and trailing slopes taller after a turn ends). Once the visible curve has slid off
+ *  and flattened to 0, it resets cleanly back to `floor` so the next session starts with a fresh scale. */
+export function stickyRateCeiling(prev: number, highest: number, floor = 4): number {
+  if (highest <= 0.05) return floor;
+  return Math.max(prev, targetRateCeiling(highest, floor));
+}
+
 /** Frame-rate independent exponential easing toward `target`, never dipping under `highest * 1.04`. */
 export function easeCeiling(shown: number, target: number, highest: number, dtMs: number, still: boolean, tauMs = 120): number {
   if (still) return target;

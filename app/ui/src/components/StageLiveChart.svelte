@@ -12,7 +12,7 @@
   import { style } from '../lib/style.svelte';
   import { t } from '../lib/i18n.svelte';
   import { rateText } from '../lib/live';
-  import { buildTimeGrid, buildToolLines, easeCeiling, evaluateRates, targetRateCeiling } from '../lib/liveCurve';
+  import { buildTimeGrid, buildToolLines, easeCeiling, evaluateRates, stickyRateCeiling } from '../lib/liveCurve';
   import { drawLines, gridLine, LINE } from '../lib/liveLines';
   import { LIVE_SPAN, type PhoneLive } from '../lib/phoneLive.svelte';
   import { legendName, tokens } from '../lib/format';
@@ -98,8 +98,14 @@
       const next = ids.map((id, k) => ({ id, name: names.get(id) ?? id, idle: !runningIds.has(id) && rates[k].every((r) => r <= 0.05) }));
       const key = (list: typeof named) => list.map((n) => `${n.id}${n.name}${n.idle}`).join();
       if (key(next) !== key(named)) named = next;
-      highest = evaluated.highest;
-      top = targetRateCeiling(highest, 4);
+      const cutoff = (last?.at ?? now) - LIVE_SPAN;
+      const cap = last?.at ?? now;
+      let visibleHighest = 0;
+      for (let i = 0; i < times.length; i++) {
+        if (times[i] >= cutoff && times[i] <= cap && totals[i] > visibleHighest) visibleHighest = totals[i];
+      }
+      highest = visibleHighest;
+      top = stickyRateCeiling(top, visibleHighest, 4);
       for (const landing of live.landings) {
         drops.push({ id: landing.id, tokens: landing.tokens, born: now });
         for (let i = 0; i < 4; i++) sparks.push({ id: landing.id, born: now + DROP, dx: (Math.random() - 0.5) * 26, rise: 18 + Math.random() * 22, size: 1.2 + Math.random() * 0.9 });
@@ -159,14 +165,23 @@
     ctx.clearRect(0, 0, W, H);
     const now = Date.now(), still = panel.reduceMotion, dt = lastDrawn ? Math.min(250, now - lastDrawn) : 1000;
     lastDrawn = now;
-    shownTop = easeCeiling(shownTop, top, highest, dt, still);
-    // The plot the whole width: the end's halo (8) and a reading's ripple in LINE.end at the right; the top's rate written
-    // over its grid line inside, the times under the bottom.
-    const padTop = 16, padBottom = 18, right = W - LINE.end, plotH = H - padTop - padBottom, base = padTop + plotH;
     // The right edge is now; a reading is placed at its moment, so the curve flows left between readings.
     const end = still ? readingAt || now : now;
     // The last minute, as the pinned panel's.
     const span = LIVE_SPAN;
+    // Compute peak strictly over the visible 1-minute window `[end - span, end]` so off-screen history never inflates
+    // `highest`, and hold `top` sticky until the entire visible curve has scrolled flat to 0 (no sudden amplitude jump!).
+    let visiblePeak = 0;
+    for (let i = 0; i < times.length; i++) {
+      const tAt = times[i];
+      if (tAt >= end - span && tAt <= end && totals[i] > visiblePeak) visiblePeak = totals[i];
+    }
+    highest = visiblePeak;
+    top = stickyRateCeiling(top, visiblePeak, 4);
+    shownTop = easeCeiling(shownTop, top, highest, dt, still);
+    // The plot the whole width: the end's halo (8) and a reading's ripple in LINE.end at the right; the top's rate written
+    // over its grid line inside, the times under the bottom.
+    const padTop = 16, padBottom = 18, right = W - LINE.end, plotH = H - padTop - padBottom, base = padTop + plotH;
     const x = (at: number) => right - ((end - at) / span) * right;
     const y = (v: number) => Math.min(base, Math.max(padTop, base - (v / shownTop) * plotH));
     const sketch = style.current === 'sketch';

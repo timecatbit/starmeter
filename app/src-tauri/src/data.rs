@@ -26,7 +26,6 @@
 //! Actions that ask the user something run on a worker thread with the panel already out of the way: the UI hides
 //! it first for every action that doesn't keep it open.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -128,12 +127,16 @@ pub fn query_history(app: &AppHandle, params: HistoryParams) -> Value {
             let state = Path::new(&runtime.state_dir);
             let cache = Path::new(&runtime.cache_dir);
             let _ = history::sync_and_archive(state, cache, starmeter_core::runtime::now(), false);
-            core_to_value(history::query(state, &query))
+            let zone = runtime.local_zone();
+            let codex_root = runtime
+                .env("CODEX_HOME")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| Path::new(&runtime.home).join(".codex"));
+            core_to_value(history::query_with_options(state, &query, Some(&codex_root), zone.iana_name()))
         }
-        Data::SwiftBar(_) => {
-            let env: HashMap<String, String> = std::env::vars().collect();
-            let state = starmeter_core::desktop::state_dir(starmeter_core::desktop::Shell::current(), &env);
-            core_to_value(history::query(Path::new(&state), &query))
+        Data::SwiftBar(files) => {
+            let state = files.state_dir();
+            core_to_value(history::query(&state, &query))
         }
         Data::Fixtures(_) => json!({
             "items": [],

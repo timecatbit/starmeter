@@ -12,7 +12,7 @@
   import { chartAxis, chartPositions, seriesOf, smoothCurves, summaryProviders, tracePath, type Point } from '../lib/chart';
   import { tokens } from '../lib/format';
   import { compact, easeTwice, nice, rateText, type LiveFeed, type Sample, type Scale } from '../lib/live';
-  import { axisShare, buildTimeGrid, buildToolLines, evaluateRates, shouldUseLogScale, targetRateCeiling } from '../lib/liveCurve';
+  import { axisShare, buildTimeGrid, buildToolLines, evaluateRates, shouldUseLogScale, stickyRateCeiling } from '../lib/liveCurve';
   import { drawLines, gridLine, halo, LINE } from '../lib/liveLines';
   import { font, ROUNDED, SANS, width } from '../lib/measure';
   import { style } from '../lib/style.svelte';
@@ -101,6 +101,7 @@
     let shown: Scale | null = null, seen: number | null = null, ripple: number | null = null, frame = 0, last = 0, left = false;
     // A log scale while the tools' lines are far apart in size, so a small one doesn't lie along the bottom.
     let logNow = false;
+    let ratePeakCeiling = 5;
     let drawnMode = modeNow, drawnOffset = feed.offset;
     // progress runs from 0 (the trend) to 1 (live): up when pinning, back down when unpinning.
     let zoom: { from: number; to: number; start: number; trend: Trend } | null = null;
@@ -143,7 +144,7 @@
       // as the window flows past it (sampling moving instants made the drawn line jump); 0 until there is a rate.
       const rating = modeNow === 'rate';
       // A new mode, or a new range moving the line's height on the axis: the scale goes straight there, not sliding.
-      if (drawnMode !== modeNow || drawnOffset !== feed.offset) { drawnMode = modeNow; drawnOffset = feed.offset; shown = null; }
+      if (drawnMode !== modeNow || drawnOffset !== feed.offset) { drawnMode = modeNow; drawnOffset = feed.offset; shown = null; ratePeakCeiling = 5; }
       // Shared integer-second time grid & smoothed rate evaluation with StageLiveChart (liveCurve.ts).
       const times = buildTimeGrid(start, now);
       const rateEval = rating ? evaluateRates(feed, times, order) : null;
@@ -155,10 +156,12 @@
       // (a previously stopped tool's decaying tail from before the window never trips log scale).
       const newestSample = points.at(-1);
       const nextLog = shouldUseLogScale(feed, times, order, base, newestSample, rating, logNow);
-      if (nextLog !== logNow) { logNow = nextLog; shown = null; }
+      if (nextLog !== logNow) { logNow = nextLog; shown = null; ratePeakCeiling = 5; }
       setAttr(canvas.dataset, 'scale', logNow ? 'log' : 'linear');
-      // Room over the highest the line reaches (LINE.headroom), so a rise is never at the top edge.
-      const target = rating ? { lo: 0, height: targetRateCeiling(rateEval?.highest ?? 0, 5) }
+      // Room over the highest the line reaches (LINE.headroom), held sticky while any wave is visible so earlier peaks
+      // scrolling off the left edge never abruptly stretch smaller bumps taller.
+      if (rating) ratePeakCeiling = stickyRateCeiling(ratePeakCeiling, rateEval?.highest ?? 0, 5);
+      const target = rating ? { lo: 0, height: ratePeakCeiling }
         : { lo: 0, height: nice(Math.max(2000, ...points.map((s) => (feed.value(s) - from) * LINE.headroom))) };
       // While zooming the live scale stands still; afterwards it eases to each new window.
       const range: Scale = zoom || !shown ? target

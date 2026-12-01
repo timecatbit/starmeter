@@ -3,8 +3,9 @@
 //! `archived_requests` once every 24 hours, and keeps every hot and archived record queryable across tool, keyword,
 //! date, and archive filters.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use crate::database::{self, Database, Mode, Value};
 use crate::files;
@@ -21,10 +22,22 @@ pub const ARCHIVE_INTERVAL_SECS: f64 = 86_400.0;
 const SYNC_THROTTLE_SECS: f64 = 3.0;
 /// Overlap window when incrementally syncing by timestamp so out-of-order writes aren't missed.
 const WATERMARK_OVERLAP_SECS: f64 = 120.0;
-/// Bumped when enrichment logic changes (v2: compute Claude API cost estimates when canonical.cost is NULL).
-const HISTORY_SYNC_VERSION: &str = "2";
+/// Window used to match gateway-proxied requests against local client logs (matches `tally::MATCH_WINDOW`).
+const GATEWAY_MATCH_WINDOW_SECS: f64 = 120.0;
+/// Bumped when enrichment or key schema changes:
+/// - v2: compute Claude API cost estimates when canonical.cost is NULL
+/// - v3: stable request-derived keys (HIST-1), cross-table dedup cleanup (HIST-2), gateway dedup column (HIST-4)
+const HISTORY_SYNC_VERSION: &str = "3";
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 200;
+
+/// In-memory sync throttle keyed by `(state_dir, cache_dir)` so frequent 1–5s live ticks skip opening the RW DB or
+/// running DDL when within `SYNC_THROTTLE_SECS` (`HIST-6`).
+static LAST_SYNC: OnceLock<Mutex<HashMap<(PathBuf, PathBuf), f64>>> = OnceLock::new();
+
+fn last_sync_map() -> &'static Mutex<HashMap<(PathBuf, PathBuf), f64>> {
+    LAST_SYNC.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -47,10 +60,13 @@ CREATE TABLE IF NOT EXISTS requests(
     ms REAL,
     ttft_ms REAL,
     status INTEGER,
-    project TEXT
+    project TEXT,
+    via_gateway INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS requests_ts ON requests(ts DESC);
+CREATE INDEX IF NOT EXISTS requests_ts_id ON requests(ts DESC, id DESC);
 CREATE INDEX IF NOT EXISTS requests_source_ts ON requests(source, ts DESC);
+CREATE INDEX IF NOT EXISTS requests_source_ts_id ON requests(source, ts DESC, id DESC);
 CREATE TABLE IF NOT EXISTS archived_requests(
     id TEXT PRIMARY KEY,
     ts REAL NOT NULL,
@@ -70,14 +86,18 @@ CREATE TABLE IF NOT EXISTS archived_requests(
     ms REAL,
     ttft_ms REAL,
     status INTEGER,
-    project TEXT
+    project TEXT,
+    via_gateway INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS archived_requests_ts ON archived_requests(ts DESC);
+CREATE INDEX IF NOT EXISTS archived_requests_ts_id ON archived_requests(ts DESC, id DESC);
 CREATE INDEX IF NOT EXISTS archived_requests_source_ts ON archived_requests(source, ts DESC);
+CREATE INDEX IF NOT EXISTS archived_requests_source_ts_id ON archived_requests(source, ts DESC, id DESC);
 ";
 
-const INSERT_HOT: &str = "INSERT OR REPLACE INTO requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
-const INSERT_ARCHIVE: &str = "INSERT OR REPLACE INTO archived_requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+const INSERT_HOT: &str = "INSERT OR REPLACE INTO requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+const INSERT_ARCHIVE: &str =
+    "INSERT OR REPLACE INTO archived_requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
 #[derive(Clone, Debug, Default)]
 pub struct HistoryQuery {
@@ -122,6 +142,14 @@ pub fn db_path(state_dir: &Path) -> PathBuf {
     state_dir.join("history-archive.sqlite3")
 }
 
+fn ensure_column(db: &Database, table: &str, col: &str, ddl: &str) -> Fallible<()> {
+    let cols = db.rows(&format!("PRAGMA table_info({table})"), &[])?;
+    if !cols.iter().any(|row| database::text(&row[1]) == Some(col)) {
+        db.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {ddl}"))?;
+    }
+    Ok(())
+}
+
 fn open_rw(state_dir: &Path) -> Fallible<Database> {
     files::make_directory(state_dir, 0o700)?;
     let path = db_path(state_dir);
@@ -129,6 +157,8 @@ fn open_rw(state_dir: &Path) -> Fallible<Database> {
     files::owner_only(&path);
     let _ = db.execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
     db.execute(SCHEMA)?;
+    ensure_column(&db, "requests", "via_gateway", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(&db, "archived_requests", "via_gateway", "INTEGER NOT NULL DEFAULT 0")?;
     Ok(db)
 }
 
@@ -138,6 +168,12 @@ fn open_ro(state_dir: &Path) -> Option<Database> {
         return None;
     }
     Database::open(&path, 5.0, Mode::ReadOnly).ok()
+}
+
+fn table_has_column(db: &Database, table: &str, col: &str) -> bool {
+    db.rows(&format!("PRAGMA table_info({table})"), &[])
+        .ok()
+        .is_some_and(|cols| cols.iter().any(|row| database::text(&row[1]) == Some(col)))
 }
 
 fn meta_f64(db: &Database, key: &str) -> Option<f64> {
@@ -225,9 +261,94 @@ fn as_f64(value: Option<&Json>) -> Option<f64> {
     value.and_then(Json::number).or_else(|| value.and_then(Json::integer).map(|n| n as f64)).filter(|v| v.is_finite())
 }
 
+fn cache_scope_hash(cache_dir: &Path) -> String {
+    let raw = cache_dir.to_string_lossy();
+    let d = crate::claude_usage::digest(vec![Json::from(raw.as_ref())]);
+    crate::claude_usage::hex(&d[..6])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stable_claude_id(
+    stable_key: Option<&[u8]>,
+    session: Option<&[u8]>,
+    ts: f64,
+    model: &str,
+    input: i64,
+    output: i64,
+    w5: i64,
+    w1: i64,
+    cached: i64,
+) -> String {
+    if let Some(key) = stable_key.filter(|k| !k.is_empty()) {
+        return format!("claude:{}", crate::claude_usage::hex(key));
+    }
+    let session_hex = session.map(crate::claude_usage::hex).unwrap_or_default();
+    let digest = crate::claude_usage::digest(vec![
+        "claude-content".into(),
+        session_hex.into(),
+        Json::Int((ts * 1000.0).round() as i64),
+        model.into(),
+        Json::Int(input),
+        Json::Int(output),
+        Json::Int(w5),
+        Json::Int(w1),
+        Json::Int(cached),
+    ]);
+    format!("claude:{}", crate::claude_usage::hex(&digest))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stable_magpie_id(
+    ts: f64,
+    agent: Option<&str>,
+    model: &str,
+    requested_model: Option<&str>,
+    provider: Option<&str>,
+    account: Option<&str>,
+    input: i64,
+    output: i64,
+    cached: i64,
+    writes: i64,
+    ms: Option<f64>,
+    ttft_ms: Option<f64>,
+    status: Option<i64>,
+    occ: usize,
+) -> String {
+    let digest = crate::claude_usage::digest(vec![
+        "magpie-content".into(),
+        Json::Int((ts * 1000.0).round() as i64),
+        agent.unwrap_or("").into(),
+        model.into(),
+        requested_model.unwrap_or("").into(),
+        provider.unwrap_or("").into(),
+        account.unwrap_or("").into(),
+        Json::Int(input),
+        Json::Int(output),
+        Json::Int(cached),
+        Json::Int(writes),
+        Json::Int(ms.map(|v| v.round() as i64).unwrap_or(-1)),
+        Json::Int(ttft_ms.map(|v| v.round() as i64).unwrap_or(-1)),
+        Json::Int(status.unwrap_or(-1)),
+        Json::Int(occ as i64),
+    ]);
+    format!("magpie:{}", crate::claude_usage::hex(&digest))
+}
+
 /// Syncs new requests from all local SQLite source indexes into `history-archive.sqlite3`, and periodically moves rows
 /// older than 30 days into `archived_requests` (still fully queryable).
 pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: bool) -> Fallible<()> {
+    let throttle_key = (state_dir.to_path_buf(), cache_dir.to_path_buf());
+    // Check in-memory throttle BEFORE opening the RW DB or running DDL (`HIST-6`).
+    if !force && db_path(state_dir).is_file() {
+        let map = last_sync_map().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&prev) = map.get(&throttle_key)
+            && now - prev >= 0.0
+            && now - prev < SYNC_THROTTLE_SECS
+        {
+            return Ok(());
+        }
+    }
+
     let db = open_rw(state_dir)?;
     let prev_version = db
         .first("SELECT value FROM meta WHERE key='sync_version'", &[])
@@ -242,47 +363,115 @@ pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: boo
         && now - last >= 0.0
         && now - last < SYNC_THROTTLE_SECS
     {
+        last_sync_map().lock().unwrap_or_else(|e| e.into_inner()).insert(throttle_key, last);
         return Ok(());
     }
 
     let cutoff = now - ARCHIVE_AGE_SECS;
     let mut index_files: Vec<(PathBuf, &'static str, String)> = Vec::new();
+    let mut gateway_files: Vec<PathBuf> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(cache_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if let Some(source) = classify_index(&name) {
                 index_files.push((entry.path(), source, name));
+            } else if name.starts_with("harness-gateway-v2-") && name.ends_with(".sqlite3") {
+                gateway_files.push(entry.path());
             }
         }
     }
     index_files.sort_by(|a, b| a.2.cmp(&b.2));
+    gateway_files.sort();
+    let cache_tag = cache_scope_hash(cache_dir);
+    let has_magpie_index = index_files.iter().any(|(_, src, _)| *src == "magpie");
+
+    let mut wrote_any = false;
+    let mut min_touched_ts = f64::INFINITY;
+    let mut max_touched_ts = 0.0_f64;
 
     transaction(&db, || {
+        // One-time v3 cleanup for pre-existing cross-table duplicates (`HIST-2`).
+        if needs_backfill {
+            db.run(
+                "DELETE FROM requests WHERE id IN (SELECT id FROM archived_requests) AND ts < ?",
+                &[Value::Real(cutoff)],
+            )?;
+            db.run(
+                "DELETE FROM archived_requests WHERE id IN (SELECT id FROM requests) AND ts >= ?",
+                &[Value::Real(cutoff)],
+            )?;
+            db.run("DELETE FROM requests WHERE id IN (SELECT id FROM archived_requests)", &[])?;
+            wrote_any = true;
+        }
+
         for (path, source, file_name) in &index_files {
-            let wm_key = format!("wm:{file_name}");
-            let watermark =
-                if needs_backfill && *source == "claude" { 0.0 } else { meta_f64(&db, &wm_key).unwrap_or(0.0) };
+            // Cache-scoped watermark so standalone & SwiftBar caches never overwrite each other (`HIST-1`).
+            let wm_key = format!("wm:{cache_tag}:{file_name}");
+            let watermark = if needs_backfill && (*source == "claude" || *source == "magpie") {
+                0.0
+            } else {
+                meta_f64(&db, &wm_key).unwrap_or(0.0)
+            };
             let since = (watermark - WATERMARK_OVERLAP_SECS).max(0.0);
-            let max_ts = if *source == "claude" {
+            let (max_ts, changed) = if *source == "claude" {
                 sync_claude_index(&db, path, since, cutoff)?
             } else {
                 sync_harness_index(&db, path, source, since, cutoff)?
             };
+            if changed > 0 {
+                wrote_any = true;
+                min_touched_ts = min_touched_ts.min(since);
+                max_touched_ts = max_touched_ts.max(max_ts);
+            }
             if max_ts > watermark {
                 set_meta(&db, &wm_key, &format!("{max_ts:.3}"))?;
+                wrote_any = true;
             }
         }
+
+        // One-time v3 legacy-key retirement: remove old sequential `claude:<digits>` rows that now have a matching
+        // stable-key row with identical (ts, model, input, output, cached, writes), keeping any ancient rows whose
+        // source transcripts are already gone (`HIST-1`).
         if needs_backfill {
-            set_meta(&db, "sync_version", HISTORY_SYNC_VERSION)?;
+            retire_legacy_keys(&db, "requests")?;
+            retire_legacy_keys(&db, "archived_requests")?;
         }
-        set_meta(&db, "last_sync_at", &format!("{now:.3}"))?;
+
+        // Mark gateway-proxied client rows so "全部来源" doesn't double-count (`HIST-4`).
+        let has_magpie_rows = has_magpie_index
+            || count_where(&db, "requests", "source = 'magpie'") > 0
+            || count_where(&db, "archived_requests", "source = 'magpie'") > 0;
+        if has_magpie_rows && (needs_backfill || (wrote_any && max_touched_ts > 0.0)) {
+            let (win_start, win_end) = if needs_backfill {
+                (0.0, now + GATEWAY_MATCH_WINDOW_SECS)
+            } else {
+                ((min_touched_ts - GATEWAY_MATCH_WINDOW_SECS).max(0.0), max_touched_ts + GATEWAY_MATCH_WINDOW_SECS)
+            };
+            if mark_gateway_duplicates(&db, &gateway_files, win_start, win_end)? > 0 {
+                wrote_any = true;
+            }
+        }
 
         let last_archive = meta_f64(&db, "last_archive_at").unwrap_or(0.0);
-        if force || last_archive == 0.0 || now - last_archive >= ARCHIVE_INTERVAL_SECS {
+        let need_archive = force || last_archive == 0.0 || now - last_archive >= ARCHIVE_INTERVAL_SECS;
+        if need_archive {
             archive_in_tx(&db, now)?;
+            wrote_any = true;
+        }
+
+        if needs_backfill {
+            set_meta(&db, "sync_version", HISTORY_SYNC_VERSION)?;
+            wrote_any = true;
+        }
+        // Only write `last_sync_at` to SQLite when something actually changed (`HIST-6`).
+        if wrote_any {
+            set_meta(&db, "last_sync_at", &format!("{now:.3}"))?;
         }
         Ok(())
-    })
+    })?;
+
+    last_sync_map().lock().unwrap_or_else(|e| e.into_inner()).insert(throttle_key, now);
+    Ok(())
 }
 
 /// Immediately runs the 30-day archive pass on `history-archive.sqlite3`.
@@ -302,23 +491,129 @@ fn archive_in_tx(db: &Database, now: f64) -> Fallible<u64> {
     Ok(moved)
 }
 
-fn upsert_row(db: &Database, cutoff: f64, ts: f64, params: &[Value]) -> Fallible<()> {
-    let sql = if ts < cutoff { INSERT_ARCHIVE } else { INSERT_HOT };
+/// Inserts into the table corresponding to `ts < cutoff` and removes any stale copy with the same `id` from the other
+/// table (`HIST-2`). Returns true when the row was newly inserted or modified.
+fn upsert_row(db: &Database, cutoff: f64, ts: f64, id: &str, params: &[Value]) -> Fallible<bool> {
+    let (target_table, other_table, sql) = if ts < cutoff {
+        ("archived_requests", "requests", INSERT_ARCHIVE)
+    } else {
+        ("requests", "archived_requests", INSERT_HOT)
+    };
+    let id_val = Value::Text(id.to_string());
+    // Fast-path check: skip no-op rewrites inside the 120s overlap window so idle ticks don't dirty WAL (`HIST-6`).
+    let existing = db
+        .first(
+            &format!(
+                "SELECT ts, model, input, output, cached, writes, cost, ms, ttft_ms, status, project FROM {target_table} WHERE id = ?"
+            ),
+            std::slice::from_ref(&id_val),
+        )
+        .ok()
+        .flatten();
+    let other_exists = db
+        .first(&format!("SELECT 1 FROM {other_table} WHERE id = ?"), std::slice::from_ref(&id_val))
+        .ok()
+        .flatten()
+        .is_some();
+    if let Some(row) = existing
+        && !other_exists
+        && row_matches_params(&row, params)
+    {
+        return Ok(false);
+    }
+    if other_exists {
+        db.run(&format!("DELETE FROM {other_table} WHERE id = ?"), std::slice::from_ref(&id_val))?;
+    }
     db.run(sql, params)?;
+    Ok(true)
+}
+
+fn row_matches_params(row: &[Value], params: &[Value]) -> bool {
+    let same_opt_f64 = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => (x - y).abs() < 1e-9,
+        _ => false,
+    };
+    let p_f64 = |i: usize| database::double(&params[i]);
+    let p_i64 = |i: usize| database::int(&params[i]);
+    let p_str = |i: usize| database::text(&params[i]);
+    same_opt_f64(database::double(&row[0]), p_f64(1))
+        && database::text(&row[1]) == p_str(4)
+        && database::int(&row[2]) == p_i64(10)
+        && database::int(&row[3]) == p_i64(11)
+        && database::int(&row[4]) == p_i64(12)
+        && database::int(&row[5]) == p_i64(13)
+        && same_opt_f64(database::double(&row[6]), p_f64(14))
+        && same_opt_f64(database::double(&row[7]), p_f64(15))
+        && same_opt_f64(database::double(&row[8]), p_f64(16))
+        && database::int(&row[9]) == p_i64(17)
+        && database::text(&row[10]) == p_str(18)
+}
+
+fn retire_legacy_keys(db: &Database, table: &str) -> Fallible<()> {
+    // Legacy v1/v2 Claude ids were `claude:<digits>` (<= 10 decimal digits); stable v3 keys are 32-char hex.
+    // Delete a legacy row ONLY if a stable v3 row with identical signature exists in either table.
+    db.run(
+        &format!(
+            "DELETE FROM {table} WHERE source = 'claude' AND LENGTH(id) < 30 AND EXISTS (
+                SELECT 1 FROM requests r2
+                WHERE r2.source = 'claude' AND LENGTH(r2.id) >= 30
+                  AND ABS(r2.ts - {table}.ts) < 1e-3 AND r2.model = {table}.model
+                  AND r2.input = {table}.input AND r2.output = {table}.output
+                  AND r2.cached = {table}.cached AND r2.writes = {table}.writes
+                UNION ALL
+                SELECT 1 FROM archived_requests a2
+                WHERE a2.source = 'claude' AND LENGTH(a2.id) >= 30
+                  AND ABS(a2.ts - {table}.ts) < 1e-3 AND a2.model = {table}.model
+                  AND a2.input = {table}.input AND a2.output = {table}.output
+                  AND a2.cached = {table}.cached AND a2.writes = {table}.writes
+            )"
+        ),
+        &[],
+    )?;
+    // Legacy Magpie ids were `magpie:<24-char identity>` (length 31); stable v3 Magpie ids are `magpie:<32-char hex>` (length 39).
+    db.run(
+        &format!(
+            "DELETE FROM {table} WHERE source = 'magpie' AND LENGTH(id) < 35 AND EXISTS (
+                SELECT 1 FROM requests r2
+                WHERE r2.source = 'magpie' AND LENGTH(r2.id) >= 35
+                  AND ABS(r2.ts - {table}.ts) < 1e-3 AND r2.model = {table}.model
+                  AND r2.input = {table}.input AND r2.output = {table}.output
+                  AND r2.cached = {table}.cached AND r2.writes = {table}.writes
+                UNION ALL
+                SELECT 1 FROM archived_requests a2
+                WHERE a2.source = 'magpie' AND LENGTH(a2.id) >= 35
+                  AND ABS(a2.ts - {table}.ts) < 1e-3 AND a2.model = {table}.model
+                  AND a2.input = {table}.input AND a2.output = {table}.output
+                  AND a2.cached = {table}.cached AND a2.writes = {table}.writes
+            )"
+        ),
+        &[],
+    )?;
     Ok(())
 }
 
-fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64) -> Fallible<f64> {
-    let Ok(src) = Database::open(index_path, 2.0, Mode::ReadOnly) else { return Ok(since) };
-    let Ok(rows) = src.rows(
-        "SELECT id, ts, model, i, o, w5, w1, r, cost, speed, geo, tier, project FROM canonical WHERE ts >= ? ORDER BY ts ASC",
-        &[Value::Real(since)],
-    ) else {
-        return Ok(since);
+fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64) -> Fallible<(f64, usize)> {
+    let Ok(src) = Database::open(index_path, 2.0, Mode::ReadOnly) else { return Ok((since, 0)) };
+    let has_keys_table = src
+        .first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='canonical_keys'", &[])
+        .ok()
+        .flatten()
+        .is_some();
+    let sql = if has_keys_table {
+        "SELECT c.id, c.ts, c.model, c.i, c.o, c.w5, c.w1, c.r, c.cost, c.speed, c.geo, c.tier, c.project, c.session, ck.stable_key
+         FROM canonical c LEFT JOIN canonical_keys ck ON ck.id = c.id
+         WHERE c.ts >= ? ORDER BY c.ts ASC"
+    } else {
+        "SELECT id, ts, model, i, o, w5, w1, r, cost, speed, geo, tier, project, session, NULL
+         FROM canonical WHERE ts >= ? ORDER BY ts ASC"
+    };
+    let Ok(rows) = src.rows(sql, &[Value::Real(since)]) else {
+        return Ok((since, 0));
     };
     let mut max_ts = since;
+    let mut changed = 0usize;
     for row in rows {
-        let Some(row_id) = database::int(&row[0]) else { continue };
         let Some(ts) = database::double(&row[1]) else { continue };
         let model = database::text(&row[2]).unwrap_or("").to_string();
         if model.is_empty() {
@@ -338,9 +633,11 @@ fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64
             crate::pricing::claude::cost(&model, &metrics, speed, geo, tier)
         });
         let project = database::text(&row[12]).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
-        let id = format!("claude:{row_id}");
+        let session = database::blob(&row[13]);
+        let stable_key = database::blob(&row[14]);
+        let id = stable_claude_id(stable_key, session, ts, &model, input, output, w5, w1, cached);
         let params = [
-            Value::Text(id),
+            Value::Text(id.clone()),
             Value::Real(ts),
             Value::Text("claude".to_string()),
             Value::Text("Claude".to_string()),
@@ -359,23 +656,34 @@ fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64
             Value::Null,
             Value::Null,
             project.map_or(Value::Null, Value::Text),
+            Value::Integer(0),
         ];
-        upsert_row(dest, cutoff, ts, &params)?;
+        if upsert_row(dest, cutoff, ts, &id, &params)? {
+            changed += 1;
+        }
         if ts > max_ts {
             max_ts = ts;
         }
     }
-    Ok(max_ts)
+    Ok((max_ts, changed))
 }
 
-fn sync_harness_index(dest: &Database, index_path: &Path, source: &str, since: f64, cutoff: f64) -> Fallible<f64> {
-    let Ok(src) = Database::open(index_path, 2.0, Mode::ReadOnly) else { return Ok(since) };
+fn sync_harness_index(
+    dest: &Database,
+    index_path: &Path,
+    source: &str,
+    since: f64,
+    cutoff: f64,
+) -> Fallible<(f64, usize)> {
+    let Ok(src) = Database::open(index_path, 2.0, Mode::ReadOnly) else { return Ok((since, 0)) };
     let Ok(rows) =
         src.rows("SELECT id, ts, data FROM events WHERE ts >= ? GROUP BY id ORDER BY ts ASC", &[Value::Real(since)])
     else {
-        return Ok(since);
+        return Ok((since, 0));
     };
     let mut max_ts = since;
+    let mut changed = 0usize;
+    let mut magpie_seen: HashMap<(i64, String, i64, i64, i64), usize> = HashMap::new();
     for row in rows {
         let Some(raw_id) = database::text(&row[0]) else { continue };
         let Some(ts) = database::double(&row[1]) else { continue };
@@ -400,9 +708,35 @@ fn sync_harness_index(dest: &Database, index_path: &Path, source: &str, since: f
             .filter(|s| !s.is_empty())
             .map(String::from)
             .or_else(|| Some(tool_name(source).to_string()));
-        let id = format!("{source}:{raw_id}");
+        let req_model = event.get("requestedModel").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let provider = event.get("provider").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let account = event.get("account").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let id = if source == "magpie" {
+            let bucket = ((ts * 1000.0).round() as i64, model.clone(), input, output, cached);
+            let occ = magpie_seen.entry(bucket).or_insert(0);
+            let out = stable_magpie_id(
+                ts,
+                agent.as_deref(),
+                &model,
+                req_model,
+                provider,
+                account,
+                input,
+                output,
+                cached,
+                writes,
+                ms,
+                ttft_ms,
+                status,
+                *occ,
+            );
+            *occ += 1;
+            out
+        } else {
+            format!("{source}:{raw_id}")
+        };
         let params = [
-            Value::Text(id),
+            Value::Text(id.clone()),
             Value::Real(ts),
             Value::Text(source.to_string()),
             agent.map_or(Value::Null, Value::Text),
@@ -421,13 +755,182 @@ fn sync_harness_index(dest: &Database, index_path: &Path, source: &str, since: f
             opt_real(ttft_ms),
             opt_int(status),
             opt_text(event.get("project")),
+            Value::Integer(0),
         ];
-        upsert_row(dest, cutoff, ts, &params)?;
+        if upsert_row(dest, cutoff, ts, &id, &params)? {
+            changed += 1;
+        }
         if ts > max_ts {
             max_ts = ts;
         }
     }
-    Ok(max_ts)
+    Ok((max_ts, changed))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct TokenSplit {
+    input: i64,
+    cached: i64,
+    writes: i64,
+    output: i64,
+}
+
+fn gateway_agent_source(agent: &str) -> Option<&'static str> {
+    let lower = agent.trim().to_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if lower.contains("claude") {
+        Some("claude")
+    } else if lower.contains("codex") || lower.contains("chatgpt") {
+        Some("codex")
+    } else if lower.contains("gemini") {
+        Some("gemini")
+    } else {
+        None
+    }
+}
+
+/// Matches local client rows (`claude`, `codex`, `gemini`) against gateway (`magpie` + `harness-gateway-v2-*`) records
+/// within `[win_start, win_end]` and marks matched client rows `via_gateway = 1` so "全部来源" shows each proxied
+/// request once while per-source filters still show every source's own rows (`HIST-4`).
+fn mark_gateway_duplicates(db: &Database, gateway_files: &[PathBuf], win_start: f64, win_end: f64) -> Fallible<usize> {
+    // Collect Magpie history rows (and optional gateway-v2 index rows) keyed by `(client_source, TokenSplit)`.
+    // Each entry stores `(ts, table, magpie_id, has_project)` so we can also enrich Magpie's missing project from the
+    // matched client row.
+    type GwEntry = (f64, Option<(&'static str, String, bool)>);
+    let mut pool: HashMap<(Option<&'static str>, TokenSplit), Vec<GwEntry>> = HashMap::new();
+
+    for table in ["requests", "archived_requests"] {
+        let rows = db.rows(
+            &format!(
+                "SELECT id, ts, agent, input, cached, writes, output, project FROM {table} WHERE source = 'magpie' AND ts >= ? AND ts <= ?"
+            ),
+            &[Value::Real(win_start), Value::Real(win_end)],
+        )?;
+        for row in rows {
+            let Some(id) = database::text(&row[0]) else { continue };
+            let ts = database::double(&row[1]).unwrap_or(0.0);
+            let agent = database::text(&row[2]).unwrap_or("");
+            let input = database::int(&row[3]).unwrap_or(0);
+            let cached = database::int(&row[4]).unwrap_or(0);
+            let writes = database::int(&row[5]).unwrap_or(0);
+            let output = database::int(&row[6]).unwrap_or(0);
+            let has_proj = database::text(&row[7]).is_some_and(|s| !s.is_empty());
+            let split = TokenSplit { input: input + cached, cached, writes, output };
+            let target = gateway_agent_source(agent);
+            pool.entry((target, split)).or_default().push((ts, Some((table, id.to_string(), has_proj))));
+            if writes != 0 {
+                let alt = TokenSplit { input: input + cached + writes, cached, writes, output };
+                pool.entry((target, alt)).or_default().push((ts, Some((table, id.to_string(), has_proj))));
+            }
+        }
+    }
+
+    // Also incorporate `harness-gateway-v2-*` entries if present and not already represented.
+    if pool.is_empty() {
+        for gw_path in gateway_files {
+            let Ok(gw_db) = Database::open(gw_path, 2.0, Mode::ReadOnly) else { continue };
+            let Ok(rows) = gw_db.rows(
+                "SELECT agent, ts, input, cached, writes, output FROM requests WHERE ts >= ? AND ts <= ?",
+                &[Value::Real(win_start), Value::Real(win_end)],
+            ) else {
+                continue;
+            };
+            for row in rows {
+                let agent = database::text(&row[0]).unwrap_or("");
+                let ts = database::double(&row[1]).unwrap_or(0.0);
+                let split = TokenSplit {
+                    input: database::int(&row[2]).unwrap_or(0),
+                    cached: database::int(&row[3]).unwrap_or(0),
+                    writes: database::int(&row[4]).unwrap_or(0),
+                    output: database::int(&row[5]).unwrap_or(0),
+                };
+                pool.entry((gateway_agent_source(agent), split)).or_default().push((ts, None));
+            }
+        }
+    }
+
+    if pool.is_empty() {
+        return Ok(0);
+    }
+
+    let mut updated = 0usize;
+    let mut used_magpie: HashSet<String> = HashSet::new();
+
+    for table in ["requests", "archived_requests"] {
+        let rows = db.rows(
+            &format!(
+                "SELECT id, ts, source, input, cached, writes, output, project, via_gateway FROM {table} WHERE source IN ('claude', 'codex', 'gemini') AND ts >= ? AND ts <= ? ORDER BY ts ASC"
+            ),
+            &[Value::Real(win_start), Value::Real(win_end)],
+        )?;
+        for row in rows {
+            let Some(id) = database::text(&row[0]) else { continue };
+            let ts = database::double(&row[1]).unwrap_or(0.0);
+            let source = database::text(&row[2]).unwrap_or("");
+            let input = database::int(&row[3]).unwrap_or(0);
+            let cached = database::int(&row[4]).unwrap_or(0);
+            let writes = database::int(&row[5]).unwrap_or(0);
+            let output = database::int(&row[6]).unwrap_or(0);
+            let project = database::text(&row[7]).map(String::from);
+            let already = database::int(&row[8]).unwrap_or(0) != 0;
+
+            let src_tag: Option<&'static str> = match source {
+                "claude" => Some("claude"),
+                "codex" => Some("codex"),
+                "gemini" => Some("gemini"),
+                _ => None,
+            };
+            let primary = TokenSplit { input: input + cached, cached, writes, output };
+            let alt = TokenSplit { input: input + cached + writes, cached, writes, output };
+
+            let mut matched_magpie: Option<(&'static str, String, bool)> = None;
+            let mut matched = false;
+            'search: for agent_key in [src_tag, None] {
+                for split in [primary, alt] {
+                    if let Some(entries) = pool.get_mut(&(agent_key, split)) {
+                        let mut best_idx: Option<usize> = None;
+                        let mut best_diff = f64::INFINITY;
+                        for (idx, (gw_ts, meta)) in entries.iter().enumerate() {
+                            if let Some((_, ref mid, _)) = *meta
+                                && used_magpie.contains(mid)
+                            {
+                                continue;
+                            }
+                            let diff = (gw_ts - ts).abs();
+                            if diff <= GATEWAY_MATCH_WINDOW_SECS && diff < best_diff {
+                                best_diff = diff;
+                                best_idx = Some(idx);
+                            }
+                        }
+                        if let Some(idx) = best_idx {
+                            let (_, meta) = entries.remove(idx);
+                            if let Some((m_table, m_id, m_has_proj)) = meta {
+                                used_magpie.insert(m_id.clone());
+                                matched_magpie = Some((m_table, m_id, m_has_proj));
+                            }
+                            matched = true;
+                            break 'search;
+                        }
+                    }
+                }
+            }
+
+            if matched && !already {
+                db.run(&format!("UPDATE {table} SET via_gateway = 1 WHERE id = ?"), &[Value::Text(id.to_string())])?;
+                updated += 1;
+            }
+            if let (Some(proj), Some((m_table, m_id, false))) = (project, matched_magpie) {
+                db.run(
+                    &format!("UPDATE {m_table} SET project = ? WHERE id = ? AND project IS NULL"),
+                    &[Value::Text(proj), Value::Text(m_id)],
+                )?;
+                updated += 1;
+            }
+        }
+    }
+    Ok(updated)
 }
 
 fn compute_speed(output: i64, ms: Option<f64>, ttft_ms: Option<f64>) -> Option<f64> {
@@ -457,91 +960,234 @@ fn compute_cache_rate(input: i64, cached: i64, writes: i64) -> Option<f64> {
     Some(((cached as f64) / (total_prompt as f64)) * 100.0)
 }
 
+fn escape_like(term: &str) -> String {
+    let mut out = String::with_capacity(term.len() + 4);
+    for ch in term.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn default_codex_root() -> Option<PathBuf> {
+    if let Ok(custom) = std::env::var("CODEX_HOME") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    std::env::var("HOME").ok().map(|home| PathBuf::from(home).join(".codex"))
+}
+
+fn default_time_zone() -> Option<String> {
+    for key in ["OCX_TIMEZONE", "TZ"] {
+        if let Ok(name) = std::env::var(key) {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() && jiff::tz::TimeZone::get(trimmed).is_ok() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    jiff::tz::TimeZone::system().iana_name().map(String::from)
+}
+
+fn get_codex_names<'a>(
+    slot: &'a mut Option<HashMap<String, String>>,
+    codex_root: Option<&Path>,
+) -> &'a HashMap<String, String> {
+    slot.get_or_insert_with(|| codex_root.map(harness::codex_names).unwrap_or_default())
+}
+
+fn resolve_chat_project(raw: Option<String>, codex_names: &HashMap<String, String>) -> Option<String> {
+    let text = raw?;
+    if let Some(key) = text.strip_prefix(harness::CHAT_MARK) {
+        Some(
+            codex_names.get(key).cloned().unwrap_or_else(|| {
+                if key.starts_with("g-p-") { "ChatGPT 项目".into() } else { "ChatGPT 对话".into() }
+            }),
+        )
+    } else {
+        Some(text)
+    }
+}
+
 /// Queries per-request history across hot (`requests`) and/or archived (`archived_requests`) tables, read-only.
 pub fn query(state_dir: &Path, request: &HistoryQuery) -> Object {
+    let codex_root = default_codex_root();
+    let tz = default_time_zone();
+    query_with_options(state_dir, request, codex_root.as_deref(), tz.as_deref())
+}
+
+/// Parameterized variant for explicit Codex root and counting timezone (used by callers with Runtime and tests).
+pub fn query_with_options(
+    state_dir: &Path,
+    request: &HistoryQuery,
+    codex_root: Option<&Path>,
+    time_zone: Option<&str>,
+) -> Object {
     let q = request.normalized();
     let Some(db) = open_ro(state_dir) else {
-        return empty_result();
+        return empty_result(time_zone);
     };
 
-    let hot_count = count_table(&db, "requests");
-    let archived_count = count_table(&db, "archived_requests");
+    let has_via_gateway =
+        table_has_column(&db, "requests", "via_gateway") && table_has_column(&db, "archived_requests", "via_gateway");
+    let hide_gateway_dup = q.source.is_none() && has_via_gateway;
+
+    let hot_count =
+        if hide_gateway_dup { count_where(&db, "requests", "via_gateway = 0") } else { count_table(&db, "requests") };
+    let archived_count = if hide_gateway_dup {
+        count_where(&db, "archived_requests", "via_gateway = 0")
+    } else {
+        count_table(&db, "archived_requests")
+    };
     let last_archived = meta_f64(&db, "last_archive_at");
     let sources = available_sources(&db);
 
-    let from_sql = match q.scope.as_str() {
-        "recent" => "SELECT *, 0 AS is_archived FROM requests".to_string(),
-        "archived" => "SELECT *, 1 AS is_archived FROM archived_requests".to_string(),
-        _ => "SELECT *, 0 AS is_archived FROM requests UNION ALL SELECT *, 1 AS is_archived FROM archived_requests"
-            .to_string(),
-    };
+    // Load `codex_names` up-front if searching by keyword (so searching by resolved ChatGPT project/chat name matches in
+    // SQL), otherwise lazily only when a returned row carries `CHAT_MARK` (`HIST-3`).
+    let mut codex_names: Option<HashMap<String, String>> = None;
 
-    let mut clauses: Vec<&str> = Vec::new();
+    let mut clauses: Vec<String> = Vec::new();
     let mut args: Vec<Value> = Vec::new();
+    if hide_gateway_dup {
+        clauses.push("via_gateway = 0".to_string());
+    }
     if let Some(source) = &q.source {
-        clauses.push("source = ?");
+        clauses.push("source = ?".to_string());
         args.push(Value::Text(source.clone()));
     }
     if let Some(since) = q.since {
-        clauses.push("ts >= ?");
+        clauses.push("ts >= ?".to_string());
         args.push(Value::Real(since));
     }
     if let Some(until) = q.until {
-        clauses.push("ts <= ?");
+        clauses.push("ts <= ?".to_string());
         args.push(Value::Real(until));
     }
     if let Some(term) = &q.q {
-        let pattern = format!("%{}%", term.to_lowercase());
-        clauses.push(
-            "(LOWER(model) LIKE ? OR LOWER(COALESCE(requested_model,'')) LIKE ? OR LOWER(COALESCE(provider,'')) LIKE ? OR LOWER(COALESCE(account,'')) LIKE ? OR LOWER(COALESCE(agent,'')) LIKE ? OR LOWER(COALESCE(project,'')) LIKE ? OR LOWER(source) LIKE ?)",
-        );
+        let lower = term.to_lowercase();
+        let pattern = format!("%{}%", escape_like(&lower));
+        let mut or_parts = vec![
+            "LOWER(model) LIKE ? ESCAPE '\\'".to_string(),
+            "LOWER(COALESCE(requested_model,'')) LIKE ? ESCAPE '\\'".to_string(),
+            "LOWER(COALESCE(provider,'')) LIKE ? ESCAPE '\\'".to_string(),
+            "LOWER(COALESCE(account,'')) LIKE ? ESCAPE '\\'".to_string(),
+            "LOWER(COALESCE(agent,'')) LIKE ? ESCAPE '\\'".to_string(),
+            "LOWER(COALESCE(project,'')) LIKE ? ESCAPE '\\'".to_string(),
+            "LOWER(source) LIKE ? ESCAPE '\\'".to_string(),
+        ];
         for _ in 0..7 {
             args.push(Value::Text(pattern.clone()));
         }
+        // Match resolved ChatGPT project/chat titles dynamically (`HIST-3`).
+        let names = get_codex_names(&mut codex_names, codex_root);
+        let mut matched_markers: Vec<String> = names
+            .iter()
+            .filter(|(_, title)| title.to_lowercase().contains(&lower))
+            .map(|(k, _)| format!("{}{k}", harness::CHAT_MARK))
+            .collect();
+        matched_markers.sort();
+        matched_markers.truncate(64);
+        if !matched_markers.is_empty() {
+            let placeholders = vec!["?"; matched_markers.len()].join(",");
+            or_parts.push(format!("project IN ({placeholders})"));
+            for marker in matched_markers {
+                args.push(Value::Text(marker));
+            }
+        }
+        if "chatgpt 项目".contains(&lower) {
+            or_parts.push("project LIKE ? ESCAPE '\\'".to_string());
+            args.push(Value::Text(format!("{}g-p-%", harness::CHAT_MARK)));
+        }
+        if "chatgpt 对话".contains(&lower) {
+            or_parts.push("(project LIKE ? ESCAPE '\\' AND project NOT LIKE ? ESCAPE '\\')".to_string());
+            args.push(Value::Text(format!("{}%", harness::CHAT_MARK)));
+            args.push(Value::Text(format!("{}g-p-%", harness::CHAT_MARK)));
+        }
+        clauses.push(format!("({})", or_parts.join(" OR ")));
     }
     let where_sql = if clauses.is_empty() { String::new() } else { format!(" WHERE {}", clauses.join(" AND ")) };
 
-    let count_sql = format!("SELECT COUNT(*) FROM ({from_sql}) AS combined{where_sql}");
-    let total =
-        db.first(&count_sql, &args).ok().flatten().and_then(|row| database::int(&row[0])).unwrap_or(0).max(0) as usize;
+    let tables: &[(&str, bool)] = match q.scope.as_str() {
+        "recent" => &[("requests", false)],
+        "archived" => &[("archived_requests", true)],
+        _ => &[("requests", false), ("archived_requests", true)],
+    };
+
+    // Fast single-table counts without UNION ALL subquery (`HIST-6`).
+    let total: usize = tables
+        .iter()
+        .map(|(table, _)| {
+            db.first(&format!("SELECT COUNT(*) FROM {table}{where_sql}"), &args)
+                .ok()
+                .flatten()
+                .and_then(|row| database::int(&row[0]))
+                .unwrap_or(0)
+                .max(0) as usize
+        })
+        .sum();
 
     let mut page_clauses = clauses;
     let mut page_args = args;
     let use_cursor = q.before_ts.is_some();
     if let Some(before_ts) = q.before_ts {
         if let Some(before_id) = &q.before_id {
-            page_clauses.push("(ts < ? OR (ts = ? AND id < ?))");
+            page_clauses.push("(ts < ? OR (ts = ? AND id < ?))".to_string());
             page_args.push(Value::Real(before_ts));
             page_args.push(Value::Real(before_ts));
             page_args.push(Value::Text(before_id.clone()));
         } else {
-            page_clauses.push("ts < ?");
+            page_clauses.push("ts < ?".to_string());
             page_args.push(Value::Real(before_ts));
         }
     }
     let page_where =
         if page_clauses.is_empty() { String::new() } else { format!(" WHERE {}", page_clauses.join(" AND ")) };
-    let fetch_limit = q.limit + 1;
-    let select_sql = if use_cursor {
-        page_args.push(Value::Integer(fetch_limit as i64));
-        format!(
-            "SELECT id, ts, source, agent, model, requested_model, provider, account, protocol, auth, input, output, cached, writes, cost, ms, ttft_ms, status, project, is_archived FROM ({from_sql}) AS combined{page_where} ORDER BY ts DESC, id DESC LIMIT ?"
-        )
-    } else {
-        page_args.push(Value::Integer(fetch_limit as i64));
-        page_args.push(Value::Integer(q.offset as i64));
-        format!(
-            "SELECT id, ts, source, agent, model, requested_model, provider, account, protocol, auth, input, output, cached, writes, cost, ms, ttft_ms, status, project, is_archived FROM ({from_sql}) AS combined{page_where} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?"
-        )
-    };
 
-    let mut rows = db.rows(&select_sql, &page_args).unwrap_or_default();
-    let has_more = rows.len() > q.limit;
-    if has_more {
-        rows.truncate(q.limit);
+    // Per-table indexed `ORDER BY ts DESC, id DESC LIMIT` merged in Rust (`HIST-6`): avoids UNION ALL full-table temp sort!
+    let fetch_limit = if use_cursor { q.limit + 1 } else { q.offset + q.limit + 1 };
+    let mut merged_rows: Vec<(Vec<Value>, bool)> = Vec::new();
+    for &(table, is_archived) in tables {
+        let mut table_args = page_args.clone();
+        table_args.push(Value::Integer(fetch_limit as i64));
+        let sql = format!(
+            "SELECT id, ts, source, agent, model, requested_model, provider, account, protocol, auth, input, output, cached, writes, cost, ms, ttft_ms, status, project FROM {table}{page_where} ORDER BY ts DESC, id DESC LIMIT ?"
+        );
+        if let Ok(rows) = db.rows(&sql, &table_args) {
+            for row in rows {
+                merged_rows.push((row, is_archived));
+            }
+        }
     }
-    let mut items: Vec<Json> = Vec::with_capacity(rows.len());
-    for row in rows {
+    merged_rows.sort_by(|(a, _), (b, _)| {
+        let ta = database::double(&a[1]).unwrap_or(0.0);
+        let tb = database::double(&b[1]).unwrap_or(0.0);
+        tb.total_cmp(&ta).then_with(|| {
+            let ia = database::text(&a[0]).unwrap_or("");
+            let ib = database::text(&b[0]).unwrap_or("");
+            ib.cmp(ia)
+        })
+    });
+    if !use_cursor && q.offset > 0 {
+        if q.offset < merged_rows.len() {
+            merged_rows.drain(..q.offset);
+        } else {
+            merged_rows.clear();
+        }
+    }
+    let has_more = merged_rows.len() > q.limit;
+    if has_more {
+        merged_rows.truncate(q.limit);
+    }
+
+    let mut items: Vec<Json> = Vec::with_capacity(merged_rows.len());
+    for (row, archived) in merged_rows {
         let id = database::text(&row[0]).unwrap_or("").to_string();
         let ts = database::double(&row[1]).unwrap_or(0.0);
         let source = database::text(&row[2]).unwrap_or("").to_string();
@@ -567,8 +1213,13 @@ pub fn query(state_dir: &Path, request: &HistoryQuery) -> Object {
         let ms = database::double(&row[15]);
         let ttft_ms = database::double(&row[16]);
         let status = database::int(&row[17]);
-        let project = database::text(&row[18]).map(String::from);
-        let archived = database::int(&row[19]).unwrap_or(0) != 0;
+        let raw_project = database::text(&row[18]).map(String::from);
+        let project = if raw_project.as_deref().is_some_and(|p| p.starts_with(harness::CHAT_MARK)) {
+            let names = get_codex_names(&mut codex_names, codex_root);
+            resolve_chat_project(raw_project, names)
+        } else {
+            raw_project
+        };
 
         let total_input = fresh_input + cached + writes;
         let cache_rate = compute_cache_rate(fresh_input, cached, writes);
@@ -640,44 +1291,76 @@ pub fn query(state_dir: &Path, request: &HistoryQuery) -> Object {
     if let Some(at) = last_archived {
         out.insert("lastArchivedAt", at);
     }
+    if let Some(tz) = time_zone {
+        out.insert("timeZone", tz);
+    }
     out
 }
 
-fn empty_result() -> Object {
-    object! {
+fn empty_result(time_zone: Option<&str>) -> Object {
+    let mut out = object! {
         "items" => Json::Array(vec![]),
         "total" => 0,
         "hotCount" => 0,
         "archivedCount" => 0,
         "hasMore" => false,
         "sources" => Json::Array(vec![]),
+    };
+    if let Some(tz) = time_zone {
+        out.insert("timeZone", tz);
     }
+    out
 }
 
 fn count_table(db: &Database, table: &str) -> usize {
-    let sql = format!("SELECT COUNT(*) FROM {table}");
-    db.first(&sql, &[]).ok().flatten().and_then(|row| database::int(&row[0])).unwrap_or(0).max(0) as usize
+    db.first(&format!("SELECT COUNT(*) FROM {table}"), &[])
+        .ok()
+        .flatten()
+        .and_then(|row| database::int(&row[0]))
+        .unwrap_or(0)
+        .max(0) as usize
+}
+
+fn count_where(db: &Database, table: &str, predicate: &str) -> usize {
+    db.first(&format!("SELECT COUNT(*) FROM {table} WHERE {predicate}"), &[])
+        .ok()
+        .flatten()
+        .and_then(|row| database::int(&row[0]))
+        .unwrap_or(0)
+        .max(0) as usize
 }
 
 fn available_sources(db: &Database) -> Vec<Json> {
-    let mut counts: HashMap<String, i64> = HashMap::new();
+    let mut seen: HashMap<String, ()> = HashMap::new();
     for table in ["requests", "archived_requests"] {
-        let sql = format!("SELECT source, COUNT(*) FROM {table} GROUP BY source");
-        if let Ok(rows) = db.rows(&sql, &[]) {
+        if let Ok(rows) = db.rows(&format!("SELECT DISTINCT source FROM {table}"), &[]) {
             for row in rows {
-                if let (Some(src), Some(n)) = (database::text(&row[0]), database::int(&row[1])) {
-                    *counts.entry(src.to_string()).or_insert(0) += n;
+                if let Some(src) = database::text(&row[0]) {
+                    seen.insert(src.to_string(), ());
                 }
             }
         }
     }
-    let mut pairs: Vec<(String, i64)> = counts.into_iter().collect();
-    pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    pairs
-        .into_iter()
-        .map(|(id, count)| {
-            let name = tool_name(&id);
-            Json::Object(object! { "id" => id, "name" => name, "count" => count })
+    let order = [
+        "opencodex",
+        "magpie",
+        "claude",
+        "codex",
+        "cursor",
+        "deepseek-harness",
+        "gemini",
+        "opencode",
+        "qoder",
+        "workbuddy",
+    ];
+    let mut list: Vec<String> = seen.into_keys().collect();
+    list.sort_by_key(|src| order.iter().position(|o| o == src).unwrap_or(order.len()));
+    list.into_iter()
+        .map(|src| {
+            Json::Object(object! {
+                "id" => src.as_str(),
+                "name" => tool_name(&src),
+            })
         })
         .collect()
 }
@@ -685,11 +1368,13 @@ fn available_sources(db: &Database) -> Vec<Json> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness;
-    use jiff::tz::TimeZone;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("starmeter-history-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "starmeter-history-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -700,53 +1385,77 @@ mod tests {
         let root = temp_dir("magpie");
         let state = root.join("state");
         let cache = root.join("cache");
-        let magpie_dir = root.join("magpie");
-        std::fs::create_dir_all(&magpie_dir).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+
+        let magpie_db_path = cache.join("harness-v7-magpie-abcdef123456.sqlite3");
+        let mdb = Database::open(&magpie_db_path, 5.0, Mode::ReadWrite).unwrap();
+        mdb.execute("CREATE TABLE events(id TEXT, file TEXT, ts REAL, data TEXT)").unwrap();
 
         let now = 1_760_000_000.0;
-        let old_ts = now - 40.0 * 86_400.0;
         let recent_ts = now - 60.0;
+        let old_ts = now - 40.0 * 86_400.0;
 
-        let line = |ts: f64, model: &str, served: &str, out: i64, ms: i64, ttft: i64, status: i64| {
-            format!(
-                r#"{{"t":{ts},"agent":"Claude Desktop","provider":"Google Gemini","account":"generative","protocol":"Anthropic -> Chat","auth":"API","model":"{model}","served":"{served}","in":2600,"out":{out},"cache_read":407000,"cache_write":0,"cost":0.048,"ms":{ms},"ttft_ms":{ttft},"status":{status}}}"#
-            )
+        let recent_event = object! {
+            "id" => "m1",
+            "timestamp" => recent_ts,
+            "agent" => "Claude Desktop",
+            "model" => "gemini-4-carbon",
+            "requestedModel" => "google/gemini-4-carbon",
+            "provider" => "Google Gemini",
+            "account" => "generative",
+            "protocol" => "Anthropic -> Chat",
+            "auth" => "API",
+            "input" => 3000,
+            "output" => 544,
+            "cached" => 404000,
+            "writes" => 0,
+            "cost" => 0.058,
+            "ms" => 17000.0,
+            "ttftMs" => 8400.0,
+            "status" => 200,
         };
-        std::fs::write(
-            magpie_dir.join("usage.jsonl"),
-            format!(
-                "{}\n{}\n",
-                line(old_ts, "google/gemini-4-carbon", "gemini-4-carbon", 200, 17000, 8000, 200),
-                line(recent_ts, "google/gemini-4-carbon", "gemini-4-carbon", 544, 17000, 8400, 200),
-            ),
+        let old_event = object! {
+            "id" => "m0",
+            "timestamp" => old_ts,
+            "agent" => "Codex",
+            "model" => "gpt-6.1-terra",
+            "requestedModel" => "gpt-6.1-terra",
+            "provider" => "ChatGPT",
+            "account" => "chatgpt.com",
+            "protocol" => "Responses - WS",
+            "auth" => "订阅账号",
+            "input" => 1000,
+            "output" => 71,
+            "cached" => 247000,
+            "writes" => 0,
+            "cost" => 0.014,
+            "ms" => 2900.0,
+            "ttftMs" => 2000.0,
+            "status" => 200,
+        };
+        mdb.run(
+            "INSERT INTO events VALUES ('m1','f1',?,?)",
+            &[Value::Real(recent_ts), Value::Text(Json::Object(recent_event).to_string())],
         )
         .unwrap();
-
-        let _ = harness::jsonl_usage(
-            "magpie",
-            &magpie_dir.to_string_lossy(),
-            &cache,
-            0.0,
-            now + 10.0,
-            &TimeZone::UTC,
-            false,
-            None,
-            Some(&harness::magpie_price),
-            None,
+        mdb.run(
+            "INSERT INTO events VALUES ('m0','f1',?,?)",
+            &[Value::Real(old_ts), Value::Text(Json::Object(old_event).to_string())],
         )
         .unwrap();
+        drop(mdb);
 
         sync_and_archive(&state, &cache, now, true).unwrap();
 
-        // Query all (hot + archived): both records returned, newest first.
         let all = query(&state, &HistoryQuery::default());
         assert_eq!(all.get("total").and_then(Json::integer), Some(2));
         assert_eq!(all.get("hotCount").and_then(Json::integer), Some(1));
         assert_eq!(all.get("archivedCount").and_then(Json::integer), Some(1));
         let items = all.get("items").and_then(Json::as_array).unwrap();
+        assert_eq!(items.len(), 2);
         let newest = items[0].as_object().unwrap();
+        assert_eq!(newest.get("agent").and_then(Json::as_str), Some("Claude Desktop"));
         assert_eq!(newest.get("requestedModel").and_then(Json::as_str), Some("google/gemini-4-carbon"));
-        assert_eq!(newest.get("model").and_then(Json::as_str), Some("gemini-4-carbon"));
         assert_eq!(newest.get("provider").and_then(Json::as_str), Some("Google Gemini"));
         assert_eq!(newest.get("account").and_then(Json::as_str), Some("generative"));
         assert_eq!(newest.get("protocol").and_then(Json::as_str), Some("Anthropic -> Chat"));
@@ -762,7 +1471,7 @@ mod tests {
 
         // Scope filter: archived only & keyword search.
         let archived_only =
-            query(&state, &HistoryQuery { scope: "archived".into(), q: Some("carbon".into()), ..Default::default() });
+            query(&state, &HistoryQuery { scope: "archived".into(), q: Some("terra".into()), ..Default::default() });
         assert_eq!(archived_only.get("total").and_then(Json::integer), Some(1));
 
         // Periodic archive moves hot row to archive when time advances past 30 days.
@@ -835,7 +1544,6 @@ mod tests {
         }
         drop(db);
 
-        // Load page 1 (newest 2 rows: r4, r3).
         let page1 = query(&state, &HistoryQuery { limit: 2, ..Default::default() });
         let items1 = page1.get("items").and_then(Json::as_array).unwrap();
         let ids1: Vec<&str> =
@@ -847,7 +1555,6 @@ mod tests {
         let cursor_ts = last.get("ts").and_then(Json::number).unwrap();
         let cursor_id = last.get("id").and_then(Json::as_str).unwrap().to_string();
 
-        // Two brand-new requests arrive concurrently before the user clicks "加载更多".
         let db = open_rw(&state).unwrap();
         for i in 5..=6 {
             db.run(
@@ -868,7 +1575,6 @@ mod tests {
         }
         drop(db);
 
-        // Page 2 with keyset cursor must return strictly older rows (r2, r1) with zero overlap with r4/r3.
         let page2 = query(
             &state,
             &HistoryQuery { limit: 2, before_ts: Some(cursor_ts), before_id: Some(cursor_id), ..Default::default() },
@@ -878,6 +1584,261 @@ mod tests {
             items2.iter().map(|v| v.as_object().unwrap().get("id").and_then(Json::as_str).unwrap()).collect();
         assert_eq!(ids2, vec!["r2", "r1"]);
         assert_eq!(page2.get("hasMore").and_then(Json::as_bool), Some(false));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stable_keys_survive_claude_canonical_rebuild_and_magpie_truncation() {
+        let root = temp_dir("stable-keys");
+        let state = root.join("state");
+        let cache = root.join("cache");
+        let logs = root.join("logs");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&logs).unwrap();
+
+        let claude_db = cache.join("claude-app-usage-v5-112233445566.sqlite3");
+        let log1 = logs.join("old.jsonl");
+        let log2 = logs.join("keep.jsonl");
+        std::fs::write(
+            &log1,
+            "{\"type\":\"assistant\",\"sessionId\":\"s1\",\"timestamp\":\"2026-11-01T10:00:00Z\",\"requestId\":\"req_old\",\"message\":{\"id\":\"msg_old\",\"model\":\"claude-sonnet-4-5-20250929\",\"usage\":{\"input_tokens\":100,\"output_tokens\":10}}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &log2,
+            "{\"type\":\"assistant\",\"sessionId\":\"s2\",\"timestamp\":\"2026-11-10T10:00:00Z\",\"requestId\":\"req_keep\",\"message\":{\"id\":\"msg_keep\",\"model\":\"claude-sonnet-4-5-20250929\",\"usage\":{\"input_tokens\":200,\"output_tokens\":20}}}\n",
+        )
+        .unwrap();
+
+        let files1 = vec![log1.to_string_lossy().into_owned(), log2.to_string_lossy().into_owned()];
+        crate::claude_usage::read_events(&files1, &claude_db, None, 0.0, f64::INFINITY, None).unwrap();
+        let now = 1_794_500_000.0;
+        sync_and_archive(&state, &cache, now, true).unwrap();
+        assert_eq!(query(&state, &HistoryQuery::default()).get("total").and_then(Json::integer), Some(2));
+
+        // Delete old transcript (triggers canonical full rebuild starting at id=0!) and add a brand-new transcript.
+        std::fs::remove_file(&log1).unwrap();
+        let log3 = logs.join("new.jsonl");
+        std::fs::write(
+            &log3,
+            "{\"type\":\"assistant\",\"sessionId\":\"s3\",\"timestamp\":\"2026-11-11T10:00:00Z\",\"requestId\":\"req_new\",\"message\":{\"id\":\"msg_new\",\"model\":\"claude-opus-4-5-20251101\",\"usage\":{\"input_tokens\":300,\"output_tokens\":30}}}\n",
+        )
+        .unwrap();
+        let files2 = vec![log2.to_string_lossy().into_owned(), log3.to_string_lossy().into_owned()];
+        crate::claude_usage::read_events(&files2, &claude_db, None, 0.0, f64::INFINITY, None).unwrap();
+
+        sync_and_archive(&state, &cache, now + 10.0, true).unwrap();
+        // All 3 distinct requests (old + keep + new) must remain intact with zero overwrite or duplication!
+        let page = query(&state, &HistoryQuery::default());
+        assert_eq!(page.get("total").and_then(Json::integer), Some(3));
+        let outputs: Vec<i64> = page
+            .get("items")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .map(|r| r.as_object().unwrap().get("output").and_then(Json::integer).unwrap())
+            .collect();
+        assert_eq!(outputs, vec![30, 20, 10]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn upsert_removes_cross_table_duplicates_across_archive_cutoff() {
+        let root = temp_dir("hist-2");
+        let state = root.join("state");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+
+        let claude_db_path = cache.join("claude-app-usage-v5-abcdef123456.sqlite3");
+        let cdb = Database::open(&claude_db_path, 5.0, Mode::ReadWrite).unwrap();
+        cdb.execute(
+            "CREATE TABLE canonical(id INTEGER PRIMARY KEY,ts REAL,model TEXT,i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,speed TEXT,geo TEXT,tier TEXT,session BLOB,project TEXT);",
+        )
+        .unwrap();
+        let t0 = 1_760_000_000.0;
+        let row_ts = t0 - 29.0 * 86_400.0;
+        cdb.run(
+            "INSERT INTO canonical VALUES (0,?,'claude-sonnet-4-5-20250929',1000,200,0,0,0,0.01,'standard','global','standard',X'01','demo')",
+            &[Value::Real(row_ts)],
+        )
+        .unwrap();
+        drop(cdb);
+
+        // Day 29: lands in hot `requests`.
+        sync_and_archive(&state, &cache, t0, true).unwrap();
+        let before = query(&state, &HistoryQuery::default());
+        assert_eq!(before.get("hotCount").and_then(Json::integer), Some(1));
+        assert_eq!(before.get("archivedCount").and_then(Json::integer), Some(0));
+
+        // Day 31: re-sync crosses the 30-day cutoff — row moves to `archived_requests` and MUST be deleted from `requests`.
+        sync_and_archive(&state, &cache, t0 + 2.0 * 86_400.0, true).unwrap();
+        let after = query(&state, &HistoryQuery::default());
+        assert_eq!(after.get("total").and_then(Json::integer), Some(1));
+        assert_eq!(after.get("hotCount").and_then(Json::integer), Some(0));
+        assert_eq!(after.get("archivedCount").and_then(Json::integer), Some(1));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_chatgpt_project_and_chat_names_at_query_time_and_search() {
+        let root = temp_dir("hist-3");
+        let state = root.join("state");
+        let codex_root = root.join("codex");
+        std::fs::create_dir_all(&codex_root).unwrap();
+        std::fs::write(
+            codex_root.join(".codex-global-state.json"),
+            r#"{"local-projects":{"g-p-abc123":{"name":"论文润色"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(codex_root.join("session_index.jsonl"), "{\"id\":\"thr_xyz\",\"thread_name\":\"重构架构\"}\n")
+            .unwrap();
+
+        let db = open_rw(&state).unwrap();
+        let now = 1_760_000_000.0;
+        let rows = [
+            ("c1", now - 10.0, format!("{}g-p-abc123", harness::CHAT_MARK)),
+            ("c2", now - 20.0, format!("{}thr_xyz", harness::CHAT_MARK)),
+            ("c3", now - 30.0, format!("{}g-p-unknown", harness::CHAT_MARK)),
+            ("c4", now - 40.0, format!("{}thr_unknown", harness::CHAT_MARK)),
+        ];
+        for (id, ts, proj) in rows {
+            db.run(
+                "INSERT INTO requests(id,ts,source,agent,model,input,output,cached,writes,project) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                &[
+                    Value::Text(id.into()),
+                    Value::Real(ts),
+                    Value::Text("codex".into()),
+                    Value::Text("ChatGPT".into()),
+                    Value::Text("gpt-5.4".into()),
+                    Value::Integer(100),
+                    Value::Integer(20),
+                    Value::Integer(0),
+                    Value::Integer(0),
+                    Value::Text(proj),
+                ],
+            )
+            .unwrap();
+        }
+        drop(db);
+
+        let all = query_with_options(&state, &HistoryQuery::default(), Some(&codex_root), Some("Asia/Shanghai"));
+        assert_eq!(all.get("timeZone").and_then(Json::as_str), Some("Asia/Shanghai"));
+        let projects: Vec<&str> = all
+            .get("items")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .map(|r| r.as_object().unwrap().get("project").and_then(Json::as_str).unwrap())
+            .collect();
+        assert_eq!(projects, vec!["论文润色", "重构架构", "ChatGPT 项目", "ChatGPT 对话"]);
+
+        // Searching by the resolved Chinese project name matches in SQL!
+        let found = query_with_options(
+            &state,
+            &HistoryQuery { q: Some("论文润色".into()), ..Default::default() },
+            Some(&codex_root),
+            None,
+        );
+        assert_eq!(found.get("total").and_then(Json::integer), Some(1));
+        assert_eq!(
+            found.get("items").and_then(Json::as_array).unwrap()[0]
+                .as_object()
+                .unwrap()
+                .get("id")
+                .and_then(Json::as_str),
+            Some("c1")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deduplicates_gateway_proxied_requests_in_all_sources_only() {
+        let root = temp_dir("hist-4");
+        let state = root.join("state");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+
+        let now = 1_760_000_000.0;
+        let ts = now - 30.0;
+
+        // Same request recorded in both Magpie and Claude indexes.
+        let magpie_db_path = cache.join("harness-v7-magpie-abcdef123456.sqlite3");
+        let mdb = Database::open(&magpie_db_path, 5.0, Mode::ReadWrite).unwrap();
+        mdb.execute("CREATE TABLE events(id TEXT, file TEXT, ts REAL, data TEXT)").unwrap();
+        let me = object! {
+            "id" => "m1", "timestamp" => ts, "agent" => "Claude Code", "model" => "claude-sonnet-4-5-20250929",
+            "provider" => "Anthropic", "input" => 1000, "output" => 250, "cached" => 50000, "writes" => 0,
+            "cost" => 0.02, "ms" => 4000.0, "ttftMs" => 1000.0, "status" => 200,
+        };
+        mdb.run(
+            "INSERT INTO events VALUES ('m1','f1',?,?)",
+            &[Value::Real(ts), Value::Text(Json::Object(me).to_string())],
+        )
+        .unwrap();
+        drop(mdb);
+
+        let claude_db_path = cache.join("claude-app-usage-v5-abcdef123456.sqlite3");
+        let cdb = Database::open(&claude_db_path, 5.0, Mode::ReadWrite).unwrap();
+        cdb.execute(
+            "CREATE TABLE canonical(id INTEGER PRIMARY KEY,ts REAL,model TEXT,i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,speed TEXT,geo TEXT,tier TEXT,session BLOB,project TEXT);",
+        )
+        .unwrap();
+        cdb.run(
+            "INSERT INTO canonical VALUES (0,?,'claude-sonnet-4-5-20250929',1000,250,0,0,50000,0.02,'standard','global','standard',X'01','my-proj')",
+            &[Value::Real(ts + 1.0)],
+        )
+        .unwrap();
+        drop(cdb);
+
+        sync_and_archive(&state, &cache, now, true).unwrap();
+
+        // "全部来源" deduplicates to 1 rich Magpie row (enriched with project from Claude)!
+        let all = query(&state, &HistoryQuery::default());
+        assert_eq!(all.get("total").and_then(Json::integer), Some(1));
+        let row = all.get("items").and_then(Json::as_array).unwrap()[0].as_object().unwrap();
+        assert_eq!(row.get("source").and_then(Json::as_str), Some("magpie"));
+        assert_eq!(row.get("project").and_then(Json::as_str), Some("my-proj"));
+
+        // Filtering explicitly by Claude still shows Claude's own row.
+        let claude_only = query(&state, &HistoryQuery { source: Some("claude".into()), ..Default::default() });
+        assert_eq!(claude_only.get("total").and_then(Json::integer), Some(1));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn escapes_sql_like_wildcards_in_keyword_search() {
+        let root = temp_dir("hist-7-like");
+        let state = root.join("state");
+        let db = open_rw(&state).unwrap();
+        let now = 1_760_000_000.0;
+        for (id, model) in [("a", "gpt-5_alpha"), ("b", "gpt-5Xalpha"), ("c", "100%_fast")] {
+            db.run(
+                "INSERT INTO requests(id,ts,source,agent,model,input,output,cached,writes) VALUES (?,?,?,?,?,?,?,?,?)",
+                &[
+                    Value::Text(id.into()),
+                    Value::Real(now),
+                    Value::Text("codex".into()),
+                    Value::Text("ChatGPT".into()),
+                    Value::Text(model.into()),
+                    Value::Integer(10),
+                    Value::Integer(5),
+                    Value::Integer(0),
+                    Value::Integer(0),
+                ],
+            )
+            .unwrap();
+        }
+        drop(db);
+
+        let underscore = query(&state, &HistoryQuery { q: Some("5_alpha".into()), ..Default::default() });
+        assert_eq!(underscore.get("total").and_then(Json::integer), Some(1));
+        let percent = query(&state, &HistoryQuery { q: Some("100%".into()), ..Default::default() });
+        assert_eq!(percent.get("total").and_then(Json::integer), Some(1));
 
         let _ = std::fs::remove_dir_all(&root);
     }

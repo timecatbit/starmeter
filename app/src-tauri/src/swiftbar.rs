@@ -31,6 +31,8 @@ struct LiveWakeState {
 pub struct Files {
     snapshot: PathBuf,
     folder: PathBuf,
+    /// Custom state directory passed by the plugin via `--state-dir` (honoring `OCX_STATE_DIR` even under `open -a`).
+    state_dir: Option<PathBuf>,
     /// SwiftBar's name for the plugin: its file name up to the first dot (2.1.x matches nothing else).
     name: String,
     seen: Mutex<Option<SystemTime>>,
@@ -135,9 +137,12 @@ impl Files {
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "starmeter".into());
         let folder = snapshot.parent().map(Path::to_path_buf).unwrap_or_default();
+        let state_dir =
+            argument(args, "--state-dir").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).map(PathBuf::from);
         Some(Files {
             snapshot,
             folder,
+            state_dir,
             name,
             seen: Mutex::new(None),
             asked: Mutex::new(None),
@@ -154,6 +159,7 @@ impl Files {
         Files {
             snapshot: PathBuf::new(),
             folder: PathBuf::new(),
+            state_dir: None,
             name: "starmeter".into(),
             seen: Mutex::new(None),
             asked: Mutex::new(None),
@@ -163,6 +169,15 @@ impl Files {
             watch_wake: (Mutex::new(0), Condvar::new()),
             claimed_limit: CLAIMED_LIMIT,
         }
+    }
+
+    /// The state directory for this SwiftBar plugin (`--state-dir` when provided, else default `desktop::state_dir`).
+    pub fn state_dir(&self) -> PathBuf {
+        if let Some(custom) = &self.state_dir {
+            return custom.clone();
+        }
+        let env: std::collections::HashMap<String, String> = std::env::vars().collect();
+        PathBuf::from(starmeter_core::desktop::state_dir(starmeter_core::desktop::Shell::current(), &env))
     }
 
     /// Modification timestamp of the snapshot file (single `stat`, zero file read/JSON parse).
@@ -515,6 +530,24 @@ mod tests {
         let files = Files::from_args(&args).expect("panel mode");
         assert_eq!(files.name, "starmeter");
         assert_eq!(files.folder, PathBuf::from("/c"));
+    }
+
+    #[test]
+    fn reads_custom_state_dir_argument() {
+        let args: Vec<String> = [
+            "app",
+            "--plugin",
+            "/x/starmeter.30s.sh",
+            "--snapshot",
+            "/c/panel-view.json",
+            "--state-dir",
+            "/custom/starmeter-state",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let files = Files::from_args(&args).expect("panel mode");
+        assert_eq!(files.state_dir(), PathBuf::from("/custom/starmeter-state"));
     }
 
     #[test]

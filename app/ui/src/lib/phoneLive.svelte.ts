@@ -290,6 +290,7 @@ export class PhoneLive {
     if (!Number.isFinite(seconds)) return;
     const clamped = Math.min(5, Math.max(1, Math.round(seconds)));
     if (clamped !== this.interval) this.interval = clamped;
+    this.feed.intervalMs = clamped * 1000;
   }
 
   private async loop() {

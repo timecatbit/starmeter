@@ -4913,7 +4913,8 @@ def run_action(name, extra):
         if os.path.isdir(PANEL_APP):
             # Not "-g": the panel opens active, so its glass and controls don't change look on the first click.
             subprocess.run(["/usr/bin/open", "-a", PANEL_APP, "--args",
-                            "--plugin", os.path.abspath(PLUGIN), "--snapshot", cache_path("panel-view")],
+                            "--plugin", os.path.abspath(PLUGIN), "--snapshot", cache_path("panel-view"),
+                            "--state-dir", STATE_DIR],
                            capture_output=True, timeout=5)
     elif name in ('set-module','set-appearance','set-theme','reset-modules'):
         if name=='set-module':preferences.update(STATE_DIR,'module',extra[0] if extra else '',extra[1] if len(extra)>1 else '')

@@ -276,6 +276,7 @@ export interface HistoryPage {
   hasMore: boolean;
   sources: HistorySource[];
   lastArchivedAt?: number | null;
+  timeZone?: string;
 }
 
 export interface HistoryQuery {

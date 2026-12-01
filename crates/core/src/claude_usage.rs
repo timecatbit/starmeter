@@ -491,6 +491,10 @@ fn patch_canonical(db: &Database, added: &[Record], allowed: Option<&HashSet<Vec
             "UPDATE canonical SET ts=?,model=?,i=?,o=?,w5=?,w1=?,r=?,cost=?,speed=?,geo=?,tier=?,session=?,project=? WHERE id=?",
             &values,
         )?;
+        db.run(
+            "INSERT OR REPLACE INTO canonical_keys VALUES (?,?)",
+            &[Value::Integer(id), Value::Blob(row.key.clone())],
+        )?;
     }
     if !fresh_only.is_empty() {
         let next = db
@@ -516,8 +520,8 @@ fn optional_real(value: Option<f64>) -> Value {
 
 fn store_canonical(db: &Database, rows: &[Record], first: i64) -> Fallible<()> {
     for (index, row) in rows.iter().enumerate() {
-        let mut values =
-            vec![Value::Integer(first + index as i64), Value::Real(row.ts), Value::Text(row.model.clone())];
+        let row_id = first + index as i64;
+        let mut values = vec![Value::Integer(row_id), Value::Real(row.ts), Value::Text(row.model.clone())];
         values.extend(row.metrics.iter().map(|&count| Value::Integer(count)));
         values.extend([
             optional_real(row.cost),
@@ -528,6 +532,10 @@ fn store_canonical(db: &Database, rows: &[Record], first: i64) -> Fallible<()> {
             optional_text(&row.project),
         ]);
         db.run("INSERT INTO canonical VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &values)?;
+        db.run(
+            "INSERT OR REPLACE INTO canonical_keys VALUES (?,?)",
+            &[Value::Integer(row_id), Value::Blob(row.key.clone())],
+        )?;
     }
     Ok(())
 }
@@ -628,6 +636,7 @@ fn index(
         CREATE INDEX IF NOT EXISTS records_route ON records(message,session);
         CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT);
         CREATE TABLE IF NOT EXISTS canonical(id INTEGER PRIMARY KEY,ts REAL,model TEXT,i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,speed TEXT,geo TEXT,tier TEXT,session BLOB,project TEXT);
+        CREATE TABLE IF NOT EXISTS canonical_keys(id INTEGER PRIMARY KEY,stable_key BLOB NOT NULL);
         CREATE INDEX IF NOT EXISTS canonical_ts ON canonical(ts);",
     )?;
     if let Some(archive) = archive {
@@ -826,6 +835,7 @@ fn index(
         })?;
         let unique = deduplicate(stored);
         db.run("DELETE FROM canonical", &[])?;
+        db.run("DELETE FROM canonical_keys", &[])?;
         store_canonical(db, &unique, 0)?;
         db.run("INSERT OR REPLACE INTO metadata VALUES ('dedupe-scope',?)", &[Value::Text(scope)])?;
     } else if is_isolated {

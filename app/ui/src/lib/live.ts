@@ -115,8 +115,11 @@ export class LiveFeed {
   started = Date.now();
   /** How far back a change is spread (0 by default: no retroactive smearing of past samples). */
   spread = 0;
-  /** Exponential decay time constant (ms) for Token/s: 10s for live 1.5s reads, 30s for SwiftBar's 30s plugin cadence. */
+  /** Step-hold baseline duration (ms) for Token/s: 5s for live reads, 30s for SwiftBar's slow plugin cadence. */
   rateTau = RATE_TAU;
+  /** User-chosen polling cadence in ms (`pinInterval * 1000`, 1–5s): effective hold is at least `2 * intervalMs + 1.5s`
+   *  so 5s refresh with writeback jitter or a single skipped beat never flashes 0 during continuous output (`LIVE-HOLD-1`). */
+  intervalMs = 2_000;
   /** The pinning zoom plays once per pin, not each time the homepage comes back. */
   zoomed = false;
   private rangeKey: string | null = null;
@@ -244,22 +247,28 @@ export class LiveFeed {
 
   span() { return LiveFeed.window; }
 
-  /** Instantaneous output tokens a second, held steady for `this.rateTau` (5s in live mode) so the displayed figure
-   *  stays stable between requests and steps cleanly when new output arrives, expires, or the session stops. */
+  /** Effective step-hold window in ms: at least `rateTau` (5s) and wide enough to bridge two polling cycles plus
+   *  writeback jitter (`LIVE-HOLD-1`), so continuous output at 5s refresh or after a skipped beat never flashes 0. */
+  effectiveHoldMs(): number {
+    return Math.max(this.rateTau, this.intervalMs * 2 + 1_500);
+  }
+
+  /** Instantaneous output tokens a second, held steady for `effectiveHoldMs()` so the displayed headline figure
+   *  stays rock-steady between requests and steps cleanly when new output arrives, expires, or the session stops. */
   rate(now: number): number | null {
     if (!this.samples.length) return null;
     return this.rateAt(now) ?? 0;
   }
 
-  /** Unsmoothed exponentially-decayed output rate at a moment `at`; with a source, that source's own. */
+  /** Unsmoothed step-held output rate at a moment `at`; with a source, that source's own. */
   rateAt(at: number, id?: string): number | null {
     return this.rateSeries([at], id)[0] ?? null;
   }
 
-  /** The rate as the lines draw it and the figures say it, at each of `times` (rising): always smoothed on a strictly
-   *  uniform 500ms grid (with causal warmup on the left and `SMOOTH_PASSES` natural decay steps on the right so no
-   *  fractional step or pinned right boundary ever creates a tail shelf/cliff kink), then interpolated at any
-   *  timestamp so `rate(now)` and `smoothRates(times).at(-1)` match identically at every ms. */
+  /** Smoothed rate series for plotting rounded hills on the live curve (whereas `rate(now)` intentionally reads the
+   *  step-held `rateAt(now)` so the headline number holds steady for 5s+ instead of ticking every frame). Always
+   *  evaluated on a strictly uniform 500ms grid with causal warmup on the left and `SMOOTH_PASSES` trailing steps
+   *  on the right so no fractional sliver or boundary kink distorts the curve. */
   smoothRates(times: number[], id?: string): number[] {
     if (!times.length) return [];
     const warmSpan = Math.ceil((Math.max(ATTACK_TAU, RELEASE_TAU) * 8) / SMOOTH_STEP) * SMOOTH_STEP + SMOOTH_PASSES * SMOOTH_STEP;
@@ -280,11 +289,13 @@ export class LiveFeed {
     });
   }
 
-  /** Exponentially-decayed output rate at each of `times` (rising) in one pass over the readings; null before the first.
-   *  When per-tool stop markers are active, the total series (`id === undefined`) sums every tool's individual rate
-   *  series so stopping one tracked session never erases a still-active gateway's or sibling tool's rate (`LIVE-MIX-1`). */
+  /** Step-held output rate at each of `times` (rising) in O(samples + times) single-pass sweep; null before the first
+   *  sample. Coarse 30s idle standby readings are evenly spread across `[prevAt, s.at]` (no 5s comb teeth); normal
+   *  readings hold for `effectiveHoldMs()` and truncate cleanly at per-tool `markStopped` timestamps (`LIVE-HOLD-1`,
+   *  `LIVE-MIX-1`, `HIST-6`). */
   rateSeries(times: number[], id?: string): (number | null)[] {
     const list = this.samples;
+    if (!times.length) return [];
     if (id === undefined && this.stops.size > 0 && !this.stops.has('')) {
       const toolIds = new Set<string>();
       for (const s of list) for (const key of Object.keys(s.outputs ?? {})) toolIds.add(key);
@@ -301,49 +312,99 @@ export class LiveFeed {
         });
       }
     }
+    if (!list.length) return times.map(() => null);
     const output = (s: Sample) => (id === undefined ? s.output : s.outputs?.[id] ?? 0);
     const stopList = this.stops.get(id ?? '') ?? [];
-    const out: (number | null)[] = [];
-    const winMs = this.rateTau, winSec = winMs / 1000;
-    const impulses: { at: number; end: number; rate: number }[] = [];
-    let idx = 0, stopIdx = 0, seen = false, prevAt = 0, prevOut = 0;
-    for (const at of times) {
-      while (
-        (idx < list.length && list[idx].at <= at)
-        || (stopIdx < stopList.length && stopList[stopIdx] <= at)
-      ) {
-        const nextSample = idx < list.length && list[idx].at <= at ? list[idx].at : Infinity;
-        const nextStop = stopIdx < stopList.length && stopList[stopIdx] <= at ? stopList[stopIdx] : Infinity;
-        if (nextSample <= nextStop) {
-          const s = list[idx++];
-          const current = output(s);
-          if (!seen) {
-            seen = true;
-            prevAt = s.at;
-            prevOut = current;
-          } else {
-            const dt = Math.max(0, s.at - prevAt);
-            const delta = Math.max(0, current - prevOut);
-            if (delta > 0) {
-              const denom = s.coarse ? Math.max(winSec, dt / 1000) : winSec;
-              impulses.push({ at: s.at, end: s.at + winMs, rate: delta / denom });
-            }
-            prevAt = s.at;
-            prevOut = current;
-          }
-        } else {
-          const tStop = stopList[stopIdx++];
-          for (const imp of impulses) {
-            if (imp.at <= tStop && imp.end > tStop) imp.end = tStop;
+    const holdMs = this.effectiveHoldMs(), holdSec = holdMs / 1000;
+    const firstSampleAt = list[0].at;
+    const minNeeded = times[0];
+    const maxNeeded = times[times.length - 1];
+
+    // Build impulses in one pass over `list` and apply per-tool stop truncations in O(samples + stops).
+    type Impulse = { start: number; end: number; rate: number };
+    const impulses: Impulse[] = [];
+    let prevAt = firstSampleAt;
+    let prevOut = output(list[0]);
+    for (let i = 1; i < list.length; i++) {
+      const s = list[i];
+      const current = output(s);
+      const dt = Math.max(0, s.at - prevAt);
+      const delta = Math.max(0, current - prevOut);
+      if (delta > 0) {
+        let start = s.at;
+        let end = s.at + holdMs;
+        let rate = delta / holdSec;
+        if (s.coarse && dt > 0) {
+          // Evenly spread standby/coarse reading across the interval `[prevAt, s.at]` it represents, extending past
+          // `s.at` by `holdMs` only if it is the tail reading (no subsequent sample follows immediately).
+          start = prevAt;
+          const isTail = i === list.length - 1;
+          end = isTail ? s.at + holdMs : s.at;
+          rate = delta / Math.max(holdSec, dt / 1000);
+        }
+        if (end > minNeeded && start <= maxNeeded) {
+          impulses.push({ start, end, rate });
+        }
+      }
+      prevAt = s.at;
+      prevOut = current;
+    }
+
+    // Apply stop markers: any impulse that started at or before `tStop` ends no later than `tStop`.
+    if (stopList.length && impulses.length) {
+      for (const imp of impulses) {
+        // Binary search or linear scan (stopList is tiny: only stops within `history` window).
+        for (let si = 0; si < stopList.length; si++) {
+          const tStop = stopList[si];
+          if (tStop >= imp.start) {
+            if (tStop < imp.end) imp.end = tStop;
+            break;
           }
         }
       }
-      if (!seen) { out.push(null); continue; }
-      let sum = 0;
-      for (const imp of impulses) {
-        if (imp.at <= at && at < imp.end) sum += imp.rate;
+    }
+
+    // Ensure impulses are sorted by `start` (coarse impulses start at `prevAt`, which is still monotonic except when
+    // preceded by a normal impulse at `prevAt`, so a fast sort handles every case cleanly).
+    impulses.sort((a, b) => a.start - b.start);
+
+    // Single-pass sweep over `times`, expiring finished impulses in O(1) amortized time.
+    const out = new Array<number | null>(times.length);
+    const active: Impulse[] = [];
+    let impIdx = 0;
+    let activeSum = 0;
+    for (let ti = 0; ti < times.length; ti++) {
+      const at = times[ti];
+      if (at < firstSampleAt) {
+        out[ti] = null;
+        continue;
       }
-      out.push(sum < RATE_FLOOR ? 0 : sum);
+      while (impIdx < impulses.length && impulses[impIdx].start <= at) {
+        const imp = impulses[impIdx++];
+        if (imp.end > at) {
+          active.push(imp);
+          activeSum += imp.rate;
+        }
+      }
+      if (active.length) {
+        let write = 0;
+        let removed = false;
+        for (let ai = 0; ai < active.length; ai++) {
+          const imp = active[ai];
+          if (imp.end <= at) {
+            activeSum -= imp.rate;
+            removed = true;
+          } else {
+            active[write++] = imp;
+          }
+        }
+        if (removed) {
+          active.length = write;
+          // Recompute on drain to eliminate accumulated floating-point drift.
+          if (write === 0) activeSum = 0;
+        }
+      }
+      out[ti] = activeSum < RATE_FLOOR ? 0 : activeSum;
     }
     return out;
   }

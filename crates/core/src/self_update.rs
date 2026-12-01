@@ -566,6 +566,8 @@ impl Runtime {
                 &plugin,
                 "--snapshot",
                 &snapshot,
+                "--state-dir",
+                &self.state_dir,
             ],
             10.0,
             None,

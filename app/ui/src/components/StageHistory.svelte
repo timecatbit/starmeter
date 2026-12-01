@@ -23,6 +23,7 @@
   let total = $state(0);
   let archivedCount = $state(0);
   let hasMore = $state(false);
+  let timeZone = $state<string | undefined>(undefined);
   let sources = $state<HistoryPage['sources']>([]);
   let loading = $state(true);
   let loadingMore = $state(false);
@@ -68,6 +69,7 @@
       archivedCount = page.archivedCount;
       hasMore = page.hasMore;
       sources = page.sources;
+      if (page.timeZone) timeZone = page.timeZone;
       lastHeadAt = Date.now();
     } catch {
       if (turn !== seq) return;
@@ -105,6 +107,7 @@
       total = page.total;
       archivedCount = page.archivedCount;
       sources = page.sources;
+      if (page.timeZone) timeZone = page.timeZone;
       if (wasEmpty || !overlaps) hasMore = page.hasMore;
     } catch { /* keep current rows on transient poll failure */ } finally {
       headInFlight = false;
@@ -174,7 +177,7 @@
       {/if}
     </div>
     <div class="summary num">
-      <span>{t('共 {n} 条', { n: total.toLocaleString('en-US') })}</span>
+      <span>{total === 1 ? t('共 1 条') : t('共 {n} 条', { n: total.toLocaleString('en-US') })}</span>
       {#if archivedCount > 0}
         <span class="sep">·</span>
         <span>{t('已归档 {n} 条', { n: archivedCount.toLocaleString('en-US') })}</span>
@@ -207,7 +210,7 @@
           {#each items as row (row.id)}
             {@const statusKind = historyStatusKind(row.status)}
             <tr>
-              <td class="num muted nowrap">{historyTime(row.ts)}</td>
+              <td class="num muted nowrap">{historyTime(row.ts, timeZone)}</td>
               <td class="nowrap">
                 <span class="agent-cell">
                   <span class="tool-dot" style:background={toolColour(row.source, panel.dark)} aria-hidden="true"></span>
@@ -256,7 +259,7 @@
               <span>{historyTokens(row.input)} / {historyTokens(row.output)}</span>
               {#if row.ms != null}<span class="sep">·</span><span>{historySec(row.ms)}</span>{/if}
               {#if row.speed != null}<span class="sep">·</span><span>{Math.round(row.speed)} t/s</span>{/if}
-              <span class="c-when">{historyTime(row.ts)}</span>
+              <span class="c-when">{historyTime(row.ts, timeZone)}</span>
             </div>
           </button>
           {#if open}
@@ -268,7 +271,7 @@
                 <div class="kv"><span>{t('供应商·账号')}</span><span>{[row.provider, row.account].filter(Boolean).join(' · ')}</span></div>
               {/if}
               {#if row.auth || row.protocol}
-                <div class="kv"><span>{t('来源')}</span><span>{[row.auth, row.protocol].filter(Boolean).join(' · ')}</span></div>
+                <div class="kv"><span>{t('通道')}</span><span>{[row.auth, row.protocol].filter(Boolean).join(' · ')}</span></div>
               {/if}
               {#if row.cacheRate != null}
                 <div class="kv"><span>{t('缓存命中率')}</span><span>{historyCacheRate(row.cacheRate)}</span></div>

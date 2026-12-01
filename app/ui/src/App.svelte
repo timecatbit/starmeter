@@ -500,7 +500,11 @@
       perform(['refresh-live']);
     }, pinInterval * 1000);
   }
-  $effect(() => { void pinInterval; if (pinned) schedule(); });
+  $effect(() => {
+    const ms = pinInterval * 1000;
+    if (feed) feed.intervalMs = ms;
+    if (pinned) schedule();
+  });
 
   // MARK: Data
 

@@ -664,11 +664,16 @@ fn renew(keys: &mut Keys, kept: &mut Kept, page: LinkPage) {
 }
 
 fn kept_file(app: &AppHandle) -> PathBuf {
-    let environment: HashMap<String, String> = std::env::vars().collect();
-    let shell = starmeter_core::desktop::Shell::current();
-    // Separate files for Standalone vs SwiftBar so running both never overwrites the other's port or tunnel (R10-8).
-    let name = if matches!(&*app.state::<Data>(), Data::SwiftBar(_)) { "phone-swiftbar.json" } else { "phone.json" };
-    PathBuf::from(starmeter_core::desktop::state_dir(shell, &environment)).join(name)
+    // Separate files for Standalone vs SwiftBar so running both never overwrites the other's port or tunnel (R10-8),
+    // and honor SwiftBar's custom `--state-dir` (`OCX_STATE_DIR`) when passed (`HIST-5`).
+    match &*app.state::<Data>() {
+        Data::SwiftBar(files) => files.state_dir().join("phone-swiftbar.json"),
+        _ => {
+            let environment: HashMap<String, String> = std::env::vars().collect();
+            let shell = starmeter_core::desktop::Shell::current();
+            PathBuf::from(starmeter_core::desktop::state_dir(shell, &environment)).join("phone.json")
+        }
+    }
 }
 
 /// A domain set: the port is held, the user's proxy forwarding there.

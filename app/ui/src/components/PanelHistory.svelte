@@ -22,6 +22,7 @@
   let total = $state(0);
   let archivedCount = $state(0);
   let hasMore = $state(false);
+  let timeZone = $state<string | undefined>(undefined);
   let sources = $state<HistoryPage['sources']>([]);
   let loading = $state(true);
   let loadingMore = $state(false);
@@ -59,6 +60,7 @@
       archivedCount = page.archivedCount;
       hasMore = page.hasMore;
       sources = page.sources;
+      if (page.timeZone) timeZone = page.timeZone;
       lastHeadAt = Date.now();
     } catch {
       if (turn !== seq) return;
@@ -102,6 +104,7 @@
       total = page.total;
       archivedCount = page.archivedCount;
       sources = page.sources;
+      if (page.timeZone) timeZone = page.timeZone;
     } catch { /* ignore transient poll failure */ } finally {
       headInFlight = false;
     }
@@ -172,7 +175,7 @@
       {/if}
     </div>
     <div class="meta num">
-      <span>{t('共 {n} 条', { n: total.toLocaleString('en-US') })}</span>
+      <span>{total === 1 ? t('共 1 条') : t('共 {n} 条', { n: total.toLocaleString('en-US') })}</span>
       {#if archivedCount > 0}
         <span class="dot-sep">·</span>
         <span>{t('已归档 {n} 条', { n: archivedCount.toLocaleString('en-US') })}</span>
@@ -196,7 +199,7 @@
               <span class="model">{row.model}</span>
               {#if row.archived}<span class="badge">{t('归档')}</span>{/if}
               <span class="cost num">{historyCost(row.cost)}</span>
-              <span class="when num">{historyTime(row.ts)}</span>
+              <span class="when num">{historyTime(row.ts, timeZone)}</span>
             </div>
             <div class="line2 num">
               <span class="agent">{row.agent || row.toolName}</span>
@@ -228,7 +231,7 @@
                 <div class="kv"><span>{t('供应商·账号')}</span><span>{[row.provider, row.account].filter(Boolean).join(' · ')}</span></div>
               {/if}
               {#if row.auth || row.protocol}
-                <div class="kv"><span>{t('来源')}</span><span>{[row.auth, row.protocol].filter(Boolean).join(' · ')}</span></div>
+                <div class="kv"><span>{t('通道')}</span><span>{[row.auth, row.protocol].filter(Boolean).join(' · ')}</span></div>
               {/if}
               <div class="kv"><span>{t('输入')} / {t('输出')}</span><span>{historyTokens(row.input)} / {historyTokens(row.output)}</span></div>
               {#if row.cacheRate != null}

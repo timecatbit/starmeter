@@ -341,3 +341,70 @@ test('历史 tab in desktop panel shows 5 rows by default, expands details, filt
   await expect(history.locator('.row')).toHaveCount(1);
   await expect(history.locator('.row .model').first()).toHaveText('claude-sonnet-5-5');
 });
+
+test('LIVE-HOLD-1: 5s refresh with writeback jitter, skipped beat, and 30s standby replay never flash 0 during steady output', async ({ page }) => {
+  await open(page);
+  const res = await page.evaluate(async () => {
+    const liveModPath = '/src/lib/live.ts';
+    const { LiveFeed } = await import(/* @vite-ignore */ liveModPath);
+    const dash = (output: number) => ({
+      date: '2026-12-01',
+      rangeKey: 'today',
+      rangeLabel: '今天',
+      dates: ['15:00'],
+      providers: [{
+        id: 'claude', name: 'Claude', available: true, summaryIncluded: true,
+        tokens: output * 10, output, cost: output * 0.0001, requests: 1, history: [output * 10],
+      }],
+    });
+    const feed = new LiveFeed();
+    feed.intervalMs = 5_000;
+    const t0 = 1_760_000_000_000;
+    const ticks: [number, number][] = [
+      [0, 0],
+      [5_400, 108],
+      [11_700, 234], // 6.3s jittered interval
+      [17_200, 344], // 5.5s jittered interval
+      [27_600, 552], // 10.4s skipped beat
+      [33_100, 662], // 5.5s next reading
+    ];
+    for (const [ms, out] of ticks) feed.add(dash(out), t0 + ms);
+    const liveRates: number[] = [];
+    for (let sec = 6; sec <= 33; sec++) liveRates.push(feed.rate(t0 + sec * 1000) ?? -1);
+
+    const standby = new LiveFeed();
+    standby.history = 300_000;
+    standby.add(dash(0), t0, false, false);
+    standby.add(dash(600), t0 + 30_000, false, true);
+    standby.add(dash(1200), t0 + 60_000, false, true);
+    standby.add(dash(1800), t0 + 90_000, false, true);
+    const probes = [5, 15, 25, 35, 45, 55, 65, 75, 85].map((s) => t0 + s * 1000);
+    const standbyRates: (number | null)[] = standby.rateSeries(probes);
+    return { liveRates, standbyRates };
+  });
+  for (const r of res.liveRates) expect(r).toBeGreaterThan(5);
+  for (const r of res.standbyRates) {
+    expect(r).not.toBeNull();
+    expect(r!).toBeGreaterThan(18);
+    expect(r!).toBeLessThan(22);
+  }
+});
+
+test('stickyRateCeiling rises for taller peaks, never shrinks while waves remain visible, and resets once flat', async ({ page }) => {
+  await open(page);
+  const res = await page.evaluate(async () => {
+    const curveModPath = '/src/lib/liveCurve.ts';
+    const { stickyRateCeiling } = await import(/* @vite-ignore */ curveModPath);
+    const high = stickyRateCeiling(4, 200, 4);
+    return {
+      high,
+      afterSmall: stickyRateCeiling(high, 40, 4),
+      afterTail: stickyRateCeiling(high, 3, 4),
+      afterFlat: stickyRateCeiling(high, 0, 4),
+    };
+  });
+  expect(res.high).toBeGreaterThanOrEqual(200);
+  expect(res.afterSmall).toBe(res.high);
+  expect(res.afterTail).toBe(res.high);
+  expect(res.afterFlat).toBe(4);
+});

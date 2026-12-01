@@ -507,7 +507,7 @@ pub fn magpie_event(row: &Object, offset: i64) -> Result<Option<Event>, ReadErro
     if ms > 0.0 && ms.is_finite() {
         event.insert("ms", ms);
     }
-    let ttft_raw = row.get("ttft_ms").or_else(|| row.get("first_text_ms"));
+    let ttft_raw = row.get("ttft_ms").filter(|v| !v.is_null()).or_else(|| row.get("first_text_ms"));
     if let Some(ttft) = ttft_raw.and_then(Json::number).filter(|v| *v >= 0.0 && v.is_finite()) {
         event.insert("ttftMs", ttft);
     }
