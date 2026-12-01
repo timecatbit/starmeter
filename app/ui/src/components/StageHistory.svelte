@@ -110,47 +110,29 @@
       <table class="history-table">
         <thead>
           <tr>
-            <th>{t('时间')}</th>
             <th>AGENT</th>
-            <th>{t('请求模型')}</th>
-            <th>{t('供应商·账号')}</th>
-            <th>{t('实际模型')}</th>
+            <th>{t('模型')}</th>
             <th class="r">{t('输入')}</th>
             <th class="r">{t('输出')}</th>
-            <th class="r">{t('缓存命中率')}</th>
+            <th class="r">{t('缓存命中')}</th>
             <th class="r">{t('费用')}</th>
-            <th class="r">{t('首字耗时')}</th>
             <th class="r">{t('耗时')}</th>
             <th class="r">{t('速度')}</th>
             <th class="r">{t('状态')}</th>
+            <th class="r">{t('时间')}</th>
           </tr>
         </thead>
         <tbody>
           {#each items as row (row.id)}
             {@const statusKind = historyStatusKind(row.status)}
             <tr>
-              <td class="num muted nowrap">{historyTime(row.ts)}</td>
               <td class="nowrap">
                 <span class="agent-cell">
                   <span class="tool-dot" style:background={toolColour(row.source, panel.dark)} aria-hidden="true"></span>
                   <span>{row.agent || row.toolName}</span>
                 </span>
               </td>
-              <td class="mono clip" title={row.requestedModel ?? row.model}>{row.requestedModel ?? row.model}</td>
-              <td class="provider-cell">
-                {#if row.provider || row.account}
-                  <div class="provider-main">{[row.provider, row.account].filter(Boolean).join(' · ')}</div>
-                  {#if row.auth || row.protocol}
-                    <div class="tags">
-                      {#if row.auth}<span class="tag">{row.auth}</span>{/if}
-                      {#if row.protocol}<span class="tag">{row.protocol}</span>{/if}
-                    </div>
-                  {/if}
-                {:else}
-                  <span class="muted">{row.project ?? '—'}</span>
-                {/if}
-              </td>
-              <td class="mono clip" title={row.model}>
+              <td class="mono clip" title={[row.requestedModel && row.requestedModel !== row.model ? `${t('请求模型')}: ${row.requestedModel}` : null, row.provider, row.account, row.project].filter(Boolean).join(' · ') || row.model}>
                 {row.model}
                 {#if row.archived}<span class="tag">{t('归档')}</span>{/if}
               </td>
@@ -158,8 +140,7 @@
               <td class="r num">{historyTokens(row.output)}</td>
               <td class="r num">{historyCacheRate(row.cacheRate)}</td>
               <td class="r num strong">{historyCost(row.cost)}</td>
-              <td class="r num muted">{historySec(row.ttftMs)}</td>
-              <td class="r num">{historySec(row.ms)}</td>
+              <td class="r num" title={row.ttftMs != null ? `${t('首字耗时')} ${historySec(row.ttftMs)}` : ''}>{historySec(row.ms)}</td>
               <td class="r num">{historySpeed(row.speed)}</td>
               <td class="r num nowrap">
                 {#if row.status != null}
@@ -168,6 +149,7 @@
                   <span class="muted">—</span>
                 {/if}
               </td>
+              <td class="r num muted nowrap">{historyTime(row.ts)}</td>
             </tr>
           {/each}
         </tbody>
@@ -269,17 +251,13 @@
   .muted { color: var(--ink-2); }
   .strong { font-weight: 600; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
-  .clip { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .clip { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .agent-cell { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; }
   .tool-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
-  .provider-cell { max-width: 210px; }
-  .provider-main { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-  .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
   .tag {
     display: inline-block; padding: 1px 6px; border-radius: 5px; font-size: 10px;
     color: var(--ink-2); background: var(--glass-strong); margin-left: 4px;
   }
-  .tags .tag { margin-left: 0; }
   .status { display: inline-flex; align-items: center; gap: 5px; font-weight: 500; }
   .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); }
   .status.ok .status-dot { background: var(--good); }

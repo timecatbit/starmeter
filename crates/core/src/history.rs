@@ -21,6 +21,8 @@ pub const ARCHIVE_INTERVAL_SECS: f64 = 86_400.0;
 const SYNC_THROTTLE_SECS: f64 = 10.0;
 /// Overlap window when incrementally syncing by timestamp so out-of-order writes aren't missed.
 const WATERMARK_OVERLAP_SECS: f64 = 120.0;
+/// Bumped when enrichment logic changes (v2: compute Claude API cost estimates when canonical.cost is NULL).
+const HISTORY_SYNC_VERSION: &str = "2";
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 200;
 
@@ -213,7 +215,15 @@ fn as_f64(value: Option<&Json>) -> Option<f64> {
 /// older than 30 days into `archived_requests` (still fully queryable).
 pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: bool) -> Fallible<()> {
     let db = open_rw(state_dir)?;
+    let prev_version = db
+        .first("SELECT value FROM meta WHERE key='sync_version'", &[])
+        .ok()
+        .flatten()
+        .and_then(|row| database::text(&row[0]).map(String::from));
+    let needs_backfill = prev_version.as_deref() != Some(HISTORY_SYNC_VERSION);
+
     if !force
+        && !needs_backfill
         && let Some(last) = meta_f64(&db, "last_sync_at")
         && now - last >= 0.0
         && now - last < SYNC_THROTTLE_SECS
@@ -236,7 +246,8 @@ pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: boo
     transaction(&db, || {
         for (path, source, file_name) in &index_files {
             let wm_key = format!("wm:{file_name}");
-            let watermark = meta_f64(&db, &wm_key).unwrap_or(0.0);
+            let watermark =
+                if needs_backfill && *source == "claude" { 0.0 } else { meta_f64(&db, &wm_key).unwrap_or(0.0) };
             let since = (watermark - WATERMARK_OVERLAP_SECS).max(0.0);
             let max_ts = if *source == "claude" {
                 sync_claude_index(&db, path, since, cutoff)?
@@ -246,6 +257,9 @@ pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: boo
             if max_ts > watermark {
                 set_meta(&db, &wm_key, &format!("{max_ts:.3}"))?;
             }
+        }
+        if needs_backfill {
+            set_meta(&db, "sync_version", HISTORY_SYNC_VERSION)?;
         }
         set_meta(&db, "last_sync_at", &format!("{now:.3}"))?;
 
@@ -283,7 +297,7 @@ fn upsert_row(db: &Database, cutoff: f64, ts: f64, params: &[Value]) -> Fallible
 fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64) -> Fallible<f64> {
     let Ok(src) = Database::open(index_path, 2.0, Mode::ReadOnly) else { return Ok(since) };
     let Ok(rows) = src.rows(
-        "SELECT id, ts, model, i, o, w5, w1, r, cost, project FROM canonical WHERE ts >= ? ORDER BY ts ASC",
+        "SELECT id, ts, model, i, o, w5, w1, r, cost, speed, geo, tier, project FROM canonical WHERE ts >= ? ORDER BY ts ASC",
         &[Value::Real(since)],
     ) else {
         return Ok(since);
@@ -298,10 +312,18 @@ fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64
         }
         let input = database::int(&row[3]).unwrap_or(0).max(0);
         let output = database::int(&row[4]).unwrap_or(0).max(0);
-        let writes = (database::int(&row[5]).unwrap_or(0) + database::int(&row[6]).unwrap_or(0)).max(0);
+        let w5 = database::int(&row[5]).unwrap_or(0).max(0);
+        let w1 = database::int(&row[6]).unwrap_or(0).max(0);
+        let writes = w5 + w1;
         let cached = database::int(&row[7]).unwrap_or(0).max(0);
-        let cost = database::double(&row[8]);
-        let project = database::text(&row[9]).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+        let speed = database::text(&row[9]).unwrap_or("standard");
+        let geo = database::text(&row[10]).unwrap_or("global");
+        let tier = database::text(&row[11]).unwrap_or("standard");
+        let cost = database::double(&row[8]).or_else(|| {
+            let metrics = [input as f64, output as f64, w5 as f64, w1 as f64, cached as f64];
+            crate::pricing::claude::cost(&model, &metrics, speed, geo, tier)
+        });
+        let project = database::text(&row[12]).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
         let id = format!("claude:{row_id}");
         let params = [
             Value::Text(id),
@@ -493,7 +515,14 @@ pub fn query(state_dir: &Path, request: &HistoryQuery) -> Object {
         let output = database::int(&row[11]).unwrap_or(0);
         let cached = database::int(&row[12]).unwrap_or(0);
         let writes = database::int(&row[13]).unwrap_or(0);
-        let cost = database::double(&row[14]);
+        let cost = database::double(&row[14]).or_else(|| {
+            if source == "claude" {
+                let metrics = [fresh_input as f64, output as f64, writes as f64, 0.0, cached as f64];
+                crate::pricing::claude::cost(&model, &metrics, "standard", "global", "standard")
+            } else {
+                None
+            }
+        });
         let ms = database::double(&row[15]);
         let ttft_ms = database::double(&row[16]);
         let status = database::int(&row[17]);
@@ -703,6 +732,37 @@ mod tests {
         assert_eq!(after.get("hotCount").and_then(Json::integer), Some(0));
         assert_eq!(after.get("archivedCount").and_then(Json::integer), Some(2));
         assert_eq!(after.get("total").and_then(Json::integer), Some(2));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn computes_claude_api_cost_when_canonical_cost_is_null() {
+        let root = temp_dir("claude-cost");
+        let state = root.join("state");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+
+        let claude_db_path = cache.join("claude-app-usage-v5-abcdef123456.sqlite3");
+        let cdb = Database::open(&claude_db_path, 5.0, Mode::ReadWrite).unwrap();
+        cdb.execute(
+            "CREATE TABLE canonical(id INTEGER PRIMARY KEY,ts REAL,model TEXT,i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,speed TEXT,geo TEXT,tier TEXT,session BLOB,project TEXT);",
+        )
+        .unwrap();
+        let now = 1_760_000_000.0;
+        cdb.run(
+            "INSERT INTO canonical VALUES (1,?,'claude-sonnet-4-5-20250929',10000,2000,5000,0,100000,NULL,'standard','global','standard',X'01','starmeter')",
+            &[Value::Real(now - 30.0)],
+        )
+        .unwrap();
+        drop(cdb);
+
+        sync_and_archive(&state, &cache, now, true).unwrap();
+        let page = query(&state, &HistoryQuery { source: Some("claude".into()), ..Default::default() });
+        assert_eq!(page.get("total").and_then(Json::integer), Some(1));
+        let item = page.get("items").and_then(Json::as_array).unwrap()[0].as_object().unwrap();
+        let cost = item.get("cost").and_then(Json::number).expect("claude cost should be estimated");
+        assert!(cost > 0.01, "expected positive Claude API cost, got {cost}");
 
         let _ = std::fs::remove_dir_all(&root);
     }
