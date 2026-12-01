@@ -1,9 +1,9 @@
 <script lang="ts">
   // 历史: per-request history inside the 360pt desktop panel (6th tab, beside 实时). Shows 5 rows by default, expands
-  // on click for full Magpie/tool details, supports keyword search, clearly separated 范围 & 来源 segmented filters,
+  // on click for full Magpie/tool details, supports clearly separated 范围 & 来源 segmented filters,
   // keyset cursor pagination (safe when new requests arrive), and live head updates.
   import { onMount, untrack } from 'svelte';
-  import { backend, shell } from '../lib/backend';
+  import { backend } from '../lib/backend';
   import { toolColour } from '../lib/colors';
   import {
     historyCacheRate, historyCost, historySec, historySpeed, historyStatusKind, historyTime, historyTokens,
@@ -28,25 +28,17 @@
   let expandedAll = $state(false);
   let opened = $state(new Set<string>());
 
-  let query = $state('');
-  let debounced = $state('');
   let source = $state('all');
   let scope = $state<'all' | 'recent' | 'archived'>('all');
   let seq = 0;
   let headInFlight = false;
   let lastHeadAt = 0;
 
-  $effect(() => {
-    const raw = query;
-    const timer = setTimeout(() => { debounced = raw.trim(); }, 180);
-    return () => clearTimeout(timer);
-  });
-
   async function load(append = false) {
     if (append && (loading || loadingMore)) return;
     const turn = ++seq;
     const tail = append && items.length ? items[items.length - 1] : null;
-    const limit = append ? PAGE : (expandedAll || debounced || source !== 'all' || scope !== 'all' ? PAGE : SHOWN);
+    const limit = append ? PAGE : (expandedAll || source !== 'all' || scope !== 'all' ? PAGE : SHOWN);
     if (append) {
       loadingMore = true;
     } else {
@@ -59,7 +51,6 @@
         beforeTs: tail?.ts,
         beforeId: tail?.id,
         source: source === 'all' ? undefined : source,
-        q: debounced || undefined,
         scope,
       });
       if (turn !== seq) return;
@@ -89,14 +80,13 @@
     if (now - lastHeadAt < HEAD_MIN_MS) return;
     const snapSeq = seq;
     const wasEmpty = items.length === 0;
-    const limit = expandedAll || debounced || source !== 'all' || scope !== 'all' ? PAGE : SHOWN;
+    const limit = expandedAll || source !== 'all' || scope !== 'all' ? PAGE : SHOWN;
     headInFlight = true;
     lastHeadAt = now;
     try {
       const page = await backend.history({
         limit,
         source: source === 'all' ? undefined : source,
-        q: debounced || undefined,
         scope,
       });
       if (snapSeq !== seq) return;
@@ -127,13 +117,13 @@
   });
 
   $effect(() => {
-    void debounced; void source; void scope;
+    void source; void scope;
     untrack(() => { void load(false); });
   });
 
-  const shown = $derived(expandedAll || debounced || source !== 'all' || scope !== 'all' ? items : items.slice(0, SHOWN));
+  const shown = $derived(expandedAll || source !== 'all' || scope !== 'all' ? items : items.slice(0, SHOWN));
   const remaining = $derived(Math.max(0, total - shown.length));
-  const filtering = $derived(Boolean(debounced || source !== 'all' || scope !== 'all'));
+  const filtering = $derived(Boolean(source !== 'all' || scope !== 'all'));
 
   function toggleRow(id: string) {
     const next = new Set(opened);
@@ -158,15 +148,6 @@
 
 <div class="panel-history">
   <div class="controls">
-    <input
-      class="search"
-      type="search"
-      bind:value={query}
-      placeholder={t('搜索模型、供应商、项目…')}
-      aria-label={t('搜索模型、供应商、项目…')}
-      onfocus={() => shell.typing(true)}
-      onblur={() => shell.typing(false)}
-    />
     <div class="filter-bars">
       <div class="filter-row">
         <span class="filter-label">{t('范围')}</span>
@@ -281,12 +262,6 @@
 <style>
   .panel-history { padding: 4px 12px 6px; display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: var(--label); }
   .controls { display: block; }
-  .search {
-    display: block; width: 100%; box-sizing: border-box; height: 24px; padding: 0 8px; border-radius: 7px;
-    border: 0.5px solid var(--separator); background: var(--hover); color: var(--label);
-    font-size: 11px; outline: none; margin-bottom: 5px;
-  }
-  .search:focus { border-color: var(--accent); }
   .filter-bars { display: flex; flex-direction: column; gap: 4px; margin-bottom: 4px; }
   .filter-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .filter-label { flex: none; font-size: 9.5px; color: var(--tertiary); min-width: 24px; }
