@@ -1647,6 +1647,7 @@ fn answer(app: &AppHandle, mut stream: TcpStream, keys: &Mutex<Keys>, from: Orig
             "snapshot" => phone_snapshot(app, range, group),
             "dashboard" => dashboard(app, range.unwrap_or("today"), group),
             "live" => live(app, query.split('&').any(|pair| pair == "history=1")),
+            "history" => crate::data::query_history(app, parse_history_params(query)),
             _ => return respond(&mut stream, 404, "text/plain; charset=utf-8", b"not here", true),
         };
         return respond(&mut stream, 200, "application/json; charset=utf-8", body.to_string().as_bytes(), true);
@@ -1750,6 +1751,55 @@ fn respond(stream: &mut TcpStream, status: u16, kind: &str, body: &[u8], fresh: 
     stream.write_all(head.as_bytes())?;
     stream.write_all(body)?;
     stream.flush()
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                    && let Ok(val) = u8::from_str_radix(hex, 16)
+                {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+                out.push(b'%');
+                i += 1;
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_history_params(query: &str) -> crate::data::HistoryParams {
+    let mut params = crate::data::HistoryParams::default();
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else { continue };
+        let val = percent_decode(v);
+        match k {
+            "limit" => params.limit = val.parse::<usize>().ok(),
+            "offset" => params.offset = val.parse::<usize>().ok(),
+            "source" => params.source = Some(val),
+            "q" => params.q = Some(val),
+            "scope" => params.scope = Some(val),
+            "since" => params.since = val.parse::<f64>().ok(),
+            "until" => params.until = val.parse::<f64>().ok(),
+            _ => {}
+        }
+    }
+    params
 }
 
 fn dashboard(app: &AppHandle, range: &str, group: Option<&str>) -> Value {

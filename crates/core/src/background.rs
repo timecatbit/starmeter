@@ -279,11 +279,12 @@ const CURRENT_INDEXES: [&str; 7] = [
     "harness-v4-",
     "harness-v6-codex-",
     "harness-v6-qoder-",
-    "harness-v6-magpie-",
+    "harness-v7-magpie-",
     "harness-gemini-v5-",
     "harness-gateway-v2-",
 ];
-const RETIRED_INDEXES: [&str; 3] = ["harness-v4-magpie-", "harness-v4-codex-", "harness-v4-qoder-"];
+const RETIRED_INDEXES: [&str; 4] =
+    ["harness-v4-magpie-", "harness-v6-magpie-", "harness-v4-codex-", "harness-v4-qoder-"];
 
 fn retired_cache(name: &str) -> bool {
     ["startup.json", "usage_today.json", "usage_7d.json"].contains(&name)
@@ -818,6 +819,12 @@ impl Runtime {
                 let started = !work.is_empty();
                 run_concurrently(work, 4);
                 self.after_reads();
+                let _ = crate::history::sync_and_archive(
+                    Path::new(&self.state_dir),
+                    Path::new(&self.cache_dir),
+                    now(),
+                    false,
+                );
                 self.collect_cache_garbage(now());
                 started
             })

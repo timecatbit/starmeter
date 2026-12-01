@@ -23,6 +23,7 @@ pub mod discovery;
 pub mod files;
 pub mod hant;
 pub mod harness;
+pub mod history;
 pub mod host;
 pub mod http;
 pub mod json;

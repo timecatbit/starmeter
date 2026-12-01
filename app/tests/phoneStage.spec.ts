@@ -258,11 +258,34 @@ test('网页版 with reduced motion: everything simply there, nothing drifting o
   await expect(page.locator('.stage .chart .drawn')).toHaveCount(0);
 });
 
-test('网页版 for SwiftBar\'s panel: the computer\'s range and grouping only, with 会话', async ({ page }) => {
+test('网页版 for SwiftBar\'s panel: the computer\'s range and grouping only, with 会话 and 历史', async ({ page }) => {
   await phone(page, PORTRAIT, '', { swiftbar: true });
   await expect(page.getByRole('radiogroup', { name: '统计范围' })).toHaveCount(0);
   await expect(page.locator('.stage .hero .range')).toHaveText('今天');
-  await expect(page.getByRole('radiogroup', { name: '卡片分组' }).getByRole('radio')).toHaveText(['工具', '会话']);
+  await expect(page.getByRole('radiogroup', { name: '卡片分组' }).getByRole('radio')).toHaveText(['工具', '会话', '历史']);
+});
+
+test('网页版 历史: full-width 13-column request log table on desktop with Magpie latency, search, and archive scope', async ({ page }) => {
+  await phone(page, { width: 1440, height: 900 });
+  const tabs = page.getByRole('radiogroup', { name: '卡片分组' });
+  await tabs.getByRole('radio', { name: '历史' }).click();
+  await expect(page.locator('.stage .history-full-pane')).toBeVisible();
+  await expect(page.locator('.stage .history-table thead th')).toHaveCount(13);
+  await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(5);
+  await expect(page.locator('.stage .history-table')).toContainText('gemini-4-carbon');
+  await expect(page.locator('.stage .history-table')).toContainText('63 token/秒');
+  // Filter to archived only
+  await page.locator('.stage .stage-history').getByRole('button', { name: '已归档', exact: true }).click();
+  await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(1);
+  await expect(page.locator('.stage .history-table')).toContainText('claude-sonnet-5-5');
+  // Search across all records
+  await page.locator('.stage .stage-history').getByRole('button', { name: '全部记录', exact: true }).click();
+  await page.locator('.stage .stage-history .search').fill('gpt-6.1-terra');
+  await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(1);
+  // Switch back to 工具 restores two-column dashboard cleanly
+  await page.getByRole('radiogroup', { name: '卡片分组' }).getByRole('radio', { name: '工具' }).click();
+  await expect(page.locator('.stage .stats-a')).toBeVisible();
+  await expect(page.locator('.stage .stats-b')).toBeVisible();
 });
 
 test('网页版 in English and in 繁體中文: laid out within the screen, both ways up', async ({ context }) => {

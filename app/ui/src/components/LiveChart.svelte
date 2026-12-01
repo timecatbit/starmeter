@@ -280,7 +280,7 @@
         text(t('实时'), 12, 2, 8, accentColour, 'left', 500);
         ctx.globalAlpha = liveAlpha;
         const added = base ? Math.max(0, (samples.at(-1)?.total ?? base.total) - base.total) : 0;
-        const rate = rating && rates.length ? rates.at(-1)![1] : feed.rate(now);
+        const rate = feed.rate(now);
         // What the top right says, for whatever reads the page rather than the pixels (tests among them).
         setAttr(canvas.dataset, 'added', String(Math.round(added)));
         setAttr(canvas.dataset, 'rate', String(Math.round(rate ?? 0)));

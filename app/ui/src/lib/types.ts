@@ -235,6 +235,59 @@ export interface LiveReading {
   gap?: boolean;
 }
 
+export interface HistoryItem {
+  id: string;
+  ts: number;
+  source: string;
+  toolName: string;
+  agent?: string | null;
+  model: string;
+  requestedModel?: string | null;
+  provider?: string | null;
+  account?: string | null;
+  protocol?: string | null;
+  auth?: string | null;
+  input: number;
+  freshInput?: number;
+  output: number;
+  cached: number;
+  writes: number;
+  cacheRate?: number | null;
+  cost?: number | null;
+  ms?: number | null;
+  ttftMs?: number | null;
+  speed?: number | null;
+  status?: number | null;
+  project?: string | null;
+  archived?: boolean;
+}
+
+export interface HistorySource {
+  id: string;
+  name: string;
+  count: number;
+}
+
+export interface HistoryPage {
+  items: HistoryItem[];
+  total: number;
+  hotCount: number;
+  archivedCount: number;
+  hasMore: boolean;
+  sources: HistorySource[];
+  lastArchivedAt?: number | null;
+}
+
+export interface HistoryQuery {
+  limit?: number;
+  offset?: number;
+  source?: string;
+  q?: string;
+  scope?: 'all' | 'recent' | 'archived';
+  since?: number;
+  until?: number;
+}
+
 /** What an action left behind: done, failed (with why) or cancelled (a dialog was dismissed). */
 export interface ActionReceipt {
   status: 'done' | 'failed' | 'cancelled';

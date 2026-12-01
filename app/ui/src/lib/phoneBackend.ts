@@ -2,7 +2,7 @@
 // fragment (#k=…, never sent by the browser on its own), the homepage's figures. Read-only: a range picked here is the
 // phone's own (the computer keeps its own), as is the cards' grouping, and nothing else is done from the phone. The figures are asked for again
 // every 15 seconds while the page is in view.
-import type { ActionReceipt, Dashboard, LiveAnswer, Snapshot } from './types';
+import type { ActionReceipt, Dashboard, HistoryPage, HistoryQuery, LiveAnswer, Snapshot } from './types';
 
 const key = new URLSearchParams(location.hash.slice(1)).get('k') ?? '';
 let range: string | null = null;
@@ -70,6 +70,15 @@ export async function live(history = false): Promise<LiveAnswer> {
 }
 /** The computer's last minutes (with a live answer: the phone server keeps no other way to ask). */
 export const recent = async () => { const answer = await live(true); return { at: answer.at, history: answer.history ?? [] }; };
+export const history = (params: HistoryQuery = {}) => once<HistoryPage>('/api/history' + query([
+  ['limit', params.limit !== undefined ? String(params.limit) : null],
+  ['offset', params.offset !== undefined ? String(params.offset) : null],
+  ['source', params.source ?? null],
+  ['q', params.q ?? null],
+  ['scope', params.scope ?? null],
+  ['since', params.since !== undefined ? String(params.since) : null],
+  ['until', params.until !== undefined ? String(params.until) : null],
+]));
 
 export async function action(asked: string[]): Promise<ActionReceipt> {
   if (asked[0] === 'set-range' && asked[1]) {

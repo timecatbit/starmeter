@@ -21,6 +21,7 @@
   import HintButton from './HintButton.svelte';
   import LiveChart from './LiveChart.svelte';
   import { onMount } from 'svelte';
+  import PanelHistory from './PanelHistory.svelte';
   import PanelLive from './PanelLive.svelte';
   import ProviderCard from './ProviderCard.svelte';
   import SessionList from './SessionList.svelte';
@@ -60,7 +61,7 @@
     onfloor?: (height: number) => void;
     onopentool: (id: string) => void;
     /** The 会话 module's row, when it is on the homepage: its sessions are the fourth choice beside the groupings. */
-    sessions?: Entry | null; view?: 'cards' | 'sessions' | 'live'; onview?: (view: 'cards' | 'sessions' | 'live') => void;
+    sessions?: Entry | null; view?: 'cards' | 'sessions' | 'live' | 'history'; onview?: (view: 'cards' | 'sessions' | 'live' | 'history') => void;
     busy?: string[] | null; onopen?: (e: Entry) => void; onchoose?: (e: Entry) => void;
   } = $props();
 
@@ -78,14 +79,16 @@
   const harnessHeader = $derived(!data.providers.length || !showSummary || data.heatmap ? 0 : 6);
   /** The grouping the tabs show and a click is measured against: the one last picked while it is on its way. */
   const wantedGrouping = $derived(grouping ?? data.grouping ?? 'tool');
-  // 实时 last: what the AI is doing now (PanelLive), where pinning turns.
+  // 实时 (PanelLive) and 历史 (PanelHistory) at the right: live work and per-request history.
   const tabOptions = $derived([...(data.providers.length ? data.groupings ?? [] : []), ...(sessions ? [{ key: 'sessions', label: t('会话') }] : []),
-    { key: 'live', label: t('实时') }]);
+    { key: 'live', label: t('实时') }, { key: 'history', label: t('历史') }]);
   // 会话 when chosen, and always when there are no cards to choose instead (its row has left the other rows for here).
   const showingLive = $derived(view === 'live');
-  const showingSessions = $derived(!showingLive && !!sessions && (view === 'sessions' || !data.providers.length));
+  const showingHistory = $derived(view === 'history');
+  const showingSessions = $derived(!showingLive && !showingHistory && !!sessions && (view === 'sessions' || !data.providers.length));
   const groupingHeight = $derived(tabOptions.length < 2 ? 0 : 30);
   let sessionsHeight = $state(0);
+  let historyHeight = $state(0);
   // 实时's height as it is drawn (its sessions and what happened come and go), taken a frame after it changes; one
   // coming in while a pointer is down waits till the click is done, so the rows under it don't move under the press.
   let liveHeight = $state(0);
@@ -130,6 +133,7 @@
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   });
   let sessionsBox: HTMLDivElement | undefined = $state();
+  let historyBox: HTMLDivElement | undefined = $state();
   // The list's height, taken a frame after it changes: set inside the observer's own callback it would resize what
   // other observers watch in the same frame (the browser then warns of a resize loop).
   $effect(() => {
@@ -142,6 +146,18 @@
     });
     observer.observe(box);
     sessionsHeight = box.offsetHeight;
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+  });
+  $effect(() => {
+    const box = historyBox;
+    if (!box) return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => { historyHeight = box.offsetHeight; });
+    });
+    observer.observe(box);
+    historyHeight = box.offsetHeight;
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   });
   // By tool, the tools that used the most first, as the models and projects are.
@@ -157,7 +173,7 @@
   const folds = $derived(!!data.cards && !unlisted && cardList.length > SHOWN);
   const collapsible = $derived(data.allowCollapse === true && !data.cards);
   const expanded = $derived(new Set(data.expandedProviders ?? []));
-  const listHeight = $derived(showingLive ? liveHeight : showingSessions ? sessionsHeight
+  const listHeight = $derived(showingLive ? liveHeight : showingHistory ? historyHeight : showingSessions ? sessionsHeight
     : Math.max(cardList.length === 0 && data.providers.length ? 24 : 0, listed.reduce((s, p) => s + cardHeight(p), 0) + (unlisted || folds ? MORE : 0))
       + (data.providers.length ? 4 : 0));
   const total = $derived(summaryHeight + heatmapHeight + harnessHeader + groupingHeight + listHeight);
@@ -165,7 +181,7 @@
   const FIT = 3;
   let sessionsFit = $state(0);
   // 实时 fits down to its third happening: its sessions and the latest three of what happened.
-  const fitList = $derived(showingLive ? Math.min(liveHeight, liveFit) : showingSessions ? sessionsFit
+  const fitList = $derived(showingLive ? Math.min(liveHeight, liveFit) : showingHistory ? historyHeight : showingSessions ? sessionsFit
     : cardList.length <= FIT ? listHeight : cardList.slice(0, FIT).reduce((s, p) => s + cardHeight(p), 0) + 4);
   $effect(() => onsize?.(summaryHeight + heatmapHeight + harnessHeader + groupingHeight + fitList));
   $effect(() => onfloor?.(summaryHeight + heatmapHeight));
@@ -320,11 +336,13 @@
   {/if}
   <div class="cards" style:top="{summaryHeight + heatmapHeight + harnessHeader}px">
     {#if groupingHeight}
-      <GroupTabs options={tabOptions} chosen={showingLive ? 'live' : showingSessions ? 'sessions' : wantedGrouping}
-        onchoose={(key) => { if (key === 'live' || key === 'sessions') onview?.(key); else { onview?.('cards'); if (key !== wantedGrouping) ongroup(key); } }} />
+      <GroupTabs options={tabOptions} chosen={showingLive ? 'live' : showingHistory ? 'history' : showingSessions ? 'sessions' : wantedGrouping}
+        onchoose={(key) => { if (key === 'live' || key === 'sessions' || key === 'history') onview?.(key); else { onview?.('cards'); if (key !== wantedGrouping) ongroup(key); } }} />
     {/if}
     {#if showingLive}
       <div class="live-room" bind:this={liveBox}><PanelLive interval={pinInterval} onrunning={(ids, started) => { liveRunning = ids; liveRunningStarted = started; }} /></div>
+    {:else if showingHistory}
+      <div class="history-room" bind:this={historyBox}><PanelHistory /></div>
     {:else if showingSessions && sessions}
       <div class="sessions" bind:this={sessionsBox}>
         <SessionList entry={sessions} {busy} onopen={(e) => onopen?.(e)} onchoose={(e) => onchoose?.(e)} onfit={(h) => (sessionsFit = h)} />

@@ -11,7 +11,7 @@
 // same fixtures through fixtureBackend.ts, and the shell calls do nothing.
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { ActionReceipt, Dashboard, LiveAnswer, LiveReading, Question, ShellInfo, Snapshot } from './types';
+import type { ActionReceipt, Dashboard, HistoryPage, HistoryQuery, LiveAnswer, LiveReading, Question, ShellInfo, Snapshot } from './types';
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 /** On a phone (在手机上看): the computer's app served this page, with its key in the address's fragment. */
@@ -47,6 +47,9 @@ export const backend = {
    *  line from them before its first tick. */
   recent: (): Promise<{ at: number; history: LiveReading[] }> =>
     (inTauri ? invoke('recent_readings') : browser().then((f) => f.recent())),
+  /** Permanent per-request history across hot and archived records, with source/keyword/scope filters and pagination. */
+  history: (params: HistoryQuery = {}): Promise<HistoryPage> =>
+    (inTauri ? invoke('history_requests', { params }) : browser().then((f) => f.history(params))),
   onSnapshot(changed: () => void): () => void {
     if (inTauri) {
       const stop = listen('snapshot-changed', changed);

@@ -158,7 +158,7 @@
   // unpinning turns back, unless another was picked meanwhile. Not kept from one opening to the next: the panel opens
   // on the homepage's 工具 (homeOnTools).
   const sessions = $derived(snapshot ? sessionsEntry(snapshot.entries) : null);
-  type View = 'cards' | 'sessions' | 'live';
+  type View = 'cards' | 'sessions' | 'live' | 'history';
   let view = $state<View>('cards');
   let viewBeforePin: View | null = null;
   function chooseView(next: View) {

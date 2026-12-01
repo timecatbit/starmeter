@@ -1,7 +1,7 @@
 // The fixture backend for a plain browser (dev server, Playwright). It serves app/ui/fixtures/*.json and keeps the
 // choices made in the panel, as the Tauri app's fixture backend (app/src-tauri/src/fixtures.rs) does; the two follow
 // the same rules. Pick a scenario with ?fixture=failed, ?fixture=pending or ?fixture=empty (a first run that found nothing).
-import type { ActionReceipt, Dashboard, Entry, LiveAnswer, LiveReading, PresentationPreferences, ProviderUsage, Question, Snapshot } from './types';
+import type { ActionReceipt, Dashboard, Entry, HistoryItem, HistoryPage, HistoryQuery, LiveAnswer, LiveReading, PresentationPreferences, ProviderUsage, Question, Snapshot } from './types';
 import { addPhrases } from './i18n.svelte';
 
 // The made-up session titles in English, for the English screenshots; a real title is the user's own and stays as it is.
@@ -352,4 +352,53 @@ export async function action(action: string[]): Promise<ActionReceipt> {
   }
   console.info('[fixtures] action', action);
   return { status: 'done' };
+}
+
+const SAMPLE_HISTORY: HistoryItem[] = (() => {
+  const base = Math.floor(Date.now() / 1000);
+  const old = base - 35 * 86_400;
+  return [
+    { id: 'magpie:1', ts: base - 15, source: 'magpie', toolName: 'Magpie', agent: 'Claude Desktop', model: 'gemini-4-carbon', requestedModel: 'google/gemini-4-carbon', provider: 'Google Gemini', account: 'generative', protocol: 'Anthropic -> Chat', auth: 'API', input: 410000, freshInput: 2600, output: 544, cached: 407400, writes: 0, cacheRate: 99.37, cost: 0.048, ms: 17000, ttftMs: 8400, speed: 63.3, status: 200, archived: false },
+    { id: 'magpie:2', ts: base - 45, source: 'magpie', toolName: 'Magpie', agent: 'Codex', model: 'gpt-6.1-terra', requestedModel: 'gpt-6.1-terra', provider: 'ChatGPT', account: 'chatgpt.com', protocol: 'Responses · WS', auth: '订阅账号', input: 248000, freshInput: 248, output: 71, cached: 247752, writes: 0, cacheRate: 99.9, cost: 0.014, ms: 2900, ttftMs: 2000, speed: 78.9, status: 200, archived: false },
+    { id: 'magpie:3', ts: base - 110, source: 'magpie', toolName: 'Magpie', agent: 'Claude Desktop', model: 'gemini-4-carbon', requestedModel: 'google/gemini-4-carbon', provider: 'Google Gemini', account: 'generative', protocol: 'Anthropic -> Chat', auth: 'API', input: 409000, freshInput: 2300, output: 127, cached: 406700, writes: 0, cacheRate: 99.44, cost: 0.047, ms: 13000, ttftMs: 8000, speed: 25.4, status: 200, archived: false },
+    { id: 'claude:4', ts: base - 210, source: 'claude', toolName: 'Claude', agent: 'Claude', model: 'claude-opus-5-5', input: 168000, freshInput: 4200, output: 890, cached: 162000, writes: 1800, cacheRate: 96.43, cost: 0.142, project: 'starmeter', archived: false },
+    { id: 'codex:5', ts: base - 360, source: 'codex', toolName: 'ChatGPT', agent: 'ChatGPT', model: 'gpt-5.4', input: 94000, freshInput: 8000, output: 420, cached: 86000, writes: 0, cacheRate: 91.49, cost: 0.029, project: 'starmeter', archived: false },
+    { id: 'gemini:6', ts: base - 640, source: 'gemini', toolName: 'Gemini', agent: 'Gemini', model: 'gemini-3-pro', input: 112000, freshInput: 12000, output: 640, cached: 100000, writes: 0, cacheRate: 89.29, cost: 0.036, project: 'starmeter', archived: false },
+    { id: 'magpie:7', ts: old, source: 'magpie', toolName: 'Magpie', agent: 'Claude Desktop', model: 'claude-sonnet-5-5', requestedModel: 'anthropic/claude-sonnet-5-5', provider: 'Anthropic', account: 'work', protocol: 'Anthropic', auth: 'API', input: 220000, freshInput: 4000, output: 1120, cached: 216000, writes: 0, cacheRate: 98.18, cost: 0.095, ms: 15200, ttftMs: 3100, speed: 92.6, status: 200, project: 'starmeter', archived: true },
+  ];
+})();
+
+export async function history(params: HistoryQuery = {}): Promise<HistoryPage> {
+  const scope = params.scope ?? 'all';
+  const source = params.source && params.source !== 'all' ? params.source : null;
+  const q = params.q?.trim().toLowerCase() ?? '';
+  const limit = params.limit ?? 50;
+  const offset = params.offset ?? 0;
+  const filtered = SAMPLE_HISTORY.filter((row) => {
+    if (scope === 'recent' && row.archived) return false;
+    if (scope === 'archived' && !row.archived) return false;
+    if (source && row.source !== source) return false;
+    if (params.since !== undefined && row.ts < params.since) return false;
+    if (params.until !== undefined && row.ts > params.until) return false;
+    if (q) {
+      const hay = [row.model, row.requestedModel, row.provider, row.account, row.agent, row.project, row.source, row.toolName].filter(Boolean).join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  const counts = new Map<string, { name: string; count: number }>();
+  for (const row of SAMPLE_HISTORY) {
+    const prev = counts.get(row.source);
+    counts.set(row.source, { name: row.toolName, count: (prev?.count ?? 0) + 1 });
+  }
+  const items = filtered.slice(offset, offset + limit);
+  return {
+    items,
+    total: filtered.length,
+    hotCount: SAMPLE_HISTORY.filter((r) => !r.archived).length,
+    archivedCount: SAMPLE_HISTORY.filter((r) => r.archived).length,
+    hasMore: offset + items.length < filtered.length,
+    sources: [...counts.entries()].map(([id, v]) => ({ id, name: v.name, count: v.count })),
+    lastArchivedAt: Math.floor(Date.now() / 1000) - 3600,
+  };
 }

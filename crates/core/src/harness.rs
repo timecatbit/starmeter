@@ -32,7 +32,8 @@ fn service_tier(name: &str) -> Option<&'static str> {
 /// A source's index version rises when what its events hold changes, so old indexes are rebuilt.
 pub fn index_version(source: &str) -> i64 {
     match source {
-        "magpie" | "codex" | "qoder" => 6,
+        "magpie" => 7,
+        "codex" | "qoder" => 6,
         _ => 4,
     }
 }
@@ -444,7 +445,7 @@ pub fn magpie_event(row: &Object, offset: i64) -> Result<Option<Event>, ReadErro
     {
         return Ok(None);
     }
-    let (Some(_), Some(model)) =
+    let (Some(provider), Some(requested_model)) =
         (row.get("provider").filter(|p| p.is_truthy()), row.get("model").filter(|m| m.is_truthy()))
     else {
         return Ok(None);
@@ -454,7 +455,7 @@ pub fn magpie_event(row: &Object, offset: i64) -> Result<Option<Event>, ReadErro
         return Ok(None);
     }
     // Magpie already splits fresh input, cache reads and writes; price the actual model, not a routing group.
-    let model = py::or(row.get("served"), model.clone());
+    let model = py::or(row.get("served"), requested_model.clone());
     let mut event = metrics(
         Some(&model),
         row.get("in"),
@@ -483,6 +484,37 @@ pub fn magpie_event(row: &Object, offset: i64) -> Result<Option<Event>, ReadErro
     event.insert("cacheKnown", !row.get("cache_unknown").is_some_and(Json::is_truthy));
     event.insert("tier", tier.as_str().and_then(service_tier).map_or(Json::Null, Json::from));
     event.insert("fast", tier.as_str() == Some("fast"));
+    // Non-PII request routing & latency metadata for per-request history.
+    event.insert("requestedModel", py::str(Some(requested_model)));
+    event.insert("provider", py::str(Some(provider)));
+    let text = |keys: &[&str]| -> Option<String> {
+        keys.iter()
+            .filter_map(|key| row.get(key).and_then(Json::as_str))
+            .map(str::trim)
+            .find(|value| !value.is_empty())
+            .map(String::from)
+    };
+    if let Some(account) = text(&["account", "account_name"]) {
+        event.insert("account", account);
+    }
+    if let Some(protocol) = text(&["protocol", "wire", "api"]) {
+        event.insert("protocol", protocol);
+    }
+    if let Some(auth) = text(&["auth", "auth_type"]) {
+        event.insert("auth", auth);
+    }
+    let ms = py::num(row.get("ms"));
+    if ms > 0.0 && ms.is_finite() {
+        event.insert("ms", ms);
+    }
+    let ttft_raw = row.get("ttft_ms").or_else(|| row.get("first_text_ms"));
+    if let Some(ttft) = ttft_raw.and_then(Json::number).filter(|v| *v >= 0.0 && v.is_finite()) {
+        event.insert("ttftMs", ttft);
+    }
+    let status = py::num(row.get("status"));
+    if (100.0..600.0).contains(&status) && status.is_finite() {
+        event.insert("status", status as i64);
+    }
     Ok(Some(event))
 }
 

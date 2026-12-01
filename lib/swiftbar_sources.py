@@ -504,7 +504,17 @@ def magpie_event(row, state):
                  session=identity(row['session']) if row.get('session') else None,
                  write1h=min(event['writes'],number(row.get('cache_write_1h'))),
                  cacheKnown=not row.get('cache_unknown'),
-                 tier=SERVICE_TIERS.get(tier), fast=tier=='fast')
+                 tier=SERVICE_TIERS.get(tier), fast=tier=='fast',
+                 requestedModel=str(row['model']), provider=str(row['provider']))
+    for key, names in (('account', ('account', 'account_name')), ('protocol', ('protocol', 'wire', 'api')), ('auth', ('auth', 'auth_type'))):
+        val = next((str(row[n]).strip() for n in names if isinstance(row.get(n), str) and str(row[n]).strip()), None)
+        if val: event[key] = val
+    ms = number(row.get('ms'))
+    if ms > 0: event['ms'] = ms
+    ttft = row.get('ttft_ms') if row.get('ttft_ms') is not None else row.get('first_text_ms')
+    if isinstance(ttft, (int, float)) and not isinstance(ttft, bool) and ttft >= 0: event['ttftMs'] = float(ttft)
+    status = number(row.get('status'))
+    if 100 <= status < 600: event['status'] = int(status)
     return event
 
 
@@ -575,7 +585,7 @@ def _stream(path):
 
 # A source's index version rises when what its events hold changes, so old indexes are rebuilt.
 # Codex and Qoder CN went to 5 when their events learned the project they ran in.
-INDEX_VERSIONS = {'magpie': 6, 'codex': 6, 'qoder': 6}
+INDEX_VERSIONS = {'magpie': 7, 'codex': 6, 'qoder': 6}
 
 
 def jsonl_usage(source, root, cache, start, end, zone, exclude_proxy=False, carriers=None, price=None, archive=None):

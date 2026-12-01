@@ -400,6 +400,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             data::snapshot,
             data::dashboard,
+            data::history_requests,
             data::action,
             panel::shell_info,
             panel::close_panel,

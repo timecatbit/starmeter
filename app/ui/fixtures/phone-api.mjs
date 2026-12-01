@@ -17,6 +17,38 @@ export const PHONE_KEY = '0123456789abcdef0123456789abcdef';
  */
 export function phoneAnswer(data, { pathname, params, given, key = PHONE_KEY, logo, swiftbar = false, live = null }) {
   if (given !== key) return { status: 403, type: 'text/plain; charset=utf-8', body: 'key needed' };
+  if (pathname.endsWith('history')) {
+    const base = Math.floor(Date.now() / 1000);
+    const old = base - 35 * 86_400;
+    const all = [
+      { id: 'magpie:1', ts: base - 15, source: 'magpie', toolName: 'Magpie', agent: 'Claude Desktop', model: 'gemini-4-carbon', requestedModel: 'google/gemini-4-carbon', provider: 'Google Gemini', account: 'generative', protocol: 'Anthropic -> Chat', auth: 'API', input: 410000, freshInput: 2600, output: 544, cached: 407400, writes: 0, cacheRate: 99.37, cost: 0.048, ms: 17000, ttftMs: 8400, speed: 63.3, status: 200, archived: false },
+      { id: 'magpie:2', ts: base - 45, source: 'magpie', toolName: 'Magpie', agent: 'Codex', model: 'gpt-6.1-terra', requestedModel: 'gpt-6.1-terra', provider: 'ChatGPT', account: 'chatgpt.com', protocol: 'Responses · WS', auth: '订阅账号', input: 248000, freshInput: 248, output: 71, cached: 247752, writes: 0, cacheRate: 99.9, cost: 0.014, ms: 2900, ttftMs: 2000, speed: 78.9, status: 200, archived: false },
+      { id: 'claude:4', ts: base - 210, source: 'claude', toolName: 'Claude', agent: 'Claude', model: 'claude-opus-5-5', input: 168000, freshInput: 4200, output: 890, cached: 162000, writes: 1800, cacheRate: 96.43, cost: 0.142, project: 'starmeter', archived: false },
+      { id: 'codex:5', ts: base - 360, source: 'codex', toolName: 'ChatGPT', agent: 'ChatGPT', model: 'gpt-5.4', input: 94000, freshInput: 8000, output: 420, cached: 86000, writes: 0, cacheRate: 91.49, cost: 0.029, project: 'starmeter', archived: false },
+      { id: 'magpie:7', ts: old, source: 'magpie', toolName: 'Magpie', agent: 'Claude Desktop', model: 'claude-sonnet-5-5', requestedModel: 'anthropic/claude-sonnet-5-5', provider: 'Anthropic', account: 'work', protocol: 'Anthropic', auth: 'API', input: 220000, freshInput: 4000, output: 1120, cached: 216000, writes: 0, cacheRate: 98.18, cost: 0.095, ms: 15200, ttftMs: 3100, speed: 92.6, status: 200, project: 'starmeter', archived: true },
+    ];
+    const scope = params.get('scope') ?? 'all';
+    const source = params.get('source');
+    const q = (params.get('q') ?? '').trim().toLowerCase();
+    const limit = Number(params.get('limit') ?? 50) || 50;
+    const offset = Number(params.get('offset') ?? 0) || 0;
+    const filtered = all.filter((r) => {
+      if (scope === 'recent' && r.archived) return false;
+      if (scope === 'archived' && !r.archived) return false;
+      if (source && source !== 'all' && r.source !== source) return false;
+      if (q && ![r.model, r.requestedModel, r.provider, r.account, r.agent, r.project, r.source, r.toolName].filter(Boolean).join(' ').toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const counts = new Map();
+    for (const r of all) counts.set(r.source, { name: r.toolName, count: (counts.get(r.source)?.count ?? 0) + 1 });
+    const items = filtered.slice(offset, offset + limit);
+    return { status: 200, type: 'application/json', body: JSON.stringify({
+      items, total: filtered.length, hotCount: all.filter((r) => !r.archived).length, archivedCount: all.filter((r) => r.archived).length,
+      hasMore: offset + items.length < filtered.length,
+      sources: [...counts.entries()].map(([id, v]) => ({ id, name: v.name, count: v.count })),
+      lastArchivedAt: base - 3600,
+    }) };
+  }
   if (pathname.endsWith('live')) {
     const answer = (live ?? still)(data);
     // As the app keeps them (Engine::live): the readings of the last few minutes in short, for ?history=1.

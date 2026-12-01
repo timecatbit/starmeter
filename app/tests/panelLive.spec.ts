@@ -42,17 +42,17 @@ test('pinned, the homepage turns to 实时: the sessions at work and what happen
   await expect(radio(page, '工具')).toHaveAttribute('aria-checked', 'true');
 });
 
-test('the five tabs spread across the row, the first at its left and the last at its right, the same room between, in every language and look, pinned and at any width', async ({ page }) => {
+test('the six tabs spread across the row, the first at its left and the last at its right, the same room between, in every language and look, pinned and at any width', async ({ page }) => {
   const spread = async (tab: Page, what: string) => {
     const seen = await tab.evaluate(() => {
       const row = document.querySelector('.tabs')!.getBoundingClientRect();
       return { row: { left: row.left, right: row.right }, tabs: [...document.querySelectorAll('.tabs .tab')].map((b) => {
         const r = b.getBoundingClientRect(); return { top: r.top, left: r.left, right: r.right, wraps: b.scrollWidth > b.clientWidth + 1 }; }) };
     });
-    expect(seen.tabs.length, what).toBe(5);
+    expect(seen.tabs.length, what).toBe(6);
     for (const t of seen.tabs) { expect(t.top, what).toBe(seen.tabs[0].top); expect(t.wraps, what).toBe(false); }
     expect(seen.tabs[0].left - seen.row.left, what).toBeCloseTo(8, 0);
-    expect(seen.row.right - seen.tabs[4].right, what).toBeCloseTo(8, 0);
+    expect(seen.row.right - seen.tabs[5].right, what).toBeCloseTo(8, 0);
     const gaps = seen.tabs.slice(1).map((t, i) => t.left - seen.tabs[i].right);
     for (const g of gaps) expect(Math.abs(g - gaps[0]), what).toBeLessThan(0.5);
     expect(gaps[0], what).toBeGreaterThan(2);
@@ -78,7 +78,7 @@ test('the five tabs spread across the row, the first at its left and the last at
   await spread(page, 'pinned at 440');
 });
 
-test('the arrows walk all five tabs, 实时 among them, and Tab leaves the group', async ({ page }) => {
+test('the arrows walk all six tabs, 实时 and 历史 among them, and Tab leaves the group', async ({ page }) => {
   await open(page);
   await radio(page, '会话').click();
   await radio(page, '会话').focus();
@@ -87,9 +87,13 @@ test('the arrows walk all five tabs, 实时 among them, and Tab leaves the group
   await expect(radio(page, '实时')).toBeFocused();
   await expect(page.locator('.panel-live')).toBeVisible();
   await page.keyboard.press('ArrowRight');
+  await expect(radio(page, '历史')).toHaveAttribute('aria-checked', 'true');
+  await expect(radio(page, '历史')).toBeFocused();
+  await expect(page.locator('.panel-history')).toBeVisible();
+  await page.keyboard.press('ArrowRight');
   await expect(radio(page, '工具')).toBeFocused();
   await page.keyboard.press('End');
-  await expect(radio(page, '实时')).toBeFocused();
+  await expect(radio(page, '历史')).toBeFocused();
   await expect(radio(page, '工具')).toHaveAttribute('tabindex', '-1');
   await page.keyboard.press('Tab');
   await expect(page.getByRole('radiogroup', { name: '卡片分组' }).locator(':focus')).toHaveCount(0);
@@ -319,4 +323,21 @@ test('pinned, the live line\'s end keeps its halo and ring inside the canvas, na
       expect(x + 10, tip).toBeLessThanOrEqual(w);
     }
   }
+});
+
+test('历史 tab in desktop panel shows 5 rows by default, expands details, filters archive, and loads more', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await open(page);
+  await radio(page, '历史').click();
+  const history = page.locator('.panel-history');
+  await expect(history).toBeVisible();
+  await expect(history.locator('.row')).toHaveCount(5);
+  await history.locator('.row .head').first().click();
+  await expect(history.locator('.row .detail').first()).toContainText('Google Gemini');
+  await expect(history.locator('.row .detail').first()).toContainText('63 token/秒');
+  await history.getByRole('button', { name: /^查看更多/ }).click();
+  await expect(history.locator('.row')).toHaveCount(7);
+  await history.getByRole('button', { name: '已归档', exact: true }).click();
+  await expect(history.locator('.row')).toHaveCount(1);
+  await expect(history.locator('.row .model').first()).toHaveText('claude-sonnet-5-5');
 });

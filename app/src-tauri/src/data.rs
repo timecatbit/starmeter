@@ -26,10 +26,14 @@
 //! Actions that ask the user something run on a worker thread with the panel already out of the way: the UI hides
 //! it first for every action that doesn't keep it open.
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use starmeter_core::history::{self, HistoryQuery};
+use starmeter_core::json::Json;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::engine::Engine;
@@ -84,6 +88,64 @@ pub async fn dashboard(app: AppHandle, range: String) -> Value {
     })
     .await
     .unwrap_or(Value::Null)
+}
+
+#[derive(Deserialize, Default, Clone, Debug)]
+pub struct HistoryParams {
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+    pub source: Option<String>,
+    pub q: Option<String>,
+    pub scope: Option<String>,
+    pub since: Option<f64>,
+    pub until: Option<f64>,
+}
+
+fn core_to_value(object: starmeter_core::json::Object) -> Value {
+    serde_json::from_str(&Json::Object(object).to_string()).unwrap_or(Value::Null)
+}
+
+/// Queries per-request history across hot and archived tables for both Standalone (`Engine`) and SwiftBar (`ReadOnly`
+/// on `<state_dir>/history-archive.sqlite3`, which lives in Application Support and never triggers TCC prompts).
+pub fn query_history(app: &AppHandle, params: HistoryParams) -> Value {
+    let query = HistoryQuery {
+        limit: params.limit.unwrap_or(50),
+        offset: params.offset.unwrap_or(0),
+        source: params.source,
+        q: params.q,
+        scope: params.scope.unwrap_or_else(|| "all".into()),
+        since: params.since,
+        until: params.until,
+    };
+    match &*app.state::<Data>() {
+        Data::Engine(engine) => {
+            let runtime = engine.runtime();
+            let state = Path::new(&runtime.state_dir);
+            let cache = Path::new(&runtime.cache_dir);
+            let _ = history::sync_and_archive(state, cache, starmeter_core::runtime::now(), false);
+            core_to_value(history::query(state, &query))
+        }
+        Data::SwiftBar(_) => {
+            let env: HashMap<String, String> = std::env::vars().collect();
+            let state = starmeter_core::desktop::state_dir(starmeter_core::desktop::Shell::current(), &env);
+            core_to_value(history::query(Path::new(&state), &query))
+        }
+        Data::Fixtures(_) => json!({
+            "items": [],
+            "total": 0,
+            "hotCount": 0,
+            "archivedCount": 0,
+            "hasMore": false,
+            "sources": [],
+        }),
+    }
+}
+
+#[tauri::command]
+pub async fn history_requests(app: AppHandle, params: Option<HistoryParams>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || query_history(&app, params.unwrap_or_default()))
+        .await
+        .unwrap_or(Value::Null)
 }
 
 #[tauri::command]

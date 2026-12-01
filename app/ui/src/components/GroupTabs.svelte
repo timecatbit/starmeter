@@ -13,7 +13,8 @@
   $effect(() => { shown = chosen; });
   /** The row's width, for the room between the tabs. */
   let room = $state(0);
-  const widths = $derived(options.map((o) => width(o.label, font(11.5, 600)) + 20));
+  const pad = $derived(options.length >= 6 ? 14 : 20);
+  const widths = $derived(options.map((o) => width(o.label, font(11.5, 600)) + pad));
   const gap = $derived(options.length > 1 && room > 0
     ? Math.max(2, (room - 16 - widths.reduce((a, b) => a + b, 0)) / (options.length - 1)) : 2);
   const lefts = $derived(widths.map((_, i) => 8 + widths.slice(0, i).reduce((a, b) => a + b + gap, 0)));

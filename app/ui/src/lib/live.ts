@@ -9,10 +9,11 @@ export const GAP = 15_000;
 /** Max step for normal low-frequency background standby recordings (`RECENT_IDLE = 30s` + 15s jitter): anything longer
  *  (or explicitly marked `gap: true`) is a real sleep/offline gap (`LIVE-IDLE-HISTORY-1`). */
 export const IDLE_GAP = 45_000;
-/** Exponential decay time constant for instantaneous output Token/s: 3s so bursts drop noticeably within 3–5s and
- *  settle near 0 within ~8–10s instead of dragging a 20–30s tail across the 60s window; sustained output still
- *  converges to its exact true Token/s because ∫(1/τ)e^(-u/τ)du = 1. */
-export const RATE_TAU = 3_000;
+/** Step-hold window for instantaneous output Token/s: each burst holds its rate steady for 5s before dropping (or
+ *  updating when newer output lands), while `smoothLive` rounds the plotted curve's shoulders into organic hills.
+ *  Sustained output converges to its exact true Token/s because the sliding window averages total output over 5s. */
+export const RATE_HOLD = 5_000;
+export const RATE_TAU = RATE_HOLD;
 export const EASE = 15_000;
 const ATTACK_TAU = 150;
 const RELEASE_TAU = 800;
@@ -243,12 +244,11 @@ export class LiveFeed {
 
   span() { return LiveFeed.window; }
 
-  /** Instantaneous output tokens a second (exponentially decayed with time constant `this.rateTau`): peaks immediately
-   *  when new output lands and glides smoothly back to 0 once idle. Evaluated on the exact same uniform integer-second
-   *  grid as `smoothRates(times)` so the headline figure and the curve's end match at every millisecond. */
+  /** Instantaneous output tokens a second, held steady for `this.rateTau` (5s in live mode) so the displayed figure
+   *  stays stable between requests and steps cleanly when new output arrives, expires, or the session stops. */
   rate(now: number): number | null {
     if (!this.samples.length) return null;
-    return this.smoothRates([now])[0] ?? 0;
+    return this.rateAt(now) ?? 0;
   }
 
   /** Unsmoothed exponentially-decayed output rate at a moment `at`; with a source, that source's own. */
@@ -304,8 +304,9 @@ export class LiveFeed {
     const output = (s: Sample) => (id === undefined ? s.output : s.outputs?.[id] ?? 0);
     const stopList = this.stops.get(id ?? '') ?? [];
     const out: (number | null)[] = [];
-    const tauMs = this.rateTau, tauSec = tauMs / 1000;
-    let idx = 0, stopIdx = 0, seen = false, state = 0, stateAt = 0, prevOut = 0;
+    const winMs = this.rateTau, winSec = winMs / 1000;
+    const impulses: { at: number; end: number; rate: number }[] = [];
+    let idx = 0, stopIdx = 0, seen = false, prevAt = 0, prevOut = 0;
     for (const at of times) {
       while (
         (idx < list.length && list[idx].at <= at)
@@ -318,32 +319,31 @@ export class LiveFeed {
           const current = output(s);
           if (!seen) {
             seen = true;
-            state = 0;
-            stateAt = s.at;
+            prevAt = s.at;
             prevOut = current;
           } else {
-            const dt = Math.max(0, s.at - stateAt);
-            if (dt > 0 && state > 0) state *= Math.exp(-dt / tauMs);
+            const dt = Math.max(0, s.at - prevAt);
             const delta = Math.max(0, current - prevOut);
             if (delta > 0) {
-              const denom = s.coarse ? Math.max(tauSec, dt / 1000) : tauSec;
-              state += delta / denom;
+              const denom = s.coarse ? Math.max(winSec, dt / 1000) : winSec;
+              impulses.push({ at: s.at, end: s.at + winMs, rate: delta / denom });
             }
-            stateAt = s.at;
+            prevAt = s.at;
             prevOut = current;
           }
         } else {
           const tStop = stopList[stopIdx++];
-          if (seen && tStop >= stateAt) {
-            state = 0;
-            stateAt = tStop;
+          for (const imp of impulses) {
+            if (imp.at <= tStop && imp.end > tStop) imp.end = tStop;
           }
         }
       }
       if (!seen) { out.push(null); continue; }
-      const dt = Math.max(0, at - stateAt);
-      const value = dt > 0 && state > 0 ? state * Math.exp(-dt / tauMs) : state;
-      out.push(value < RATE_FLOOR ? 0 : value);
+      let sum = 0;
+      for (const imp of impulses) {
+        if (imp.at <= at && at < imp.end) sum += imp.rate;
+      }
+      out.push(sum < RATE_FLOOR ? 0 : sum);
     }
     return out;
   }

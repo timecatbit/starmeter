@@ -47,6 +47,7 @@
   import StageDrift from './StageDrift.svelte';
   import StageChart from './StageChart.svelte';
   import StageMonitor from './StageMonitor.svelte';
+  import StageHistory from './StageHistory.svelte';
   import StageNumber from './StageNumber.svelte';
   import StagePills from './StagePills.svelte';
   import StagePlans from './StagePlans.svelte';
@@ -61,10 +62,10 @@
     /** Today's figures from the homepage, for the monitor until the live view has its own. */
     today?: Dashboard | null;
     rangeOptions: Entry[]; reading?: boolean; grouping?: string | null; regrouping?: boolean;
-    sessions?: Entry | null; view?: 'cards' | 'sessions'; entries: Entry[];
+    sessions?: Entry | null; view?: 'cards' | 'sessions' | 'history'; entries: Entry[];
     /** Why the figures on screen are not fresh. */
     problem?: string | null;
-    onrange: (action: string[]) => void; ongroup: (key: string) => void; onview: (view: 'cards' | 'sessions') => void;
+    onrange: (action: string[]) => void; ongroup: (key: string) => void; onview: (view: 'cards' | 'sessions' | 'history') => void;
     onshare: () => void;
   } = $props();
 
@@ -279,11 +280,13 @@
     if (option?.action) onrange(option.action);
   }
   const wantedGrouping = $derived(grouping ?? data.grouping ?? 'tool');
-  const showingSessions = $derived(!!sessions && (view === 'sessions' || !data.providers.length));
+  const showingHistory = $derived(view === 'history');
+  const showingSessions = $derived(!showingHistory && !!sessions && (view === 'sessions' || !data.providers.length));
   const tabs = $derived([...(data.providers.length ? data.groupings ?? [] : []).map((g) => ({ value: g.key, label: g.label })),
-    ...(sessions ? [{ value: 'sessions', label: t('会话') }] : [])]);
+    ...(sessions ? [{ value: 'sessions', label: t('会话') }] : []),
+    { value: 'history', label: t('历史') }]);
   function pickTab(key: string) {
-    if (key === 'sessions') { onview('sessions'); return; }
+    if (key === 'sessions' || key === 'history') { onview(key); return; }
     onview('cards');
     if (key !== wantedGrouping) ongroup(key);
   }
@@ -312,7 +315,7 @@
   const hasTiles = $derived(shownRows.some((e) => usageShare(e) === null));
   /** The plans and the tiles in different columns: each its own heading. */
   const apart = $derived(hasPlans && hasTiles && place.plans !== place.tiles);
-  const shape = $derived(`${layout}|${screenW}|${shownRows.map((e) => e.label).join('·')}|${data.providers.length}|${summary}|${showingSessions}`);
+  const shape = $derived(`${layout}|${screenW}|${shownRows.map((e) => e.label).join('·')}|${data.providers.length}|${summary}|${showingSessions}|${showingHistory}`);
   /** The way to share the blocks out that leaves the columns closest; between ways as close, the one with most at home. */
   function shared(a: number, b: number, sizes: number[], gap: number): Record<Block, Side> {
     let best: { cost: number; sides: Side[] } | null = null;
@@ -361,7 +364,7 @@
       mark('snap', height === null ? null : '');
       mark('grow', grow);
     };
-    if (!desk) {
+    if (!desk || showingHistory) {
       for (const name of VARIABLES) put(name, null);
       trendAs(null, null, null);
       return changed;
@@ -601,7 +604,16 @@
       <section class="rest">
         <div class="activity-box"><StageActivity {live} {now} carded={desk} /></div>
 
-        <div class="stats" bind:this={statsBox}>
+        <div class="stats" class:history-full={desk && showingHistory} bind:this={statsBox}>
+          {#if desk && showingHistory}
+            <div class="history-full-pane">
+              <div class="history-full-bar">
+                <div class="stats-head">{t('请求记录')}</div>
+                <div class="history-tabs"><StagePills options={tabs} chosen="history" label={t('卡片分组')} onpick={pickTab} small /></div>
+              </div>
+              <StageHistory desk={true} />
+            </div>
+          {:else}
           <div class="stats-a" class:placing={!placed}>
             <div class="part figures-part" bind:this={boxes.a}>
             <div class="stats-head">{t('统计')}</div>
@@ -643,13 +655,15 @@
           <div class="stats-b" class:placing={!placed}>
             <div class="part cards" bind:this={boxes.b}>
             {#if tabs.length > 1}
-              <div class="tabs"><StagePills options={tabs} chosen={showingSessions ? 'sessions' : wantedGrouping} label={t('卡片分组')} onpick={pickTab} small /></div>
+              <div class="tabs"><StagePills options={tabs} chosen={showingHistory ? 'history' : showingSessions ? 'sessions' : wantedGrouping} label={t('卡片分组')} onpick={pickTab} small /></div>
             {:else if desk}
               <!-- A computer's screen with no tabs to show: their row all the same, the cards starting where the figures do. -->
               <div class="tabs" aria-hidden="true"></div>
             {/if}
 
-            {#if showingSessions && sessions}
+            {#if showingHistory}
+              <StageHistory desk={false} />
+            {:else if showingSessions && sessions}
               <div class="list">
                 {#each sessionsListed as s, i (sessionKey(s, i))}
                   <StageSession {s} order={i} enter={entering} open={sessionOpen(sessionKey(s, i))} ontoggle={() => toggleSession(sessionKey(s, i))} />
@@ -680,6 +694,7 @@
               <StagePlans {entries} enter={intro} />
             {/if}
           </div>
+          {/if}
         </div>
         {#snippet blocks(side: Side)}
           <!-- A column's blocks, in one order in either: the shares, the plans, the tiles. -->
@@ -981,6 +996,10 @@
   /* The two columns as tall as each other: the shorter one's blocks grow into what is left (the trend's chart most, then
      the plans and the tiles, the shares' ring, the cards), so both end on one line. */
   .desk .stats { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: var(--columns); column-gap: 28px; align-items: stretch; margin-top: 22px; }
+  .desk .stats.history-full { display: block; }
+  .history-full-pane { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .history-full-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  .history-tabs { display: flex; align-items: center; }
   /* Measured (the script, for a moment): each column as tall as what is in it. */
   .desk .stats:global(.measuring) { align-items: start; }
   .desk .stats:global(.measuring) .trend { height: auto; }

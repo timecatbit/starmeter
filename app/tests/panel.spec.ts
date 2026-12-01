@@ -486,7 +486,7 @@ test('a request a gateway counts adds to the live line, however long its prompt 
   expect(seen.rate).toBeCloseTo(10 / 3, 5);
 });
 
-test('Token/s uses exponential decay over RATE_TAU instead of dividing by pin time or holding a flat 60s plateau', async ({ page }) => {
+test('Token/s holds steady over the 5s window before stepping cleanly and formats integers below 1K', async ({ page }) => {
   await open(page);
   const rates = await page.evaluate(async () => {
     const { backend } = await import('/src/lib/backend.ts');
@@ -495,17 +495,17 @@ test('Token/s uses exponential decay over RATE_TAU instead of dividing by pin ti
     const out = (by: number) => ({ ...today, providers: today.providers.map((p) => (p.id === 'claude' ? { ...p, output: p.output + by, tokens: p.tokens + by * 50 } : p)) });
     const feed = new LiveFeed(), t = Date.now();
     feed.add(today, t);
-    // Two seconds after pinning, a request that wrote 3,000 tokens is logged at once -> 3000 / 3s = 1000 Token/s peak.
+    // Two seconds after pinning, a request that wrote 3,000 tokens is logged at once -> 3000 / 5s = 600 Token/s held for 5s.
     feed.add(out(3000), t + 2000);
-    // Decays with RATE_TAU = 3s: 368 at +3s, 50 at +9s, ~36 at +10s, and 0 by +40s.
+    // Holds steady across [2000, 7000) and drops cleanly to 0 at t + 7000.
     return {
-      series: [feed.rateAt(t + 2000) ?? 0, feed.rateAt(t + 5000) ?? 0, feed.rateAt(t + 11_000) ?? 0, feed.rateAt(t + 42_000) ?? 0],
+      series: [feed.rate(t + 2000) ?? 0, feed.rate(t + 5000) ?? 0, feed.rate(t + 6900) ?? 0, feed.rate(t + 7000) ?? 0],
       formatted: [rateText(0), rateText(0.4), rateText(0.6), rateText(3.4), rateText(9.8), rateText(999.6), rateText(1240)],
     };
   });
-  expect(Math.round(rates.series[0])).toBe(1000);
-  expect(Math.round(rates.series[1])).toBe(Math.round(1000 * Math.exp(-1)));
-  expect(Math.round(rates.series[2])).toBe(Math.round(1000 * Math.exp(-3)));
+  expect(Math.round(rates.series[0])).toBe(600);
+  expect(Math.round(rates.series[1])).toBe(600);
+  expect(Math.round(rates.series[2])).toBe(600);
   expect(rates.series[3]).toBe(0);
   expect(rates.formatted).toEqual(['0', '0', '1', '3', '10', '1K', '1.2K']);
 });
@@ -530,7 +530,7 @@ test('LiveFeed.markStopped drops rate to 0 within 2s while preserving earlier hi
       toolRaw: feed.rateSeries(times, 'claude'),
     };
   });
-  expect(Math.round(result.raw[0] ?? 0)).toBe(1000);
+  expect(Math.round(result.raw[0] ?? 0)).toBe(600);
   expect(result.raw[1]).toBe(0);
   expect(result.toolRaw[1]).toBe(0);
   expect(result.smooth[3]).toBeLessThan(20);
@@ -3428,7 +3428,7 @@ test('FOLD-1: 订阅, API and 服务 fold independently with persistent state, a
   await expect(plans).toHaveAttribute('aria-expanded', 'false');
 });
 
-test('PERF-10: LiveFeed.smoothRates reacts immediately on landing without 10s delay and decays naturally when idle', async ({ page }) => {
+test('PERF-10: LiveFeed.smoothRates reacts immediately on landing, holds smoothly over 5s, and glides down cleanly', async ({ page }) => {
   await open(page);
   const result = await page.evaluate(async () => {
     const { LiveFeed } = await import('/src/lib/live.ts');
@@ -3439,7 +3439,7 @@ test('PERF-10: LiveFeed.smoothRates reacts immediately on landing without 10s de
       dates: ['09:00', '10:00'],
     };
     const t0 = 1_700_000_000_000;
-    // Steady baseline for 60s, then a sudden 3000-token output burst lands at t0 + 60_000 (= 1000 Token/s instantaneous peak with RATE_TAU = 3s).
+    // Steady baseline for 60s, then a sudden 3000-token output burst lands at t0 + 60_000 (= 600 Token/s held for 5s).
     for (let s = 0; s < 60; s += 2) feed.add(base as never, t0 + s * 1000);
     const burst = { ...base, providers: [{ ...base.providers[0], tokens: 4000, output: 4000, requests: 2 }] };
     feed.add(burst as never, t0 + 60_000);
@@ -3447,46 +3447,45 @@ test('PERF-10: LiveFeed.smoothRates reacts immediately on landing without 10s de
     const timesAtLand = Array.from({ length: 61 }, (_, i) => t0 + i * 1000);
     const smoothedAtLand = feed.smoothRates(timesAtLand);
     const atLand = smoothedAtLand.at(-1)!;
-    // Fractional millisecond check (t0 + 60_350): headline feed.rate(now) must exactly match curve endpoint smoothRates(times).at(-1).
-    const fracNow = t0 + 60_350;
-    const fracTimes = [...timesAtLand, fracNow];
-    const fracCurveEnd = feed.smoothRates(fracTimes).at(-1)!;
-    const fracHeadline = feed.rate(fracNow)!;
-    // Decays briskly with RATE_TAU = 3s: settled below 12% by +8s and below 6% by +10s (no 20-30s lingering tail).
+    // Headline rate holds steady across the 5s window (t + 350ms, t + 3000ms) and drops to 0 at +5s.
+    const headlineAt350 = feed.rate(t0 + 60_350)!;
+    const headlineAt3s = feed.rate(t0 + 63_000)!;
+    const headlineAt5s = feed.rate(t0 + 65_000)!;
     feed.add(burst as never, t0 + 62_000);
     const times = Array.from({ length: 81 }, (_, i) => t0 + i * 1000);
     const smoothed = feed.smoothRates(times);
     const raw60 = feed.rateSeries([t0 + 60_000])[0] ?? 0;
     const at1s = smoothed[61];
+    const at3s = smoothed[63];
     const at8s = smoothed[68];
     const at10s = smoothed[70];
     const at20s = smoothed[80];
     const solo = feed.rate(t0 + 80_000)!;
-    // Fractional tail smoothness check: a 120ms tail point (t0 + 64_120) must follow the exact smooth decay slope
-    // instead of creating a shelf + steep vertical cliff kink.
-    const tailTimes = [t0 + 62_000, t0 + 63_000, t0 + 64_000, t0 + 64_120, t0 + 65_000];
+    // Fractional tail smoothness check on the release glide after +5s (t0 + 65_000..68_000).
+    const tailTimes = [t0 + 65_000, t0 + 66_000, t0 + 67_000, t0 + 67_120, t0 + 68_000];
     const tail = feed.smoothRates(tailTimes);
     const prevSlope = Math.abs(tail[2] - tail[1]);
     const fracSlope = Math.abs((tail[3] - tail[2]) / 0.12);
     const nextSlope = Math.abs((tail[4] - tail[3]) / 0.88);
-    return { raw60, atLand, fracCurveEnd, fracHeadline, at1s, at8s, at10s, at20s, solo, minVal: Math.min(...smoothed), prevSlope, fracSlope, nextSlope };
+    return { raw60, atLand, headlineAt350, headlineAt3s, headlineAt5s, at1s, at3s, at8s, at10s, at20s, solo, minVal: Math.min(...smoothed), prevSlope, fracSlope, nextSlope };
   });
-  expect(result.raw60).toBeCloseTo(1000, 1);
-  // Immediate onset: >= 60% of raw peak visible at landing (t=0) and strong crest at t=+1s.
+  expect(result.raw60).toBeCloseTo(600, 1);
+  // Immediate onset: >= 60% of raw peak visible at landing (t=0), full plateau across +1s..+3s.
   expect(result.atLand / result.raw60).toBeGreaterThanOrEqual(0.6);
-  expect(result.at1s / result.raw60).toBeGreaterThanOrEqual(0.65);
-  // Headline rate and curve endpoint agree identically even at fractional milliseconds right after landing.
-  expect(Math.abs(result.fracHeadline - result.fracCurveEnd)).toBeLessThan(0.01);
-  // Fast natural decay once idle: from 1000 Token/s, down below 120 by +8s and below 60 by +10s.
-  expect(result.at8s).toBeLessThan(120);
-  expect(result.at10s).toBeLessThan(60);
-  expect(result.at20s).toBeLessThan(5);
-  // Headline rate (solo) stays consistent with curve endpoint and curve is non-negative.
-  expect(Math.abs(result.solo - result.at20s)).toBeLessThan(0.05);
+  expect(result.at1s / result.raw60).toBeGreaterThanOrEqual(0.9);
+  expect(result.at3s / result.raw60).toBeGreaterThanOrEqual(0.95);
+  // Headline rate stays rock steady across the 5s hold and steps to 0 at +5s.
+  expect(result.headlineAt350).toBeCloseTo(600, 1);
+  expect(result.headlineAt3s).toBeCloseTo(600, 1);
+  expect(result.headlineAt5s).toBe(0);
+  // Smooth release glide after the 5s hold: down below 40 by +8s and near 0 by +10s.
+  expect(result.at8s).toBeLessThan(40);
+  expect(result.at10s).toBeLessThan(10);
+  expect(result.at20s).toBe(0);
+  expect(result.solo).toBe(0);
   expect(result.minVal).toBeGreaterThanOrEqual(0);
-  // No tail cliff/shelf kink across fractional timestamps (within natural exponential curvature).
+  // Smooth release without shelf/cliff kink across fractional timestamps.
   expect(result.fracSlope).toBeLessThan(result.prevSlope * 1.05);
-  expect(Math.abs(result.fracSlope - result.nextSlope)).toBeLessThan(result.prevSlope * 0.1);
 });
 
 test('closing the panel from 模型/项目/会话 resets to 工具 while hidden so reopening never visibly jumps', async ({ page }) => {
