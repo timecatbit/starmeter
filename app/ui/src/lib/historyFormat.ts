@@ -1,6 +1,37 @@
-// Shared formatting helpers for per-request History views (PanelHistory & StageHistory).
+// Shared formatting and pagination merge helpers for per-request History views (PanelHistory & StageHistory).
 import { currency } from './format';
 import { t } from './i18n.svelte';
+import type { HistoryItem } from './types';
+
+/** Append older cursor-paged rows while strictly deduplicating by id (never trigger Svelte duplicate-key errors). */
+export function mergeHistoryTail(existing: HistoryItem[], older: HistoryItem[]): HistoryItem[] {
+  if (!older.length) return existing;
+  const seen = new Set(existing.map((row) => row.id));
+  const extra: HistoryItem[] = [];
+  for (const row of older) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    extra.push(row);
+  }
+  return extra.length ? [...existing, ...extra] : existing;
+}
+
+/** Prepend newly arrived head rows (newest first) while preserving already-loaded older pages and unique ids. */
+export function mergeHistoryHead(existing: HistoryItem[], fresh: HistoryItem[]): HistoryItem[] {
+  const seen = new Set<string>();
+  const merged: HistoryItem[] = [];
+  for (const row of fresh) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    merged.push(row);
+  }
+  for (const row of existing) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    merged.push(row);
+  }
+  return merged;
+}
 
 /** Local timestamp: HH:MM:SS for today, MM/DD HH:MM:SS for this year, YYYY/MM/DD HH:MM for earlier years. */
 export function historyTime(ts: number): string {

@@ -785,6 +785,8 @@ impl Runtime {
         }
         self.with_lock("range-refresh.lock", false, || {
             self.range_usage_local(Some(&self.selected_range()), Some(0.0));
+            let _ =
+                crate::history::sync_and_archive(Path::new(&self.state_dir), Path::new(&self.cache_dir), now(), false);
         })
         .is_some()
     }

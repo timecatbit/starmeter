@@ -281,6 +281,8 @@ export interface HistoryPage {
 export interface HistoryQuery {
   limit?: number;
   offset?: number;
+  beforeTs?: number;
+  beforeId?: string;
   source?: string;
   q?: string;
   scope?: 'all' | 'recent' | 'archived';

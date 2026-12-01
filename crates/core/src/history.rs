@@ -18,7 +18,7 @@ pub const ARCHIVE_AGE_SECS: f64 = 30.0 * 86_400.0;
 /// Periodic archive runs at most once per day automatically.
 pub const ARCHIVE_INTERVAL_SECS: f64 = 86_400.0;
 /// Default minimum interval between background sync passes.
-const SYNC_THROTTLE_SECS: f64 = 10.0;
+const SYNC_THROTTLE_SECS: f64 = 3.0;
 /// Overlap window when incrementally syncing by timestamp so out-of-order writes aren't missed.
 const WATERMARK_OVERLAP_SECS: f64 = 120.0;
 /// Bumped when enrichment logic changes (v2: compute Claude API cost estimates when canonical.cost is NULL).
@@ -83,6 +83,8 @@ const INSERT_ARCHIVE: &str = "INSERT OR REPLACE INTO archived_requests VALUES (?
 pub struct HistoryQuery {
     pub limit: usize,
     pub offset: usize,
+    pub before_ts: Option<f64>,
+    pub before_id: Option<String>,
     pub source: Option<String>,
     pub q: Option<String>,
     /// `"all"` (default: hot + archived), `"recent"` (hot 30d only), or `"archived"` (>30d only).
@@ -100,7 +102,19 @@ impl HistoryQuery {
         };
         let source = self.source.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all").map(String::from);
         let q = self.q.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
-        Self { limit, offset: self.offset, source, q, scope, since: self.since, until: self.until }
+        let before_ts = self.before_ts.filter(|v| v.is_finite());
+        let before_id = self.before_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+        Self {
+            limit,
+            offset: self.offset,
+            before_ts,
+            before_id,
+            source,
+            q,
+            scope,
+            since: self.since,
+            until: self.until,
+        }
     }
 }
 
@@ -491,14 +505,41 @@ pub fn query(state_dir: &Path, request: &HistoryQuery) -> Object {
     let total =
         db.first(&count_sql, &args).ok().flatten().and_then(|row| database::int(&row[0])).unwrap_or(0).max(0) as usize;
 
+    let mut page_clauses = clauses;
     let mut page_args = args;
-    page_args.push(Value::Integer(q.limit as i64));
-    page_args.push(Value::Integer(q.offset as i64));
-    let select_sql = format!(
-        "SELECT id, ts, source, agent, model, requested_model, provider, account, protocol, auth, input, output, cached, writes, cost, ms, ttft_ms, status, project, is_archived FROM ({from_sql}) AS combined{where_sql} ORDER BY ts DESC LIMIT ? OFFSET ?"
-    );
+    let use_cursor = q.before_ts.is_some();
+    if let Some(before_ts) = q.before_ts {
+        if let Some(before_id) = &q.before_id {
+            page_clauses.push("(ts < ? OR (ts = ? AND id < ?))");
+            page_args.push(Value::Real(before_ts));
+            page_args.push(Value::Real(before_ts));
+            page_args.push(Value::Text(before_id.clone()));
+        } else {
+            page_clauses.push("ts < ?");
+            page_args.push(Value::Real(before_ts));
+        }
+    }
+    let page_where =
+        if page_clauses.is_empty() { String::new() } else { format!(" WHERE {}", page_clauses.join(" AND ")) };
+    let fetch_limit = q.limit + 1;
+    let select_sql = if use_cursor {
+        page_args.push(Value::Integer(fetch_limit as i64));
+        format!(
+            "SELECT id, ts, source, agent, model, requested_model, provider, account, protocol, auth, input, output, cached, writes, cost, ms, ttft_ms, status, project, is_archived FROM ({from_sql}) AS combined{page_where} ORDER BY ts DESC, id DESC LIMIT ?"
+        )
+    } else {
+        page_args.push(Value::Integer(fetch_limit as i64));
+        page_args.push(Value::Integer(q.offset as i64));
+        format!(
+            "SELECT id, ts, source, agent, model, requested_model, provider, account, protocol, auth, input, output, cached, writes, cost, ms, ttft_ms, status, project, is_archived FROM ({from_sql}) AS combined{page_where} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?"
+        )
+    };
 
-    let rows = db.rows(&select_sql, &page_args).unwrap_or_default();
+    let mut rows = db.rows(&select_sql, &page_args).unwrap_or_default();
+    let has_more = rows.len() > q.limit;
+    if has_more {
+        rows.truncate(q.limit);
+    }
     let mut items: Vec<Json> = Vec::with_capacity(rows.len());
     for row in rows {
         let id = database::text(&row[0]).unwrap_or("").to_string();
@@ -588,7 +629,6 @@ pub fn query(state_dir: &Path, request: &HistoryQuery) -> Object {
         items.push(Json::Object(item));
     }
 
-    let has_more = q.offset + items.len() < total;
     let mut out = object! {
         "items" => Json::Array(items),
         "total" => total as i64,
@@ -763,6 +803,81 @@ mod tests {
         let item = page.get("items").and_then(Json::as_array).unwrap()[0].as_object().unwrap();
         let cost = item.get("cost").and_then(Json::number).expect("claude cost should be estimated");
         assert!(cost > 0.01, "expected positive Claude API cost, got {cost}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cursor_pagination_handles_concurrent_inserts_without_duplicates() {
+        let root = temp_dir("cursor-page");
+        let state = root.join("state");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+
+        let db = open_rw(&state).unwrap();
+        let now = 1_760_000_000.0;
+        for i in 1..=4 {
+            db.run(
+                "INSERT INTO requests(id,ts,source,agent,model,input,output,cached,writes) VALUES (?,?,?,?,?,?,?,?,?)",
+                &[
+                    Value::Text(format!("r{i}")),
+                    Value::Real(now - (5 - i) as f64 * 10.0),
+                    Value::Text("claude".into()),
+                    Value::Text("Claude".into()),
+                    Value::Text("claude-sonnet-4-5".into()),
+                    Value::Integer(100),
+                    Value::Integer(20),
+                    Value::Integer(0),
+                    Value::Integer(0),
+                ],
+            )
+            .unwrap();
+        }
+        drop(db);
+
+        // Load page 1 (newest 2 rows: r4, r3).
+        let page1 = query(&state, &HistoryQuery { limit: 2, ..Default::default() });
+        let items1 = page1.get("items").and_then(Json::as_array).unwrap();
+        let ids1: Vec<&str> =
+            items1.iter().map(|v| v.as_object().unwrap().get("id").and_then(Json::as_str).unwrap()).collect();
+        assert_eq!(ids1, vec!["r4", "r3"]);
+        assert_eq!(page1.get("hasMore").and_then(Json::as_bool), Some(true));
+
+        let last = items1.last().unwrap().as_object().unwrap();
+        let cursor_ts = last.get("ts").and_then(Json::number).unwrap();
+        let cursor_id = last.get("id").and_then(Json::as_str).unwrap().to_string();
+
+        // Two brand-new requests arrive concurrently before the user clicks "加载更多".
+        let db = open_rw(&state).unwrap();
+        for i in 5..=6 {
+            db.run(
+                "INSERT INTO requests(id,ts,source,agent,model,input,output,cached,writes) VALUES (?,?,?,?,?,?,?,?,?)",
+                &[
+                    Value::Text(format!("r{i}")),
+                    Value::Real(now + i as f64),
+                    Value::Text("claude".into()),
+                    Value::Text("Claude".into()),
+                    Value::Text("claude-sonnet-4-5".into()),
+                    Value::Integer(100),
+                    Value::Integer(20),
+                    Value::Integer(0),
+                    Value::Integer(0),
+                ],
+            )
+            .unwrap();
+        }
+        drop(db);
+
+        // Page 2 with keyset cursor must return strictly older rows (r2, r1) with zero overlap with r4/r3.
+        let page2 = query(
+            &state,
+            &HistoryQuery { limit: 2, before_ts: Some(cursor_ts), before_id: Some(cursor_id), ..Default::default() },
+        );
+        let items2 = page2.get("items").and_then(Json::as_array).unwrap();
+        let ids2: Vec<&str> =
+            items2.iter().map(|v| v.as_object().unwrap().get("id").and_then(Json::as_str).unwrap()).collect();
+        assert_eq!(ids2, vec!["r2", "r1"]);
+        assert_eq!(page2.get("hasMore").and_then(Json::as_bool), Some(false));
 
         let _ = std::fs::remove_dir_all(&root);
     }

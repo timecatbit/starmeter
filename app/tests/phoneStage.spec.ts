@@ -274,6 +274,9 @@ test('网页版 历史: full-width request log table starts with 时间, hides e
   await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(5);
   await expect(page.locator('.stage .history-table')).toContainText('gemini-4-carbon');
   await expect(page.locator('.stage .history-table')).toContainText('63 token/秒');
+  // Filter groups are visually separated with explicit 范围 and 来源 labels and role="group" tracks.
+  await expect(page.locator('.stage .stage-history').getByRole('group', { name: '范围' })).toBeVisible();
+  await expect(page.locator('.stage .stage-history').getByRole('group', { name: '来源' })).toBeVisible();
   // Filter to Claude (no latency/speed/status): empty columns are hidden automatically.
   await page.locator('.stage .stage-history').getByRole('button', { name: 'Claude', exact: true }).click();
   await expect(page.locator('.stage .history-table thead th')).toHaveText(['时间', 'AGENT', '模型', '输入', '输出', '缓存命中', '费用']);
@@ -291,6 +294,63 @@ test('网页版 历史: full-width request log table starts with 时间, hides e
   await page.getByRole('radiogroup', { name: '卡片分组' }).getByRole('radio', { name: '工具' }).click();
   await expect(page.locator('.stage .stats-a')).toBeVisible();
   await expect(page.locator('.stage .stats-b')).toBeVisible();
+});
+
+test('网页版 历史: 加载更多 stays working via cursor pagination when new records arrive at the top, and live ticks prepend new rows', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await servePhone(page);
+  let extraRows: Record<string, unknown>[] = [];
+  const baseNow = Math.floor(Date.now() / 1000);
+  const makeRow = (id: string, ts: number, model: string) => ({
+    id, ts, source: 'claude', toolName: 'Claude', agent: 'Claude', model,
+    input: 20000, freshInput: 2000, output: 300, cached: 18000, writes: 0,
+    cacheRate: 90, cost: 0.025, archived: false,
+  });
+  const baseRows = [
+    makeRow('r4', baseNow - 10, 'claude-sonnet-5-5'),
+    makeRow('r3', baseNow - 20, 'claude-sonnet-5-5'),
+    makeRow('r2', baseNow - 30, 'claude-opus-5-5'),
+    makeRow('r1', baseNow - 40, 'claude-opus-5-5'),
+  ];
+  await page.route('**/api/history**', async (route) => {
+    const url = new URL(route.request().url());
+    const beforeTs = url.searchParams.get('beforeTs');
+    const beforeId = url.searchParams.get('beforeId');
+    const all = [...extraRows, ...baseRows].sort((a, b) => Number(b.ts) - Number(a.ts) || String(b.id).localeCompare(String(a.id)));
+    const filtered = beforeTs != null
+      ? all.filter((r) => Number(r.ts) < Number(beforeTs) || (Number(r.ts) === Number(beforeTs) && (!beforeId || String(r.id) < beforeId)))
+      : all;
+    const pageSize = beforeTs != null ? 2 : (extraRows.length ? 4 : 2);
+    const items = filtered.slice(0, pageSize);
+    await route.fulfill({
+      json: {
+        items,
+        total: all.length,
+        hotCount: all.length,
+        archivedCount: 0,
+        hasMore: filtered.length > pageSize,
+        sources: [{ id: 'claude', name: 'Claude' }],
+      },
+    });
+  });
+
+  await page.goto('/#k=' + PHONE_KEY);
+  const tabs = page.getByRole('radiogroup', { name: '卡片分组' });
+  await tabs.getByRole('radio', { name: '历史' }).click();
+  await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(2);
+
+  // Two new requests land BEFORE clicking 加载更多: cursor pagination must load r2 & r1 cleanly with zero duplicate-key crash.
+  extraRows = [
+    makeRow('r6', baseNow + 20, 'claude-live-new-2'),
+    makeRow('r5', baseNow + 10, 'claude-live-new-1'),
+  ];
+  await page.locator('.stage .stage-history .load-more').click();
+  await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(4);
+  await expect(page.locator('.stage .stage-history .load-more')).toHaveCount(0);
+
+  // Wait for the next live poll (>2.5s throttle): newly landed requests prepend cleanly at the top while keeping loaded older pages.
+  await expect(page.locator('.stage .history-table tbody tr').first()).toContainText('claude-live-new-2', { timeout: 10_000 });
+  await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(6);
 });
 
 test('网页版 in English and in 繁體中文: laid out within the screen, both ways up', async ({ context }) => {

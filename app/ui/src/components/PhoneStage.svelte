@@ -611,7 +611,7 @@
                 <div class="stats-head">{t('请求记录')}</div>
                 <div class="history-tabs"><StagePills options={tabs} chosen="history" label={t('卡片分组')} onpick={pickTab} small /></div>
               </div>
-              <StageHistory desk={true} />
+              <StageHistory desk={true} liveVersion={live.version} />
             </div>
           {:else}
           <div class="stats-a" class:placing={!placed}>
@@ -662,7 +662,7 @@
             {/if}
 
             {#if showingHistory}
-              <StageHistory desk={false} />
+              <StageHistory desk={false} liveVersion={live.version} />
             {:else if showingSessions && sessions}
               <div class="list">
                 {#each sessionsListed as s, i (sessionKey(s, i))}

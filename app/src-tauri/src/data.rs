@@ -91,9 +91,12 @@ pub async fn dashboard(app: AppHandle, range: String) -> Value {
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct HistoryParams {
     pub limit: Option<usize>,
     pub offset: Option<usize>,
+    pub before_ts: Option<f64>,
+    pub before_id: Option<String>,
     pub source: Option<String>,
     pub q: Option<String>,
     pub scope: Option<String>,
@@ -111,6 +114,8 @@ pub fn query_history(app: &AppHandle, params: HistoryParams) -> Value {
     let query = HistoryQuery {
         limit: params.limit.unwrap_or(50),
         offset: params.offset.unwrap_or(0),
+        before_ts: params.before_ts,
+        before_id: params.before_id,
         source: params.source,
         q: params.q,
         scope: params.scope.unwrap_or_else(|| "all".into()),

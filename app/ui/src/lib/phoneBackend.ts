@@ -73,6 +73,8 @@ export const recent = async () => { const answer = await live(true); return { at
 export const history = (params: HistoryQuery = {}) => once<HistoryPage>('/api/history' + query([
   ['limit', params.limit !== undefined ? String(params.limit) : null],
   ['offset', params.offset !== undefined ? String(params.offset) : null],
+  ['beforeTs', params.beforeTs !== undefined ? String(params.beforeTs) : null],
+  ['beforeId', params.beforeId ?? null],
   ['source', params.source ?? null],
   ['q', params.q ?? null],
   ['scope', params.scope ?? null],

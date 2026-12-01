@@ -1791,6 +1791,8 @@ fn parse_history_params(query: &str) -> crate::data::HistoryParams {
         match k {
             "limit" => params.limit = val.parse::<usize>().ok(),
             "offset" => params.offset = val.parse::<usize>().ok(),
+            "beforeTs" => params.before_ts = val.parse::<f64>().ok(),
+            "beforeId" => params.before_id = Some(val),
             "source" => params.source = Some(val),
             "q" => params.q = Some(val),
             "scope" => params.scope = Some(val),

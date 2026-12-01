@@ -18,7 +18,7 @@ export const phrases: Record<string, string> = {
   实时: 'Live', 历史: 'History', 现在: 'Now', '1 分钟前': '1 min ago', '正在读取第一笔数据…': 'Reading the first figures…', 实时用量图: 'Live usage chart',
   实时图显示: 'Live chart shows', 用量趋势图: 'Usage trend', 按客户端自己的记录: 'Clients\' own logs',
   // Request history
-  请求记录: 'Request history', 全部记录: 'All', 全部来源: 'All tools', 已归档: 'Archived', '搜索模型、供应商、项目…': 'Search model, provider, project…',
+  请求记录: 'Request history', 范围: 'Range', 全部记录: 'All', 全部来源: 'All tools', 已归档: 'Archived', '搜索模型、供应商、项目…': 'Search model, provider, project…',
   暂无请求记录: 'No request records yet', 加载更多: 'Load more', 时间: 'Time', 请求模型: 'Requested', '供应商·账号': 'Provider · Account',
   实际模型: 'Model', 缓存命中率: 'Cache', 首字耗时: 'TTFT', 耗时: 'Duration', 速度: 'Speed', 状态: 'Status',
   '共 {n} 条': '{n} records', '已归档 {n} 条': '{n} archived', '查看更多 {n} 条记录': 'Show {n} more', '{n} 秒': '{n}s', '{n} token/秒': '{n} tok/s', 归档: 'Archived',

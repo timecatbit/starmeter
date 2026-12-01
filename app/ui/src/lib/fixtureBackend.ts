@@ -391,13 +391,17 @@ export async function history(params: HistoryQuery = {}): Promise<HistoryPage> {
     const prev = counts.get(row.source);
     counts.set(row.source, { name: row.toolName, count: (prev?.count ?? 0) + 1 });
   }
-  const items = filtered.slice(offset, offset + limit);
+  const ordered = [...filtered].sort((a, b) => b.ts - a.ts || b.id.localeCompare(a.id));
+  const paged = params.beforeTs !== undefined
+    ? ordered.filter((r) => r.ts < params.beforeTs! || (r.ts === params.beforeTs! && (!params.beforeId || r.id < params.beforeId)))
+    : ordered.slice(offset);
+  const items = paged.slice(0, limit);
   return {
     items,
     total: filtered.length,
     hotCount: SAMPLE_HISTORY.filter((r) => !r.archived).length,
     archivedCount: SAMPLE_HISTORY.filter((r) => r.archived).length,
-    hasMore: offset + items.length < filtered.length,
+    hasMore: paged.length > limit,
     sources: [...counts.entries()].map(([id, v]) => ({ id, name: v.name, count: v.count })),
     lastArchivedAt: Math.floor(Date.now() / 1000) - 3600,
   };

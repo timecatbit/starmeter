@@ -1,19 +1,23 @@
 <script lang="ts">
-  // 历史 on 网页版 (PhoneStage): on desktop (1320px full width), renders a Magpie-style 13-column request log table
-  // spanning both columns (时间, AGENT, 请求模型, 供应商·账号, 实际模型, 输入, 输出, 缓存命中率, 费用, 首字耗时,
-  // 耗时, 速度, 状态) with search, tool filter, archive scope (全部记录 / 近 30 天 / 已归档), and load-more pagination;
+  // 历史 on 网页版 (PhoneStage): on desktop (1320px full width), renders a clean request log table spanning both columns
+  // (时间, AGENT, 模型, 输入, 输出, 缓存命中, 费用, plus 耗时 / 速度 / 状态 when present) with search, visually distinct
+  // segmented filter groups (范围 vs 来源), keyset cursor pagination (safe when new requests arrive), and live head updates;
   // on narrow mobile screens, renders clean expandable glass cards.
   import { untrack } from 'svelte';
   import { backend } from '../lib/backend';
   import { toolColour } from '../lib/colors';
-  import { historyCacheRate, historyCost, historySec, historySpeed, historyStatusKind, historyTime, historyTokens } from '../lib/historyFormat';
+  import {
+    historyCacheRate, historyCost, historySec, historySpeed, historyStatusKind, historyTime, historyTokens,
+    mergeHistoryHead, mergeHistoryTail,
+  } from '../lib/historyFormat';
   import { t } from '../lib/i18n.svelte';
   import { panel } from '../lib/ui.svelte';
   import type { HistoryItem, HistoryPage } from '../lib/types';
 
-  let { desk = false }: { desk?: boolean } = $props();
+  let { desk = false, liveVersion = 0 }: { desk?: boolean; liveVersion?: number } = $props();
 
   const PAGE = 50;
+  const HEAD_MIN_MS = 2_500;
 
   let items = $state<HistoryItem[]>([]);
   let total = $state(0);
@@ -29,6 +33,9 @@
   let source = $state('all');
   let scope = $state<'all' | 'recent' | 'archived'>('all');
   let seq = 0;
+  let headInFlight = false;
+  let lastHeadAt = 0;
+  let seenLiveVersion = 0;
 
   $effect(() => {
     const raw = query;
@@ -37,28 +44,89 @@
   });
 
   async function load(append = false) {
+    if (append && (loading || loadingMore)) return;
     const turn = ++seq;
-    const offset = append ? items.length : 0;
-    if (append) loadingMore = true; else loading = true;
+    const tail = append && items.length ? items[items.length - 1] : null;
+    if (append) {
+      loadingMore = true;
+    } else {
+      loading = true;
+      loadingMore = false;
+    }
     try {
-      const page = await backend.history({ limit: PAGE, offset, source: source === 'all' ? undefined : source, q: debounced || undefined, scope });
+      const page = await backend.history({
+        limit: PAGE,
+        beforeTs: tail?.ts,
+        beforeId: tail?.id,
+        source: source === 'all' ? undefined : source,
+        q: debounced || undefined,
+        scope,
+      });
       if (turn !== seq) return;
-      items = append ? [...items, ...page.items] : page.items;
+      items = append ? mergeHistoryTail(items, page.items) : mergeHistoryHead([], page.items);
       total = page.total;
       archivedCount = page.archivedCount;
       hasMore = page.hasMore;
       sources = page.sources;
+      lastHeadAt = Date.now();
     } catch {
       if (turn !== seq) return;
       if (!append) { items = []; total = 0; hasMore = false; }
     } finally {
-      if (turn === seq) { loading = false; loadingMore = false; }
+      if (turn === seq) {
+        loading = false;
+        loadingMore = false;
+      } else if (append) {
+        loadingMore = false;
+      }
+    }
+  }
+
+  /** Pull newly landed requests at the top without wiping loaded pages, open cards, or in-flight load-more turns. */
+  async function refreshHead() {
+    if (loading || loadingMore || headInFlight || scope === 'archived') return;
+    const now = Date.now();
+    if (now - lastHeadAt < HEAD_MIN_MS) return;
+    const snapSeq = seq;
+    const wasEmpty = items.length === 0;
+    headInFlight = true;
+    lastHeadAt = now;
+    try {
+      const page = await backend.history({
+        limit: PAGE,
+        source: source === 'all' ? undefined : source,
+        q: debounced || undefined,
+        scope,
+      });
+      if (snapSeq !== seq) return;
+      const existingIds = new Set(items.map((row) => row.id));
+      const overlaps = items.length === 0 || page.items.some((row) => existingIds.has(row.id));
+      items = overlaps ? mergeHistoryHead(items, page.items) : mergeHistoryHead([], page.items);
+      total = page.total;
+      archivedCount = page.archivedCount;
+      sources = page.sources;
+      if (wasEmpty || !overlaps) hasMore = page.hasMore;
+    } catch { /* keep current rows on transient poll failure */ } finally {
+      headInFlight = false;
     }
   }
 
   $effect(() => {
     void debounced; void source; void scope;
     untrack(() => { void load(false); });
+  });
+
+  $effect(() => {
+    const v = liveVersion;
+    if (v <= 0) return;
+    if (seenLiveVersion === 0) {
+      seenLiveVersion = v;
+      return;
+    }
+    if (v !== seenLiveVersion) {
+      seenLiveVersion = v;
+      untrack(() => { void refreshHead(); });
+    }
   });
 
   function toggleRow(id: string) {
@@ -81,21 +149,30 @@
       placeholder={t('搜索模型、供应商、项目…')}
       aria-label={t('搜索模型、供应商、项目…')}
     />
-    <div class="chip-bar">
-      <button class="chip" class:active={scope === 'all'} onclick={() => (scope = 'all')}>{t('全部记录')}</button>
-      <button class="chip" class:active={scope === 'recent'} onclick={() => (scope = 'recent')}>{t('近 30 天')}</button>
-      {#if archivedCount > 0 || scope === 'archived'}
-        <button class="chip" class:active={scope === 'archived'} onclick={() => (scope = 'archived')}>{t('已归档')}</button>
+    <div class="filter-groups">
+      <div class="seg-group">
+        <span class="seg-label">{t('范围')}</span>
+        <div class="seg" role="group" aria-label={t('范围')}>
+          <button type="button" class="seg-btn" class:active={scope === 'all'} aria-pressed={scope === 'all'} onclick={() => (scope = 'all')}>{t('全部记录')}</button>
+          <button type="button" class="seg-btn" class:active={scope === 'recent'} aria-pressed={scope === 'recent'} onclick={() => (scope = 'recent')}>{t('近 30 天')}</button>
+          {#if archivedCount > 0 || scope === 'archived'}
+            <button type="button" class="seg-btn" class:active={scope === 'archived'} aria-pressed={scope === 'archived'} onclick={() => (scope = 'archived')}>{t('已归档')}</button>
+          {/if}
+        </div>
+      </div>
+      {#if sources.length > 1}
+        <span class="group-sep" aria-hidden="true"></span>
+        <div class="seg-group">
+          <span class="seg-label">{t('来源')}</span>
+          <div class="seg" role="group" aria-label={t('来源')}>
+            <button type="button" class="seg-btn" class:active={source === 'all'} aria-pressed={source === 'all'} onclick={() => (source = 'all')}>{t('全部来源')}</button>
+            {#each sources as s (s.id)}
+              <button type="button" class="seg-btn" class:active={source === s.id} aria-pressed={source === s.id} onclick={() => (source = s.id)}>{s.name}</button>
+            {/each}
+          </div>
+        </div>
       {/if}
     </div>
-    {#if sources.length > 1}
-      <div class="chip-bar">
-        <button class="chip" class:active={source === 'all'} onclick={() => (source = 'all')}>{t('全部来源')}</button>
-        {#each sources as s (s.id)}
-          <button class="chip" class:active={source === s.id} onclick={() => (source = s.id)}>{s.name}</button>
-        {/each}
-      </div>
-    {/if}
     <div class="summary num">
       <span>{t('共 {n} 条', { n: total.toLocaleString('en-US') })}</span>
       {#if archivedCount > 0}
@@ -229,13 +306,27 @@
   }
   .search::placeholder { color: var(--ink-3); }
   .search:focus { border-color: var(--star); }
-  .chip-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .chip {
-    flex: none; white-space: nowrap; height: 30px; padding: 0 12px; border-radius: 999px; font-size: 12px; color: var(--ink-2);
+  .filter-groups { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; min-width: 0; }
+  .seg-group { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; min-width: 0; }
+  .seg-label { flex: none; font-size: 11px; font-weight: 500; color: var(--ink-3); letter-spacing: 0.02em; }
+  .seg {
+    display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px;
     background: var(--glass); box-shadow: inset 0 0 0 0.5px var(--glass-edge);
-    transition: background-color 0.15s, color 0.15s;
+    max-width: 100%; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;
   }
-  .chip.active { background: var(--glass-strong); color: var(--ink); font-weight: 600; }
+  .seg::-webkit-scrollbar { display: none; }
+  .seg-btn {
+    flex: none; white-space: nowrap; height: 26px; padding: 0 11px; border-radius: 999px;
+    font-size: 12px; font-weight: 500; color: var(--ink-2); background: transparent;
+    transition: background-color 0.16s, color 0.16s, box-shadow 0.16s;
+  }
+  .seg-btn:hover { color: var(--ink); }
+  .seg-btn.active {
+    background: var(--pill); color: var(--ink); font-weight: 600;
+    box-shadow: 0 1px 8px var(--pill-glow), inset 0 0 0 0.5px var(--glass-edge);
+  }
+  .group-sep { flex: none; width: 1px; height: 16px; background: var(--glass-edge); opacity: 0.9; }
+  .stage-history:not(.desk) .group-sep { display: none; }
   .summary { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); }
   .sep { opacity: 0.5; }
   .empty { margin: 24px 0; text-align: center; font-size: 13px; color: var(--ink-3); }

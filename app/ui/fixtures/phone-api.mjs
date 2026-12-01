@@ -32,6 +32,8 @@ export function phoneAnswer(data, { pathname, params, given, key = PHONE_KEY, lo
     const q = (params.get('q') ?? '').trim().toLowerCase();
     const limit = Number(params.get('limit') ?? 50) || 50;
     const offset = Number(params.get('offset') ?? 0) || 0;
+    const beforeTs = params.has('beforeTs') ? Number(params.get('beforeTs')) : null;
+    const beforeId = params.get('beforeId');
     const filtered = all.filter((r) => {
       if (scope === 'recent' && r.archived) return false;
       if (scope === 'archived' && !r.archived) return false;
@@ -41,10 +43,14 @@ export function phoneAnswer(data, { pathname, params, given, key = PHONE_KEY, lo
     });
     const counts = new Map();
     for (const r of all) counts.set(r.source, { name: r.toolName, count: (counts.get(r.source)?.count ?? 0) + 1 });
-    const items = filtered.slice(offset, offset + limit);
+    const ordered = [...filtered].sort((a, b) => b.ts - a.ts || b.id.localeCompare(a.id));
+    const paged = beforeTs !== null && Number.isFinite(beforeTs)
+      ? ordered.filter((r) => r.ts < beforeTs || (r.ts === beforeTs && (!beforeId || r.id < beforeId)))
+      : ordered.slice(offset);
+    const items = paged.slice(0, limit);
     return { status: 200, type: 'application/json', body: JSON.stringify({
       items, total: filtered.length, hotCount: all.filter((r) => !r.archived).length, archivedCount: all.filter((r) => r.archived).length,
-      hasMore: offset + items.length < filtered.length,
+      hasMore: paged.length > limit,
       sources: [...counts.entries()].map(([id, v]) => ({ id, name: v.name, count: v.count })),
       lastArchivedAt: base - 3600,
     }) };
