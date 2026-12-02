@@ -475,13 +475,13 @@ pub fn live_resize_size(panel: &WebviewWindow) -> Option<(f64, f64)> {
     frame(panel).map(|frame| (frame.size.width, frame.size.height))
 }
 
-/// Sets the window's frame. Within an animation (`last` false) the page draws at the next display cycle and the shadow
-/// waits: redrawing at once and working the shadow out again at every step made the resize stutter. The last step
-/// draws and settles the shadow.
+/// Sets the window's frame. Always passes `display: false` so AppKit lets WKWebView's out-of-process Metal layer
+/// composite the resized frame cleanly on the next VSync without a synchronous blank flash; the final step updates
+/// the window shadow.
 pub fn set_frame(panel: &WebviewWindow, frame: NSRect, last: bool) {
     let Ok(window) = panel.ns_window() else { return };
     unsafe {
-        let _: () = msg_send![window.cast::<AnyObject>(), setFrame: frame, display: last];
+        let _: () = msg_send![window.cast::<AnyObject>(), setFrame: frame, display: false];
         if last {
             let _: () = msg_send![window.cast::<AnyObject>(), invalidateShadow];
         }

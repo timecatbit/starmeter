@@ -37,7 +37,7 @@
   {/if}
   <span class="rule"></span>
   <div class="rows">
-    <Scroller bind:scrollTop onswipeback={onback} onheight={(h) => onheight(50 + h + 20)}>
+    <Scroller bind:scrollTop onswipeback={onback} onheight={(h) => onheight(Math.max(page.label === 'Hub' ? 500 : 0, 50 + h + 20))}>
       <DetailList entries={page.children} {open} {busy} rowWidth={W - 16} {onopen} {onchoose} {ontoggled} />
     </Scroller>
   </div>

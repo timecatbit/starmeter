@@ -1078,9 +1078,28 @@ impl Runtime {
     /// (plus per-machine switching).
     pub fn devices_row(&self) -> Json {
         let detail = "支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub（含无头 Linux 探针）合并多台设备用量，也可按单台机器查看；只同步工具、模型与用量数字";
+        let hub_guide_server =
+            "服务端：docker compose -f docker/hub/docker-compose.yml up -d（默认端口 9870，建议反代 HTTPS）";
+        let hub_guide_agent =
+            "Linux 探针：starmeter agent init --hub <地址> --token <Token> && starmeter agent install-service";
+        let hub_docs_url = "https://github.com/timecatbit/starmeter/tree/main/docker/hub";
         let folder_root = self.devices_root();
         let webdav_cfg = crate::webdav::load_config(Path::new(&self.state_dir));
         let hub_cfg = crate::hub_sync::load_config(Path::new(&self.state_dir));
+        let unconfigured_hub_row = with(
+            "自建 Hub",
+            object! {
+                "symbol" => "server.rack",
+                "value" => "未连接",
+                "children" => Json::Array(vec![
+                    leaf(hub_guide_server),
+                    leaf(hub_guide_agent),
+                    separator(),
+                    with("连接自建 Hub…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
+                    with("查看部署说明", object! { "symbol" => "arrow.up.right", "href" => hub_docs_url }),
+                ]),
+            },
+        );
         if folder_root.is_none() && webdav_cfg.is_none() && hub_cfg.is_none() {
             return with(
                 "Hub",
@@ -1091,7 +1110,7 @@ impl Runtime {
                         separator(),
                         with("选择同步文件夹…", object! { "symbol" => "folder", "action" => action(&["choose-sync-folder"]) }),
                         with("配置 WebDAV 同步…", object! { "symbol" => "icloud", "action" => action(&["configure-webdav"]) }),
-                        with("连接自建 Hub…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
+                        unconfigured_hub_row,
                     ]),
                 },
             );
@@ -1166,24 +1185,24 @@ impl Runtime {
                 cfg.display_url()
             };
             children.push(with(
-                "Starmeter Hub",
+                "自建 Hub",
                 object! {
                     "symbol" => "server.rack",
                     "value" => if last_err.is_some() { "同步失败" } else { "已连接" },
                     "statusLight" => if last_err.is_some() { "fail" } else { "ok" },
-                    "detail" => hub_detail,
-                    "action" => action(&["configure-hub"]),
+                    "children" => Json::Array(vec![
+                        leaf(&hub_detail),
+                        leaf(hub_guide_agent),
+                        separator(),
+                        with("修改 Hub 连接…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
+                        with("立即同步 Hub", object! { "symbol" => "arrow.clockwise", "action" => action(&["sync-hub-now"]) }),
+                        with("打开网页看板", object! { "symbol" => "arrow.up.right", "href" => cfg.base_url() }),
+                        with("断开自建 Hub", object! { "symbol" => "trash", "action" => action(&["clear-hub"]) }),
+                    ]),
                 },
             ));
-            children.push(with(
-                "立即同步 Hub",
-                object! { "symbol" => "arrow.clockwise", "action" => action(&["sync-hub-now"]) },
-            ));
         } else {
-            children.push(with(
-                "连接自建 Hub…",
-                object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) },
-            ));
+            children.push(unconfigured_hub_row);
         }
         children.push(with(
             "本机名称…",
@@ -1250,7 +1269,9 @@ impl Runtime {
                 },
             ));
         }
-        children.push(separator());
+        if folder_root.is_some() || webdav_cfg.is_some() {
+            children.push(separator());
+        }
         if folder_root.is_some() {
             children.push(with(
                 "停止同步文件夹",
@@ -1260,9 +1281,6 @@ impl Runtime {
         if webdav_cfg.is_some() {
             children
                 .push(with("停用 WebDAV 同步", object! { "symbol" => "trash", "action" => action(&["clear-webdav"]) }));
-        }
-        if hub_cfg.is_some() {
-            children.push(with("断开自建 Hub", object! { "symbol" => "trash", "action" => action(&["clear-hub"]) }));
         }
         let mut fields = object! {
             "symbol" => "arrow.left.arrow.right",

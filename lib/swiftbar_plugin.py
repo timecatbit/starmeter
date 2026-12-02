@@ -3006,7 +3006,13 @@ def devices_row():
                 {'label':'','separator':True,'children':[]},
                 {'label':'选择同步文件夹…','symbol':'folder','action':['choose-sync-folder'],'children':[]},
                 {'label':'配置 WebDAV 同步…','symbol':'icloud','action':['configure-webdav'],'children':[]},
-                {'label':'连接自建 Hub…','symbol':'server.rack','action':['configure-hub'],'children':[]},
+                {'label':'自建 Hub','symbol':'server.rack','value':'未连接','children':[
+                    {'label':'服务端：docker compose -f docker/hub/docker-compose.yml up -d（默认端口 9870，建议反代 HTTPS）','children':[]},
+                    {'label':'Linux 探针：starmeter agent init --hub <地址> --token <Token> && starmeter agent install-service','children':[]},
+                    {'label':'','separator':True,'children':[]},
+                    {'label':'连接自建 Hub…','symbol':'server.rack','action':['configure-hub'],'children':[]},
+                    {'label':'查看部署说明','symbol':'arrow.up.right','href':'https://github.com/timecatbit/starmeter/tree/main/docker/hub','children':[]},
+                ]},
             ]}
 
 
