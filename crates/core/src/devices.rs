@@ -212,9 +212,14 @@ impl Runtime {
         crate::webdav::load_config(Path::new(&self.state_dir)).is_some()
     }
 
+    /// Whether self-hosted Starmeter Hub sync is configured.
+    pub fn hub_configured(&self) -> bool {
+        crate::hub_sync::load_config(Path::new(&self.state_dir)).is_some()
+    }
+
     /// Whether any multi-device sync transport (synced folder, WebDAV, or Hub) is active.
     pub fn devices_sync_enabled(&self) -> bool {
-        self.devices_root().is_some() || self.webdav_configured()
+        self.devices_root().is_some() || self.webdav_configured() || self.hub_configured()
     }
 
     /// Builds this computer's sanitized device usage payload (shared by Folder, WebDAV, and Hub).
@@ -309,11 +314,18 @@ impl Runtime {
             }
         }
 
+        if self.hub_configured() {
+            let payload_obj = self.build_device_payload();
+            if crate::hub_sync::sync_now(self, &payload_obj, force).is_ok() {
+                published = true;
+            }
+        }
+
         published
     }
 
-    /// The other computers' files across all configured sync roots (local folder + WebDAV cache mirror), newest first,
-    /// deduplicated by device id; this computer's own is always excluded.
+    /// The other computers' files across all configured sync roots (local folder + WebDAV + Hub cache mirrors),
+    /// newest first, deduplicated by device id; this computer's own is always excluded.
     pub fn other_devices(&self) -> Vec<Object> {
         let mut roots: Vec<PathBuf> = Vec::new();
         if let Some(root) = self.devices_root() {
@@ -321,6 +333,12 @@ impl Runtime {
         }
         if self.webdav_configured() {
             let mirror = crate::webdav::cache_dir(Path::new(&self.cache_dir));
+            if mirror.is_dir() {
+                roots.push(mirror);
+            }
+        }
+        if self.hub_configured() {
+            let mirror = crate::hub_sync::cache_dir(Path::new(&self.cache_dir));
             if mirror.is_dir() {
                 roots.push(mirror);
             }

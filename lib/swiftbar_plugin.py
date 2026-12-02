@@ -2999,12 +2999,13 @@ def today_counted():
 
 def devices_row():
     """多台电脑合并 on the 数据 page. Merging the other computers' figures lives in the Rust engine only; this
-    reference draws the row as it stands before a folder or WebDAV is configured."""
+    reference draws the row as it stands before a folder, WebDAV, or Hub is configured."""
     return {'label':'多台电脑合并','symbol':'arrow.left.arrow.right','value':'未设置',
-            'detail':'支持同步文件夹（iCloud、Dropbox、OneDrive…）或 WebDAV（坚果云、Alist、NAS…）合并多台电脑用量，也可按单台机器查看；只同步工具、模型与用量数字',
+            'detail':'支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub（含无头 Linux 探针）合并多台设备用量，也可按单台机器查看；只同步工具、模型与用量数字',
             'children':[
                 {'label':'选择同步文件夹…','symbol':'folder','action':['choose-sync-folder'],'children':[]},
                 {'label':'配置 WebDAV 同步…','symbol':'icloud','action':['configure-webdav'],'children':[]},
+                {'label':'连接自建 Hub…','symbol':'server.rack','action':['configure-hub'],'children':[]},
             ]}
 
 

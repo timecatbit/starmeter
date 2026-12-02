@@ -1,0 +1,340 @@
+//! Headless multi-machine probe (`starmeter agent`): turns any Linux server, SSH workstation, or Mac/Windows box
+//! into a low-overhead Komari-style node reporting local AI tool usage, active sessions, and live Token/s to a
+//! self-hosted Starmeter Hub (`crates/hub`).
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use starmeter_core::discovery;
+use starmeter_core::hub_sync::{self, HubConfig};
+use starmeter_core::json::Json;
+use starmeter_core::preferences;
+use starmeter_core::runtime::{RANGES, Runtime};
+
+pub fn run_agent_command(runtime: &Runtime, args: &[String]) -> i32 {
+    match args.first().map(String::as_str) {
+        Some("init") => cmd_init(runtime, &args[1..]),
+        Some("run") => cmd_run(runtime, &args[1..]),
+        Some("status") => cmd_status(runtime),
+        Some("install-service") => cmd_install_service(&args[1..]),
+        Some("-h" | "--help" | "help") | None => {
+            print_help();
+            0
+        }
+        Some(other) => {
+            eprintln!("starmeter agent: unknown subcommand '{other}' (try `starmeter agent --help`)");
+            2
+        }
+    }
+}
+
+fn print_help() {
+    println!(
+        "starmeter agent {} — headless probe for self-hosted Starmeter Hub\n\n\
+         Usage:\n  \
+           starmeter agent init --hub <URL> --token <TOKEN> [--name <NAME>]\n  \
+           starmeter agent run [--interval <SECS>] [--usage-interval <SECS>] [--once]\n  \
+           starmeter agent status\n  \
+           starmeter agent install-service [--system]\n\n\
+         Example (headless Linux server):\n  \
+           starmeter agent init --hub https://hub.example.com --token <AGENT_TOKEN> --name gpu-node-01\n  \
+           starmeter agent install-service",
+        starmeter_core::VERSION
+    );
+}
+
+fn ensure_initialized(runtime: &Runtime) {
+    let state = Path::new(&runtime.state_dir);
+    if !state.join("preferences.json").exists() {
+        discovery::initialize(&runtime.state_dir, &runtime.detected_modules());
+    }
+}
+
+fn cmd_init(runtime: &Runtime, args: &[String]) -> i32 {
+    let mut url = String::new();
+    let mut token = String::new();
+    let mut name: Option<String> = None;
+    let mut pull = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--hub" | "--url" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    url = v.clone();
+                }
+            }
+            "--token" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    token = v.clone();
+                }
+            }
+            "--name" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    name = Some(v.clone());
+                }
+            }
+            "--pull" => pull = true,
+            other => {
+                eprintln!("starmeter agent init: unknown option '{other}'");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+    if url.trim().is_empty() || token.trim().is_empty() {
+        eprintln!("starmeter agent init: --hub <URL> and --token <TOKEN> are required");
+        return 2;
+    }
+    ensure_initialized(runtime);
+    if let Some(dev_name) = name {
+        let _ = preferences::update(Path::new(&runtime.state_dir), "device-name", Some(dev_name.trim()), None);
+    }
+    let cfg = HubConfig { url: url.trim().to_string(), token: token.trim().to_string(), pull };
+    if let Err(err) = hub_sync::test_connection(&cfg) {
+        eprintln!("starmeter agent init: failed to reach Hub: {err}");
+        return 1;
+    }
+    if let Err(err) = hub_sync::save_config(Path::new(&runtime.state_dir), &cfg) {
+        eprintln!("starmeter agent init: failed to save config: {err}");
+        return 1;
+    }
+    println!(
+        "Initialized Starmeter agent '{}' (id: {}) -> {}",
+        runtime.device_name(),
+        runtime.device_id(),
+        cfg.display_url()
+    );
+    println!(
+        "Run `starmeter agent run --once` to test immediately, or `starmeter agent install-service` to enable background startup."
+    );
+    0
+}
+
+fn cmd_status(runtime: &Runtime) -> i32 {
+    let state = Path::new(&runtime.state_dir);
+    let cache = Path::new(&runtime.cache_dir);
+    let Some(cfg) = hub_sync::load_config(state) else {
+        println!("Starmeter agent is not configured. Run `starmeter agent init --hub <URL> --token <TOKEN>`.");
+        return 1;
+    };
+    let sync = hub_sync::load_sync_state(cache);
+    println!("Device : {} ({})", runtime.device_name(), runtime.device_id());
+    println!("Hub    : {}", cfg.base_url());
+    println!("Pull   : {}", if cfg.pull { "enabled" } else { "push-only" });
+    if let Some(err) = sync.get("lastError").and_then(Json::as_str) {
+        println!("Status : error ({err})");
+    } else if let Some(ok_at) = sync.get("lastOkAt").and_then(Json::number) {
+        let ago = (starmeter_core::runtime::now() - ok_at).max(0.0) as i64;
+        println!("Status : ok (last synced {ago}s ago)");
+    } else {
+        println!("Status : never synced yet");
+    }
+    0
+}
+
+fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
+    let mut heartbeat_secs = 30u64;
+    let mut usage_secs = 120u64;
+    let mut once = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--interval" => {
+                i += 1;
+                heartbeat_secs = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(30).max(5);
+            }
+            "--usage-interval" => {
+                i += 1;
+                usage_secs = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(120).max(30);
+            }
+            "--once" => once = true,
+            other => {
+                eprintln!("starmeter agent run: unknown option '{other}'");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+    ensure_initialized(runtime);
+    if !runtime.hub_configured() {
+        eprintln!(
+            "starmeter agent run: Hub not configured. Run `starmeter agent init --hub <URL> --token <TOKEN>` first."
+        );
+        return 1;
+    }
+
+    let mut last_usage = Instant::now() - Duration::from_secs(usage_secs);
+    let mut prev_output: Option<(Instant, f64)> = None;
+
+    loop {
+        // Refresh today's usage on every beat for accurate live output rate & active tools; refresh all ranges on usage cycle.
+        let need_full_usage = once || last_usage.elapsed() >= Duration::from_secs(usage_secs);
+        let (today_bundle, _) = runtime.range_usage(Some("today"), None);
+        if need_full_usage {
+            for (range_key, _) in RANGES {
+                if range_key != "today" {
+                    let _ = runtime.range_usage(Some(range_key), None);
+                }
+            }
+        }
+
+        let mut total_out = 0.0_f64;
+        let mut active_tools = Vec::new();
+        if let Some(bundle) = &today_bundle {
+            for (key, val) in bundle.iter() {
+                if let Some(sum) = val.get("summary").and_then(Json::as_object) {
+                    let out = sum.get("outputTokens").and_then(Json::number).unwrap_or(0.0);
+                    if out > 0.0 {
+                        total_out += out;
+                        active_tools.push(key.clone());
+                    }
+                }
+            }
+        }
+        let now_inst = Instant::now();
+        let output_rate = match prev_output {
+            Some((prev_t, prev_o)) if total_out > prev_o => {
+                let dt = now_inst.duration_since(prev_t).as_secs_f64().max(1.0);
+                (total_out - prev_o) / dt
+            }
+            _ => 0.0,
+        };
+        prev_output = Some((now_inst, total_out));
+
+        // Count running sessions from local session reader when available.
+        let running_sessions = count_running_sessions(runtime);
+        if let Err(err) = hub_sync::send_heartbeat(runtime, running_sessions, output_rate, &active_tools) {
+            eprintln!("starmeter agent: heartbeat error: {err}");
+        }
+
+        if need_full_usage {
+            let payload = runtime.build_device_payload();
+            match hub_sync::sync_now(runtime, &payload, true) {
+                Ok(_) => {
+                    last_usage = Instant::now();
+                    if once {
+                        println!("Synced device '{}' usage to Starmeter Hub.", runtime.device_name());
+                    }
+                }
+                Err(err) => {
+                    eprintln!("starmeter agent: usage sync error: {err}");
+                    if once {
+                        return 1;
+                    }
+                }
+            }
+        }
+
+        if once {
+            return 0;
+        }
+        std::thread::sleep(Duration::from_secs(heartbeat_secs));
+    }
+}
+
+fn count_running_sessions(runtime: &Runtime) -> i64 {
+    let entries = runtime.render(|| runtime.resource_panel_entries(&runtime.cached_data()));
+    for entry in entries {
+        if let Some(obj) = entry.as_object()
+            && obj.get("key").and_then(Json::as_str) == Some("sessions")
+            && let Some(children) = obj.get("children").and_then(Json::as_array)
+        {
+            return children
+                .iter()
+                .filter_map(Json::as_object)
+                .filter(|c| c.get("statusLight").and_then(Json::as_str) == Some("new"))
+                .count() as i64;
+        }
+    }
+    0
+}
+
+fn cmd_install_service(args: &[String]) -> i32 {
+    let system_wide = args.iter().any(|a| a == "--system");
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.canonicalize().ok().or(Some(p)))
+        .unwrap_or_else(|| std::path::PathBuf::from("starmeter"));
+    let exe_str = exe.to_string_lossy();
+
+    #[cfg(target_os = "linux")]
+    {
+        let unit = format!(
+            "[Unit]\n\
+             Description=Starmeter Headless Usage Agent\n\
+             After=network-online.target\n\
+             Wants=network-online.target\n\n\
+             [Service]\n\
+             Type=simple\n\
+             ExecStart={exe_str} agent run\n\
+             Restart=always\n\
+             RestartSec=10\n\n\
+             [Install]\n\
+             WantedBy={}\n",
+            if system_wide { "multi-user.target" } else { "default.target" }
+        );
+        let target = if system_wide {
+            std::path::PathBuf::from("/etc/systemd/system/starmeter-agent.service")
+        } else {
+            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+            std::path::PathBuf::from(home).join(".config/systemd/user/starmeter-agent.service")
+        };
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(err) = std::fs::write(&target, unit) {
+            eprintln!("starmeter agent install-service: failed to write {}: {err}", target.display());
+            return 1;
+        }
+        println!("Installed systemd service: {}", target.display());
+        if system_wide {
+            println!(
+                "Enable & start with:\n  sudo systemctl daemon-reload && sudo systemctl enable --now starmeter-agent"
+            );
+        } else {
+            println!(
+                "Enable & start with:\n  systemctl --user daemon-reload && systemctl --user enable --now starmeter-agent"
+            );
+            println!("Keep running after logout:\n  loginctl enable-linger $USER");
+        }
+        0
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = system_wide;
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        let plist_path =
+            std::path::PathBuf::from(&home).join("Library/LaunchAgents/com.timecatbit.starmeter-agent.plist");
+        if let Some(parent) = plist_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let plist = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\"><dict>\n\
+               <key>Label</key><string>com.timecatbit.starmeter-agent</string>\n\
+               <key>ProgramArguments</key><array><string>{exe_str}</string><string>agent</string><string>run</string></array>\n\
+               <key>RunAtLoad</key><true/>\n\
+               <key>KeepAlive</key><true/>\n\
+             </dict></plist>\n"
+        );
+        if let Err(err) = std::fs::write(&plist_path, plist) {
+            eprintln!("starmeter agent install-service: failed to write {}: {err}", plist_path.display());
+            return 1;
+        }
+        println!("Installed LaunchAgent: {}", plist_path.display());
+        println!("Load with:\n  launchctl load -w \"{}\"", plist_path.display());
+        0
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (system_wide, exe_str);
+        eprintln!("starmeter agent install-service is supported on Linux (systemd) and macOS (launchd).");
+        1
+    }
+}

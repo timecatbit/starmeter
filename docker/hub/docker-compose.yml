@@ -1,0 +1,18 @@
+services:
+  starmeter-hub:
+    build:
+      context: ../..
+      dockerfile: docker/hub/Dockerfile
+    container_name: starmeter-hub
+    restart: unless-stopped
+    ports:
+      - "9870:9870"
+    environment:
+      STARMETER_HUB_LISTEN: "0.0.0.0:9870"
+      STARMETER_HUB_DATA: "/data"
+      # Replace with a strong random token shared with your Starmeter desktop apps and Linux agents:
+      STARMETER_HUB_AGENT_TOKEN: "${STARMETER_HUB_AGENT_TOKEN:-change-me-agent-token}"
+      # Optional read-only password/token for opening the Hub Web dashboard:
+      STARMETER_HUB_VIEW_TOKEN: "${STARMETER_HUB_VIEW_TOKEN:-}"
+    volumes:
+      - ./data:/data

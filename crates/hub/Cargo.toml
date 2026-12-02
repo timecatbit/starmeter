@@ -1,0 +1,11 @@
+[package]
+name = "starmeter-hub"
+description = "Self-hosted lightweight multi-machine aggregation hub (Komari-style probe server + Web dashboard) for Starmeter."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+starmeter-core.workspace = true

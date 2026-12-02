@@ -3,6 +3,7 @@
 //! (with the other computers' figures), and refreshes the plans' and APIs' figures that are due, as an opened panel
 //! would. Nothing here counts: the dashboard, Summary and the rows all come from starmeter-core.
 
+mod agent;
 mod english;
 mod figures;
 mod report;
@@ -137,6 +138,8 @@ Usage:
   starmeter usage [range] [options]    usage: Summary, the trend, each tool (or model, or project)
   starmeter quota [options]            plans and APIs, with each limit and when it resets
   starmeter detect [--yes]             find the tools on this computer and add new ones to the homepage
+  starmeter agent <init|run|status|install-service>
+                                       headless probe reporting this host to a self-hosted Starmeter Hub
 
 Options:
   -r, --range {ranges}
@@ -165,6 +168,8 @@ The settings, connections and caches are the Starmeter app's on this computer; t
   starmeter usage [范围] [选项]    用量：Summary、趋势、各工具（或模型、项目）的明细
   starmeter quota [选项]           订阅与 API：每个额度窗口和重置时间
   starmeter detect [--yes]         检测本机的工具，把新找到的加到主页
+  starmeter agent <init|run|status|install-service>
+                                   无头探针：向自建 Starmeter Hub 上报本机用量与心跳
 
 选项：
   -r, --range {ranges}
@@ -435,6 +440,10 @@ pub fn emit(out: &mut impl Write, text: &str, status: i32) -> i32 {
 
 /// One run of the command line, with the arguments after the program's name; the exit status.
 pub fn main(arguments: &[String]) -> i32 {
+    if arguments.first().map(String::as_str) == Some("agent") {
+        let rt = runtime(std::env::vars().collect());
+        return agent::run_agent_command(&rt, &arguments[1..]);
+    }
     let options = match parse(arguments) {
         Ok(options) => options,
         Err(problem) => {

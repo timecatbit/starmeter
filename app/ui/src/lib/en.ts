@@ -296,9 +296,10 @@ export const phrases: Record<string, string> = {
   多台电脑合并: 'Combine computers', '含 {n} 台电脑': '{n} computers', 未设置: 'Not set', 选择同步文件夹: 'Choose a synced folder', '选择同步文件夹…': 'Choose a synced folder…', 同步文件夹: 'Synced folder',
   查看设备: 'Device view', '全部 {n} 台': 'All {n} devices', '全部 {n} 台电脑（合并）': 'All {n} computers (combined)', '{name}（本机）': '{name} (this device)', 仅本机: 'This device only', 单机视图: 'Single device', 合并视图: 'Combined',
   '配置 WebDAV 同步…': 'Set up WebDAV sync…', 'WebDAV 同步': 'WebDAV sync', 立即同步 WebDAV: 'Sync WebDAV now', '停用 WebDAV 同步': 'Disable WebDAV sync', 停止同步文件夹: 'Stop synced folder', 同步失败: 'Sync failed',
-  '其他电脑连上同一目录或 WebDAV 后会出现在这里': 'Other computers appear here once they connect to the same folder or WebDAV',
-  '支持同步文件夹（iCloud、Dropbox、OneDrive…）或 WebDAV（坚果云、Alist、NAS…）合并多台电脑用量，也可按单台机器查看；只同步工具、模型与用量数字':
-    'Combine usage across computers via a synced folder (iCloud Drive, Dropbox, OneDrive…) or WebDAV (Nutstore, Alist, NAS…), or inspect any single computer. Only tools, models and counts are synced.',
+  '连接自建 Hub…': 'Connect Starmeter Hub…', '立即同步 Hub': 'Sync Hub now', '断开自建 Hub': 'Disconnect Hub', 已连接: 'Connected',
+  '其他电脑连上同一目录或 WebDAV 后会出现在这里': 'Other computers appear here once they connect to the same folder, WebDAV, or Hub',
+  '支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub（含无头 Linux 探针）合并多台设备用量，也可按单台机器查看；只同步工具、模型与用量数字':
+    'Combine usage across machines via a synced folder, WebDAV (Nutstore/Alist/NAS), or self-hosted Starmeter Hub (including headless Linux agents), or inspect any single machine. Only tools, models and counts are synced.',
   '本机名称…': 'This computer\'s name…', 本机名称: 'This computer\'s name', 停止合并: 'Stop combining', 刚刚同步: 'Synced just now',
   '其他电脑选同一个文件夹后会出现在这里': 'Other computers appear here once they choose the same folder',
   '每台电脑都选同一个同步文件夹（iCloud 云盘、Dropbox、OneDrive…），各自写一份用量，合起来显示；文件里只有工具、模型和用量数字':

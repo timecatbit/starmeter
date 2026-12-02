@@ -1166,6 +1166,70 @@ impl Runtime {
                     }
                 }
             }
+            "configure-hub" => {
+                let state = Path::new(&self.state_dir);
+                let prev = crate::hub_sync::load_config(state);
+                let default_url = prev.as_ref().map(|c| c.url.as_str()).unwrap_or("https://hub.example.com");
+                let Some(url) = self.host.text_dialog(
+                    "输入自建 Starmeter Hub 地址（如 https://hub.example.com 或 http://192.168.1.10:9870）",
+                    default_url,
+                    false,
+                    "Starmeter Hub 地址",
+                ) else {
+                    return Ok(0);
+                };
+                let url = url.trim().to_string();
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    self.host.error("Hub 地址无效", "请输入以 http:// 或 https:// 开头的地址。");
+                    return Ok(0);
+                }
+                let Some(token) = self.host.text_dialog(
+                    "输入 Hub Agent Token（对应服务端 STARMETER_HUB_AGENT_TOKEN，仅存于本机 0600 文件）",
+                    "",
+                    true,
+                    "Hub Agent Token",
+                ) else {
+                    return Ok(0);
+                };
+                let token = if token.trim().is_empty() {
+                    prev.as_ref().map(|c| c.token.clone()).unwrap_or_default()
+                } else {
+                    token.trim().to_string()
+                };
+                if token.is_empty() {
+                    self.host.error("Agent Token 不能为空", "请填写服务端配置的 Agent Token。");
+                    return Ok(0);
+                }
+                let cfg = crate::hub_sync::HubConfig { url, token, pull: true };
+                if let Err(err) = crate::hub_sync::test_connection(&cfg) {
+                    self.host.error("连接 Starmeter Hub 失败", &err);
+                    return Ok(0);
+                }
+                if let Err(err) = crate::hub_sync::save_config(state, &cfg) {
+                    self.host.error("保存 Hub 配置失败", &err);
+                    return Ok(0);
+                }
+                self.publish_device(true);
+                self.schedule_background_refresh();
+            }
+            "sync-hub-now" => {
+                let payload = self.build_device_payload();
+                if let Err(err) = crate::hub_sync::sync_now(self, &payload, true) {
+                    self.host.error("Hub 同步失败", &err);
+                }
+            }
+            "clear-hub" => {
+                if self.confirm("断开自建 Hub？", "将从 Hub 移除本机记录并删除本机保存的 Agent Token。", "断开 Hub")
+                {
+                    let state = Path::new(&self.state_dir);
+                    let cache = Path::new(&self.cache_dir);
+                    crate::hub_sync::delete_remote_device(state, &self.device_id());
+                    crate::hub_sync::clear_config(state, cache);
+                    if !self.devices_sync_enabled() {
+                        self.update("device-scope", Some("all"), None)?;
+                    }
+                }
+            }
             "clear-sync-folder" => {
                 if self.confirm(
                     "停止合并多台电脑？",

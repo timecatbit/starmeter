@@ -3959,6 +3959,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "starmeter-hub"
+version = "6.0.33"
+dependencies = [
+ "starmeter-core",
+]
+
+[[package]]
 name = "starmeter-probe"
 version = "6.0.33"
 dependencies = [

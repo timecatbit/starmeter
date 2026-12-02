@@ -1074,12 +1074,14 @@ impl Runtime {
             .collect()
     }
 
-    /// 多台电脑合并 on the 数据 page: supports synced folder and built-in WebDAV (plus per-machine switching).
+    /// 多台电脑合并 on the 数据 page: supports synced folder, built-in WebDAV, and self-hosted Starmeter Hub
+    /// (plus per-machine switching).
     pub fn devices_row(&self) -> Json {
-        let detail = "支持同步文件夹（iCloud、Dropbox、OneDrive…）或 WebDAV（坚果云、Alist、NAS…）合并多台电脑用量，也可按单台机器查看；只同步工具、模型与用量数字";
+        let detail = "支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub（含无头 Linux 探针）合并多台设备用量，也可按单台机器查看；只同步工具、模型与用量数字";
         let folder_root = self.devices_root();
         let webdav_cfg = crate::webdav::load_config(Path::new(&self.state_dir));
-        if folder_root.is_none() && webdav_cfg.is_none() {
+        let hub_cfg = crate::hub_sync::load_config(Path::new(&self.state_dir));
+        if folder_root.is_none() && webdav_cfg.is_none() && hub_cfg.is_none() {
             return with(
                 "多台电脑合并",
                 object! {
@@ -1087,6 +1089,7 @@ impl Runtime {
                     "children" => Json::Array(vec![
                         with("选择同步文件夹…", object! { "symbol" => "folder", "action" => action(&["choose-sync-folder"]) }),
                         with("配置 WebDAV 同步…", object! { "symbol" => "icloud", "action" => action(&["configure-webdav"]) }),
+                        with("连接自建 Hub…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
                     ]),
                 },
             );
@@ -1142,6 +1145,42 @@ impl Runtime {
             children.push(with(
                 "配置 WebDAV 同步…",
                 object! { "symbol" => "icloud", "action" => action(&["configure-webdav"]) },
+            ));
+        }
+        if let Some(cfg) = &hub_cfg {
+            let sync_state = crate::hub_sync::load_sync_state(Path::new(&self.cache_dir));
+            let last_err = sync_state.get("lastError").and_then(Json::as_str);
+            let last_ok = sync_state.get("lastOkAt").and_then(Json::number);
+            let hub_detail = if let Some(err) = last_err {
+                err.to_string()
+            } else if let Some(ok_at) = last_ok {
+                let mins = ((now - ok_at).max(0.0) / 60.0) as i64;
+                if mins < 1 {
+                    format!("{} · 刚刚同步", cfg.display_url())
+                } else {
+                    format!("{} · {mins} 分钟前同步", cfg.display_url())
+                }
+            } else {
+                cfg.display_url()
+            };
+            children.push(with(
+                "Starmeter Hub",
+                object! {
+                    "symbol" => "server.rack",
+                    "value" => if last_err.is_some() { "同步失败" } else { "已连接" },
+                    "statusLight" => if last_err.is_some() { "fail" } else { "ok" },
+                    "detail" => hub_detail,
+                    "action" => action(&["configure-hub"]),
+                },
+            ));
+            children.push(with(
+                "立即同步 Hub",
+                object! { "symbol" => "arrow.clockwise", "action" => action(&["sync-hub-now"]) },
+            ));
+        } else {
+            children.push(with(
+                "连接自建 Hub…",
+                object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) },
             ));
         }
         children.push(with(
@@ -1219,6 +1258,9 @@ impl Runtime {
         if webdav_cfg.is_some() {
             children
                 .push(with("停用 WebDAV 同步", object! { "symbol" => "trash", "action" => action(&["clear-webdav"]) }));
+        }
+        if hub_cfg.is_some() {
+            children.push(with("断开自建 Hub", object! { "symbol" => "trash", "action" => action(&["clear-hub"]) }));
         }
         with(
             "多台电脑合并",
