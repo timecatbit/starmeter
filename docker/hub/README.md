@@ -14,38 +14,65 @@
 
 ---
 
-## 方式一：Docker Compose（推荐）
+## 方式一：Docker 直接运行（推荐）
 
-每次发版时 GitHub Actions 会自动构建多架构镜像（`linux/amd64` + `linux/arm64`）并推送到 GHCR：
+预构建多架构镜像地址（支持 `linux/amd64` + `linux/arm64`，每次发版自动推送）：
 
-- `ghcr.io/timecatbit/starmeter-hub:latest`（或指定版本号如 `:6.0.34`）
+```text
+ghcr.io/timecatbit/starmeter-hub:latest
+```
 
-`docker-compose.yml` 默认直接拉取该预构建镜像（无需在服务器上克隆整个源码库或安装 Rust）；如果需要从本地源码现编，在命令后加 `--build` 即可。
+### 一条命令直接启动（无需克隆仓库）
 
-在仓库根目录或本目录创建 `.env`（可选）：
+```sh
+docker run -d --name starmeter-hub --restart unless-stopped \
+  -p 127.0.0.1:9870:9870 \
+  -e STARMETER_HUB_AGENT_TOKEN="换成长随机口令" \
+  -e STARMETER_HUB_VIEW_TOKEN="" \
+  -v starmeter-hub-data:/data \
+  ghcr.io/timecatbit/starmeter-hub:latest
+```
 
-```env
-# 自定义宿主机绑定地址与端口（默认 127.0.0.1:9870）
-STARMETER_HUB_BIND=127.0.0.1
-STARMETER_HUB_PORT=9870
+### 使用 Docker Compose（无需克隆仓库）
 
-# 上报口令（留空则首次启动自动生成并保存在 ./data/agent-token）
-STARMETER_HUB_AGENT_TOKEN=换成长随机字符串
+在服务器上新建一份 `docker-compose.yml`：
 
-# 可选：独立的只读网页看板口令
-STARMETER_HUB_VIEW_TOKEN=
+```yaml
+services:
+  starmeter-hub:
+    image: ghcr.io/timecatbit/starmeter-hub:latest
+    container_name: starmeter-hub
+    restart: unless-stopped
+    ports:
+      # 如需改端口，把左边的 9870 改成你想要的端口；公网访问请配合反代上 HTTPS
+      - "127.0.0.1:9870:9870"
+    environment:
+      # 留空则首次启动自动生成并持久化到 ./data/agent-token
+      STARMETER_HUB_AGENT_TOKEN: "换成长随机口令"
+      # 可选：独立的只读网页看板口令
+      STARMETER_HUB_VIEW_TOKEN: ""
+    volumes:
+      - ./data:/data
 ```
 
 启动服务：
 
 ```sh
-docker compose -f docker/hub/docker-compose.yml up -d
+docker compose up -d
 ```
 
-查看首次自动生成的口令（如果 `.env` 里留空）：
+如果 `STARMETER_HUB_AGENT_TOKEN` 留空，查看首次自动生成的口令：
 
 ```sh
-cat docker/hub/data/agent-token
+cat ./data/agent-token
+```
+
+### 在仓库内从源码本地构建镜像
+
+如果你已克隆本仓库并想自己从源码构建镜像（同目录可放 `.env` 设置 `STARMETER_HUB_PORT` / `STARMETER_HUB_BIND` / `STARMETER_HUB_AGENT_TOKEN`）：
+
+```sh
+docker compose -f docker/hub/docker-compose.yml up -d --build
 ```
 
 ---
