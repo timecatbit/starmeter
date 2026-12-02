@@ -6,7 +6,7 @@
   <true/>
   <key>com.apple.security.temporary-exception.files.home-relative-path.read-only</key>
   <array>
-    <string>/Library/Application Support/SwiftBarToken/</string>
+    <string>/Library/Application Support/SwiftBarToken/widget-snapshot.json</string>
   </array>
 </dict>
 </plist>

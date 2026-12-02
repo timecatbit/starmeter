@@ -16,6 +16,7 @@ pub fn run_agent_command(runtime: &Runtime, args: &[String]) -> i32 {
         Some("init") => cmd_init(runtime, &args[1..]),
         Some("run") => cmd_run(runtime, &args[1..]),
         Some("status") => cmd_status(runtime),
+        Some("leave") => cmd_leave(runtime),
         Some("install-service") => cmd_install_service(&args[1..]),
         Some("-h" | "--help" | "help") | None => {
             print_help();
@@ -30,13 +31,14 @@ pub fn run_agent_command(runtime: &Runtime, args: &[String]) -> i32 {
 
 fn print_help() {
     println!(
-        "starmeter agent {} — headless probe for self-hosted Starmeter Hub\n\n\
+        "starmeter agent {} — background reporter for self-hosted Starmeter Hub\n\n\
          Usage:\n  \
-           starmeter agent init --hub <URL> --token <TOKEN> [--name <NAME>]\n  \
+           starmeter agent init --hub <URL> --token <TOKEN> [--name <NAME>] [--pull | --push-only]\n  \
            starmeter agent run [--interval <SECS>] [--usage-interval <SECS>] [--once]\n  \
            starmeter agent status\n  \
+           starmeter agent leave\n  \
            starmeter agent install-service [--system]\n\n\
-         Example (headless Linux server):\n  \
+         Example (Linux server):\n  \
            starmeter agent init --hub https://hub.example.com --token <AGENT_TOKEN> --name gpu-node-01\n  \
            starmeter agent install-service",
         starmeter_core::VERSION
@@ -54,7 +56,7 @@ fn cmd_init(runtime: &Runtime, args: &[String]) -> i32 {
     let mut url = String::new();
     let mut token = String::new();
     let mut name: Option<String> = None;
-    let mut pull = false;
+    let mut pull_flag: Option<bool> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -76,7 +78,8 @@ fn cmd_init(runtime: &Runtime, args: &[String]) -> i32 {
                     name = Some(v.clone());
                 }
             }
-            "--pull" => pull = true,
+            "--pull" => pull_flag = Some(true),
+            "--push-only" => pull_flag = Some(false),
             other => {
                 eprintln!("starmeter agent init: unknown option '{other}'");
                 return 2;
@@ -84,15 +87,25 @@ fn cmd_init(runtime: &Runtime, args: &[String]) -> i32 {
         }
         i += 1;
     }
-    if url.trim().is_empty() || token.trim().is_empty() {
+    let url = url.trim().to_string();
+    let token = token.trim().to_string();
+    if url.is_empty() || token.is_empty() {
         eprintln!("starmeter agent init: --hub <URL> and --token <TOKEN> are required");
         return 2;
+    }
+    if url.starts_with("http://") && !starmeter_core::host::local_address(&url) {
+        eprintln!(
+            "Warning: connecting over plain HTTP ({url}); token and usage data will be sent unencrypted. Use HTTPS or a VPN/LAN."
+        );
     }
     ensure_initialized(runtime);
     if let Some(dev_name) = name {
         let _ = preferences::update(Path::new(&runtime.state_dir), "device-name", Some(dev_name.trim()), None);
     }
-    let cfg = HubConfig { url: url.trim().to_string(), token: token.trim().to_string(), pull };
+    // Preserve `pull: true` when re-running `agent init` on a desktop machine that already pulls from Hub (`DEV-6`).
+    let existing_pull = hub_sync::load_config(Path::new(&runtime.state_dir)).map(|c| c.pull).unwrap_or(false);
+    let pull = pull_flag.unwrap_or(existing_pull);
+    let cfg = HubConfig { url, token, pull };
     if let Err(err) = hub_sync::test_connection(&cfg) {
         eprintln!("starmeter agent init: failed to reach Hub: {err}");
         return 1;
@@ -108,9 +121,37 @@ fn cmd_init(runtime: &Runtime, args: &[String]) -> i32 {
         cfg.display_url()
     );
     println!(
-        "Run `starmeter agent run --once` to test immediately, or `starmeter agent install-service` to enable background startup."
+        "Run `starmeter agent run --once` to test immediately, or `starmeter agent install-service` to generate a background service file."
     );
     0
+}
+
+fn cmd_leave(runtime: &Runtime) -> i32 {
+    let state = Path::new(&runtime.state_dir);
+    let cache = Path::new(&runtime.cache_dir);
+    if hub_sync::load_config(state).is_none() {
+        println!("Starmeter agent is not configured.");
+        return 0;
+    }
+    let res = runtime.with_lock("hub-sync.lock", true, || {
+        let del = hub_sync::delete_remote_device(state, &runtime.device_id());
+        hub_sync::clear_config(state, cache);
+        del
+    });
+    match res {
+        Some(Ok(())) | None => {
+            println!(
+                "Removed '{}' ({}) from Hub and cleared local agent config.",
+                runtime.device_name(),
+                runtime.device_id()
+            );
+            0
+        }
+        Some(Err(err)) => {
+            eprintln!("Cleared local agent config, but failed to delete record from Hub: {err}");
+            1
+        }
+    }
 }
 
 fn cmd_status(runtime: &Runtime) -> i32 {
@@ -249,12 +290,18 @@ fn count_running_sessions(runtime: &Runtime) -> i64 {
         .unwrap_or(0)
 }
 
-/// Resolves a stable `starmeter` command + prefix arguments for systemd/launchd (`HUB-8`):
-/// - Prefers stable PATH / package paths (`/usr/bin/starmeter`, `/opt/homebrew/bin/starmeter`, `/usr/local/bin/starmeter`)
-///   so Homebrew upgrades don't break pinned Cellar paths and `.deb` wrappers invoke CLI mode properly.
+/// Resolves a stable `starmeter` command + prefix arguments for systemd/launchd (`HUB-8`, `HUB-20`):
+/// - Prefers stable PATH / package paths (`/usr/bin/starmeter`, `/opt/homebrew/bin/starmeter`,
+///   `/home/linuxbrew/.linuxbrew/bin/starmeter`, `/usr/local/bin/starmeter`) so Homebrew/Linuxbrew upgrades
+///   don't break pinned Cellar paths and `.deb` wrappers invoke CLI mode properly.
 /// - When falling back to `starmeter-engine`, automatically prepends `"cli"` so the engine enters CLI mode.
 fn resolve_service_command() -> (String, Vec<&'static str>) {
-    for candidate in ["/usr/bin/starmeter", "/opt/homebrew/bin/starmeter", "/usr/local/bin/starmeter"] {
+    for candidate in [
+        "/usr/bin/starmeter",
+        "/opt/homebrew/bin/starmeter",
+        "/home/linuxbrew/.linuxbrew/bin/starmeter",
+        "/usr/local/bin/starmeter",
+    ] {
         if Path::new(candidate).is_file() {
             return (candidate.to_string(), vec!["agent", "run"]);
         }
@@ -278,6 +325,22 @@ fn systemd_quote(arg: &str) -> String {
     format!("\"{escaped}\"")
 }
 
+/// Looks up a Linux user's real home directory from `/etc/passwd` so `sudo starmeter agent install-service --system`
+/// writes the target user's `HOME` instead of `sudo`'s reset `/root` (`HUB-20`).
+#[cfg(target_os = "linux")]
+fn linux_user_home(username: &str) -> Option<String> {
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    for line in passwd.lines() {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        if name == username {
+            // format: name:pw:uid:gid:gecos:home:shell
+            return fields.nth(4).map(str::trim).filter(|h| !h.is_empty()).map(ToString::to_string);
+        }
+    }
+    None
+}
+
 #[cfg(target_os = "macos")]
 fn xml_escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
@@ -298,12 +361,14 @@ fn cmd_install_service(args: &[String]) -> i32 {
                 .ok()
                 .filter(|u| !u.trim().is_empty() && u != "root")
                 .or_else(|| std::env::var("USER").ok().filter(|u| !u.trim().is_empty()));
+            let resolved_home = target_user
+                .as_deref()
+                .and_then(linux_user_home)
+                .or_else(|| std::env::var("HOME").ok().filter(|h| !h.trim().is_empty()));
             if let Some(user) = target_user {
                 user_lines.push_str(&format!("User={user}\n"));
             }
-            if let Ok(home) = std::env::var("HOME")
-                && !home.trim().is_empty()
-            {
+            if let Some(home) = resolved_home {
                 user_lines.push_str(&format!("Environment=HOME={}\n", systemd_quote(&home)));
             }
         }

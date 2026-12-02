@@ -178,7 +178,7 @@ pub static WHOLE: [Rule; 4] = [
 ];
 
 /// One part of the engine's text.
-pub static RULES: [Rule; 98] = [
+pub static RULES: [Rule; 103] = [
     rule!(r"^已用 (\d+(?:\.\d+)?%)$", |m| format!("{} used", group(m, 1))),
     rule!(r"^已用 (\d+(?:\.\d+)?%) 截至 (.+)$", |m| format!("{} used as of {}", group(m, 1), group(m, 2))),
     rule!(r"^已用 (.+)$", |m| format!("Used: {}", translate(group(m, 1)))),
@@ -199,6 +199,20 @@ pub static RULES: [Rule; 98] = [
         "The computer sent nothing this time (HTTP {}); trying again shortly",
         group(m, 1)
     )),
+    rule!(r"^Hub 暂时没有返回数据（HTTP (\d+)），稍后会自动重试$", |m| format!(
+        "Hub sent nothing this time (HTTP {}); trying again shortly",
+        group(m, 1)
+    )),
+    rule!(r"^连接 Hub 失败（HTTP (\d+)）$", |m| format!("Failed to connect to Hub (HTTP {})", group(m, 1))),
+    rule!(r"^上传用量到 Hub 失败（HTTP (\d+)）$", |m| format!(
+        "Failed to upload usage to Hub (HTTP {})",
+        group(m, 1)
+    )),
+    rule!(r"^从 Hub 删除本机记录失败（HTTP (\d+)）$", |m| format!(
+        "Failed to remove device from Hub (HTTP {})",
+        group(m, 1)
+    )),
+    rule!(r"^WebDAV (.+) 失败（HTTP (\d+)）$", |m| format!("WebDAV failed (HTTP {})", group(m, 2))),
     rule!(r"^(\d+) 分钟前同步$", |m| format!("Synced {} min ago", group(m, 1))),
     rule!(r"^(\d+) 小时前同步$", |m| format!("Synced {} h ago", group(m, 1))),
     rule!(r"^(\d+) 天前同步$", |m| format!("Synced {} {} ago", group(m, 1), plural(group(m, 1), "day", "days"))),

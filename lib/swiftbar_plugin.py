@@ -3002,7 +3002,7 @@ def devices_row():
     other computers' figures lives in the Rust engine only; this reference draws the page before any sync is set up."""
     return {'label':'Hub','symbol':'arrow.left.arrow.right',
             'children':[
-                {'label':'支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub（含无头 Linux 探针）合并多台设备用量，也可按单台机器查看；只同步工具、模型与用量数字','children':[]},
+                {'label':'支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub 合并多台电脑用量，也可按单台查看；只同步工具、模型与用量数字','children':[]},
                 {'label':'','separator':True,'children':[]},
                 {'label':'同步文件夹','symbol':'folder','value':'未连接','children':[
                     {'label':'把各台电脑指向同一个 iCloud 云盘、Dropbox 或 OneDrive 目录，自动汇总用量','children':[]},
@@ -3015,8 +3015,8 @@ def devices_row():
                     {'label':'配置 WebDAV 同步…','symbol':'icloud','action':['configure-webdav'],'children':[]},
                 ]},
                 {'label':'自建 Hub','symbol':'server.rack','value':'未连接','children':[
-                    {'label':'服务端：docker compose -f docker/hub/docker-compose.yml up -d（默认端口 9870，建议反代 HTTPS）','children':[]},
-                    {'label':'Linux 探针：starmeter agent init --hub <地址> --token <Token> && starmeter agent install-service','children':[]},
+                    {'label':'服务端：docker run -d --name starmeter-hub -p 127.0.0.1:9870:9870 -v starmeter-hub-data:/data ghcr.io/timecatbit/starmeter-hub:latest','children':[]},
+                    {'label':'Linux 上报：starmeter agent init --hub <地址> --token <上报Key> && starmeter agent install-service','children':[]},
                     {'label':'','separator':True,'children':[]},
                     {'label':'连接自建 Hub…','symbol':'server.rack','action':['configure-hub'],'children':[]},
                     {'label':'查看部署说明','symbol':'arrow.up.right','href':'https://github.com/timecatbit/starmeter/tree/main/docker/hub','children':[]},

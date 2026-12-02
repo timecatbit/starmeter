@@ -165,25 +165,46 @@ struct StarmeterWidgetView: View {
         if isEnglish {
             return value
                 .replacingOccurrences(of: "余额 ", with: "")
-                .replacingOccurrences(of: "本月已用 ", with: "Mo ")
+                .replacingOccurrences(of: "本月已用 ", with: "Spent ")
+                .replacingOccurrences(of: " · 刷新失败", with: " · Failed")
         }
         if isHant {
             return value
                 .replacingOccurrences(of: "余额 ", with: "")
                 .replacingOccurrences(of: "本月已用 ", with: "本月已用 ")
+                .replacingOccurrences(of: "刷新失败", with: "重新整理失敗")
         }
         return value.replacingOccurrences(of: "余额 ", with: "")
     }
 
     private func shortPlanValue(_ value: String) -> String {
         if !isEnglish {
-            return isHant ? value.replacingOccurrences(of: "本周", with: "本週").replacingOccurrences(of: "余 ", with: "餘 ") : value
+            if isHant {
+                return value
+                    .replacingOccurrences(of: "本周", with: "本週")
+                    .replacingOccurrences(of: "本周期", with: "本週期")
+                    .replacingOccurrences(of: "余 ", with: "餘 ")
+                    .replacingOccurrences(of: "额外用量剩 ", with: "額外用量剩 ")
+                    .replacingOccurrences(of: "在用额外用量", with: "正在使用額外用量")
+                    .replacingOccurrences(of: "按需剩 ", with: "按需剩 ")
+                    .replacingOccurrences(of: "在用按需用量", with: "正在使用按需用量")
+                    .replacingOccurrences(of: "刷新失败", with: "重新整理失敗")
+                    .replacingOccurrences(of: "额度待同步", with: "額度待同步")
+            }
+            return value
         }
         return value
             .replacingOccurrences(of: "本周已用 ", with: "Week ")
             .replacingOccurrences(of: "本周期已用 ", with: "Cycle ")
             .replacingOccurrences(of: "已用 ", with: "")
+            .replacingOccurrences(of: "额外用量剩 ", with: "Extra ")
+            .replacingOccurrences(of: "在用额外用量", with: "Extra active")
+            .replacingOccurrences(of: "按需剩 ", with: "On-demand ")
+            .replacingOccurrences(of: "在用按需用量", with: "On-demand")
             .replacingOccurrences(of: "余 ", with: "Left ")
+            .replacingOccurrences(of: "额度待同步", with: "Pending")
+            .replacingOccurrences(of: " · 刷新失败", with: " · Failed")
+            .replacingOccurrences(of: " · 截至 ", with: " · as of ")
     }
 
     private func shortPlanLabel(_ label: String) -> String {
@@ -193,13 +214,34 @@ struct StarmeterWidgetView: View {
         return isHant ? label.replacingOccurrences(of: "订阅", with: "訂閱") : label
     }
 
+    private func todayLocalDay() -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        return fmt.string(from: Date())
+    }
+
+    private func isSnapshotFromToday(_ snap: WidgetSnapshot?) -> Bool {
+        guard let day = snap?.day, !day.isEmpty else { return true }
+        return day == todayLocalDay()
+    }
+
+    private func todayTitle(_ snap: WidgetSnapshot?) -> String {
+        if isSnapshotFromToday(snap) {
+            return tr("今日", "今日", "Today")
+        }
+        if let day = snap?.day, day.count >= 10 {
+            return String(day.dropFirst(5))
+        }
+        return tr("历史", "歷史", "Past")
+    }
+
     private func updatedLabel(_ snap: WidgetSnapshot?) -> (String, Bool) {
         guard let ts = snap?.updatedAt, ts > 0 else { return ("", false) }
         let dt = Date(timeIntervalSince1970: ts)
         let age = Date().timeIntervalSince(dt)
         let fmt = DateFormatter()
         fmt.dateFormat = age >= 86400 ? "MM/dd" : "HH:mm"
-        return (fmt.string(from: dt), age > 1800)
+        return (fmt.string(from: dt), age > 1800 || !isSnapshotFromToday(snap))
     }
 
     var body: some View {
@@ -292,7 +334,7 @@ struct StarmeterWidgetView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if let today = snap.today {
-                        Text("\(tr("今日", "今日", "Today")) \(costDisplay(today))")
+                        Text("\(todayTitle(snap)) \(costDisplay(today))")
                             .font(.system(size: 14, weight: .bold, design: .rounded))
                             .monospacedDigit()
                     }
@@ -316,7 +358,7 @@ struct StarmeterWidgetView: View {
                     Spacer(minLength: 0)
                 }
             case .overview:
-                header(subtitle: tr("今日", "今日", "Today"), snap: snap)
+                header(subtitle: todayTitle(snap), snap: snap)
                 Spacer(minLength: 2)
                 if let today = snap.today {
                     Text(costDisplay(today))
@@ -385,12 +427,12 @@ struct StarmeterWidgetView: View {
             header(
                 subtitle: (snap.today?.devices ?? 1) > 1
                     ? tr("\(snap.today?.devices ?? 1) 台设备", "\(snap.today?.devices ?? 1) 台設備", "\(snap.today?.devices ?? 1) devices")
-                    : tr("今日", "今日", "Today"),
+                    : todayTitle(snap),
                 snap: snap
             )
             HStack(alignment: .top, spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(tr("今日 API 估算", "今日 API 估算", "Today Estimate"))
+                    Text(isSnapshotFromToday(snap) ? tr("今日 API 估算", "今日 API 估算", "Today Estimate") : "\(todayTitle(snap)) \(tr("API 估算", "API 估算", "Estimate"))")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                     if let today = snap.today {
@@ -431,7 +473,7 @@ struct StarmeterWidgetView: View {
                             }
                         }
                     } else {
-                        Text(tr("API 剩余金额", "API 剩餘金額", "API Balances"))
+                        Text(tr("API 余额与花费", "API 餘額與花費", "API Balances & Spend"))
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.secondary)
                         if balances.isEmpty {
@@ -472,7 +514,7 @@ struct StarmeterWidgetView: View {
             header(
                 subtitle: (snap.today?.devices ?? 1) > 1
                     ? tr("合并 \(snap.today?.devices ?? 1) 台设备", "合併 \(snap.today?.devices ?? 1) 台設備", "\(snap.today?.devices ?? 1) devices")
-                    : tr("今日总览", "今日總覽", "Today"),
+                    : (isSnapshotFromToday(snap) ? tr("今日总览", "今日總覽", "Today") : todayTitle(snap)),
                 snap: snap
             )
 
@@ -497,7 +539,7 @@ struct StarmeterWidgetView: View {
             Divider().opacity(0.35)
 
             VStack(alignment: .leading, spacing: 5) {
-                Text(tr("API 剩余金额", "API 剩餘金額", "API Balances"))
+                Text(tr("API 余额与花费", "API 餘額與花費", "API Balances & Spend"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
                 if balances.isEmpty {
@@ -568,14 +610,25 @@ struct StarmeterWidgetView: View {
 
 // MARK: - Three Native Widgets in Widget Gallery (Zero AppIntents metadata needed)
 
+private func galleryText(_ zh: String, _ hant: String, _ en: String) -> String {
+    let sys = Locale.preferredLanguages.first?.lowercased() ?? ""
+    if sys.hasPrefix("en") { return en }
+    if sys.contains("hant") || sys.contains("tw") || sys.contains("hk") { return hant }
+    return zh
+}
+
 struct StarmeterBalancesWidget: Widget {
     let kind: String = "StarmeterBalancesWidget"
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: StarmeterProvider(focus: .apiBalances)) { entry in
             StarmeterWidgetView(entry: entry)
         }
-        .configurationDisplayName("Starmeter · API 剩余金额")
-        .description("在桌面随时查看 DeepSeek、Kimi、Grok、Qoder、Claude 等 API 剩余金额与花费。")
+        .configurationDisplayName(galleryText("Starmeter · API 余额", "Starmeter · API 餘額", "Starmeter · API Balances"))
+        .description(galleryText(
+            "在桌面查看 DeepSeek、Kimi、Grok、Qoder、Claude 等 API 余额与花费。",
+            "在桌面查看 DeepSeek、Kimi、Grok、Qoder、Claude 等 API 餘額與花費。",
+            "View DeepSeek, Kimi, Grok, Qoder, and Claude API balances & spend."
+        ))
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
@@ -586,8 +639,12 @@ struct StarmeterOverviewWidget: Widget {
         StaticConfiguration(kind: kind, provider: StarmeterProvider(focus: .overview)) { entry in
             StarmeterWidgetView(entry: entry)
         }
-        .configurationDisplayName("Starmeter · 今日总览")
-        .description("在桌面查看今日 AI Token 用量、API 等值估算与剩余余额。")
+        .configurationDisplayName(galleryText("Starmeter · 今日总览", "Starmeter · 今日總覽", "Starmeter · Today"))
+        .description(galleryText(
+            "在桌面查看今日 AI Token 用量、API 等值估算与剩余余额。",
+            "在桌面查看今日 AI Token 用量、API 等值估算與剩餘餘額。",
+            "Track today's AI token usage, estimated API cost, and balances."
+        ))
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
@@ -598,8 +655,12 @@ struct StarmeterPlansWidget: Widget {
         StaticConfiguration(kind: kind, provider: StarmeterProvider(focus: .subscriptions)) { entry in
             StarmeterWidgetView(entry: entry)
         }
-        .configurationDisplayName("Starmeter · 订阅额度")
-        .description("在桌面查看 ChatGPT、Claude、Cursor、Gemini 等订阅周期已用进度。")
+        .configurationDisplayName(galleryText("Starmeter · 订阅额度", "Starmeter · 訂閱額度", "Starmeter · Plans"))
+        .description(galleryText(
+            "在桌面查看 ChatGPT、Claude、Cursor、Gemini 等订阅周期已用进度。",
+            "在桌面查看 ChatGPT、Claude、Cursor、Gemini 等訂閱週期已用進度。",
+            "Check ChatGPT, Claude, Cursor, and Gemini subscription usage."
+        ))
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }

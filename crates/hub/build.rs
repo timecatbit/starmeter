@@ -43,8 +43,16 @@ fn main() {
     let dist_dir = manifest_dir.join("../../app/ui/dist");
     let logos_dir = manifest_dir.join("../../assets/logos");
 
-    println!("cargo:rerun-if-changed={}", dist_dir.display());
-    println!("cargo:rerun-if-changed={}", logos_dir.display());
+    // Only register rerun-if-changed on paths that actually exist so a bare `cargo test` checkout without
+    // `app/ui/dist` does not force Cargo to re-run build.rs on every build (`HUB-15`).
+    if dist_dir.exists() {
+        println!("cargo:rerun-if-changed={}", dist_dir.display());
+    } else {
+        println!("cargo:rerun-if-changed={}", manifest_dir.join("../../app/ui").display());
+    }
+    if logos_dir.exists() {
+        println!("cargo:rerun-if-changed={}", logos_dir.display());
+    }
 
     let mut ui_files = Vec::new();
     if dist_dir.join("index.html").is_file() {
@@ -65,29 +73,38 @@ fn main() {
     }
 
     let mut code = String::new();
-    code.push_str("pub fn ui_asset(path: &str) -> Option<(&'static str, &'static [u8])> {\n");
-    code.push_str("    match path {\n");
-    for (web_path, disk_path) in &ui_files {
-        let abs = fs::canonicalize(disk_path).unwrap_or_else(|_| disk_path.clone());
-        let mime = mime_for(disk_path);
-        println!("cargo:rerun-if-changed={}", abs.display());
-        code.push_str(&format!(
-            "        {:?} => Some(({:?}, include_bytes!({:?}))),\n",
-            web_path,
-            mime,
-            abs.to_string_lossy()
-        ));
+    if ui_files.is_empty() {
+        // Avoid `match path { _ => None }` which trips `clippy::match_single_binding` on clean checkouts (`HUB-15`).
+        code.push_str("pub fn ui_asset(_path: &str) -> Option<(&'static str, &'static [u8])> {\n    None\n}\n\n");
+    } else {
+        code.push_str("pub fn ui_asset(path: &str) -> Option<(&'static str, &'static [u8])> {\n");
+        code.push_str("    match path {\n");
+        for (web_path, disk_path) in &ui_files {
+            let abs = fs::canonicalize(disk_path).unwrap_or_else(|_| disk_path.clone());
+            let mime = mime_for(disk_path);
+            println!("cargo:rerun-if-changed={}", abs.display());
+            code.push_str(&format!(
+                "        {:?} => Some(({:?}, include_bytes!({:?}))),\n",
+                web_path,
+                mime,
+                abs.to_string_lossy()
+            ));
+        }
+        code.push_str("        _ => None,\n    }\n}\n\n");
     }
-    code.push_str("        _ => None,\n    }\n}\n\n");
 
-    code.push_str("pub fn logo_svg(name: &str) -> Option<&'static [u8]> {\n");
-    code.push_str("    match name {\n");
-    for (name, disk_path) in &logo_files {
-        let abs = fs::canonicalize(disk_path).unwrap_or_else(|_| disk_path.clone());
-        println!("cargo:rerun-if-changed={}", abs.display());
-        code.push_str(&format!("        {:?} => Some(include_bytes!({:?})),\n", name, abs.to_string_lossy()));
+    if logo_files.is_empty() {
+        code.push_str("pub fn logo_svg(_name: &str) -> Option<&'static [u8]> {\n    None\n}\n");
+    } else {
+        code.push_str("pub fn logo_svg(name: &str) -> Option<&'static [u8]> {\n");
+        code.push_str("    match name {\n");
+        for (name, disk_path) in &logo_files {
+            let abs = fs::canonicalize(disk_path).unwrap_or_else(|_| disk_path.clone());
+            println!("cargo:rerun-if-changed={}", abs.display());
+            code.push_str(&format!("        {:?} => Some(include_bytes!({:?})),\n", name, abs.to_string_lossy()));
+        }
+        code.push_str("        _ => None,\n    }\n}\n");
     }
-    code.push_str("        _ => None,\n    }\n}\n");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     fs::write(out_dir.join("embedded_assets.rs"), code).expect("write embedded_assets.rs");

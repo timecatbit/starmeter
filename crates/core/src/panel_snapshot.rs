@@ -19,6 +19,8 @@ use crate::rows::{FALLBACK_SEPARATOR, GAUGE_FIELD};
 use crate::runtime::{self, PRODUCT, RANGES, Runtime, now};
 use crate::{catalog, claude_app, cursor, object, preferences, py};
 
+pub(crate) type WidgetTodayBreakdown = (i64, Vec<(String, String, Object)>, bool);
+
 pub const MENU_BAR_LABELS: [(&str, &str); 3] =
     [("none", "只显示星星"), ("cost", "今天的 API 估算"), ("quota", "最紧张的订阅额度")];
 
@@ -1077,13 +1079,12 @@ impl Runtime {
     /// Hub top-level settings page: supports synced folder, built-in WebDAV, and self-hosted Starmeter Hub
     /// (plus per-machine switching).
     pub fn devices_row(&self) -> Json {
-        let detail = "支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub（含无头 Linux 探针）合并多台设备用量，也可按单台机器查看；只同步工具、模型与用量数字";
+        let detail = "支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub 合并多台电脑用量，也可按单台查看；只同步工具、模型与用量数字";
         let folder_guide = "把各台电脑指向同一个 iCloud 云盘、Dropbox 或 OneDrive 目录，自动汇总用量";
         let webdav_guide = "内置 WebDAV 客户端，支持坚果云、Alist、Nextcloud、NAS 等，无需本地挂载";
-        let hub_guide_server =
-            "服务端：docker compose -f docker/hub/docker-compose.yml up -d（默认端口 9870，建议反代 HTTPS）";
+        let hub_guide_server = "服务端：docker run -d --name starmeter-hub -p 127.0.0.1:9870:9870 -v starmeter-hub-data:/data ghcr.io/timecatbit/starmeter-hub:latest";
         let hub_guide_agent =
-            "Linux 探针：starmeter agent init --hub <地址> --token <Token> && starmeter agent install-service";
+            "Linux 上报：starmeter agent init --hub <地址> --token <上报Key> && starmeter agent install-service";
         let hub_docs_url = "https://github.com/timecatbit/starmeter/tree/main/docker/hub";
         let folder_root = self.devices_root();
         let webdav_cfg = crate::webdav::load_config(Path::new(&self.state_dir));
@@ -1141,9 +1142,11 @@ impl Runtime {
                 },
             );
         }
-        let others = self.other_devices();
+        // Only count & list fresh (< 2d) devices so settings page matches the homepage switcher (`DEV-6`).
+        let others = self.fresh_other_devices();
         let active_scope = self.selected_device();
         let now = now();
+        let mut any_error = false;
         let mut children = vec![leaf(detail), separator()];
         if let Some(root) = &folder_root {
             let folder = root.parent().map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1155,7 +1158,7 @@ impl Runtime {
                     "value" => shown,
                     "statusLight" => "ok",
                     "children" => Json::Array(vec![
-                        leaf(&folder),
+                        object! { "label" => folder, "verbatim" => true, "children" => Json::Array(vec![]) }.into(),
                         separator(),
                         with("更改同步文件夹…", object! { "symbol" => "folder", "action" => action(&["choose-sync-folder"]) }),
                         with("停止同步文件夹", object! { "symbol" => "trash", "action" => action(&["clear-sync-folder"]) }),
@@ -1169,17 +1172,16 @@ impl Runtime {
             let sync_state = crate::webdav::load_sync_state(Path::new(&self.cache_dir));
             let last_err = sync_state.get("lastError").and_then(Json::as_str);
             let last_ok = sync_state.get("lastOkAt").and_then(Json::number);
-            let dav_detail = if let Some(err) = last_err {
-                err.to_string()
+            if last_err.is_some() {
+                any_error = true;
+            }
+            let dav_status_leaf = if let Some(err) = last_err {
+                leaf(err)
             } else if let Some(ok_at) = last_ok {
                 let mins = ((now - ok_at).max(0.0) / 60.0) as i64;
-                if mins < 1 {
-                    format!("{} · 刚刚同步", cfg.display_url())
-                } else {
-                    format!("{} · {mins} 分钟前同步", cfg.display_url())
-                }
+                if mins < 1 { leaf("刚刚同步") } else { leaf(&format!("{mins} 分钟前同步")) }
             } else {
-                cfg.display_url()
+                leaf("待同步")
             };
             children.push(with(
                 "WebDAV 同步",
@@ -1188,7 +1190,8 @@ impl Runtime {
                     "value" => if last_err.is_some() { "同步失败" } else { "已连接" },
                     "statusLight" => if last_err.is_some() { "fail" } else { "ok" },
                     "children" => Json::Array(vec![
-                        leaf(&dav_detail),
+                        object! { "label" => cfg.display_url(), "verbatim" => true, "children" => Json::Array(vec![]) }.into(),
+                        dav_status_leaf,
                         separator(),
                         with("修改 WebDAV 配置…", object! { "symbol" => "icloud", "action" => action(&["configure-webdav"]) }),
                         with("立即同步 WebDAV", object! { "symbol" => "arrow.clockwise", "action" => action(&["sync-webdav-now"]) }),
@@ -1203,17 +1206,16 @@ impl Runtime {
             let sync_state = crate::hub_sync::load_sync_state(Path::new(&self.cache_dir));
             let last_err = sync_state.get("lastError").and_then(Json::as_str);
             let last_ok = sync_state.get("lastOkAt").and_then(Json::number);
-            let hub_detail = if let Some(err) = last_err {
-                err.to_string()
+            if last_err.is_some() {
+                any_error = true;
+            }
+            let hub_status_leaf = if let Some(err) = last_err {
+                leaf(err)
             } else if let Some(ok_at) = last_ok {
                 let mins = ((now - ok_at).max(0.0) / 60.0) as i64;
-                if mins < 1 {
-                    format!("{} · 刚刚同步", cfg.display_url())
-                } else {
-                    format!("{} · {mins} 分钟前同步", cfg.display_url())
-                }
+                if mins < 1 { leaf("刚刚同步") } else { leaf(&format!("{mins} 分钟前同步")) }
             } else {
-                cfg.display_url()
+                leaf("待同步")
             };
             children.push(with(
                 "自建 Hub",
@@ -1222,7 +1224,8 @@ impl Runtime {
                     "value" => if last_err.is_some() { "同步失败" } else { "已连接" },
                     "statusLight" => if last_err.is_some() { "fail" } else { "ok" },
                     "children" => Json::Array(vec![
-                        leaf(&hub_detail),
+                        object! { "label" => cfg.display_url(), "verbatim" => true, "children" => Json::Array(vec![]) }.into(),
+                        hub_status_leaf,
                         leaf(hub_guide_agent),
                         separator(),
                         with("修改 Hub 连接…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
@@ -1241,7 +1244,7 @@ impl Runtime {
         ));
         children.push(separator());
         if others.is_empty() {
-            children.push(leaf("其他电脑连上同一目录或 WebDAV 后会出现在这里"));
+            children.push(leaf("其他电脑连上同一目录、WebDAV 或自建 Hub 后会出现在这里"));
         } else {
             children.push(with(
                 &format!("全部 {} 台电脑（合并）", others.len() + 1),
@@ -1287,13 +1290,12 @@ impl Runtime {
                         .collect()
                 })
                 .unwrap_or_default();
-            let fresh = now - written < 2.0 * 86400.0;
             let detail = if tools.is_empty() { ago } else { format!("{ago} · {}", tools.join("、")) };
             children.push(with(
                 &py::str(device.get("name")),
                 object! {
                     "symbol" => "desktopcomputer",
-                    "statusLight" => if fresh { "ok" } else { "unknown" },
+                    "statusLight" => "ok",
                     "detail" => detail,
                     "checked" => !dev_id.is_empty() && active_scope == dev_id,
                     "action" => if dev_id.is_empty() { Json::Null } else { action(&["set-device-scope", dev_id]) },
@@ -1302,7 +1304,7 @@ impl Runtime {
         }
         let mut fields = object! {
             "symbol" => "arrow.left.arrow.right",
-            "statusLight" => "ok",
+            "statusLight" => if any_error { "fail" } else { "ok" },
             "children" => Json::Array(children),
         };
         if !others.is_empty() {
@@ -1350,11 +1352,20 @@ impl Runtime {
 
     /// What Summary counts of today, source by source, and when today was read: the summaries of the sources it adds
     /// (a gateway's carried requests counted once), with the other computers' (多台电脑合并). None until today has
-    /// been read.
+    /// been read for the current calendar day (`WID-5`).
     pub(crate) fn today_counted(&self) -> Option<(f64, Vec<Object>)> {
         let record = self.with_devices("today", self.read_cache(&self.range_cache_name(Some("today"))));
         let bundle = record.get("payload").and_then(Json::as_object).cloned().unwrap_or_default();
         if bundle.get("range") != Some(&Json::from("today")) {
+            return None;
+        }
+        let today_day = crate::tally::local_day(now(), &self.local_zone());
+        let cached_day = bundle
+            .get("start")
+            .and_then(Json::number)
+            .map(|start| crate::tally::local_day(start, &self.local_zone()))
+            .or_else(|| record.get("day").and_then(Json::as_str).map(String::from));
+        if cached_day.as_deref() != Some(today_day.as_str()) {
             return None;
         }
         let at = record.get("fetchedAt").and_then(Json::python_float).unwrap_or(0.0);
@@ -1382,6 +1393,53 @@ impl Runtime {
             })
             .collect();
         Some((at, summaries))
+    }
+
+    /// Today's complete counted breakdown across all synced computers for the macOS desktop widget (`WID-5`, `WID-6`):
+    /// validates the cache's calendar day matches today and returns `(devices_count, [(id, label, summary)], any_error)`.
+    pub(crate) fn today_widget_breakdown(&self) -> Option<WidgetTodayBreakdown> {
+        let record = self.with_devices_scope("today", self.read_cache(&self.range_cache_name(Some("today"))), "all");
+        let bundle = record.get("payload").and_then(Json::as_object).cloned().unwrap_or_default();
+        if bundle.get("range") != Some(&Json::from("today")) {
+            return None;
+        }
+        let today_day = crate::tally::local_day(now(), &self.local_zone());
+        let cached_day = bundle
+            .get("start")
+            .and_then(Json::number)
+            .map(|start| crate::tally::local_day(start, &self.local_zone()))
+            .or_else(|| record.get("day").and_then(Json::as_str).map(String::from));
+        if cached_day.as_deref() != Some(today_day.as_str()) {
+            return None;
+        }
+        let devices = bundle.get("devices").and_then(Json::integer).map(|n| n + 1).unwrap_or(1);
+        let selected: Vec<Selected> = preferences::MODULES
+            .iter()
+            .filter(|module| preferences::USAGE.contains(&module.key) && self.module_enabled(module.key))
+            .map(|module| {
+                (
+                    module.key.to_string(),
+                    module.label.clone(),
+                    bundle.get(module.key).and_then(Json::as_object).cloned().unwrap_or_default(),
+                )
+            })
+            .collect();
+        let parts = summary_usage(&selected);
+        let mut any_error = false;
+        let mut rows = Vec::new();
+        for (key, label, _) in &selected {
+            let Some(usage) = parts.get(key).and_then(|p| p.get("usage")).and_then(Json::as_object) else {
+                continue;
+            };
+            if usage.get("error").is_some_and(Json::is_truthy) {
+                any_error = true;
+                continue;
+            }
+            if let Some(summary) = usage.get("summary").and_then(Json::as_object) {
+                rows.push((key.clone(), label.clone(), summary.clone()));
+            }
+        }
+        Some((devices, rows, any_error))
     }
 
     /// The figure beside the star, or "": today's estimate or the tightest subscription window, never a state.

@@ -729,7 +729,10 @@ impl Runtime {
         if weighed && key != "month" && range_due("month", 600.0) {
             due.push("month".into());
         }
-        if settings.get("menuBar") == Some(&Json::from("cost")) && key != "today" && range_due("today", 60.0) {
+        if (settings.get("menuBar") == Some(&Json::from("cost")) || cfg!(target_os = "macos"))
+            && key != "today"
+            && range_due("today", if settings.get("menuBar") == Some(&Json::from("cost")) { 60.0 } else { 300.0 })
+        {
             due.push("today".into());
         }
         // 多台电脑合并: every range is kept to ten minutes for folder / WebDAV / Hub device sync.

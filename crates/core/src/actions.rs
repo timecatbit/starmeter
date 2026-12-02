@@ -1118,8 +1118,20 @@ impl Runtime {
                     return Ok(0);
                 }
                 let same_host = prev.as_ref().is_some_and(|p| crate::webdav::same_origin(&p.url, &url));
-                let default_user =
-                    if same_host { prev.as_ref().map(|c| c.username.as_str()).unwrap_or("") } else { "" };
+                // Preserve credentials embedded in legacy URLs when editing the same server (`DEV-6`).
+                let (prev_user, prev_pass) = prev
+                    .as_ref()
+                    .map(|c| {
+                        if !c.username.is_empty() || !c.password.is_empty() {
+                            (c.username.clone(), c.password.clone())
+                        } else if let Ok(parsed) = reqwest::Url::parse(&c.url) {
+                            (parsed.username().to_string(), parsed.password().unwrap_or("").to_string())
+                        } else {
+                            (String::new(), String::new())
+                        }
+                    })
+                    .unwrap_or_default();
+                let default_user = if same_host { prev_user.as_str() } else { "" };
                 let Some(username) =
                     self.host.text_dialog("输入 WebDAV 账号（如无需认证可留空）", default_user, false, "WebDAV 账号")
                 else {
@@ -1134,11 +1146,7 @@ impl Runtime {
                     return Ok(0);
                 };
                 // Only reuse previous password when (scheme, host, port) is unchanged (`DAV-2`).
-                let resolved_password = if password.is_empty() && same_host {
-                    prev.map(|c| c.password).unwrap_or_default()
-                } else {
-                    password
-                };
+                let resolved_password = if password.is_empty() && same_host { prev_pass } else { password };
                 let cfg = crate::webdav::WebDavConfig {
                     url: crate::webdav::strip_userinfo(&url),
                     username: username.trim().to_string(),
@@ -1175,15 +1183,19 @@ impl Runtime {
             "clear-webdav" => {
                 if self.confirm(
                     "停用 WebDAV 同步？",
-                    "将删除本机保存在 WebDAV 的用量文件与本地密码副本，其他电脑不再计入本机。",
+                    "将尝试删除本机保存在 WebDAV 的用量文件，并清除本地密码副本，其他电脑不再计入本机。",
                     "停用 WebDAV",
                 ) {
                     let state = Path::new(&self.state_dir);
                     let cache = Path::new(&self.cache_dir);
-                    let _ = self.with_lock("webdav-sync.lock", true, || {
-                        crate::webdav::delete_remote_device(state, &self.device_id());
+                    let remote_err = self.with_lock("webdav-sync.lock", true, || {
+                        let res = crate::webdav::delete_remote_device(state, &self.device_id());
                         crate::webdav::clear_config(state, cache);
+                        res
                     });
+                    if let Some(Err(err)) = remote_err {
+                        self.host.error("已停用 WebDAV，但删除远端文件失败", &err);
+                    }
                     if !self.devices_sync_enabled() {
                         self.update("device-scope", Some("all"), None)?;
                     }
@@ -1208,11 +1220,11 @@ impl Runtime {
                 }
                 let same_host = prev.as_ref().is_some_and(|p| crate::webdav::same_origin(&p.url, &url));
                 let tok_prompt = if same_host {
-                    "输入 Hub Agent Token（留空沿用当前 Token；仅存于本机 0600 文件）"
+                    "输入 Hub 上报 Key（留空沿用当前 Key；仅存于本机 0600 文件）"
                 } else {
-                    "输入 Hub Agent Token（对应服务端 STARMETER_HUB_AGENT_TOKEN，仅存于本机 0600 文件）"
+                    "输入 Hub 上报 Key（Hub 首次启动打印或 /data/agent-token 中查看；仅存于本机 0600 文件）"
                 };
-                let Some(token) = self.host.text_dialog(tok_prompt, "", true, "Hub Agent Token") else {
+                let Some(token) = self.host.text_dialog(tok_prompt, "", true, "Hub 上报 Key") else {
                     return Ok(0);
                 };
                 let token = if token.trim().is_empty() && same_host {
@@ -1221,14 +1233,14 @@ impl Runtime {
                     token.trim().to_string()
                 };
                 if token.is_empty() {
-                    self.host.error("Agent Token 不能为空", "请填写服务端配置的 Agent Token。");
+                    self.host.error("上报 Key 不能为空", "请填写服务端生成的上报 Key。");
                     return Ok(0);
                 }
                 if url.starts_with("http://")
                     && !crate::host::local_address(&url)
                     && !self.confirm(
                         "使用明文 HTTP 连接远程 Hub？",
-                        "当前地址不是 https://，Agent Token 将在网络上明文传输，建议配合反代使用 https://。",
+                        "当前地址不是 https://，上报 Key 将在网络上明文传输，建议配合反代使用 https://。",
                         "仍要连接",
                     )
                 {
@@ -1253,12 +1265,18 @@ impl Runtime {
                 }
             }
             "clear-hub" => {
-                if self.confirm("断开自建 Hub？", "将从 Hub 移除本机记录并删除本机保存的 Agent Token。", "断开 Hub")
+                if self.confirm("断开自建 Hub？", "将尝试从 Hub 移除本机记录，并删除本机保存的上报 Key。", "断开 Hub")
                 {
                     let state = Path::new(&self.state_dir);
                     let cache = Path::new(&self.cache_dir);
-                    crate::hub_sync::delete_remote_device(state, &self.device_id());
-                    crate::hub_sync::clear_config(state, cache);
+                    let remote_err = self.with_lock("hub-sync.lock", true, || {
+                        let res = crate::hub_sync::delete_remote_device(state, &self.device_id());
+                        crate::hub_sync::clear_config(state, cache);
+                        res
+                    });
+                    if let Some(Err(err)) = remote_err {
+                        self.host.error("已断开自建 Hub，但删除远端记录失败", &err);
+                    }
                     if !self.devices_sync_enabled() {
                         self.update("device-scope", Some("all"), None)?;
                     }

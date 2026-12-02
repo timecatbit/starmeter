@@ -33,8 +33,8 @@ Starmeter 是 macOS 菜單欄（獨立 App 或 SwiftBar 插件）和 Windows、L
 - **外觀與語言**：淺色、深色或跟隨系統，實色、磨砂或玻璃背景；也可以換成手繪風格（白天是點格紙上的彩色墨水，夜裡是黑板上的粉筆，排版不變）。主頁卡片下面的訂閱、API、服務三組各有一行標題，點標題就地收起或展開這一組，三組各管各的，重啟後照舊；收起時標題右邊寫摘要：訂閱寫最多 3 個的名稱和已用百分比，API 寫最多 2 個的餘額或本月已用，服務寫最多 2 個的狀態，有提醒時一個小圓點。打開“允許折疊”後，工具卡片折成兩行，點卡片就地展開；打開它時三組一起收起，關閉時一起展開，之後仍可各自點開。界面有簡體中文、繁體中文和 English。
 - **多台電腦合併**：在每台電腦的“齒輪 → Hub”裡選擇同一種方式（默認均收起為“未連接”），各自寫下自己的用量，主頁、菜單欄金額和導出都按合起來的數字顯示，圖表上方寫“含 N 台電腦”。連上別的電腦後，主頁標題欄下面多一個設備菜單，可以只看本機或其中某一台（每台後面寫它的 Token），命令行用 `starmeter --device`。有三種方式：
   1. **同步文件夾**：選同一個網盤文件夾（iCloud 雲盤、Dropbox、OneDrive 等），由網盤同步。
-  2. **WebDAV 同步**：內置 WebDAV 客戶端，填堅果雲、Alist、NAS 或 Nextcloud 的地址和賬號密碼，不用本地掛載也無需自建服務器；僅在用量有變化時增量同步（每 10 分鐘檢查一次，24 小時保活）。
-  3. **自建 Starmeter Hub**：在你自己的服務器上用 Docker 跑 `ghcr.io/timecatbit/starmeter-hub:latest`（見下面的[自建 Starmeter Hub（Docker）](#自建-starmeter-hubdocker)），純 HTTP/1.1 協議，默認端口 `9870`（可自由改端口，公網訪問放 Caddy、Nginx、Cloudflare Tunnel 或 Tailscale 後綁定你的 HTTPS 域名，如 `https://hub.example.com`）。桌面端在“齒輪 → Hub → 自建 Hub → 連接自建 Hub…”填入地址和上報口令；無頭 Linux、macOS 服務器裝上命令行後像探針一樣用 `starmeter agent init` 和 `starmeter agent install-service` 直連。瀏覽器打開同一個 Hub 地址就是**同一套 Starmeter 網頁版**（多出一欄所有機器的在線狀態與切換，支持匯總/單機統計、趨勢圖、工具與模型卡片、API 餘額、訂閱額度和分享圖），輸入自動生成的密鑰即可登錄（不匿名公開）。
+  2. **WebDAV 同步**：內置 WebDAV 客戶端，填堅果雲、Alist、NAS 或 Nextcloud 的地址和賬號密碼，不用本地掛載也無需自建服務器；每 10 分鐘檢查一次，用量有變化時上傳，未變化時跳過，每天再刷新一次防止過期。
+  3. **自建 Starmeter Hub**：在自己的服務器上跑 `ghcr.io/timecatbit/starmeter-hub:latest`（見下面的[自建 Starmeter Hub（Docker）](#自建-starmeter-hubdocker)），默認 HTTP 端口 `9870`，公網使用建議經 Caddy、Nginx、Cloudflare Tunnel 或 Tailscale 加上 HTTPS。桌面端在“齒輪 → Hub → 自建 Hub → 連接自建 Hub…”填地址和上報 Key；Linux、macOS 服務器裝上命令行後用 `starmeter agent init` 接入。瀏覽器打開同一地址就能看 Starmeter 網頁版（多出一欄所有設備的在線狀態和切換，輸入只讀的看板 Key 登錄）。
 - **在手機上看**：點主頁頂欄的手機按鈕（在分享按鈕左邊）打開“在手機上看”，點“開始”後它給出一個二維碼，手機掃一下就在瀏覽器裡打開網頁版實時監視器（只讀）：AI 此刻是否在工作、每秒輸出多少 Token、今天花了多少，下面是實時曲線、正在運行的會話和動態，再往下是統計（可以換統計範圍、換分組，也能生成分享圖存到相冊或發給朋友）。它跟隨電腦的深淺色和風格，豎屏、橫屏和電腦瀏覽器各有佈局；用 https 鏈接打開時，右上角的太陽可讓屏幕保持常亮。有兩類，默認都不開，打開頁面或切換選項都不會開始，只有頁面上的“開始”才開始。“同一網絡 / 反代”在一頁裡，直連電腦，手機連同一個 Wi-Fi 掃碼就能看。二維碼下面的設置裡可以填你自己的域名或 IP（可不填，比如 starmeter.example.com；沒寫協議時域名按 https、IP 按 http；改了點“應用”，這時檢查格式，不對就在下面說明、不保存）：填了之後，開始後局域網的二維碼旁邊再給出這個地址的二維碼，兩者用同一把口令、一起開一起停，並經這個地址檢查一次能否打開，打不開時說明原因（找不到域名、連接被拒絕、證書有問題等），可以再檢查；不填就只有局域網的二維碼。反代用你自己的反代或隧道（Caddy、Nginx、frp、Cloudflare Tunnel、Tailscale Funnel 等），轉發到局域網二維碼下面那條地址裡的 IP 和端口（比如 192.168.1.20:51234），反代在這台電腦上或 NAS、路由器上都能用；這台電腦的局域網地址最好在路由器裡固定下來。端口默認由 Starmeter 自動選，在“換端口”裡可以指定：指定了就一直用它，被別的程序佔用時直接提示，可以再換；清空就回到自動選擇。填了域名或 IP 時端口也保持不變（反代轉發到那裡），被佔用時提示，可以換端口；兩者都沒設時，端口被佔用就自動換一個。局域網裡的設備只有在同一網絡開著時才連得上。手機不在身邊時用“任何網絡”，它下面分“Cloudflare 臨時鏈接”和“Tailscale 等 VPN”，各自開始和停止，可以同時開著。Cloudflare 臨時鏈接開始後經 Cloudflare 生成臨時外網鏈接（第一次要下載 cloudflared，按鈕是“下載並開始”），確認手機能打開才顯示二維碼，生成失敗或斷開時停在這一頁並可重試，鏈接一小時後關閉。Tailscale 等 VPN 給出這台電腦在 Tailscale、WireGuard 上的二維碼（兩個都有時並排），手機連著同一個 VPN 就在哪都能打開，不經過 Cloudflare；它有自己的口令，只接受連到 VPN 地址的請求。選項後的綠點表示哪些開著（任一路開著時，頂欄手機按鈕的右上角也有個綠點），每頁的“停止”只停這一頁開著的，停掉後再點“開始”。同一網絡、反代和 VPN 的口令從第一次開始起一直不變，停止後再開始、App 重啟或更新到新版本都不變，所以端口和電腦地址沒變時，手機上原來的鏈接和二維碼一直能用；停止期間這一路不接受連接。想讓舊鏈接作廢，點二維碼下面的“換鏈接”，確認後生成新口令，原來的二維碼就打不開了。開著的在 App 重啟或更新後會自動再開；Cloudflare 臨時鏈接在那一小時內會重新生成（地址是新的，手機要重掃），過了一小時就不再開。停掉的一直關著。
 - **提醒**：訂閱窗口用到 90%（可改為 70%、80% 或關閉）時發通知；餘額類 API 可以按幣種設置低於多少時提醒；可選在每週額度快重置卻還沒怎麼用時提醒。
 - **工具更新**：首頁上每個工具的 App 和 CLI 各佔一行，寫本機版本、官方最新版和安裝渠道（Homebrew、npm 或官方安裝），可更新的排在前面；CLI 有新版本時一鍵在終端運行對應的更新命令（如 `brew upgrade --cask codex`），App 點一下打開，由它自己更新。Gemini 桌面版由 Google 更新程序自動更新，Qoder 的 App 沒有公開的版本接口，這兩行只寫本機版本。Starmeter 標題旁的小圖標（圈裡一個向下箭頭）表示有新版，點它打開“工具更新”，看過後收成小圓點；不想要可在“提醒”裡關掉“主頁提示工具更新”，系統通知照常。
@@ -110,24 +110,30 @@ python3 install.py
 
 ### 自建 Starmeter Hub（Docker）
 
-預構建多架構鏡像地址（支持 `linux/amd64`、`linux/arm64`）：
+預構建鏡像（支持 `linux/amd64`、`linux/arm64`）：
 
 ```text
 ghcr.io/timecatbit/starmeter-hub:latest
 ```
 
-無需克隆倉庫，也無需自己編密鑰——首次啟動會自動生成高強度隨機密鑰並持久化保存到數據目錄，直接在終端/日誌中打印（類似 Komari，重啟不變；默認純 HTTP 端口 `9870`，改端口改 `-p` 左側即可）：
+不用克隆倉庫，也不用自己編 Key。首次啟動會自動生成兩把 Key 並存進數據卷（重啟不變）：只讀的 **看板 Key**（`/data/view-token`，給瀏覽器打開看板）和讀寫的 **上報 Key**（`/data/agent-token`，給電腦和服務器上傳數據）。默認 HTTP 端口 `9870`：
 
 ```sh
+# 放在本機反代（Caddy / Nginx / Cloudflare Tunnel）後用：
 docker run -d --name starmeter-hub --restart unless-stopped \
   -p 127.0.0.1:9870:9870 \
+  -e TZ=Asia/Shanghai \
   -v starmeter-hub-data:/data \
   ghcr.io/timecatbit/starmeter-hub:latest
 
-docker logs starmeter-hub   # 查看首次啟動自動生成的密鑰
+# 查看看板 Key（瀏覽器登錄）和上報 Key（設備接入），容器重建後也能查：
+docker exec starmeter-hub cat /data/view-token
+docker exec starmeter-hub cat /data/agent-token
 ```
 
-或直接新建 `docker-compose.yml` 後執行 `docker compose up -d`（密鑰自動保存在 `./data/agent-token`）：
+如果是局域網或 Tailscale / WireGuard 直連，把 `-p 127.0.0.1:9870:9870` 改成 `-p 9870:9870`。
+
+或保存一份 `docker-compose.yml` 後運行 `docker compose up -d`（使用 Docker 命名卷，避免空目錄權限報錯）：
 
 ```yaml
 services:
@@ -136,12 +142,18 @@ services:
     container_name: starmeter-hub
     restart: unless-stopped
     ports:
+      # 僅反代用寫 127.0.0.1:9870:9870；局域網或 VPN 直連改成 9870:9870
       - "127.0.0.1:9870:9870"
+    environment:
+      TZ: Asia/Shanghai
     volumes:
-      - ./data:/data
+      - starmeter-hub-data:/data
+
+volumes:
+  starmeter-hub-data:
 ```
 
-如需在本地從源碼構建：執行 `docker compose -f docker/hub/docker-compose.yml up -d --build`，或用 Rust 1.89+ 直接編譯運行（Linux 需先裝 `pkg-config` 和 `libssl-dev`）：`cargo build --release --locked -p starmeter-hub && ./target/release/starmeter-hub`（同樣自動生成並打印密鑰）。公網訪問請放在 Caddy / Nginx / Cloudflare Tunnel 後綁定你自己的 HTTPS 域名，完整配置見 [docker/hub/README.md](docker/hub/README.md)。
+從源碼構建：執行 `docker compose -f docker/hub/docker-compose.yml up -d --build`，或用 Node.js 22+ 與 Rust 1.89+ 編譯運行（Linux 需先裝 `pkg-config` 和 `libssl-dev`）：`npm --prefix app ci && npm --prefix app run build && cargo build --release --locked -p starmeter-hub && ./target/release/starmeter-hub`。完整部署、反代 HTTPS 和更換 Key 見 [docker/hub/README.md](docker/hub/README.md)。
 
 ## 更新
 

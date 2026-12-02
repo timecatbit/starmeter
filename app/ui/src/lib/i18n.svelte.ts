@@ -24,7 +24,14 @@ function stored(): Language {
     const asked = typeof location === 'undefined' ? null : new URLSearchParams(location.hash.slice(1)).get('l');
     if (known(asked)) return asked;
     const kept = typeof localStorage !== 'undefined' ? localStorage.getItem(KEY) : null;
-    return known(kept) ? kept : 'zh';
+    if (known(kept)) return kept;
+    // On self-hosted Hub, follow the browser's preferred language when no explicit language was chosen (`HUB-18`).
+    if (typeof document !== 'undefined' && document.querySelector('meta[name="starmeter-hub"]')) {
+      const nav = (typeof navigator !== 'undefined' ? navigator.language : '').toLowerCase();
+      if (nav.startsWith('en')) return 'en';
+      if (nav.includes('hant') || nav.includes('tw') || nav.includes('hk') || nav.includes('mo')) return 'zh-Hant';
+    }
+    return 'zh';
   } catch {
     return 'zh';
   }

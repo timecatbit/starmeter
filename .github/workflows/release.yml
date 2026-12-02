@@ -10,7 +10,6 @@ on:
 
 permissions:
   contents: write
-  packages: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -178,12 +177,12 @@ jobs:
           tags: starmeter-hub:smoke
           cache-from: type=gha,scope=hub-amd64
           cache-to: type=gha,mode=max,scope=hub-amd64
-      - name: Smoke-test Hub container
+      - name: Smoke-test Hub container (zero-config named volume + auth)
         run: |
-          cid=$(docker run -d --rm -p 127.0.0.1:19870:9870 \
-            -e STARMETER_HUB_AGENT_TOKEN=smoke-agent-token-0123456789 \
-            starmeter-hub:smoke)
-          trap 'docker stop "$cid" >/dev/null 2>&1 || true' EXIT
+          vol="starmeter-hub-smoke-$$"
+          docker volume create "$vol" >/dev/null
+          cid=$(docker run -d --rm -p 127.0.0.1:19870:9870 -v "$vol:/data" starmeter-hub:smoke)
+          trap 'docker stop "$cid" >/dev/null 2>&1 || true; docker volume rm "$vol" >/dev/null 2>&1 || true' EXIT
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:19870/healthz >/dev/null 2>&1; then
               break
@@ -191,10 +190,19 @@ jobs:
             sleep 0.5
           done
           curl -fsS http://127.0.0.1:19870/healthz | grep -q '"ok"'
-          # Anonymous reads must be rejected (HUB-3); valid agent token passes auth check (HUB-5).
+          # Verify auto-generated tokens are readable inside the named volume (`HUB-10`, `HUB-14`).
+          agent_tok=$(docker exec "$cid" cat /data/agent-token | tr -d '\r\n')
+          view_tok=$(docker exec "$cid" cat /data/view-token | tr -d '\r\n')
+          test -n "$agent_tok"
+          test -n "$view_tok"
+          test "$agent_tok" != "$view_tok"
+          # Anonymous reads must be rejected (HUB-3); view token reads snapshot but fails write check; agent token passes auth check (HUB-5).
           status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19870/api/v1/devices)
           test "$status" = "401"
-          curl -fsS -X POST -H 'Authorization: Bearer smoke-agent-token-0123456789' \
+          view_write=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $view_tok" http://127.0.0.1:19870/api/v1/auth/check)
+          test "$view_write" = "401"
+          curl -fsS -H "Authorization: Bearer $view_tok" http://127.0.0.1:19870/api/v1/snapshot | grep -q '"dashboard"'
+          curl -fsS -X POST -H "Authorization: Bearer $agent_tok" \
             http://127.0.0.1:19870/api/v1/auth/check | grep -q '"ok"'
 
   publish:
@@ -237,7 +245,10 @@ jobs:
 
   publish-hub:
     if: github.event_name == 'push'
-    needs: [plugin, macos, windows, linux, hub]
+    needs: [hub, publish]
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

@@ -24,7 +24,8 @@ LABEL org.opencontainers.image.source="https://github.com/timecatbit/starmeter" 
       org.opencontainers.image.description="Starmeter Hub — self-hosted multi-machine AI usage aggregation server" \
       org.opencontainers.image.licenses="MIT"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libssl3 && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --create-home --home-dir /data starmeter
+    && useradd --system --uid 10001 --create-home --home-dir /data starmeter \
+    && mkdir -p /data && chown -R starmeter:starmeter /data
 COPY --from=builder /src/target/release/starmeter-hub /usr/local/bin/starmeter-hub
 USER starmeter
 VOLUME ["/data"]

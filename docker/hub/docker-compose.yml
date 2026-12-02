@@ -8,15 +8,20 @@ services:
     container_name: starmeter-hub
     restart: unless-stopped
     ports:
-      # Bind to localhost:9870 by default; set STARMETER_HUB_PORT / STARMETER_HUB_BIND in .env to customize.
-      # Put behind Caddy / Nginx / Cloudflare Tunnel / Tailscale with HTTPS for remote access.
+      # 仅本机反代（Caddy / Nginx / Cloudflare Tunnel）：保持默认 127.0.0.1
+      # 局域网或 Tailscale/WireGuard 直连：在 .env 或命令里设 STARMETER_HUB_BIND=0.0.0.0
       - "${STARMETER_HUB_BIND:-127.0.0.1}:${STARMETER_HUB_PORT:-9870}:9870"
     environment:
       STARMETER_HUB_LISTEN: "0.0.0.0:9870"
       STARMETER_HUB_DATA: "/data"
-      # Set a strong random token via env / .env; if left empty, Hub generates & persists one in /data/agent-token (0600) and prints it once on first start.
+      # 建议改成你的常用时区（如 Asia/Shanghai），默认 UTC
+      TZ: "${TZ:-UTC}"
+      # 留空时首次启动自动生成并保存到 /data/agent-token（上报 Key）和 /data/view-token（只读看板 Key）
       STARMETER_HUB_AGENT_TOKEN: "${STARMETER_HUB_AGENT_TOKEN:-}"
-      # Optional separate read-only token for opening the Hub Web dashboard (if empty, the agent token is required — never anonymous).
       STARMETER_HUB_VIEW_TOKEN: "${STARMETER_HUB_VIEW_TOKEN:-}"
     volumes:
-      - ./data:/data
+      # 使用 Docker 命名卷，自动继承镜像内 uid 10001 目录权限；查看密钥：docker exec starmeter-hub cat /data/agent-token
+      - starmeter-hub-data:/data
+
+volumes:
+  starmeter-hub-data:

@@ -31,10 +31,10 @@ Formerly Token Monitor; settings and keys carry over. From 6.0.2 the downloads a
 - **History**: a sixth tab beside Sessions and Live, listing every request one by one: the time, the tool, the model, input and output tokens, the cache hit and the cost at API prices, and for a request through a gateway (Magpie, say) how long it took, its speed and its status code. New requests come in at the top; five are shown, the rest behind "Show more", and a click opens one for its details. The records stay on this computer, with no conversation contents; those over 30 days old move to **Archived**, still there to see, and you can filter by **Last 30 days**, **Archived** and source. On the web view it is a full-width table that can also be searched by model, provider and project.
 - **Share pictures**: ten styles (card, terminal, sketch, paper, night sky, metro, knit, receipt, blueprint and neon), each in light and dark, previewed first, then copied or saved (or shared, on a Mac). They hold only what Summary counts: no subscriptions, balances or keys.
 - **Look and language**: light, dark or following the system, on a solid, frosted or glass background; or drawn by hand (coloured ink on dotted paper by day, chalk on a blackboard by night, laid out the same). Below the cards, Subscriptions, APIs and Services each have a title row: click it to fold or unfold that group where it is, each on its own, kept across restarts; folded, the title shows a summary: up to three plans with their share used, up to two APIs with their balance or this month's spend, up to two services with their status, and a dot when an alert is waiting. With "Allow folding" on, the tool cards fold to two lines and open where they are with a click; turning it on folds the three groups together and turning it off unfolds them, and each can still be opened on its own after that. The panel speaks Simplified Chinese, Traditional Chinese and English.
-- **Combine computers**: under the gear → Hub, choose the same method on each computer (all start collapsed as "Not connected"). Each writes its own usage, and the home page, the menu bar figure and exports add them up, with "N computers" above the chart. Once other computers are in, a device menu under the homepage's header shows this computer alone or any one of the others (each with its tokens); on the command line, `starmeter --device`. There are three ways:
+- **Combine computers**: under gear → Hub, choose the same method on each computer (all start collapsed as "Not connected"). Each writes its own usage, and the home page, the menu bar figure and exports add them up, with "N computers" above the chart. Once other computers are in, a device menu under the homepage's header shows this computer alone or any one of the others (each with its tokens); on the command line, `starmeter --device`. There are three ways:
   1. **Synced folder**: choose the same cloud-drive folder (iCloud Drive, Dropbox, OneDrive…) on each computer, synced by your cloud drive.
-  2. **WebDAV sync**: built-in WebDAV client for Nutstore (Jianguoyun), Alist, a NAS or Nextcloud, with no local mount or server of your own needed; uploads only when usage changes (checked every 10 minutes with a 24-hour keepalive).
-  3. **Self-hosted Starmeter Hub**: run `ghcr.io/timecatbit/starmeter-hub:latest` with Docker on your own server (see [Self-hosted Starmeter Hub (Docker)](#self-hosted-starmeter-hub-docker) below), plain HTTP/1.1 on port `9870` by default (customizable port; put behind Caddy, Nginx, Cloudflare Tunnel or Tailscale on your own HTTPS domain such as `https://hub.example.com`). Desktop apps join under **gear → Hub → Self-hosted Hub → Connect Starmeter Hub…**; headless Linux or macOS servers join like probes with `starmeter agent init` and `starmeter agent install-service`. Opening the same Hub URL in a browser serves the **same unified Starmeter web view** (plus a live Devices & probes switcher for combined or per-machine figures, trends, tool/model cards, API balances, subscription limits and share pictures), protected by the auto-generated token (never anonymous).
+  2. **WebDAV sync**: built-in WebDAV client for Nutstore (Jianguoyun), Alist, a NAS or Nextcloud, with no local mount or server needed; checks every 10 minutes, uploads only when usage changes, and refreshes once a day so peers don't mark it stale.
+  3. **Self-hosted Starmeter Hub**: run `ghcr.io/timecatbit/starmeter-hub:latest` with Docker on your own server (see [Self-hosted Starmeter Hub (Docker)](#self-hosted-starmeter-hub-docker) below), HTTP on port `9870` by default (put behind Caddy, Nginx, Cloudflare Tunnel or Tailscale for HTTPS). Desktop apps connect under **gear → Hub → Self-hosted Hub → Connect Starmeter Hub…** with the URL and agent key; Linux and macOS servers connect with `starmeter agent init`. Opening the same URL in a browser opens the Starmeter web view with a live machine switcher, signed in with the read-only view key.
 - **View on your phone**: the phone button in the homepage's header, left of share, opens Phone view, with a QR code once you press **Start**; scan it and your phone's browser opens the web view, a live monitor (read-only): whether the AI is at work right now, its output tokens a second and today's cost, then the live curve, the running sessions and the activity, and the figures below (change the range or the grouping, or make a share picture to save or send). It follows the computer's light or dark look and style, with layouts for portrait, landscape and a computer's browser; opened through an https link, the sun at the top right keeps the screen on. There are two kinds, both off to begin with: opening the page or switching between them starts nothing, only **Start** does. "Same network / Proxy" is one page, talking to the computer directly, for a phone on the same Wi-Fi. In the settings under the code you can enter your own domain or IP (optional, such as starmeter.example.com; with no scheme written a domain is https and an IP http; press **Apply** after changing it, and a wrong format is said below and not saved): with one, once started its QR code sits beside the local one, the two with the same key, started and stopped together, and it checks once that the address opens, saying why if it doesn't (the domain not found, the connection refused, a certificate problem…), with **Check again**; without one there is only the local code. The proxy is your own reverse proxy or tunnel (Caddy, Nginx, frp, Cloudflare Tunnel, Tailscale Funnel…), forwarding to the IP and port in the address under the local code (such as 192.168.1.20:51234), good for a proxy on this computer or on a NAS or the router; best to fix this computer's network address in the router. Starmeter picks the port itself, and you can set your own under **Change port**: once set it stays, and if another app holds it you're told and can pick another; empty the field and Starmeter picks again. With a domain or IP set the port stays too (your proxy forwards there), and you're told if it is taken and can change it; with neither set, a taken port is swapped for another. Devices on your network get in only while the same network is on. For a phone elsewhere there is "Any network", with "Cloudflare link" and "Tailscale & VPNs", each started and stopped on its own, both on at once if you like. The Cloudflare link makes a temporary public link through Cloudflare (cloudflared is downloaded the first time, the button then reading **Download and start**), its QR code shown once a phone can open it, a retry offered if it fails or drops, closed after an hour. Tailscale & VPNs gives this computer's QR codes on Tailscale and WireGuard (side by side when both), opening from anywhere for a phone on the same VPN, nothing through Cloudflare; it has a key of its own, taken only on the VPN addresses. A green dot shows what is on (and one on the phone button while anything is); **Stop** on a page stops only what that page has on, and **Start** starts it again. The same network, the proxy and the VPNs keep their keys from the first start on, through stopping and starting again and through the app's restarts and updates, so while the port and the computer's address stay the same, the phone's old links and QR codes keep opening; while one is stopped it takes no connections. To make the old links stop opening, press **New link** under the codes and confirm: new keys are made, and the codes from before open nothing. What was on starts again by itself after the app restarts or updates; the Cloudflare link, within its hour, is made again (a new address, so scan again), and after the hour stays off. What was stopped stays off.
 - **Alerts**: a notification when a subscription window reaches 90% (or 70%, 80%, or never), when a balance drops below your line, and optionally when a weekly window is about to reset barely used.
 - **Tool updates**: a row each for every homepage tool's app and CLI, with the version installed, the newest official one and where it came from (Homebrew, npm or the vendor's installer), those with updates first; a CLI with an update runs its channel's command in a terminal with one click (`brew upgrade --cask codex`, say), and an app opens to update itself. Google's updater keeps the Gemini desktop app current and Qoder's app has no public version source, so those two rows show only the version installed. A small icon beside the Starmeter title, a down arrow in a ring, says something new is out and opens **Tool updates**, shrinking to a dot once you've looked; turn off **Show updates on the homepage** under **Alerts** and only the system notification tells you.
@@ -110,24 +110,30 @@ The star appears in the tray of the top bar or taskbar. A click on a Linux tray 
 
 ### Self-hosted Starmeter Hub (Docker)
 
-Prebuilt multi-arch image (`linux/amd64`, `linux/arm64`):
+Prebuilt image (`linux/amd64`, `linux/arm64`):
 
 ```text
 ghcr.io/timecatbit/starmeter-hub:latest
 ```
 
-No need to clone the repo or invent a token — on first start Hub automatically generates a random key, persists it in the data folder, and prints it to the logs (plain HTTP on port `9870` by default; change the left side of `-p` to use another host port):
+No need to clone the repo or invent keys. On first start Hub generates two keys and saves them in the volume (persisted across restarts): a read-only **view key** (`/data/view-token`, for opening the web dashboard in a browser) and a read/write **agent key** (`/data/agent-token`, for computers and servers uploading usage). HTTP on port `9870` by default:
 
 ```sh
+# Behind a local reverse proxy (Caddy, Nginx, or Cloudflare Tunnel):
 docker run -d --name starmeter-hub --restart unless-stopped \
   -p 127.0.0.1:9870:9870 \
+  -e TZ=UTC \
   -v starmeter-hub-data:/data \
   ghcr.io/timecatbit/starmeter-hub:latest
 
-docker logs starmeter-hub   # see the auto-generated key
+# Read the view key (browser) and agent key (devices) any time, even after recreating the container:
+docker exec starmeter-hub cat /data/view-token
+docker exec starmeter-hub cat /data/agent-token
 ```
 
-Or save a standalone `docker-compose.yml` and run `docker compose up -d` (the key is saved to `./data/agent-token`):
+For direct LAN, Tailscale or WireGuard access, change `-p 127.0.0.1:9870:9870` to `-p 9870:9870`.
+
+Or save a standalone `docker-compose.yml` and run `docker compose up -d` (using a named Docker volume so non-root `/data` permissions work out of the box):
 
 ```yaml
 services:
@@ -136,12 +142,18 @@ services:
     container_name: starmeter-hub
     restart: unless-stopped
     ports:
+      # Use 127.0.0.1:9870:9870 behind a proxy, or 9870:9870 for LAN/VPN access
       - "127.0.0.1:9870:9870"
+    environment:
+      TZ: UTC
     volumes:
-      - ./data:/data
+      - starmeter-hub-data:/data
+
+volumes:
+  starmeter-hub-data:
 ```
 
-To build locally from source instead, run `docker compose -f docker/hub/docker-compose.yml up -d --build` in the repo root, or build and run the binary with **Rust 1.89+** (`cargo build --release --locked -p starmeter-hub && ./target/release/starmeter-hub`; Linux also needs `pkg-config` and `libssl-dev`, and it auto-generates & prints the key the same way). For public access, put it behind Caddy, Nginx or Cloudflare Tunnel on your own HTTPS domain — full examples are in [docker/hub/README.md](docker/hub/README.md).
+To build from source instead, run `docker compose -f docker/hub/docker-compose.yml up -d --build` in the repo root, or build with **Node.js 22+** and **Rust 1.89+** (`npm --prefix app ci && npm --prefix app run build && cargo build --release --locked -p starmeter-hub && ./target/release/starmeter-hub`; Linux also needs `pkg-config` and `libssl-dev`). Full HTTPS proxy setup and key rotation instructions are in [docker/hub/README.md](docker/hub/README.md).
 
 ## Updates
 

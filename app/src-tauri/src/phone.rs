@@ -2028,7 +2028,7 @@ fn sample_cached(data: &Data, cache: &mut SampleCache, watched: bool, slept: boo
         }
         recent
             .back()
-            .map(|last| json!({"date": last["date"], "rangeKey": last["rangeKey"], "providers": last["providers"]}))
+            .map(|last| json!({"date": last["date"], "rangeKey": last["rangeKey"], "deviceScope": last["deviceScope"], "providers": last["providers"]}))
     };
     let Some(updated_sessions) = engine.sessions_cached_if_free(&mut cache.seen_sessions, &mut cache.sessions_was_on)
     else {
@@ -2130,7 +2130,7 @@ fn keep_recent_with_flags(
         .collect();
     *recent = kept;
     let mut reading = serde_json::json!({
-        "at": moment, "date": dashboard["date"], "rangeKey": dashboard["rangeKey"], "providers": short,
+        "at": moment, "date": dashboard["date"], "rangeKey": dashboard["rangeKey"], "deviceScope": dashboard["deviceScope"], "providers": short,
     });
     if idle {
         reading["idle"] = json!(true);

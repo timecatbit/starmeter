@@ -176,8 +176,15 @@ export interface Dashboard {
   /** Self-hosted Starmeter Hub live probe totals for the active device scope. */
   hubOnline?: number;
   hubTotal?: number;
+  /** Total online/known machines across the whole Hub regardless of active device filter (`HUB-21`). */
+  hubOnlineAll?: number;
+  hubTotalAll?: number;
   hubRunning?: number;
   hubOutputRate?: number;
+  /** True when the current Hub session authenticated with write/agent key (allows removing retired devices). */
+  hubCanDelete?: boolean;
+  /** Raw Unix timestamps (seconds) for hourly chart buckets so Hub browsers format labels in viewer timezone (`HUB-12`). */
+  bucketTimestamps?: number[];
 }
 
 export interface Project {
@@ -242,6 +249,7 @@ export interface LiveAnswer {
  *  counts (what a gateway alone logged as `counted`, when it did). */
 export interface LiveReading {
   at: number; date: string; rangeKey: string;
+  deviceScope?: string;
   providers: (Partial<Omit<ProviderUsage, 'counted'>> & { id: string; counted?: { tokens?: number; output?: number; cost?: number | null } })[];
   /** 会话 in short, when it changed: each session's title, key, light and state, and its latest turn's line. */
   sessions?: { label: string; key?: string; statusLight?: string; detail?: string; children?: { label: string; detail?: string }[] }[];

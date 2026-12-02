@@ -5,6 +5,7 @@
   // live curve below. Resting, the line says since when; the headline is today's estimate, and the live curve stays,
   // lying flat: today's trend is the statistics' just below (用户：有点信息重复), and the card keeps its size, the curve
   // rising in its place when work comes (no chart taking another's place). Waking, the headline turns to the speed.
+  import { onHub } from '../lib/backend';
   import { currency, grouped, tokens } from '../lib/format';
   import { t } from '../lib/i18n.svelte';
   import { rateText } from '../lib/live';
@@ -37,7 +38,7 @@
   const leastNow = $derived(legend + Math.max(least, 78));
   const curveHeight = $derived(chartHeight ?? Math.max(leastNow, room));
 
-  const running = $derived(live.sessions.filter((s) => s.running).length);
+  const running = $derived(onHub ? live.hubRunning : live.sessions.filter((s) => s.running).length);
   const data = $derived(live.dashboard ?? today);
   /** The figures' range: today on the app; on SwiftBar's panel, the range the computer shows, said as such. */
   const ofToday = $derived(!data || data.rangeKey === 'today');
@@ -93,7 +94,11 @@
     {#if working}
       <span class="tick"><span class="tick-label">{rangeWord}</span> <span class="tick-value num" data-figure="today"><StageNumber value={amount} /></span>
         {#if added}{#key added.at}<span class="added num" data-passing>+{currency.symbol}{grouped(added.amount)}</span>{/key}{/if}</span>
-      <span class="tick"><span class="tick-label">{t('近 1 分钟')}</span> <span class="tick-value num"><StageNumber value={ready ? '+' + tokens(minute) : '—'} /></span></span>
+      {#if onHub && data && data.hubTotal !== undefined}
+        <span class="tick"><span class="tick-label">{t('在线设备')}</span> <span class="tick-value num">{data.hubOnline ?? 0}/{data.hubTotal}</span></span>
+      {:else}
+        <span class="tick"><span class="tick-label">{t('近 1 分钟')}</span> <span class="tick-value num"><StageNumber value={ready ? '+' + tokens(minute) : '—'} /></span></span>
+      {/if}
     {:else if data}
       <span class="tick"><span class="tick-label">{rangeWord}</span> <span class="tick-value num"><StageNumber value={tokens(data.providers.reduce((s, p) => s + (p.available && p.summaryIncluded !== false ? (p.counted?.tokens ?? p.tokens) : 0), 0))} /></span><span class="tick-label">{t('Token')}</span></span>
     {/if}

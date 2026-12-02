@@ -100,7 +100,7 @@ export interface Sample { at: number; total: number; output: number; cost: numbe
  *  (STAGE-12: a gateway that came or went within the minutes took the latest reading's part into every older one). */
 export function readingDashboard(template: Dashboard, reading: LiveReading): Dashboard {
   const kept = new Map(reading.providers.map((p) => [p.id, p]));
-  return { ...template, date: reading.date, rangeKey: reading.rangeKey, providers: template.providers.map((p) => {
+  return { ...template, date: reading.date, rangeKey: reading.rangeKey, deviceScope: reading.deviceScope ?? template.deviceScope, providers: template.providers.map((p) => {
     const then = kept.get(p.id);
     if (!then) return { ...p, available: false };
     const counted = then.counted ? { requests: 0, history: [], ...p.counted, ...then.counted, cost: then.counted.cost ?? null } : undefined;

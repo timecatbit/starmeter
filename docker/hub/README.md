@@ -1,47 +1,46 @@
 # Starmeter Hub 部署说明
 
-`starmeter-hub` 是 Starmeter 的自建多端聚合服务端（单二进制 + 内置 SQLite + 内嵌同一套 Starmeter 网页版）：接收 Mac / Windows / Linux 桌面端和无头 Linux 服务器 `starmeter agent` 的心跳与用量上报，同时把其他设备的用量同步回桌面面板合并展示。浏览器打开 Hub 地址即可看到与「在手机上看」同一套 Starmeter 网页版（外加多台设备的在线状态与切换栏）。
+`starmeter-hub` 是 Starmeter 的自建多设备汇总服务（单个程序，内置 SQLite 与同一套 Starmeter 网页版）：接收 Mac / Windows / Linux 桌面端和服务器 `starmeter agent` 的心跳与用量，也把其他设备的用量同步回桌面端合并。浏览器打开 Hub 地址就是 Starmeter 网页版，多出一栏各设备的在线状态与切换。
 
-## 协议与端口
+## 端口、时区与 Key
 
-- **协议**：纯 HTTP/1.1（默认不内置 TLS，适合放局域网、Tailscale/WireGuard，或放在反代后绑定自定义 HTTPS 域名）。
-- **默认端口**：`9870`。
-  - 直接运行二进制默认监听 `0.0.0.0:9870`，可用 `--listen <主机:端口>` 或环境变量 `STARMETER_HUB_LISTEN` 修改（如 `--listen 127.0.0.1:18080`）。
-  - Docker Compose 默认映射 `127.0.0.1:9870:9870`，可在同目录 `.env` 里通过 `STARMETER_HUB_PORT` / `STARMETER_HUB_BIND` 修改。
-- **鉴权**：
-  - `STARMETER_HUB_AGENT_TOKEN`（`--agent-token`）：设备上报口令。未设置时，首次启动会自动生成高强度随机口令并持久化到 `<数据目录>/agent-token`（权限 `0600`），日志中会打印一次。
-  - `STARMETER_HUB_VIEW_TOKEN`（`--view-token`）：可选的只读网页看板口令；留空时打开网页看板必须使用 `AGENT_TOKEN`（绝不匿名开放）。
+- **协议与端口**：默认 HTTP 端口 `9870`，本身不带 TLS。
+  - **放在反代后（Caddy / Nginx / Cloudflare Tunnel）**：只绑本机 `-p 127.0.0.1:9870:9870`。
+  - **局域网或 Tailscale / WireGuard 直连**：改为 `-p 9870:9870`（Compose 里设 `STARMETER_HUB_BIND=0.0.0.0`），否则其他设备连不上 `http://<服务器IP>:9870`。
+  - 直接运行二进制默认监听 `0.0.0.0:9870`，可用 `--listen <主机:端口>` 或 `STARMETER_HUB_LISTEN` 修改。
+- **时区**：容器默认 UTC，建议加上 `-e TZ=Asia/Shanghai`（或你常用的时区）。浏览器里的时间与小时图会自动按查看者本地时区显示。
+- **两把 Key（自动生成、重启不变）**：
+  - **看板 Key**（`view-token`，只读）：浏览器打开网页看板时使用，不能修改或删除设备。
+  - **上报 Key**（`agent-token`，读写）：桌面端和 Linux 服务器上报用量时使用（也能在网页看板里移除退役设备）。
+  - 首次启动会自动生成并保存到数据目录（权限 `0600`），日志里打印一次；以后随时用 `docker exec` 查看。
 
 ---
 
-## 方式一：Docker 直接运行（推荐）
+## 方式一：Docker 运行（推荐）
 
-预构建多架构镜像地址（支持 `linux/amd64` + `linux/arm64`，每次发版自动推送）：
+预构建镜像（支持 `linux/amd64`、`linux/arm64`）：
 
 ```text
 ghcr.io/timecatbit/starmeter-hub:latest
 ```
 
-无需手动写密钥，也无需克隆仓库——**首次启动会自动生成随机密钥并持久化保存**（类似 Komari，重启不变）：
+### 一条命令启动
 
-### 一条命令直接启动
+给本机反代用（只监听本机 127.0.0.1）：
 
 ```sh
 docker run -d --name starmeter-hub --restart unless-stopped \
   -p 127.0.0.1:9870:9870 \
+  -e TZ=Asia/Shanghai \
   -v starmeter-hub-data:/data \
   ghcr.io/timecatbit/starmeter-hub:latest
 ```
 
-查看自动生成的密钥（桌面端、Linux 探针和网页看板共用）：
-
-```sh
-docker logs starmeter-hub
-```
+如果是局域网或 Tailscale / WireGuard 直连，把 `-p 127.0.0.1:9870:9870` 改成 `-p 9870:9870`。
 
 ### 使用 Docker Compose
 
-在服务器上新建一份 `docker-compose.yml`：
+新建一份 `docker-compose.yml`（使用 Docker 命名卷，避免宿主机空目录权限不对导致无法启动）：
 
 ```yaml
 services:
@@ -50,61 +49,67 @@ services:
     container_name: starmeter-hub
     restart: unless-stopped
     ports:
-      # 如需改端口，把左边的 9870 改成你想要的端口；公网访问请配合反代上 HTTPS
+      # 仅反代用写 127.0.0.1:9870:9870；局域网或 VPN 直连改成 9870:9870
       - "127.0.0.1:9870:9870"
+    environment:
+      TZ: Asia/Shanghai
     volumes:
-      - ./data:/data
+      - starmeter-hub-data:/data
+
+volumes:
+  starmeter-hub-data:
 ```
 
-启动并查看自动生成的密钥：
+启动：
 
 ```sh
 docker compose up -d
-cat ./data/agent-token
 ```
 
-### 在仓库内从源码本地构建镜像
+### 查看、找回或更换 Key
 
-如果你已克隆本仓库并想自己从源码构建镜像（同目录可选放 `.env` 改 `STARMETER_HUB_PORT` / `STARMETER_HUB_BIND`）：
+首次启动日志会打印两把 Key；容器重建或升级后，随时通过容器直接读取：
 
 ```sh
-docker compose -f docker/hub/docker-compose.yml up -d --build
+docker exec starmeter-hub cat /data/view-token    # 浏览器看板 Key（只读）
+docker exec starmeter-hub cat /data/agent-token   # 设备上报 Key（读写）
 ```
+
+- **更换 Key**：删除对应文件并重启容器即可重新生成（`docker exec starmeter-hub rm /data/view-token && docker restart starmeter-hub`），或在环境变量里显式指定 `STARMETER_HUB_AGENT_TOKEN` / `STARMETER_HUB_VIEW_TOKEN`（环境变量优先于文件）。
+- **仓库内本地构建镜像**：`docker compose -f docker/hub/docker-compose.yml up -d --build`（同目录 `.env` 可设 `STARMETER_HUB_PORT`、`STARMETER_HUB_BIND=0.0.0.0`、`TZ=Asia/Shanghai`）。
 
 ---
 
 ## 方式二：从源码直接构建运行
 
-构建前提：**Rust 1.89+**；在 Debian / Ubuntu 等 Linux 服务器上还需先安装 OpenSSL 开发依赖：
+需要 **Node.js 22+**（编译网页看板）和 **Rust 1.89+**；Debian / Ubuntu 还需先装 OpenSSL 开发依赖：
 
 ```sh
 sudo apt update && sudo apt install -y pkg-config libssl-dev
 ```
 
-构建并直接运行（无需传密钥，首次启动自动生成并打印密钥，同时保存在 `./starmeter-hub-data/agent-token`；如需内嵌同一套网页版，需 Node.js 22+ 先编前端）：
+在仓库根目录一条命令构建前端、编译并运行（自动生成两把 Key 并保存在 `./starmeter-hub-data/`）：
 
 ```sh
 npm --prefix app ci && npm --prefix app run build && cargo build --release --locked -p starmeter-hub && ./target/release/starmeter-hub
 ```
-
-如需自定义端口或数据目录，只需加上 `--listen` / `--data`（例如 `./target/release/starmeter-hub --listen 127.0.0.1:18080`）。
 
 常用参数与环境变量（全部可选）：
 
 | 参数 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `--listen <HOST:PORT>` | `STARMETER_HUB_LISTEN` | `0.0.0.0:9870` | 监听地址与端口 |
-| `--data <DIR>` | `STARMETER_HUB_DATA` | `./starmeter-hub-data` | SQLite 数据与密钥保存目录 |
-| `--agent-token <TOKEN>` | `STARMETER_HUB_AGENT_TOKEN` | 首次启动自动生成并持久化 | 自定义上报口令（一般无需填写） |
-| `--view-token <TOKEN>` | `STARMETER_HUB_VIEW_TOKEN` | 同自动生成的口令 | 可选：单独的只读网页看板口令 |
+| `--data <DIR>` | `STARMETER_HUB_DATA` | `./starmeter-hub-data` | SQLite 数据库与 Key 保存目录 |
+| `--agent-token <TOKEN>` | `STARMETER_HUB_AGENT_TOKEN` | 首次启动自动生成 | 设备上报 Key（优先于文件） |
+| `--view-token <TOKEN>` | `STARMETER_HUB_VIEW_TOKEN` | 首次启动自动生成 | 只读看板 Key（优先于文件） |
 
 ---
 
-## 绑定自定义域名与 HTTPS
+## 绑定域名与 HTTPS
 
-Hub 本身使用 HTTP 协议；公网访问请放在反向代理或内网穿透后面，用你自己的域名提供 HTTPS：
+公网使用请放在反代或隧道后提供 HTTPS：
 
-### Caddy（自动签发 HTTPS 证书）
+### Caddy（自动签发证书）
 
 ```caddyfile
 hub.example.com {
@@ -132,20 +137,21 @@ server {
 }
 ```
 
-也可以直接使用 **Cloudflare Tunnel**（将 Public Hostname 指向 `http://127.0.0.1:9870`）或 **Tailscale / WireGuard** 内网直连（如 `http://100.x.y.z:9870`）。
+也可以用 **Cloudflare Tunnel**（指向 `http://127.0.0.1:9870`），或在局域网 / **Tailscale / WireGuard** 里把容器端口绑到 `9870:9870` 后直连 `http://<服务器IP>:9870`。
 
 ---
 
 ## 接入设备与打开看板
 
-1. **浏览器查看网页看板**：打开 `https://hub.example.com`（或 `http://<服务器IP>:9870`），输入 `VIEW_TOKEN`（或 `AGENT_TOKEN`）即可查看所有设备的在线状态、实时输出、用量统计、API 余额和订阅额度。
-2. **Mac / Windows / Linux 桌面端**：打开 **设置 → Hub → 自建 Hub → 连接自建 Hub…**，填入 Hub 地址（如 `https://hub.example.com` 或 `http://192.168.1.10:9870`）和上报口令。桌面端会自动上报本机数据，并把其他设备拉回面板合并或按单机切换查看。
-3. **无头 Linux / macOS 服务器探针**：安装 `starmeter` 命令行后执行：
+1. **打开网页看板**：浏览器访问 `https://hub.example.com`（或 `http://<服务器IP>:9870`），输入 **看板 Key**（`view-token`）即可查看所有设备的在线状态、实时速度、用量统计、API 余额和订阅额度；用上报 Key 登录可在页面上移除退役设备。
+2. **Mac / Windows / Linux 桌面端**：打开 **设置 → Hub → 自建 Hub → 连接自建 Hub…**，填 Hub 地址和 **上报 Key**（`agent-token`）。桌面端会上报本机数据，并把其他设备拉回面板合并或按单机查看。
+3. **Linux / macOS 服务器命令行上报**：安装 `starmeter` 命令行后执行：
 
 ```sh
-starmeter agent init --hub https://hub.example.com --token "<上报口令>" --name "prod-gpu-1"
-starmeter agent install-service   # 自动安装并启动 systemd / launchd 后台服务
+starmeter agent init --hub https://hub.example.com --token "<上报Key>" --name "prod-gpu-1"
+starmeter agent install-service   # 生成 systemd / launchd 服务文件，并打印启用与启动命令
 starmeter agent status            # 查看连接与上报状态
+starmeter agent leave             # 从 Hub 移除本机并清除本地配置
 ```
 
-如需在前台运行或由 tmux / 自定义 supervisor 托管，执行 `starmeter agent run` 即可。
+按 `install-service` 终端输出的命令启用并启动服务即可；如需前台运行，直接执行 `starmeter agent run`。

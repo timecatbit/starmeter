@@ -76,6 +76,8 @@ pub struct Runtime {
     pub host_cadence: Option<Cadence>,
     /// Dialogs, notices and files for actions; a desktop host also takes over refreshes and settings.
     pub host: Arc<dyn Host>,
+    /// Optional explicit device scope override (used by CLI so payback & cached views never leak the panel's saved scope; `DEV-3`).
+    pub device_scope_override: Option<String>,
     /// Settings and local metadata read once per render.
     memo: Mutex<Option<HashMap<String, Box<dyn Any + Send>>>>,
 }
@@ -121,6 +123,7 @@ impl Runtime {
             mac_app,
             host_cadence: None,
             host,
+            device_scope_override: None,
             memo: Mutex::new(None),
         }
     }
@@ -133,6 +136,7 @@ impl Runtime {
         }
         let mut next = Runtime::new(environment, &self.plugin);
         next.host = self.host.clone();
+        next.device_scope_override = self.device_scope_override.clone();
         next
     }
 

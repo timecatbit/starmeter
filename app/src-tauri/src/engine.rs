@@ -379,7 +379,7 @@ impl Engine {
             "set-range" => self.queue(|jobs| jobs.range = true),
             "prefetch-ranges" => self.queue(|jobs| jobs.prefetch = true),
             "refresh-live" | "set-collapse" | "set-expanded" | "set-theme" | "set-appearance" | "set-group"
-            | "move-module" | "reset-module-order" => {}
+            | "set-device-scope" | "move-module" | "reset-module-order" => {}
             _ => self.queue(|jobs| jobs.refresh = true),
         }
         Ok(preferences)

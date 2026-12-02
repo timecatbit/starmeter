@@ -203,13 +203,21 @@ fn status_error(action: &str, status: u16) -> String {
     }
 }
 
-/// Verifies WebDAV reachability and credentials with a read-only `PROPFIND` (falling back to `OPTIONS`).
+/// Verifies WebDAV reachability and credentials with `PROPFIND` (falling back to `OPTIONS`, and auto-creating
+/// the target directory via `MKCOL` on 404 so brand-new Nutstore/NAS subfolders work on first try; `DEV-6`).
 pub fn test_connection(cfg: &WebDavConfig) -> Result<(), String> {
     let base = cfg.url.trim().trim_end_matches('/');
     let probe_url = format!("{base}/");
     let propfind = send_dav(cfg, "PROPFIND", &probe_url, &[("Depth", "0".into())], None)?;
     if matches!(propfind.status, 200 | 204 | 207) {
         return Ok(());
+    }
+    if propfind.status == 404 {
+        let mkcol = send_dav(cfg, "MKCOL", &probe_url, &[], None)?;
+        if matches!(mkcol.status, 200 | 201 | 204 | 405) {
+            return Ok(());
+        }
+        return Err(status_error("创建目录", mkcol.status));
     }
     if matches!(propfind.status, 405 | 501) {
         let opts = send_dav(cfg, "OPTIONS", &probe_url, &[], None)?;
@@ -280,11 +288,25 @@ fn percent_encode_segment(input: &str) -> String {
     out
 }
 
-/// Content hash of a device payload EXCLUDING volatile `updatedAt`, so unchanged usage skips PUT and lets peers
-/// hit HTTP 304 Not Modified (`DAV-3`).
+/// Content hash of a device payload EXCLUDING volatile `updatedAt` and per-range `start`/`end` timestamps,
+/// so unchanged usage truly skips PUT and lets peers hit HTTP 304 Not Modified (`DAV-3`).
 fn stable_payload_digest(payload_bytes: &[u8]) -> String {
     if let Ok(Json::Object(mut obj)) = Json::parse(payload_bytes) {
         obj.remove("updatedAt");
+        if let Some(ranges) = obj.get("ranges").and_then(Json::as_object) {
+            let mut cleaned = Object::new();
+            for (k, entry) in ranges.iter() {
+                if let Some(entry_obj) = entry.as_object() {
+                    let mut c = entry_obj.clone();
+                    c.remove("start");
+                    c.remove("end");
+                    cleaned.insert(k.clone(), Json::Object(c));
+                } else {
+                    cleaned.insert(k.clone(), entry.clone());
+                }
+            }
+            obj.insert("ranges", Json::Object(cleaned));
+        }
         return py::sha256_hex(Json::Object(obj).serialized().as_bytes());
     }
     py::sha256_hex(payload_bytes)
@@ -430,13 +452,23 @@ pub fn sync_now(runtime: &Runtime, payload_bytes: &[u8], force: bool) -> Result<
             let mut upload_err: Option<String> = None;
             if force || digest != prev_digest || keepalive_due {
                 let put_url = format!("{}/{}", collection, percent_encode_segment(&my_file));
-                match send_dav(
-                    &cfg,
-                    "PUT",
-                    &put_url,
-                    &[("Content-Type", "application/json; charset=utf-8".into())],
-                    Some(payload_bytes.to_vec()),
-                ) {
+                let put_headers = [("Content-Type", "application/json; charset=utf-8".into())];
+                let first_put = send_dav(&cfg, "PUT", &put_url, &put_headers, Some(payload_bytes.to_vec()));
+                // If the remote `starmeter-devices/` collection was deleted externally while `mkcolUrl` was cached,
+                // recreate it and retry PUT once (`DEV-6`).
+                let final_put = match first_put {
+                    Ok(resp) if matches!(resp.status, 404 | 409) => {
+                        sync_state.remove("mkcolUrl");
+                        if ensure_collection(&cfg).is_ok() {
+                            sync_state.insert("mkcolUrl", collection.as_str());
+                            send_dav(&cfg, "PUT", &put_url, &put_headers, Some(payload_bytes.to_vec()))
+                        } else {
+                            Ok(resp)
+                        }
+                    }
+                    other => other,
+                };
+                match final_put {
                     Ok(resp) if (200..300).contains(&resp.status) => {
                         sync_state.insert("lastPutHash", digest);
                         sync_state.insert("lastPutAt", current_now);
@@ -466,7 +498,6 @@ pub fn sync_now(runtime: &Runtime, payload_bytes: &[u8], force: bool) -> Result<
                 if local_copy.parent() != Some(mirror.as_path()) {
                     continue;
                 }
-                active_files.insert(file.clone());
                 let mut headers = Vec::new();
                 if local_copy.is_file()
                     && let Some(etag) = prev_etags.get(&file)
@@ -478,12 +509,14 @@ pub fn sync_now(runtime: &Runtime, payload_bytes: &[u8], force: bool) -> Result<
                     Ok(r) => r,
                     Err(_) => {
                         if local_copy.is_file() {
+                            active_files.insert(file.clone());
                             count += 1;
                         }
                         continue;
                     }
                 };
                 if resp.status == 304 {
+                    active_files.insert(file.clone());
                     if let Some(etag) = prev_etags.remove(&file) {
                         next_etags.insert(file, etag);
                     }
@@ -493,12 +526,15 @@ pub fn sync_now(runtime: &Runtime, payload_bytes: &[u8], force: bool) -> Result<
                     && parsed.get("schema") == Some(&Json::Int(1))
                     && parsed.get("ranges").and_then(Json::as_object).is_some()
                 {
+                    active_files.insert(file.clone());
                     let _ = files::replace_atomically(&local_copy, &resp.body, ".dav-", || Ok(()));
                     if let Some(etag) = resp.header("etag") {
                         next_etags.insert(file, etag);
                     }
                     count += 1;
                 }
+                // Only record `file` as active once GET succeeds (200/304) or hits a transient transport error;
+                // a 404/410 from a deleted peer in `_manifest.json` is immediately pruned (`DAV-4`).
             }
 
             // Prune deleted remote devices from local cache mirror.
@@ -537,11 +573,16 @@ pub fn sync_now(runtime: &Runtime, payload_bytes: &[u8], force: bool) -> Result<
     res
 }
 
-/// Best-effort deletion of this computer's file on WebDAV when the user stops WebDAV sync.
-pub fn delete_remote_device(state_dir: &Path, device_id: &str) {
-    let Some(cfg) = load_config(state_dir) else { return };
+/// Deletes this computer's file on WebDAV when the user stops WebDAV sync, returning an error if unreachable (`DAV-4`).
+pub fn delete_remote_device(state_dir: &Path, device_id: &str) -> Result<(), String> {
+    let Some(cfg) = load_config(state_dir) else { return Ok(()) };
     let url = format!("{}/{device_id}.json", cfg.collection_url());
-    let _ = send_dav(&cfg, "DELETE", &url, &[], None);
+    let resp = send_dav(&cfg, "DELETE", &url, &[], None)?;
+    if matches!(resp.status, 200 | 202 | 204 | 404 | 410) {
+        Ok(())
+    } else {
+        Err(status_error("删除远端文件", resp.status))
+    }
 }
 
 #[cfg(test)]
@@ -761,7 +802,7 @@ mod tests {
         assert_eq!(a.other_devices().len(), 1);
 
         // Deleting B removes it on next sync of A.
-        delete_remote_device(Path::new(&b.state_dir), &b.device_id());
+        let _ = delete_remote_device(Path::new(&b.state_dir), &b.device_id());
         assert!(a.publish_device(true));
         assert_eq!(a.other_devices().len(), 0);
 
@@ -784,10 +825,36 @@ mod tests {
         assert!(!same_origin("https://dav.jianguoyun.com/dav", "http://192.168.1.5:5244/dav"));
         assert!(!same_origin("https://a.example.com/dav", "https://b.example.com/dav"));
 
-        // DAV-3: stable_payload_digest ignores volatile updatedAt.
-        let p1 = Json::Object(object! { "schema" => 1, "updatedAt" => 1000.0, "ranges" => object! {} }).serialized();
-        let p2 = Json::Object(object! { "schema" => 1, "updatedAt" => 9999.0, "ranges" => object! {} }).serialized();
+        // DAV-3: stable_payload_digest ignores volatile updatedAt AND per-range start/end while detecting usage changes.
+        let p1 = Json::Object(object! {
+            "schema" => 1,
+            "updatedAt" => 1000.0,
+            "ranges" => object! {
+                "today" => object! { "start" => 100.0, "end" => 1000.0, "day" => "2026-12-02", "sources" => object! { "claude" => object! { "summary" => object! { "totalTokens" => 50 } } } },
+                "24h" => object! { "start" => 500.0, "end" => 1000.0, "day" => Json::Null, "sources" => object! {} },
+            },
+        })
+        .serialized();
+        let p2 = Json::Object(object! {
+            "schema" => 1,
+            "updatedAt" => 1600.0,
+            "ranges" => object! {
+                "today" => object! { "start" => 100.0, "end" => 1600.0, "day" => "2026-12-02", "sources" => object! { "claude" => object! { "summary" => object! { "totalTokens" => 50 } } } },
+                "24h" => object! { "start" => 1100.0, "end" => 1600.0, "day" => Json::Null, "sources" => object! {} },
+            },
+        })
+        .serialized();
+        let p3 = Json::Object(object! {
+            "schema" => 1,
+            "updatedAt" => 1600.0,
+            "ranges" => object! {
+                "today" => object! { "start" => 100.0, "end" => 1600.0, "day" => "2026-12-02", "sources" => object! { "claude" => object! { "summary" => object! { "totalTokens" => 99 } } } },
+                "24h" => object! { "start" => 1100.0, "end" => 1600.0, "day" => Json::Null, "sources" => object! {} },
+            },
+        })
+        .serialized();
         assert_eq!(stable_payload_digest(p1.as_bytes()), stable_payload_digest(p2.as_bytes()));
+        assert_ne!(stable_payload_digest(p1.as_bytes()), stable_payload_digest(p3.as_bytes()));
 
         // DAV-4: display_url preserves Nextcloud email paths & strips passwords containing '@'.
         let cfg = WebDavConfig {

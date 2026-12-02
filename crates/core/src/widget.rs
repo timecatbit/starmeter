@@ -15,22 +15,6 @@ pub fn snapshot_path(state_dir: &Path) -> PathBuf {
     state_dir.join("widget-snapshot.json")
 }
 
-fn grouped(n: i64) -> String {
-    let neg = n < 0;
-    let digits = n.unsigned_abs().to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + usize::from(neg));
-    if neg {
-        out.push('-');
-    }
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
-}
-
 fn format_tokens(n: f64) -> String {
     if n >= 1e9 {
         format!("{:.2}B", n / 1e9)
@@ -43,13 +27,12 @@ fn format_tokens(n: f64) -> String {
     }
 }
 
-/// Matches panel currency formatting: `< 100` uses 2 decimals, `>= 100` uses comma-grouped integer (`WID-4`).
+/// Matches panel Summary currency formatting (`WID-6`): always two decimals like `$12.34` / `$1234.56`.
 fn format_money(cost_usd: Option<f64>, unit: &Object) -> String {
     let Some(usd) = cost_usd else { return "—".into() };
     let symbol = unit.get("symbol").and_then(Json::as_str).unwrap_or("$");
     let rate = unit.get("rate").and_then(Json::number).unwrap_or(1.0);
-    let v = usd * rate;
-    if v < 100.0 { format!("{symbol}{v:.2}") } else { format!("{symbol}{}", grouped(v.round_ties_even() as i64)) }
+    format!("{symbol}{:.2}", usd * rate)
 }
 
 fn read_language(state_dir: &Path) -> String {
@@ -61,10 +44,11 @@ fn read_language(state_dir: &Path) -> String {
 }
 
 /// Builds the sanitized WidgetKit snapshot from today's usage and already-built panel entries (ZERO nested
-/// `runtime.render()` calls, ZERO extra cache reads; `WID-1`, `WID-2`, `WID-4`).
+/// `runtime.render()` calls; `WID-1`, `WID-2`, `WID-4`, `WID-5`, `WID-6`).
 pub fn build_snapshot(runtime: &Runtime, dashboard: &Object, entries: &[Json]) -> Object {
     let unit = dashboard.get("currency").and_then(Json::as_object).cloned().unwrap_or_default();
     let is_today = dashboard.get("rangeKey").and_then(Json::as_str) == Some("today");
+    let scope_is_all = matches!(dashboard.get("deviceScope").and_then(Json::as_str), None | Some("all") | Some(""));
 
     let mut total_tokens = 0.0_f64;
     let mut total_requests = 0i64;
@@ -74,7 +58,7 @@ pub fn build_snapshot(runtime: &Runtime, dashboard: &Object, entries: &[Json]) -
     let mut tools_rows: Vec<(f64, f64, Object)> = Vec::new();
     let mut devices = 1i64;
 
-    if is_today {
+    if is_today && scope_is_all {
         let parts = summary_parts(dashboard);
         for part in &parts {
             if part.get("available") != Some(&Json::Bool(true)) {
@@ -111,10 +95,12 @@ pub fn build_snapshot(runtime: &Runtime, dashboard: &Object, entries: &[Json]) -
             }
         }
         devices = dashboard.get("devices").and_then(Json::integer).map(|n| n + 1).unwrap_or(1);
-    } else if let Some((_, summaries)) = runtime.today_counted() {
-        // Panel is viewing 7d/month/etc.: compute today's summary independently so WidgetKit never labels another
-        // range's total as "今日" (`WID-2`).
-        for summary in &summaries {
+    } else if let Some((dev_count, rows, any_error)) = runtime.today_widget_breakdown() {
+        // Panel is viewing another range (7d/month) or a single remote computer: compute today's complete merged
+        // summary + per-tool rows directly from today's verified calendar-day cache (`WID-5`, `WID-6`).
+        devices = dev_count;
+        partial = any_error;
+        for (id, label, summary) in &rows {
             let tok = summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
             let req = summary.get("requests").and_then(Json::number).unwrap_or(0.0).round() as i64;
             let cost = summary_cost_value(summary).and_then(|v| v.python_float());
@@ -127,6 +113,19 @@ pub fn build_snapshot(runtime: &Runtime, dashboard: &Object, entries: &[Json]) -
             if let Some(c) = cost {
                 total_cost += c;
                 has_cost = true;
+            }
+            if tok > 0.0 || req > 0 {
+                tools_rows.push((
+                    cost.unwrap_or(-1.0),
+                    tok,
+                    object! {
+                        "id" => id.as_str(),
+                        "name" => label.as_str(),
+                        "costText" => format_money(cost, &unit),
+                        "tokensText" => format_tokens(tok),
+                        "requests" => req,
+                    },
+                ));
             }
         }
     }
@@ -155,34 +154,28 @@ pub fn build_snapshot(runtime: &Runtime, dashboard: &Object, entries: &[Json]) -
     }
 }
 
-/// Atomically writes `widget-snapshot.json` into `<state_dir>` on macOS, skipping disk writes when the content
-/// (including calendar `day` and `lang`) hasn't changed.
+/// Atomically writes `widget-snapshot.json` into `<state_dir>` on macOS, refreshing `updatedAt` at least every
+/// 15 minutes while Starmeter is alive so an idle-but-running App doesn't look stale in the widget (`WID-6`).
 pub fn write_snapshot(runtime: &Runtime, dashboard: &Object, entries: &[Json]) {
     let mut payload = build_snapshot(runtime, dashboard, entries);
-    // If panel is not on "today", preserve previously recorded today `tools` breakdown for the same calendar day
-    // so Large widget doesn't lose today's per-tool list while browsing 7d/month.
     let state_dir = Path::new(&runtime.state_dir);
     let target = snapshot_path(state_dir);
     let existing = std::fs::read(&target).ok().and_then(|d| Json::parse(&d).ok()).and_then(|v| v.as_object().cloned());
-    if dashboard.get("rangeKey").and_then(Json::as_str) != Some("today")
-        && let Some(prev) = &existing
-        && prev.get("day") == payload.get("day")
-        && let Some(prev_tools) = prev.get("tools").and_then(Json::as_array)
-        && !prev_tools.is_empty()
-    {
-        payload.insert("tools", Json::Array(prev_tools.clone()));
-    }
 
-    // Hash without `updatedAt` so identical renders don't churn disk.
+    // Hash without `updatedAt` so identical renders don't churn disk every few seconds.
     let mut comparable = payload.clone();
     comparable.remove("updatedAt");
     let content_hash = py::sha256_hex(Json::Object(comparable).serialized().as_bytes());
     payload.insert("hash", content_hash.as_str());
 
+    let current_now = now();
+    let prev_ts = existing.as_ref().and_then(|prev| prev.get("updatedAt")?.number()).unwrap_or(0.0);
     let unchanged = existing
         .as_ref()
         .and_then(|prev| prev.get("hash")?.as_str())
-        .is_some_and(|prev_hash| prev_hash == content_hash);
+        .is_some_and(|prev_hash| prev_hash == content_hash)
+        && current_now - prev_ts >= 0.0
+        && current_now - prev_ts < 900.0;
     if unchanged {
         return;
     }

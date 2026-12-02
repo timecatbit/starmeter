@@ -392,7 +392,8 @@ fn resolve_cli_device(runtime: &Runtime, requested: &str, words: Words) -> Resul
     if wanted.eq_ignore_ascii_case("local") || wanted == my_id {
         return Ok(("local".into(), Some(my_name)));
     }
-    let others = runtime.other_devices();
+    // Exclude expired (> 2d) synced devices so `--device` never silently resolves to an empty 0 view (`DEV-3`).
+    let others = runtime.fresh_other_devices();
     let mut name_matches: Vec<(String, String)> = Vec::new();
     if wanted.eq_ignore_ascii_case(&my_name) {
         name_matches.push(("local".into(), my_name.clone()));
@@ -435,13 +436,14 @@ fn resolve_cli_device(runtime: &Runtime, requested: &str, words: Words) -> Resul
 }
 
 /// Everything one run shows, read the way the homepage reads it.
-fn read(runtime: &Runtime, options: &Options, words: Words) -> Result<(report::Report, bool), String> {
+fn read(runtime: &mut Runtime, options: &Options, words: Words) -> Result<(report::Report, bool), String> {
     first_run(runtime);
     if options.refresh {
         runtime.refresh_quotas(true);
     }
     // Without `--device`, CLI always defaults to `"all"` so the panel's last single-device view never silently changes
-    // script or terminal output (`DEV-3`).
+    // script or terminal output (`DEV-3`). Setting `device_scope_override` ensures cached views & subscription
+    // payback rows follow the CLI scope too.
     let (resolved_scope, explicit_name) = match options.device.as_deref() {
         Some(requested) => {
             let (s, n) = resolve_cli_device(runtime, requested, words)?;
@@ -449,6 +451,7 @@ fn read(runtime: &Runtime, options: &Options, words: Words) -> Result<(report::R
         }
         None => ("all".to_string(), None),
     };
+    runtime.device_scope_override = Some(resolved_scope.clone());
     let loaded = if options.command == Command::Quota {
         (None, None)
     } else {
@@ -531,8 +534,8 @@ pub fn main(arguments: &[String]) -> i32 {
         Command::Version => return emit(&mut out, &format!("starmeter {VERSION}\n"), 0),
         _ => {}
     }
-    let runtime = runtime(std::env::vars().collect());
-    let (report, failed) = match read(&runtime, &options, words) {
+    let mut runtime = runtime(std::env::vars().collect());
+    let (report, failed) = match read(&mut runtime, &options, words) {
         Ok(done) => done,
         Err(problem) => {
             eprintln!("starmeter: {problem}");

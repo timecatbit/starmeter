@@ -12,7 +12,7 @@
   import { font, width as measure } from './lib/measure';
   import { pageIn, pageOut } from './lib/motion';
   import { answer as answerQuestion, ask, show as showQuestion } from './lib/ask.svelte';
-  import { chooseLanguage, localize, reads, restoreLanguage, source, t } from './lib/i18n.svelte';
+  import { chooseLanguage, language, localize, reads, restoreLanguage, source, t } from './lib/i18n.svelte';
   import { chooseUpdateHints, markUpdatesSeen, pendingUpdates, updateHints } from './lib/updateHints.svelte';
   import { chooseStyle, followStyle, restoreStyle, style } from './lib/style.svelte';
   import { phone, phoneStatus } from './lib/phone.svelte';
@@ -249,10 +249,10 @@
     // Always cancel any pending frame first so an A -> B -> A change never fires a stale resize for B.
     cancelAnimationFrame(resizeFrame);
     if (size === lastSize) return;
-    // Animate smoothly when switching pages/widths; snap height in 1 frame when staying on the same page
-    // (e.g. opening/closing InlineAsk for WebDAV/Hub) so macOS NSWindow doesn't vertically sweep the whole page.
-    const samePageHeightOnly = view === lastSizedView && w === lastSizedWidth;
-    const animate = !panel.reduceMotion && !samePageHeightOnly;
+    // Animate smoothly when switching pages/widths or expanding cards; snap height in 1 frame only when an inline
+    // prompt (`InlineAsk`) is active on the same page so macOS NSWindow doesn't vertically sweep the form (`DEV-6`).
+    const samePageAsk = view === lastSizedView && w === lastSizedWidth && !!ask.current;
+    const animate = !panel.reduceMotion && !samePageAsk;
     // Coalesce rapid same-transition size changes (e.g. viewKey width change + Scroller's real height 1 frame later)
     // into a single shell.resize call so entering settings/detail pages never triggers two back-to-back animations (PERF-11).
     resizeFrame = requestAnimationFrame(() => {
@@ -576,7 +576,7 @@
       if (mine !== picks) return;
       if (onHub && error instanceof Error && error.name === 'HubAuthError') {
         hubAuthNeeded = true;
-        hubAuthError = error.message;
+        hubAuthError = (error as { rejected?: boolean }).rejected ? error.message : null;
         phoneProblem = null;
         return;
       }
@@ -1031,24 +1031,27 @@
   onpointermove={() => { if (pinned) showChrome(); }} onpointerleave={() => { if (pinned && !cornerFrom) showChrome(700); }}
   style:width={inTauri ? '100vw' : onPhone || keyless ? null : `${panelWidth}px`} style:height={inTauri ? '100vh' : onPhone || keyless ? null : `${panelHeight}px`}>
   {#if hubAuthNeeded}
-    <!-- Self-hosted Starmeter Hub login gate: same midnight sky aesthetic, asks for the Hub token once. -->
+    <!-- Self-hosted Starmeter Hub login gate: same midnight sky aesthetic, asks for the Hub key once. -->
     <div class="phone-gate hub-gate" role="dialog" aria-label="Starmeter Hub">
+      <button class="hub-lang-toggle" type="button" onclick={() => chooseLanguage(language.current === 'zh' ? 'zh-Hant' : language.current === 'zh-Hant' ? 'en' : 'zh')}>
+        {language.current === 'en' ? 'EN' : language.current === 'zh-Hant' ? '繁' : '中'}
+      </button>
       <span class="gate-glyph"><Icon name="server.rack" size={30} /></span>
       <h1 class="gate-title">Starmeter Hub</h1>
-      <p class="gate-detail">{t('请输入 Hub 密钥以查看多台设备的聚合用量与在线状态。')}</p>
+      <p class="gate-detail">{t('请输入看板 Key 查看多台设备的聚合用量与在线状态（只读更安全，也可用上报 Key 管理设备）。')}</p>
       <form class="hub-form" onsubmit={submitHubToken}>
-        <input class="hub-input" type="password" bind:value={hubTokenInput} placeholder={t('输入 Hub 密钥')} autocomplete="current-password" />
+        <input class="hub-input" type="password" bind:value={hubTokenInput} placeholder={t('输入看板 Key 或上报 Key')} autocomplete="current-password" />
         <button class="hub-btn" type="submit" disabled={hubSubmitting || !hubTokenInput.trim()}>{t('登录')}</button>
       </form>
       {#if hubAuthError}<p class="hub-err" role="alert">{t(hubAuthError)}</p>{/if}
-      <p class="hub-tip">{t('查看密钥：docker logs starmeter-hub 或 cat ./data/agent-token')}</p>
+      <p class="hub-tip">{t('查看密钥：docker exec starmeter-hub cat /data/view-token（源码运行见数据目录 view-token）')}</p>
     </div>
   {:else if phoneGate}
-    <!-- A phone link that can't open the panel: why, and where the right one comes from, in the panel's place. -->
+    <!-- A phone/Hub link that can't open the panel: why, and where the right one comes from, in the panel's place. -->
     <div class="phone-gate" role="status">
-      <span class="gate-glyph"><Icon name="iphone" size={30} /></span>
-      <h1 class="gate-title">{t(keyless ? '链接不完整' : '链接打不开')}</h1>
-      <p class="gate-detail">{t(keyless ? '手机查看的链接要带上 # 后面的口令。请在电脑的“在手机上看”里扫码，或点二维码下的链接复制。' : phoneProblem ?? '')}</p>
+      <span class="gate-glyph"><Icon name={onHub ? 'server.rack' : 'iphone'} size={30} /></span>
+      <h1 class="gate-title">{t(onHub ? '连不上自建 Hub' : keyless ? '链接不完整' : '链接打不开')}</h1>
+      <p class="gate-detail">{t(onHub ? (phoneProblem ?? '请检查 Hub 服务状态后重试。') : keyless ? '手机查看的链接要带上 # 后面的口令。请在电脑的“在手机上看”里扫码，或点二维码下的链接复制。' : phoneProblem ?? '')}</p>
     </div>
   {:else}
   {#key viewKey}
@@ -1280,6 +1283,14 @@
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
   }
   /* Over 网页版: a pane of its glass, tinted by the warning, within the notch's safe area. */
+  .hub-gate { position: relative; }
+  .hub-lang-toggle {
+    position: absolute; top: 18px; right: 18px;
+    padding: 4px 10px; border-radius: 999px; font: inherit; font-size: 12px; font-weight: 600;
+    color: var(--secondary); background: color-mix(in srgb, var(--fill) 70%, transparent);
+    border: 1px solid var(--separator); cursor: pointer;
+  }
+  .hub-lang-toggle:hover { color: var(--label); }
   .phone-problem.staged {
     left: max(16px, env(safe-area-inset-left));
     right: max(16px, env(safe-area-inset-right));

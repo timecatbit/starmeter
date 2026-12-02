@@ -34,8 +34,10 @@ const FALLBACK_HTML: &str = "<!doctype html><meta charset=\"utf-8\"><title>Starm
 <code>ghcr.io/timecatbit/starmeter-hub:latest</code>.</p></body>";
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 4 << 20;
-const MAX_CONCURRENT_CONNS: usize = 64;
+const MAX_CONCURRENT_CONNS: usize = 128;
+const TOTAL_HEADER_DEADLINE: Duration = Duration::from_secs(5);
 const TOTAL_READ_DEADLINE: Duration = Duration::from_secs(10);
+const TOTAL_WRITE_DEADLINE: Duration = Duration::from_secs(10);
 
 struct ServerState {
     store: HubStore,
@@ -56,21 +58,27 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-/// Persists an auto-generated agent token in `<data_dir>/agent-token` (0600) so container/process restarts keep the
-/// same token instead of breaking all agents (`HUB-3`, `HUB-9`).
-/// Returns `(token, newly_created)`.
-fn load_or_create_agent_token(data_dir: &Path) -> Result<(String, bool), String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TokenSource {
+    EnvOrFlag,
+    Generated,
+    SavedFile,
+}
+
+/// Persists an auto-generated token in `<data_dir>/<filename>` (0600) so container/process restarts keep the
+/// same key instead of breaking agents or browsers (`HUB-3`, `HUB-9`, `HUB-14`, `HUB-21`).
+fn load_or_create_token_file(data_dir: &Path, filename: &str) -> Result<(String, TokenSource), String> {
     files::make_directory(data_dir, 0o700).map_err(|e| e.to_string())?;
-    let path = data_dir.join("agent-token");
+    let path = data_dir.join(filename);
     if let Ok(raw) = std::fs::read_to_string(&path) {
         let tok = raw.trim();
         if tok.len() >= 16 {
-            return Ok((tok.to_string(), false));
+            return Ok((tok.to_string(), TokenSource::SavedFile));
         }
     }
     let tok = runtime::random_hex(24);
     files::replace_atomically(&path, format!("{tok}\n").as_bytes(), ".token-", || Ok(())).map_err(|e| e.to_string())?;
-    Ok((tok, true))
+    Ok((tok, TokenSource::Generated))
 }
 
 #[derive(Clone)]
@@ -78,8 +86,9 @@ struct Config {
     listen: String,
     data_dir: PathBuf,
     agent_token: String,
+    agent_source: TokenSource,
     view_token: Option<String>,
-    generated_token: bool,
+    view_source: Option<TokenSource>,
 }
 
 fn parse_args() -> Result<Option<Config>, String> {
@@ -98,8 +107,8 @@ fn parse_args() -> Result<Option<Config>, String> {
                      Options:\n  \
                        --listen <HOST:PORT>       Listen address (default: 0.0.0.0:9870, env: STARMETER_HUB_LISTEN)\n  \
                        --data <DIR>               SQLite data directory (default: ./starmeter-hub-data, env: STARMETER_HUB_DATA)\n  \
-                       --agent-token <TOKEN>      Token agents use to report (env: STARMETER_HUB_AGENT_TOKEN)\n  \
-                       --view-token <TOKEN>       Optional read-only token for dashboard & API (env: STARMETER_HUB_VIEW_TOKEN)\n  \
+                       --agent-token <TOKEN>      Token devices use to upload (env: STARMETER_HUB_AGENT_TOKEN)\n  \
+                       --view-token <TOKEN>       Read-only token for web dashboard (env: STARMETER_HUB_VIEW_TOKEN)\n  \
                        -V, --version              Print version",
                     starmeter_core::VERSION
                 );
@@ -119,13 +128,27 @@ fn parse_args() -> Result<Option<Config>, String> {
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    let mut generated_token = false;
-    if agent_token.trim().is_empty() {
-        let (tok, created) = load_or_create_agent_token(&data_dir)?;
+    let agent_source = if agent_token.trim().is_empty() {
+        let (tok, src) = load_or_create_token_file(&data_dir, "agent-token")?;
         agent_token = tok;
-        generated_token = created;
-    }
-    Ok(Some(Config { listen, data_dir, agent_token, view_token, generated_token }))
+        src
+    } else {
+        agent_token = agent_token.trim().to_string();
+        TokenSource::EnvOrFlag
+    };
+    let view_source = if let Some(tok) = &mut view_token {
+        *tok = tok.trim().to_string();
+        Some(TokenSource::EnvOrFlag)
+    } else if agent_source != TokenSource::EnvOrFlag {
+        // Zero-config mode: also generate & persist a separate read-only view key so browsers don't store the
+        // write/delete agent key (`HUB-3`, `HUB-21`, `DOC-4`).
+        let (tok, src) = load_or_create_token_file(&data_dir, "view-token")?;
+        view_token = Some(tok);
+        Some(src)
+    } else {
+        None
+    };
+    Ok(Some(Config { listen, data_dir, agent_token, agent_source, view_token, view_source }))
 }
 
 struct RequestHead {
@@ -288,6 +311,24 @@ fn has_non_finite(value: &Json) -> bool {
     }
 }
 
+/// Writes all bytes before `deadline`, adjusting the socket write timeout on every chunk so slow readers of
+/// large static assets (e.g. bundled fonts) cannot stall worker slots past `TOTAL_WRITE_DEADLINE` (`HUB-21`).
+fn write_all_with_deadline(stream: &mut TcpStream, mut data: &[u8], deadline: Instant) -> bool {
+    while !data.is_empty() {
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        let _ = stream.set_write_timeout(Some(rem));
+        match stream.write(data) {
+            Ok(0) => return false,
+            Ok(n) => data = &data[n..],
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
 fn write_response_with_cache(
     stream: &mut TcpStream,
     status: u16,
@@ -296,12 +337,14 @@ fn write_response_with_cache(
     cache_control: &str,
     body: &[u8],
 ) {
+    let deadline = Instant::now() + TOTAL_WRITE_DEADLINE;
     let header = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.write_all(body);
+    if write_all_with_deadline(stream, header.as_bytes(), deadline) {
+        let _ = write_all_with_deadline(stream, body, deadline);
+    }
     let _ = stream.flush();
 }
 
@@ -345,9 +388,10 @@ fn has_view_auth(state: &ServerState, head: &RequestHead) -> bool {
 }
 
 fn handle(state: &ServerState, mut stream: TcpStream) {
+    let header_deadline = Instant::now() + TOTAL_HEADER_DEADLINE;
     let deadline = Instant::now() + TOTAL_READ_DEADLINE;
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-    let head = match read_request_head(&mut stream, deadline) {
+    let _ = stream.set_write_timeout(Some(TOTAL_WRITE_DEADLINE));
+    let head = match read_request_head(&mut stream, header_deadline) {
         Ok(h) => h,
         Err(HeadError::Closed) => return,
         Err(HeadError::BadRequest) => {
@@ -595,8 +639,14 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             let range = query_param(&head.query, "range").unwrap_or("today");
             let group = query_param(&head.query, "group").unwrap_or("tool");
             let device = query_param(&head.query, "device");
+            let can_delete = has_agent_auth(state, &head);
             match state.store.snapshot(range, group, device, now(), assets::logo_svg) {
-                Ok(snap) => write_json(&mut stream, 200, "OK", &Json::Object(snap)),
+                Ok(mut snap) => {
+                    if let Some(dash) = snap.get_mut("dashboard").and_then(Json::as_object_mut) {
+                        dash.insert("hubCanDelete", can_delete);
+                    }
+                    write_json(&mut stream, 200, "OK", &Json::Object(snap));
+                }
                 Err(err) => {
                     write_json(&mut stream, 500, "Internal Server Error", &Json::Object(object! { "error" => err }))
                 }
@@ -679,17 +729,46 @@ fn main() {
         cfg.listen,
         cfg.data_dir.display()
     );
-    let token_path = cfg.data_dir.join("agent-token");
-    if cfg.generated_token {
+    let display_url =
+        if let Some(port) = cfg.listen.strip_prefix("0.0.0.0:").or_else(|| cfg.listen.strip_prefix("[::]:")) {
+            format!("http://127.0.0.1:{port}（远程请用反代域名或 http://<服务器IP>:{port}）")
+        } else {
+            format!("http://{}", cfg.listen)
+        };
+    let agent_path = cfg.data_dir.join("agent-token");
+    let view_path = cfg.data_dir.join("view-token");
+    let newly_generated = cfg.agent_source == TokenSource::Generated || cfg.view_source == Some(TokenSource::Generated);
+    if newly_generated {
         eprintln!("================================================================");
-        eprintln!("  Starmeter Hub 首次启动，已自动生成并保存密钥（重启不变）:");
-        eprintln!("  Token: {}", cfg.agent_token);
-        eprintln!("  文件 : {}", token_path.display());
-        eprintln!("  看板 : 浏览器打开 http://{} 输入上方 Token 登录", cfg.listen);
-        eprintln!("  探针 : starmeter agent init --hub http://<你的Hub地址> --token {}", cfg.agent_token);
+        eprintln!("  Starmeter Hub 首次启动，已自动生成并保存两把 Key（重启不变）:");
+        if let Some(vt) = &cfg.view_token {
+            eprintln!("  看板 Key (只读，浏览器打开看板用): {vt}");
+            eprintln!("    文件: {}", view_path.display());
+        }
+        eprintln!("  上报 Key (读写，各设备上报用)    : {}", cfg.agent_token);
+        eprintln!("    文件: {}", agent_path.display());
+        eprintln!("  打开看板: {display_url}");
+        eprintln!("  Linux 上报: starmeter agent init --hub <你的Hub地址> --token {}", cfg.agent_token);
         eprintln!("================================================================");
-    } else if token_path.is_file() {
-        eprintln!("starmeter-hub: using saved token from {}", token_path.display());
+    } else {
+        match cfg.agent_source {
+            TokenSource::EnvOrFlag => {
+                eprintln!("starmeter-hub: agent key loaded from env/flag (STARMETER_HUB_AGENT_TOKEN / --agent-token)");
+            }
+            TokenSource::SavedFile => {
+                eprintln!("starmeter-hub: agent key loaded from {}", agent_path.display());
+            }
+            TokenSource::Generated => {}
+        }
+        match cfg.view_source {
+            Some(TokenSource::EnvOrFlag) => {
+                eprintln!("starmeter-hub: view key loaded from env/flag (STARMETER_HUB_VIEW_TOKEN / --view-token)");
+            }
+            Some(TokenSource::SavedFile) => {
+                eprintln!("starmeter-hub: view key loaded from {}", view_path.display());
+            }
+            _ => {}
+        }
     }
     let state = Arc::new(ServerState { store, agent_token: cfg.agent_token, view_token: cfg.view_token });
     let active = Arc::new(AtomicUsize::new(0));
@@ -947,6 +1026,65 @@ mod tests {
             snap_dev.get("dashboard").and_then(|d| d.get("providers")).and_then(Json::as_array).unwrap().len(),
             1
         );
+        // HUB-21: view token sees hubCanDelete=false, agent token sees hubCanDelete=true.
+        assert_eq!(snap.get("dashboard").and_then(|d| d.get("hubCanDelete")).and_then(Json::as_bool), Some(false));
+        let snap_admin =
+            Json::parse(&get("/api/v1/snapshot?range=today&group=tool", Some("secret-agent-tok")).body).unwrap();
+        assert_eq!(snap_admin.get("dashboard").and_then(|d| d.get("hubCanDelete")).and_then(Json::as_bool), Some(true));
+        // HUB-19: device list stays deterministically sorted by name regardless of heartbeat recency.
+        let names: Vec<String> = snap
+            .get("dashboard")
+            .and_then(|d| d.get("deviceList"))
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(|d| d.get("name").and_then(Json::as_str).map(String::from))
+            .collect();
+        let mut sorted = names.clone();
+        sorted.sort_by_key(|s| s.to_ascii_lowercase());
+        assert_eq!(names, sorted);
+
+        // HUB-13: a device whose local clock is 1 hour fast (`updatedAt = now + 3600`) must still be counted!
+        let fast_clock_resp = post(
+            "/api/v1/usage",
+            "secret-agent-tok",
+            object! {
+                "os" => "linux",
+                "payload" => object! {
+                    "schema" => 1,
+                    "device" => "fast-clock-node",
+                    "name" => "Fast Clock Node",
+                    "updatedAt" => ts + 3600.0,
+                    "ranges" => object! {
+                        "today" => object! {
+                            "start" => today_start,
+                            "end" => ts + 3600.0,
+                            "day" => today_day.as_str(),
+                            "sources" => object! {
+                                "claude" => object! {
+                                    "summary" => object! { "totalTokens" => 700, "requests" => 1, "estimatedCostUsd" => 0.7 },
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .into(),
+        );
+        assert_eq!(fast_clock_resp.status, 200);
+        let ov_after_fast = Json::parse(&get("/api/v1/overview?range=today", Some("secret-view-tok")).body).unwrap();
+        assert_eq!(ov_after_fast.get("summary").and_then(|s| s.get("tokens")).and_then(Json::integer), Some(8700));
+
+        // HUB-14 / HUB-21: auto-generated token files persist across restarts and separate agent vs view keys.
+        let (tok_a1, src_a1) = load_or_create_token_file(&data_dir, "agent-token").unwrap();
+        assert_eq!(src_a1, TokenSource::Generated);
+        let (tok_a2, src_a2) = load_or_create_token_file(&data_dir, "agent-token").unwrap();
+        assert_eq!(src_a2, TokenSource::SavedFile);
+        assert_eq!(tok_a1, tok_a2);
+        let (tok_v1, src_v1) = load_or_create_token_file(&data_dir, "view-token").unwrap();
+        assert_eq!(src_v1, TokenSource::Generated);
+        assert_ne!(tok_a1, tok_v1);
+
         assert_eq!(get("/api/v1/live", Some("secret-view-tok")).status, 200);
         let index_resp = get("/", None);
         assert_eq!(index_resp.status, 200);

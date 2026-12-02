@@ -233,6 +233,9 @@ export class PhoneLive {
   /** Today's estimate and what the last reading added to it. */
   cost = $state<number | null>(null);
   costAdded = $state<{ amount: number; at: number } | null>(null);
+  /** Self-hosted Hub heartbeat totals (driven directly by agent/desktop heartbeats instead of 15s polling diffs; `HUB-16`). */
+  hubRunning = $state(0);
+  hubRate = $state<number | null>(null);
 
   private skew = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -243,6 +246,8 @@ export class PhoneLive {
   private beforeDay: string | null = null;
   /** The range the last figures were for: today on the app; SwiftBar's panel sends whatever the computer shows. */
   private beforeRange: string | null = null;
+  /** Active device scope of the last reading: switching devices is never counted as live usage (`DEV-2`). */
+  private beforeDeviceScope: string | null = null;
   /** When the last reading was taken, on this phone's clock. */
   private lastTake = 0;
   private uiTag: string | null = null;
@@ -340,8 +345,10 @@ export class PhoneLive {
     if (!replay && answer.history?.length) this.replay(answer);
     if (Number.isFinite(answer.at)) this.lastAt = answer.at;
     const dt = this.lastTake > 0 ? now - this.lastTake : 0;
-    const gap = !!meta?.gap || (this.lastTake > 0 && (replay ? dt > IDLE_GAP : dt > GAP));
-    const coarse = !gap && replay && this.lastTake > 0 && (!!meta?.idle || dt > GAP);
+    // Hub polls every 15s (exact match to local GAP=15_000), so allow 2.5x polling cadence before declaring a gap (`HUB-16`).
+    const liveGap = onHub ? Math.max(GAP, this.interval * 1000 * 2.5) : GAP;
+    const gap = !!meta?.gap || (this.lastTake > 0 && (replay ? dt > IDLE_GAP : dt > liveGap));
+    const coarse = !gap && replay && this.lastTake > 0 && (!!meta?.idle || dt > liveGap);
     this.lastTake = now;
     this.readAt = now;
     const shown = localize({ entries: answer.sessions ? [answer.sessions] : [], dashboard: answer.dashboard });
@@ -350,14 +357,15 @@ export class PhoneLive {
     const event = (kind: LiveEvent['kind'], who: string, what: string, tool: string | null = null) =>
       events.push({ id: this.nextId++, at: now, kind, tool, who, what });
 
-    // What each tool added since the last reading of the same day: a request (or a few) landing.
+    // What each tool added since the last reading of the same day, range, AND device scope (`DEV-2`).
     const landings: Landing[] = [];
     if (dashboard) {
       currency.unit = dashboard.currency ?? null;
-      const now_ = counted(dashboard), day = dashboard.date;
-      // Only figures for the same day and range compare: the computer picking 近 30 天 on SwiftBar's panel is no usage.
-      const before = this.before && this.beforeDay === day && this.beforeRange === dashboard.rangeKey ? this.before : null;
-      if (before && !gap) {
+      const now_ = counted(dashboard), day = dashboard.date, scope = dashboard.deviceScope ?? 'all';
+      const scopeChanged = this.beforeDeviceScope !== null && this.beforeDeviceScope !== scope;
+      // Only figures for the same day, range, and device scope compare: switching machines is never live usage (`DEV-2`).
+      const before = this.before && this.beforeDay === day && this.beforeRange === dashboard.rangeKey && !scopeChanged ? this.before : null;
+      if (before && !gap && !onHub) {
         const precision = coarse ? ' · ' + t('后台约 {s} 秒内', { s: Math.max(1, Math.round(dt / 1000)) }) : '';
         for (const [id, part] of now_) {
           const was = before.get(id);
@@ -373,9 +381,10 @@ export class PhoneLive {
       this.before = now_;
       this.beforeDay = day;
       this.beforeRange = dashboard.rangeKey;
-      this.feed.add(dashboard, now, gap, coarse);
+      this.beforeDeviceScope = scope;
+      this.feed.add(dashboard, now, gap || scopeChanged, coarse);
       const costs = [...now_.values()].map((p) => p.cost), total = costs.reduce((a, b) => a + b, 0);
-      if (!replay && before && !gap && this.cost !== null && worthSaying(total - this.cost)) this.costAdded = { amount: total - this.cost, at: now };
+      if (!replay && before && !gap && !onHub && this.cost !== null && worthSaying(total - this.cost)) this.costAdded = { amount: total - this.cost, at: now };
       // Work went on in the gap, when exactly unknown: the last activity is what the sessions say of themselves.
       if (gap && grew) this.lastActive = null;
       this.cost = estimate(dashboard);
@@ -452,7 +461,18 @@ export class PhoneLive {
     }
 
     // Working or resting; resting for a while and now working is waking.
-    const working = sessions.some((s) => s.running) || (this.lastGrowth > 0 && moment - this.lastGrowth < QUIET);
+    // On self-hosted Hub, working status and output speed come directly from device heartbeats (`hubRunning` /
+    // `hubOutputRate`) instead of 15s polling diffs (`HUB-16`).
+    let working: boolean;
+    if (onHub && dashboard) {
+      this.hubRunning = dashboard.hubRunning ?? 0;
+      const reportedRate = dashboard.hubOutputRate ?? 0;
+      this.hubRate = reportedRate > 0 ? reportedRate : this.hubRunning > 0 ? 0 : null;
+      working = this.hubRunning > 0 || reportedRate > 0.05;
+      if (working) this.lastActive = now;
+    } else {
+      working = sessions.some((s) => s.running) || (this.lastGrowth > 0 && moment - this.lastGrowth < QUIET);
+    }
     if (working && this.state === 'resting' && !first && !gap && this.restingSince && moment - this.restingSince >= 6_000) {
       if (!replay) this.woke = now;
       const who = sessions.find((s) => s.running)?.title ?? (landings[0] ? this.before?.get(landings[0].id)?.name : null) ?? 'AI';
@@ -472,7 +492,7 @@ export class PhoneLive {
       this.known = true;
       this.answered = true;
       // Throttle localStorage writes: only write when state/running changed or >= 15s elapsed (PERF-4).
-      const runningCount = sessions.filter((s) => s.running).length;
+      const runningCount = onHub ? this.hubRunning : sessions.filter((s) => s.running).length;
       const sig = `${this.state}:${runningCount}`;
       const stamp = Date.now();
       if (sig !== this.lastKept || stamp - this.lastKeptAt >= 15_000) {
@@ -521,6 +541,7 @@ export class PhoneLive {
    *  speed to mean something (STAGE-3, LIVE-IDLE-HISTORY-1): right after reopening from 30s standby, speed stays
    *  unknown (`null`) until `READY` seconds of live readings accumulate. */
   ready(): boolean {
+    if (onHub) return this.answered;
     const samples = this.feed.samples;
     if (samples.length < 2) return false;
     let from = samples.length - 1;
@@ -529,5 +550,8 @@ export class PhoneLive {
   }
 
   /** Output tokens a second over the last minute, as the pinned panel reads it; none until the readings cover enough. */
-  rate(now = Date.now()): number | null { return this.ready() ? this.feed.rate(now) : null; }
+  rate(now = Date.now()): number | null {
+    if (onHub) return this.hubRate;
+    return this.ready() ? this.feed.rate(now) : null;
+  }
 }

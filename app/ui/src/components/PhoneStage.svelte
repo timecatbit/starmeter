@@ -34,7 +34,7 @@
   import { currency, grouped, summaryPart, tokens } from '../lib/format';
   import { summaryProviders } from '../lib/chart';
   import { usageShare } from '../lib/detail';
-  import { t } from '../lib/i18n.svelte';
+  import { chooseLanguage, language, t } from '../lib/i18n.svelte';
   import { rateText } from '../lib/live';
   import { closeList, listOpen, openList, sessionOpen, toggleSession } from '../lib/expanded.svelte';
   import { panel } from '../lib/ui.svelte';
@@ -230,7 +230,29 @@
   }
   /** Why the sun can't keep the screen on here. */
   const unoffered = () => t(typeof isSecureContext !== 'undefined' && !isSecureContext
-    ? '保持亮屏要用 https 链接：用电脑上的 Cloudflare 临时链接或 https 的自有域名打开就能用' : '这个浏览器不支持保持亮屏（iPhone 需要 iOS 16.4 以上）');
+    ? (onHub
+        ? '保持亮屏需要 https:// 访问（可通过反代启用 HTTPS）'
+        : '保持亮屏要用 https 链接：用电脑上的 Cloudflare 临时链接或 https 的自有域名打开就能用')
+    : '这个浏览器不支持保持亮屏（iPhone 需要 iOS 16.4 以上）');
+  const langLabel = $derived(language.current === 'en' ? 'EN' : language.current === 'zh-Hant' ? '繁' : '中');
+  function cycleLang() {
+    chooseLanguage(language.current === 'zh' ? 'zh-Hant' : language.current === 'zh-Hant' ? 'en' : 'zh');
+  }
+  let deletingId = $state<string | null>(null);
+  async function removeDevice(event: MouseEvent, id: string, name: string) {
+    event.stopPropagation();
+    if (deletingId) return;
+    if (typeof window !== 'undefined' && !window.confirm(t('从 Hub 移除设备“{name}”？', { name }))) return;
+    deletingId = id;
+    try {
+      const { deleteHubDevice } = await import('../lib/hubBackend');
+      await deleteHubDevice(id);
+    } catch {
+      say(t('删除设备失败，请确认使用的是上报 Key'));
+    } finally {
+      deletingId = null;
+    }
+  }
   const refused = () => t(screenLock?.refusal === 'NotAllowedError'
     ? '没能保持亮屏：浏览器没有允许（低电量模式下会这样）' : '没能保持亮屏：这个浏览器不支持');
   /** Each turn of the switch; only the last says what it did (STAGE-19: switched off before the lock came, the page
@@ -597,9 +619,12 @@
         <span class="live" class:trouble={live.trouble || !!problem} title={problem ?? ''}>
           {#key live.version}<span class="live-dot" aria-hidden="true"></span>{/key}
           <span class="num">{onHub
-            ? (live.trouble ? t('连不上 Hub') : data.hubTotal !== undefined ? `Hub · ${data.hubOnline ?? 0}/${data.hubTotal} ${t('在线')}` : lastRead)
+            ? (live.trouble ? t('连不上 Hub') : (data.hubTotalAll ?? data.hubTotal) !== undefined ? `Hub · ${data.hubOnlineAll ?? data.hubOnline ?? 0}/${data.hubTotalAll ?? data.hubTotal} ${t('在线')}` : lastRead)
             : (live.trouble ? t('连不上电脑') : working ? t('实时') : lastRead)}</span>
         </span>
+        {#if onHub}
+          <button class="lang-btn" onclick={cycleLang} aria-label={t('切换语言')} title={t('切换语言')}>{langLabel}</button>
+        {/if}
         <button class="share" onclick={onshare} aria-label={t('分享用量图')}><Icon name="square.and.arrow.up" size={18} /></button>
       </header>
 
@@ -613,7 +638,7 @@
         {#if onHub}
           <div class="activity-box hub-probes" class:carded={desk}>
             <div class="hub-head">
-              <span class="hub-title">{t('设备与探针')}</span>
+              <span class="hub-title">{t('设备列表')}</span>
               {#if data.deviceList && data.deviceList.length > 0}
                 <button class="hub-all" class:active={deviceScope === 'all'} onclick={() => ondevice?.('all')}>
                   {t('全部 {n} 台', { n: data.deviceList.length })}
@@ -623,26 +648,33 @@
             {#if data.deviceList && data.deviceList.length > 0}
               <div class="hub-list">
                 {#each data.deviceList as dev (dev.id)}
-                  <button class="hub-card" class:active={deviceScope === dev.id} class:offline={dev.online === false}
-                    onclick={() => ondevice?.(deviceScope === dev.id ? 'all' : dev.id)}>
+                  <div class="hub-card" class:active={deviceScope === dev.id} class:offline={dev.online === false}
+                    role="button" tabindex="0"
+                    onclick={() => ondevice?.(deviceScope === dev.id ? 'all' : dev.id)}
+                    onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); ondevice?.(deviceScope === dev.id ? 'all' : dev.id); } }}>
                     <span class="hub-card-top">
                       <span class="hub-dot" class:on={dev.online === true} aria-label={t(dev.online ? '在线' : '离线')}></span>
                       <span class="hub-name">{dev.name}</span>
                       <span class="hub-tok num">{tokens(dev.tokens ?? 0)}</span>
+                      {#if data.hubCanDelete}
+                        <button class="hub-del" type="button" disabled={deletingId === dev.id}
+                          aria-label={t('移除设备')} title={t('移除设备')}
+                          onclick={(e) => void removeDevice(e, dev.id, dev.name)}>×</button>
+                      {/if}
                     </span>
                     <span class="hub-meta">
-                      <span>{[dev.os, dev.arch].filter(Boolean).join(' / ') || (dev.online ? t('在线') : t('离线'))}</span>
+                      <span>{[dev.os, dev.arch].filter(Boolean).join(' / ') || (dev.online ? t('在线') : t('离线'))}{#if dev.online === false} · {t('离线')}{/if}</span>
                       {#if dev.costUsd !== null && dev.costUsd !== undefined && dev.costUsd > 0}
                         <span class="num">{currency.symbol}{grouped(dev.costUsd)}</span>
                       {/if}
                     </span>
-                  </button>
+                  </div>
                 {/each}
               </div>
             {:else}
               <div class="hub-empty">
                 <p class="hub-empty-title">{t('还没有设备连上这个 Hub')}</p>
-                <p class="hub-empty-detail">{t('在电脑的“设置 → Hub → 自建 Hub”填入地址与密钥，或在 Linux 服务器运行 starmeter agent init 接入。')}</p>
+                <p class="hub-empty-detail">{t('在电脑的“设置 → Hub → 自建 Hub”填入地址与上报 Key，或在 Linux 服务器运行 starmeter agent init 接入。')}</p>
               </div>
             {/if}
           </div>
@@ -767,7 +799,7 @@
         <footer class="foot">
           {#if onHub}
             <p class="read-only">
-              {t('自建 Starmeter Hub · 每 15 秒自动刷新')}
+              {t('自建 Starmeter Hub · 每 15 秒同步一次')}
               {#if onhublogout}<button class="hub-logout" onclick={onhublogout}>{t('退出登录')}</button>{/if}
             </p>
           {:else}
@@ -1374,6 +1406,13 @@
     text-underline-offset: -0.34em;
     text-decoration-skip-ink: none;
   }
+  .lang-btn {
+    font: inherit; font-size: 11.5px; font-weight: 600; color: var(--ink-2);
+    background: var(--glass); border: 1px solid var(--glass-edge); border-radius: 999px;
+    padding: 3px 9px; cursor: pointer; flex: none;
+    transition: background 0.15s, color 0.15s;
+  }
+  .lang-btn:hover { background: var(--glass-strong); color: var(--ink); }
   .hub-probes { display: flex; flex-direction: column; gap: 10px; }
   .hub-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .hub-title { font-size: var(--type-head); font-weight: 600; color: var(--ink-2); letter-spacing: 0.02em; }
@@ -1383,8 +1422,10 @@
     padding: 4px 12px; cursor: pointer; transition: background 0.15s, color 0.15s, border-color 0.15s;
   }
   .hub-all.active, .hub-all:hover { background: var(--pill); color: var(--ink); border-color: var(--star); }
-  .hub-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
-  .desk .hub-list, .side .hub-list { max-height: 280px; overflow-y: auto; scrollbar-width: thin; }
+  .hub-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; padding: 2px; }
+  .desk .hub-list { max-height: 520px; overflow-y: auto; scrollbar-width: thin; }
+  .side .hub-list { max-height: 320px; overflow-y: auto; scrollbar-width: thin; }
+  .narrow .hub-list { max-height: 260px; overflow-y: auto; scrollbar-width: thin; }
   .hub-card {
     display: flex; flex-direction: column; gap: 6px; text-align: left; cursor: pointer;
     padding: 12px 14px; border-radius: 16px; background: var(--glass);
@@ -1393,8 +1434,15 @@
   }
   .hub-card:hover { background: var(--glass-strong); transform: translateY(-1px); }
   .hub-card.active { background: var(--pill); border-color: var(--star); box-shadow: 0 0 0 1px var(--pill-glow); }
-  .hub-card.offline { opacity: 0.7; }
+  .hub-card.offline { opacity: 0.72; }
   .hub-card-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .hub-del {
+    flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
+    background: transparent; color: var(--ink-3); font: inherit; font-size: 15px; line-height: 1;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    opacity: 0.65; transition: opacity 0.15s, background 0.15s, color 0.15s;
+  }
+  .hub-del:hover { opacity: 1; background: rgba(255, 80, 80, 0.2); color: #ff8c8c; }
   .hub-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--ink-3); }
   .hub-dot.on { background: var(--good); box-shadow: 0 0 8px var(--good); }
   .hub-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

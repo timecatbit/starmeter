@@ -11,10 +11,11 @@ use starmeter_core::files;
 use starmeter_core::json::{Json, Object};
 use starmeter_core::object;
 use starmeter_core::preferences::{MODULES, USAGE};
-use starmeter_core::runtime::{HOURLY_RANGES, RANGES};
+use starmeter_core::runtime::{RANGES, SHORT_RANGES};
 
-/// A machine is considered online while its latest heartbeat is within 3 minutes (comfortably covering desktop 120s sync).
-pub const ONLINE_TIMEOUT_SECS: f64 = 180.0;
+/// A machine is considered online while its latest heartbeat is within 5 minutes (comfortably covering desktop
+/// closed-panel ~220s sync cadence without flapping offline; `HUB-7`).
+pub const ONLINE_TIMEOUT_SECS: f64 = 300.0;
 
 pub struct HubStore {
     path: PathBuf,
@@ -185,7 +186,7 @@ impl HubStore {
             .rows(
                 "SELECT device_id, name, os, arch, version, last_heartbeat, last_usage_at,
                         running_sessions, output_rate, active_tools, usage_json, balances_json, subscriptions_json
-                 FROM devices ORDER BY last_heartbeat DESC, name ASC",
+                 FROM devices ORDER BY LOWER(name) ASC, device_id ASC",
                 &[],
             )
             .map_err(|e| e.to_string())?;
@@ -202,6 +203,7 @@ impl HubStore {
         let mut latest_subs_at = 0.0_f64;
 
         let filter = device_filter.map(str::trim).filter(|s| !s.is_empty() && *s != "all");
+        let filter_matches_id = filter.is_some_and(|f| rows.iter().any(|r| database::text(&r[0]) == Some(f)));
 
         for row in rows {
             let device_id = database::text(&row[0]).unwrap_or("").to_string();
@@ -222,7 +224,8 @@ impl HubStore {
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
 
-            let include_in_agg = filter.is_none_or(|f| f == device_id || f.eq_ignore_ascii_case(&name));
+            let include_in_agg =
+                filter.is_none_or(|f| if filter_matches_id { f == device_id } else { f.eq_ignore_ascii_case(&name) });
 
             if include_in_agg
                 && let Some(raw_b) = database::text(&row[11])
@@ -253,9 +256,10 @@ impl HubStore {
                 }
             }
 
-            let written = usage_obj.get("updatedAt").and_then(Json::number).unwrap_or(last_usage_at);
+            // Use Hub's own receipt timestamp (`last_usage_at`) for freshness so devices with fast local clocks
+            // are never silently dropped (`HUB-13`).
             let range_obj = usage_obj.get("ranges").and_then(|r| r.get(range)).and_then(Json::as_object);
-            let fresh_usage = range_obj.is_some_and(|ro| range_is_fresh(ro, range, written, now));
+            let fresh_usage = range_obj.is_some_and(|ro| range_is_fresh(ro, range, last_usage_at, now));
             let mut dev_tokens = 0.0_f64;
             let mut dev_cost = 0.0_f64;
             let mut dev_requests = 0.0_f64;
@@ -423,7 +427,7 @@ impl HubStore {
             .rows(
                 "SELECT device_id, name, os, arch, version, last_heartbeat, last_usage_at,
                         running_sessions, output_rate, active_tools, usage_json, balances_json, subscriptions_json
-                 FROM devices ORDER BY last_heartbeat DESC, name ASC",
+                 FROM devices ORDER BY LOWER(name) ASC, device_id ASC",
                 &[],
             )
             .map_err(|e| e.to_string())?;
@@ -432,6 +436,8 @@ impl HubStore {
         let mut device_list: Vec<Json> = Vec::new();
         let mut online_count = 0i64;
         let mut total_in_scope = 0i64;
+        let mut online_all = 0i64;
+        let mut total_all = 0i64;
         let mut total_running = 0i64;
         let mut total_rate = 0.0_f64;
         let mut latest_balances: Vec<Json> = Vec::new();
@@ -441,6 +447,14 @@ impl HubStore {
         let mut focused_name: Option<String> = None;
         let mut focused_updated: Option<f64> = None;
         let mut latest_day: Option<String> = None;
+
+        // Disambiguate duplicate device names: prefer exact `device_id` match before falling back to name (`HUB-21`).
+        let filter_matches_id = filter.is_some_and(|f| rows.iter().any(|r| database::text(&r[0]) == Some(f)));
+        let mut name_counts: HashMap<String, usize> = HashMap::new();
+        for row in &rows {
+            let n = database::text(&row[1]).unwrap_or("").to_ascii_lowercase();
+            *name_counts.entry(n).or_default() += 1;
+        }
 
         for row in rows {
             let device_id = database::text(&row[0]).unwrap_or("").to_string();
@@ -457,17 +471,29 @@ impl HubStore {
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
 
-            let include = filter.is_none_or(|f| f == device_id || f.eq_ignore_ascii_case(&name));
+            let include =
+                filter.is_none_or(|f| if filter_matches_id { f == device_id } else { f.eq_ignore_ascii_case(&name) });
             let online = last_heartbeat > 0.0 && (now - last_heartbeat) <= ONLINE_TIMEOUT_SECS;
-            let written = usage_obj.get("updatedAt").and_then(Json::number).unwrap_or(last_usage_at);
+            total_all += 1;
+            if online {
+                online_all += 1;
+            }
+            // Use Hub's own receipt timestamp (`last_usage_at`) so fast client clocks are never dropped (`HUB-13`).
             let range_obj = usage_obj.get("ranges").and_then(|r| r.get(range)).and_then(Json::as_object);
-            let fresh_usage = range_obj.is_some_and(|ro| range_is_fresh(ro, range, written, now));
+            let fresh_usage = range_obj.is_some_and(|ro| range_is_fresh(ro, range, last_usage_at, now));
+            let dup_name = name_counts.get(&name.to_ascii_lowercase()).copied().unwrap_or(0) > 1;
+            let display_name = if dup_name {
+                let short_id: String = device_id.chars().take(6).collect();
+                format!("{name} ({short_id})")
+            } else {
+                name.clone()
+            };
 
             if include {
                 total_in_scope += 1;
                 if filter.is_some() && focused_name.is_none() {
-                    focused_name = Some(name.clone());
-                    focused_updated = Some(written.max(last_heartbeat));
+                    focused_name = Some(display_name.clone());
+                    focused_updated = Some(last_usage_at.max(last_heartbeat));
                 }
                 if online {
                     online_count += 1;
@@ -523,13 +549,13 @@ impl HubStore {
             device_list.push(
                 object! {
                     "id" => device_id,
-                    "name" => name,
+                    "name" => display_name,
                     "os" => os,
                     "arch" => arch,
                     "version" => version,
                     "online" => online,
                     "fresh" => online || fresh_usage,
-                    "updatedAt" => written.max(last_heartbeat),
+                    "updatedAt" => last_usage_at.max(last_heartbeat),
                     "runningSessions" => if online { running_sessions } else { 0 },
                     "outputRate" => if online { output_rate } else { 0.0 },
                     "tokens" => dev_tokens.round() as i64,
@@ -539,8 +565,9 @@ impl HubStore {
             );
         }
 
-        let hourly = HOURLY_RANGES.contains(&range);
-        let (dates, chart_unit, chart_span, tool_histories) = build_series(&merged_tools, hourly, now);
+        let hourly = SHORT_RANGES.contains(&range);
+        let (dates, bucket_timestamps, chart_unit, chart_span, tool_histories) =
+            build_series(&merged_tools, range, hourly, now);
 
         let mut providers: Vec<Json> = Vec::new();
         let mut model_acc: HashMap<String, ModelCardAcc> = HashMap::new();
@@ -681,12 +708,31 @@ impl HubStore {
             Json::Null
         };
 
+        let zone = jiff::tz::TimeZone::system();
+        let stale_suffix = |at: f64| -> Option<String> {
+            if at > 0.0 && now - at > 86400.0 {
+                Some(format!(" · 截至 {}", dashboard::format(at, &zone, "%m/%d")))
+            } else {
+                None
+            }
+        };
+        let subs_stale = stale_suffix(latest_subs_at);
+        let bals_stale = stale_suffix(latest_balances_at);
+
         let mut entries: Vec<Json> = Vec::new();
         for sub in latest_subs.iter().filter_map(Json::as_object) {
             let id = sub.get("id").and_then(Json::as_str).unwrap_or("");
             let label = sub.get("label").and_then(Json::as_str).unwrap_or(id);
-            let value = sub.get("value").and_then(Json::as_str).unwrap_or("");
-            let level = sub.get("level").and_then(Json::as_str).unwrap_or("normal");
+            let raw_value = sub.get("value").and_then(Json::as_str).unwrap_or("");
+            let value = match &subs_stale {
+                Some(sfx) if !raw_value.contains("截至") => format!("{raw_value}{sfx}"),
+                _ => raw_value.to_string(),
+            };
+            let level = if subs_stale.is_some() {
+                "normal"
+            } else {
+                sub.get("level").and_then(Json::as_str).unwrap_or("normal")
+            };
             let percent = sub.get("percent").and_then(Json::number);
             let mut row = object! {
                 "label" => label,
@@ -705,7 +751,11 @@ impl HubStore {
         for bal in latest_balances.iter().filter_map(Json::as_object) {
             let id = bal.get("id").and_then(Json::as_str).unwrap_or("");
             let label = bal.get("label").and_then(Json::as_str).unwrap_or(id);
-            let value = bal.get("value").and_then(Json::as_str).unwrap_or("");
+            let raw_value = bal.get("value").and_then(Json::as_str).unwrap_or("");
+            let value = match &bals_stale {
+                Some(sfx) if !raw_value.contains("截至") => format!("{raw_value}{sfx}"),
+                _ => raw_value.to_string(),
+            };
             let mut row = object! {
                 "label" => label,
                 "module" => id,
@@ -730,7 +780,6 @@ impl HubStore {
             })
             .collect();
 
-        let zone = jiff::tz::TimeZone::UTC;
         let date_str = latest_day.unwrap_or_else(|| dashboard::format(now, &zone, "%Y-%m-%d"));
         let updated_str = dashboard::format(now, &zone, "%H:%M");
 
@@ -756,9 +805,14 @@ impl HubStore {
             "deviceList" => Json::Array(device_list),
             "hubOnline" => online_count,
             "hubTotal" => total_in_scope,
+            "hubOnlineAll" => online_all,
+            "hubTotalAll" => total_all,
             "hubRunning" => total_running,
             "hubOutputRate" => total_rate,
         };
+        if let Some(ts_list) = bucket_timestamps {
+            dash.insert("bucketTimestamps", Json::Array(ts_list.into_iter().map(Json::from).collect()));
+        }
         if filter.is_none() && total_in_scope > 1 {
             dash.insert("devices", total_in_scope - 1);
         }
@@ -879,14 +933,12 @@ fn model_accent(model: &str) -> Option<&'static str> {
     None
 }
 
-/// Builds aligned time buckets (`dates`, `chartUnit`, `chartSpan`, and per-tool `history` arrays) from merged
-/// `hours` or `days` arrays across all devices in scope.
-fn build_series(
-    merged_tools: &HashMap<String, Object>,
-    hourly: bool,
-    now: f64,
-) -> (Vec<String>, &'static str, String, HashMap<String, Vec<Json>>) {
-    let zone = jiff::tz::TimeZone::UTC;
+type BuiltSeries = (Vec<String>, Option<Vec<i64>>, &'static str, String, HashMap<String, Vec<Json>>);
+
+/// Builds continuous, aligned time buckets (`dates`, optional `bucketTimestamps`, `chartUnit`, `chartSpan`,
+/// and per-tool `history` arrays) from merged `hours` or `days` arrays across all devices in scope (`HUB-12`).
+fn build_series(merged_tools: &HashMap<String, Object>, range: &str, hourly: bool, now: f64) -> BuiltSeries {
+    let zone = jiff::tz::TimeZone::system();
     if hourly {
         let mut buckets: BTreeMap<i64, HashMap<String, f64>> = BTreeMap::new();
         for (source, merged) in merged_tools {
@@ -899,11 +951,32 @@ fn build_series(
                 }
             }
         }
-        if buckets.is_empty() {
-            let cur_hour = (now / 3600.0).floor() as i64 * 3600;
-            buckets.insert(cur_hour, HashMap::new());
+        let cur_hour = (now / 3600.0).floor() as i64 * 3600;
+        let (first_hour, last_hour) = if range == "24h" {
+            let start = cur_hour - 23 * 3600;
+            let lo = buckets.keys().next().copied().map_or(start, |k| k.min(start));
+            let hi = buckets.keys().next_back().copied().map_or(cur_hour, |k| k.max(cur_hour));
+            (lo, hi)
+        } else if let (Some(&lo), Some(&hi)) = (buckets.keys().next(), buckets.keys().next_back()) {
+            let span_end = if range == "today" { hi.max(cur_hour) } else { hi };
+            // Cap to 48 hours to avoid absurd spans from malformed data while keeping continuous hourly bars.
+            let span_start = lo.max(span_end - 47 * 3600);
+            (span_start, span_end)
+        } else {
+            let (start_f, end_f) = starmeter_core::range_usage::range_bounds(range, now, &zone);
+            let s = (start_f / 3600.0).floor() as i64 * 3600;
+            let e = (((end_f - 1.0).max(start_f)) / 3600.0).floor() as i64 * 3600;
+            (s, e.min(s + 23 * 3600))
+        };
+        let mut keys = Vec::new();
+        let mut t = first_hour;
+        while t <= last_hour && keys.len() < 48 {
+            keys.push(t);
+            t += 3600;
         }
-        let keys: Vec<i64> = buckets.keys().copied().collect();
+        if keys.is_empty() {
+            keys.push(cur_hour);
+        }
         let dates: Vec<String> = keys.iter().map(|&ts| dashboard::format(ts as f64, &zone, "%H:%M")).collect();
         let span = match (dates.first(), dates.last()) {
             (Some(a), Some(b)) if a != b => format!("{a}–{b}"),
@@ -921,7 +994,7 @@ fn build_series(
                 .collect();
             histories.insert(source.clone(), series);
         }
-        (dates, "每小时", span, histories)
+        (dates, Some(keys), "每小时", span, histories)
     } else {
         let mut buckets: BTreeMap<String, HashMap<String, f64>> = BTreeMap::new();
         for (source, merged) in merged_tools {
@@ -933,6 +1006,23 @@ fn build_series(
                     }
                     let tok = row.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
                     *buckets.entry(day[..10].to_string()).or_default().entry(source.clone()).or_default() += tok;
+                }
+            }
+        }
+        // Fill continuous calendar days for fixed multi-day ranges (`7d`, `week`, `30d`, `month`) just like desktop (`HUB-12`).
+        if range != "all" {
+            let (start_f, end_f) = starmeter_core::range_usage::range_bounds(range, now, &zone);
+            let start_day = dashboard::format(start_f, &zone, "%Y-%m-%d");
+            let end_day = dashboard::format((end_f - 1.0).max(start_f), &zone, "%Y-%m-%d");
+            if let (Ok(mut d), Ok(end_d)) =
+                (start_day.parse::<jiff::civil::Date>(), end_day.parse::<jiff::civil::Date>())
+            {
+                let mut steps = 0usize;
+                while d <= end_d && steps < 62 {
+                    buckets.entry(d.to_string()).or_default();
+                    let Ok(next) = d.tomorrow() else { break };
+                    d = next;
+                    steps += 1;
                 }
             }
         }
@@ -958,6 +1048,6 @@ fn build_series(
                 .collect();
             histories.insert(source.clone(), series);
         }
-        (keys, "每天", span, histories)
+        (keys, None, "每天", span, histories)
     }
 }

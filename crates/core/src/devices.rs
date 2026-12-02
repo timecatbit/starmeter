@@ -60,10 +60,11 @@ fn add_number(a: Option<&Json>, b: &Json) -> Option<Json> {
     }
 }
 
-/// Every number of `from` added into `into`; the coverage ratio is this computer's own and stays.
-fn add_numbers(into: &mut Object, from: &Object) {
+/// Every number of `from` added into `into`; the coverage ratio is this computer's own and stays, and a join key
+/// (such as `"timestamp"` on hourly rows) is never summed (`HUB-17`).
+fn add_numbers(into: &mut Object, from: &Object, skip: Option<&str>) {
     for (name, value) in from.iter() {
-        if name == "coverageRatio" || value.as_bool().is_some() {
+        if name == "coverageRatio" || name == "timestamp" || skip == Some(name.as_str()) || value.as_bool().is_some() {
             continue;
         }
         if let Some(sum) = add_number(into.get(name), value) {
@@ -77,7 +78,7 @@ fn add_rows(into: &mut Vec<Json>, from: &[Json], field: &str) {
     for row in from.iter().filter_map(Json::as_object) {
         let Some(name) = row.get(field) else { continue };
         match into.iter_mut().filter_map(Json::as_object_mut).find(|mine| mine.get(field) == Some(name)) {
-            Some(mine) => add_numbers(mine, row),
+            Some(mine) => add_numbers(mine, row, Some(field)),
             None => into.push(Json::Object(row.clone())),
         }
     }
@@ -87,7 +88,7 @@ fn add_rows(into: &mut Vec<Json>, from: &[Json], field: &str) {
 pub fn merge_usage(into: &mut Object, from: &Object) {
     if let Some(summary) = from.get("summary").and_then(Json::as_object) {
         let mut mine = into.get("summary").and_then(Json::as_object).cloned().unwrap_or_default();
-        add_numbers(&mut mine, summary);
+        add_numbers(&mut mine, summary, None);
         into.insert("summary", Json::Object(mine));
     }
     for (list, field) in [("models", "model"), ("days", "date"), ("hours", "timestamp")] {
@@ -173,8 +174,41 @@ pub fn is_safe_device_filename(name: &str) -> bool {
         && stem.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '(' | ')' | '-'))
 }
 
-/// Range freshness check for Hub aggregation (`HUB-6`), applying the same calendar-day and window rules as `usable()`.
+/// Range freshness check for Hub aggregation (`HUB-6`, `HUB-12`, `HUB-13`).
+///
+/// Uses Hub's own receipt timestamp (`written`) for staleness and validates calendar-day ranges against the
+/// reporting computer's own `[start, end)` local window when `start` is present, so a UTC+8 machine between
+/// 00:00 and 08:00 local time still counts in "today" on a UTC Hub while yesterday's upload stops counting as
+/// soon as that machine's local midnight passes.
 pub fn range_is_fresh(entry: &Object, key: &str, written: f64, now_ts: f64) -> bool {
+    if now_ts - written > STALE || written - now_ts > 600.0 {
+        return false;
+    }
+    if key == "all" {
+        return true;
+    }
+    if let Some(theirs) = entry.get("start").and_then(Json::number)
+        && theirs.is_finite()
+        && theirs > 0.0
+    {
+        return match key {
+            "24h" => (theirs - (now_ts - 86400.0)).abs() <= allowed_shift("24h"),
+            "today" => now_ts >= theirs - 600.0 && now_ts < theirs + 86400.0,
+            "yesterday" => now_ts >= theirs + 86400.0 - 600.0 && now_ts < theirs + 2.0 * 86400.0,
+            "7d" => now_ts >= theirs + 6.0 * 86400.0 - 600.0 && now_ts < theirs + 7.0 * 86400.0,
+            "week" => now_ts >= theirs - 600.0 && now_ts < theirs + 7.0 * 86400.0,
+            "month" => {
+                let days_in_month = entry
+                    .get("day")
+                    .and_then(Json::as_str)
+                    .and_then(|d| d.parse::<jiff::civil::Date>().ok())
+                    .map(|d| f64::from(d.days_in_month()))
+                    .unwrap_or(31.0);
+                now_ts >= theirs - 600.0 && now_ts < theirs + days_in_month * 86400.0
+            }
+            _ => now_ts >= theirs - 600.0 && now_ts < theirs + 86400.0,
+        };
+    }
     let zone = jiff::tz::TimeZone::system();
     let (start, _) = crate::range_usage::range_bounds(key, now_ts, &zone);
     let day = (key != "all" && key != "24h").then(|| crate::tally::local_day(start, &zone));
@@ -241,14 +275,14 @@ impl Runtime {
             .clone()
     }
 
-    /// Whether built-in WebDAV multi-device sync is configured.
+    /// Whether built-in WebDAV multi-device sync is configured (memoized per render; `DAV-4`).
     pub fn webdav_configured(&self) -> bool {
-        crate::webdav::load_config(Path::new(&self.state_dir)).is_some()
+        self.memoized("webdav_configured", || crate::webdav::load_config(Path::new(&self.state_dir)).is_some())
     }
 
-    /// Whether self-hosted Starmeter Hub sync is configured.
+    /// Whether self-hosted Starmeter Hub sync is configured (memoized per render; `DAV-4`).
     pub fn hub_configured(&self) -> bool {
-        crate::hub_sync::load_config(Path::new(&self.state_dir)).is_some()
+        self.memoized("hub_configured", || crate::hub_sync::load_config(Path::new(&self.state_dir)).is_some())
     }
 
     /// Whether any multi-device sync transport (synced folder, WebDAV, or Hub) is active.
@@ -361,61 +395,79 @@ impl Runtime {
     }
 
     /// The other computers' files across all configured sync roots (local folder + WebDAV + Hub cache mirrors),
-    /// newest first, deduplicated by device id; this computer's own is always excluded.
+    /// newest first, deduplicated by device id; this computer's own is always excluded (memoized per render; `DEV-4`).
     pub fn other_devices(&self) -> Vec<Object> {
-        let mut roots: Vec<PathBuf> = Vec::new();
-        if let Some(root) = self.devices_root() {
-            roots.push(root);
-        }
-        if self.webdav_configured() {
-            let mirror = crate::webdav::cache_dir(Path::new(&self.cache_dir));
-            if mirror.is_dir() {
-                roots.push(mirror);
+        self.memoized("other_devices", || {
+            let mut roots: Vec<PathBuf> = Vec::new();
+            if let Some(root) = self.devices_root() {
+                roots.push(root);
             }
-        }
-        if self.hub_configured() {
-            let mirror = crate::hub_sync::cache_dir(Path::new(&self.cache_dir));
-            if mirror.is_dir() {
-                roots.push(mirror);
+            if self.webdav_configured() {
+                let mirror = crate::webdav::cache_dir(Path::new(&self.cache_dir));
+                if mirror.is_dir() {
+                    roots.push(mirror);
+                }
             }
-        }
-        if roots.is_empty() {
-            return vec![];
-        }
-        let id = self.device_id();
-        let mine = format!("{id}.json");
-        let mut found: Vec<Object> = Vec::new();
-        for root in roots {
-            if let Ok(entries) = std::fs::read_dir(&root) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    if !(name.ends_with(".json") && !name.starts_with('.') && name != mine) {
-                        continue;
-                    }
-                    if let Some(file) = read_object(&entry.path())
-                        && file.get("schema") == Some(&Json::Int(SCHEMA))
-                        && file.get("ranges").and_then(Json::as_object).is_some()
-                        && file.get("updatedAt").and_then(Json::number).is_some()
-                    {
-                        found.push(file);
+            if self.hub_configured() {
+                let mirror = crate::hub_sync::cache_dir(Path::new(&self.cache_dir));
+                if mirror.is_dir() {
+                    roots.push(mirror);
+                }
+            }
+            if roots.is_empty() {
+                return vec![];
+            }
+            let id = self.device_id();
+            let mine = format!("{id}.json");
+            let mut found: Vec<Object> = Vec::new();
+            for root in roots {
+                if let Ok(entries) = std::fs::read_dir(&root) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        if !(name.ends_with(".json") && !name.starts_with('.') && name != mine) {
+                            continue;
+                        }
+                        if let Some(file) = read_object(&entry.path())
+                            && file.get("schema") == Some(&Json::Int(SCHEMA))
+                            && file.get("ranges").and_then(Json::as_object).is_some()
+                            && file.get("updatedAt").and_then(Json::number).is_some()
+                        {
+                            found.push(file);
+                        }
                     }
                 }
             }
-        }
-        found.sort_by(|a, b| {
-            let at = |file: &Object| file.get("updatedAt").and_then(Json::number).unwrap_or(0.0);
-            at(b).total_cmp(&at(a))
-        });
-        let mut seen = std::collections::HashSet::new();
-        found.retain(|file| match file.get("device").and_then(Json::as_str) {
-            Some(device) => device != id && seen.insert(device.to_string()),
-            None => true,
-        });
-        found
+            found.sort_by(|a, b| {
+                let at = |file: &Object| file.get("updatedAt").and_then(Json::number).unwrap_or(0.0);
+                at(b).total_cmp(&at(a))
+            });
+            let mut seen = std::collections::HashSet::new();
+            found.retain(|file| match file.get("device").and_then(Json::as_str) {
+                Some(device) => device != id && seen.insert(device.to_string()),
+                None => true,
+            });
+            found
+        })
+    }
+
+    /// Other computers whose synced snapshot is still within the 2-day freshness window (`DEV-3`, `DEV-5`, `DEV-6`).
+    pub fn fresh_other_devices(&self) -> Vec<Object> {
+        let current_now = now();
+        self.other_devices()
+            .into_iter()
+            .filter(|device| {
+                let written = device.get("updatedAt").and_then(Json::number).unwrap_or(0.0);
+                current_now - written <= STALE && written - current_now <= 600.0
+            })
+            .collect()
     }
 
     /// Which device view is currently active: `"all"` (merged), `"local"`, or a remote device id.
     pub fn selected_device(&self) -> String {
+        if let Some(over) = &self.device_scope_override {
+            let trimmed = over.trim();
+            return if trimmed.is_empty() { "all".into() } else { trimmed.into() };
+        }
         let settings = self.settings();
         let scope = settings.get("deviceScope").and_then(Json::as_str).unwrap_or("all").trim();
         if scope.is_empty() { "all".into() } else { scope.into() }
@@ -454,11 +506,15 @@ impl Runtime {
         }
 
         // Explicit single remote device view (matched by id or case-insensitive device name).
+        // Ignore expired (> 2d) devices so selecting one that later goes stale falls back to "all" instead of
+        // freezing the homepage at 0 with no device switcher (`DEV-5`).
         if !wanted.is_empty() && wanted != "all" {
             let found = devices.iter().find(|device| {
                 let id = device.get("device").and_then(Json::as_str).unwrap_or("");
                 let name = device.get("name").and_then(Json::as_str).unwrap_or("");
-                id == wanted || (!name.is_empty() && name.eq_ignore_ascii_case(wanted))
+                let written = device.get("updatedAt").and_then(Json::number).unwrap_or(0.0);
+                let fresh = now - written <= STALE && written - now <= 600.0;
+                fresh && (id == wanted || (!name.is_empty() && name.eq_ignore_ascii_case(wanted)))
             });
             if let Some(device) = found {
                 let dev_id = device.get("device").and_then(Json::as_str).unwrap_or(wanted).to_string();
@@ -1030,6 +1086,103 @@ mod tests {
             .and_then(Json::integer);
         // DEV-1: remote direct ChatGPT (100) MUST count in Summary even though local A has OpenCodex enabled!
         assert_eq!(codex_summary_tok, Some(100));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn merge_usage_does_not_double_hour_timestamp_when_two_devices_overlap() {
+        // HUB-17 regression test: merging hourly rows aligned by `timestamp` must never sum `timestamp` itself.
+        let mut a = parse(
+            r#"{
+                "summary": {"totalTokens": 100, "requests": 1, "estimatedCostUsd": 0.25},
+                "hours": [{"timestamp": 1764637200, "totalTokens": 100, "requests": 1, "estimatedCostUsd": 0.25}]
+            }"#,
+        );
+        let b = parse(
+            r#"{
+                "summary": {"totalTokens": 250, "requests": 2, "estimatedCostUsd": 0.75},
+                "hours": [{"timestamp": 1764637200, "totalTokens": 250, "requests": 2, "estimatedCostUsd": 0.75}]
+            }"#,
+        );
+        merge_usage(&mut a, &b);
+        let hours = a.get("hours").and_then(Json::as_array).unwrap();
+        assert_eq!(hours.len(), 1);
+        let row = hours[0].as_object().unwrap();
+        assert_eq!(row.get("timestamp").and_then(Json::integer), Some(1764637200));
+        assert_eq!(row.get("totalTokens").and_then(Json::integer), Some(350));
+        assert_eq!(row.get("requests").and_then(Json::integer), Some(3));
+    }
+
+    #[test]
+    fn hub_range_freshness_respects_device_local_window_across_timezones() {
+        // HUB-12: Hub at 2026-12-01 18:00 UTC; UTC+8 device is already 2026-12-02 02:00 +08:00
+        // so its `today` started at 2026-12-01 16:00 UTC (start = 1764604800).
+        let now_utc: f64 = 1764612000.0; // 2026-12-01 18:00:00 UTC
+        let start_utc8_today: f64 = 1764604800.0; // 2026-12-01 16:00:00 UTC = 2026-12-02 00:00:00 +08:00
+        let entry_fresh = object! {
+            "start" => start_utc8_today,
+            "end" => now_utc,
+            "day" => "2026-12-02",
+        };
+        assert!(range_is_fresh(&entry_fresh, "today", now_utc - 60.0, now_utc));
+
+        // Yesterday's `today` from the same UTC+8 machine (started 2026-11-30 16:00 UTC) must NOT count anymore.
+        let entry_stale = object! {
+            "start" => start_utc8_today - 86400.0,
+            "end" => start_utc8_today - 60.0,
+            "day" => "2026-12-01",
+        };
+        assert!(!range_is_fresh(&entry_stale, "today", now_utc - 3600.0, now_utc));
+    }
+
+    #[test]
+    fn expired_selected_remote_device_falls_back_to_all() {
+        // DEV-5: if the selected remote device expired (> 2 days old), homepage falls back to merged view instead of 0.
+        let base = std::env::temp_dir().join(format!("starmeter-dev5-{}", crate::runtime::random_hex(8)));
+        let sync_dir = base.join("sync");
+        let a_dir = base.join("a");
+        std::fs::create_dir_all(sync_dir.join(FOLDER)).unwrap();
+        std::fs::create_dir_all(&a_dir).unwrap();
+        let a = Runtime::new(
+            std::collections::HashMap::from([
+                ("OCX_STATE_DIR".into(), a_dir.to_string_lossy().into_owned()),
+                ("OCX_CACHE_DIR".into(), base.join("ac").to_string_lossy().into_owned()),
+            ]),
+            "starmeter",
+        );
+        crate::preferences::update(&a_dir, "sync-folder", Some(&sync_dir.to_string_lossy()), None).unwrap();
+        let expired_file = object! {
+            "schema" => SCHEMA,
+            "device" => "deadbeef12345678",
+            "name" => "Old Mac",
+            "updatedAt" => now() - 5.0 * 86400.0,
+            "ranges" => object! { "today" => object! { "day" => "2026-01-01", "sources" => object! {} } },
+        };
+        std::fs::write(sync_dir.join(FOLDER).join("deadbeef12345678.json"), Json::Object(expired_file).serialized())
+            .unwrap();
+
+        let (start, _) = crate::range_usage::range_bounds("today", now(), &a.local_zone());
+        let local_rec = object! {
+            "schema" => 1, "fetchedAt" => now(), "day" => runtime::today(),
+            "payload" => object! {
+                "range" => "today", "start" => start, "end" => now(),
+                "claude" => object! {
+                    "summary" => object! { "totalTokens" => 500, "requests" => 3, "estimatedCostUsd" => 1.0, "coverageRatio" => 1.0 },
+                    "models" => Json::Array(vec![]), "days" => Json::Array(vec![]), "hours" => Json::Array(vec![]),
+                },
+            }
+        };
+        let resolved = a.with_devices_scope("today", local_rec, "deadbeef12345678");
+        let payload = resolved.get("payload").and_then(Json::as_object).unwrap();
+        assert_eq!(payload.get("deviceScope").and_then(Json::as_str), Some("all"));
+        assert_eq!(
+            payload
+                .get("claude")
+                .and_then(|c| c.get("summary"))
+                .and_then(|s| s.get("totalTokens"))
+                .and_then(Json::integer),
+            Some(500)
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }
