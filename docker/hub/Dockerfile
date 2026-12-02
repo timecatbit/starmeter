@@ -1,8 +1,19 @@
+FROM --platform=$BUILDPLATFORM node:22-slim AS ui-builder
+WORKDIR /src
+COPY app/package.json app/package-lock.json ./app/
+RUN npm --prefix app ci
+COPY app/vite.config.ts app/svelte.config.js app/tsconfig.json ./app/
+COPY app/ui ./app/ui
+COPY assets ./assets
+RUN npm --prefix app run build
+
 FROM rust:1.89-slim-bookworm AS builder
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY assets ./assets
+COPY --from=ui-builder /src/app/ui/dist ./app/ui/dist
 COPY app/src-tauri/Cargo.toml ./app/src-tauri/Cargo.toml
 # Stub the Tauri app crate so Cargo loads the workspace manifest cleanly with --locked without compiling GUI deps.
 RUN mkdir -p app/src-tauri/src && printf 'fn main() {}\n' > app/src-tauri/src/main.rs && printf 'fn main() {}\n' > app/src-tauri/build.rs

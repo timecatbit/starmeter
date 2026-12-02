@@ -3,7 +3,7 @@
   // display, the window's size, the pinned live mode and the rolling figures.
   import { onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
-  import { backend, inTauri, keyless, onPhone, shell } from './lib/backend';
+  import { backend, inTauri, keyless, onHub, onPhone, shell } from './lib/backend';
   import Icon from './components/Icon.svelte';
   import { automatic, entryKey, isModule, keepsPanelOpen, opening, passive, sessionsEntry, without } from './lib/detail';
   import { currency } from './lib/format';
@@ -114,9 +114,38 @@
   }
   /** On a phone: why the figures on screen are not fresh, until a reading comes through. */
   let phoneProblem = $state<string | null>(null);
+  /** On a self-hosted Starmeter Hub: true when no token is saved yet or the Hub returned 401. */
+  let hubAuthNeeded = $state(false);
+  let hubAuthError = $state<string | null>(null);
+  let hubTokenInput = $state('');
+  let hubSubmitting = $state(false);
+  async function submitHubToken(event?: Event) {
+    event?.preventDefault();
+    const cleaned = hubTokenInput.trim();
+    if (!cleaned || hubSubmitting) return;
+    hubSubmitting = true;
+    hubAuthError = null;
+    try {
+      const mod = await import('./lib/hubBackend');
+      mod.setHubToken(cleaned);
+      await reload();
+      if (!hubAuthNeeded) hubTokenInput = '';
+    } finally {
+      hubSubmitting = false;
+    }
+  }
+  async function hubLogout() {
+    const mod = await import('./lib/hubBackend');
+    mod.clearHubToken();
+    interaction.source = null;
+    shown = null;
+    hubAuthNeeded = true;
+    hubAuthError = null;
+    version++;
+  }
   // A phone sees 网页版 only. It once could choose the computer's homepage instead (电脑版), kept in the address
   // (…&v=panel), a cookie and the page's storage: that choice is let go of, nobody kept on a page with no way back.
-  if (onPhone) {
+  if (onPhone && !onHub) {
     try {
       const fragment = new URLSearchParams(location.hash.slice(1));
       if (fragment.has('v')) { fragment.delete('v'); history.replaceState(history.state, '', '#' + fragment.toString()); }
@@ -126,7 +155,7 @@
   }
   /** The phone page can't show the panel: its link has no key, or the first reading already failed (the key no longer
    *  the server's, the computer out of reach). Said in the panel's place, not as a line under an empty one. */
-  const phoneGate = $derived(keyless || (onPhone && !snapshot && !!phoneProblem));
+  const phoneGate = $derived(keyless || hubAuthNeeded || (onPhone && !snapshot && !!phoneProblem));
   /** A tool's page, opened from its card: its usage and its settings. */
   let toolId = $state<string | null>(null);
   const tool = $derived(toolId ? snapshot?.dashboard?.providers.find((p) => p.id === toolId) ?? null : null);
@@ -545,6 +574,12 @@
       answer = await backend.snapshot();
     } catch (error) {
       if (mine !== picks) return;
+      if (onHub && error instanceof Error && error.name === 'HubAuthError') {
+        hubAuthNeeded = true;
+        hubAuthError = error.message;
+        phoneProblem = null;
+        return;
+      }
       // On a phone a computer out of reach is said on the page, not only in the console.
       if (onPhone) { phoneProblem = error instanceof Error ? error.message : String(error); return; }
       console.error('snapshot failed', error);
@@ -559,6 +594,8 @@
   function take(answer: Snapshot) {
     interaction.source = answer;
     phoneProblem = null;
+    hubAuthNeeded = false;
+    hubAuthError = null;
     // A phone follows the computer's look (标准, 手绘) as it follows its theme and background.
     if (onPhone) followStyle(answer.style);
     if (pinned && interaction.source.dashboard) {
@@ -993,7 +1030,20 @@
 <div class="window" bind:this={windowBox} data-material={windowMaterial} class:solid={!glass} class:browser={!inTauri && !onPhone && !keyless} class:phone={onPhone || keyless} class:staged={stageShown || awaitingStage} oncontextmenu={contextmenu} role="application" aria-label={t('AI 用量面板')}
   onpointermove={() => { if (pinned) showChrome(); }} onpointerleave={() => { if (pinned && !cornerFrom) showChrome(700); }}
   style:width={inTauri ? '100vw' : onPhone || keyless ? null : `${panelWidth}px`} style:height={inTauri ? '100vh' : onPhone || keyless ? null : `${panelHeight}px`}>
-  {#if phoneGate}
+  {#if hubAuthNeeded}
+    <!-- Self-hosted Starmeter Hub login gate: same midnight sky aesthetic, asks for the Hub token once. -->
+    <div class="phone-gate hub-gate" role="dialog" aria-label="Starmeter Hub">
+      <span class="gate-glyph"><Icon name="server.rack" size={30} /></span>
+      <h1 class="gate-title">Starmeter Hub</h1>
+      <p class="gate-detail">{t('请输入 Hub 密钥以查看多台设备的聚合用量与在线状态。')}</p>
+      <form class="hub-form" onsubmit={submitHubToken}>
+        <input class="hub-input" type="password" bind:value={hubTokenInput} placeholder={t('输入 Hub 密钥')} autocomplete="current-password" />
+        <button class="hub-btn" type="submit" disabled={hubSubmitting || !hubTokenInput.trim()}>{t('登录')}</button>
+      </form>
+      {#if hubAuthError}<p class="hub-err" role="alert">{t(hubAuthError)}</p>{/if}
+      <p class="hub-tip">{t('查看密钥：docker logs starmeter-hub 或 cat ./data/agent-token')}</p>
+    </div>
+  {:else if phoneGate}
     <!-- A phone link that can't open the panel: why, and where the right one comes from, in the panel's place. -->
     <div class="phone-gate" role="status">
       <span class="gate-glyph"><Icon name="iphone" size={30} /></span>
@@ -1022,7 +1072,8 @@
         <!-- 网页版: the figures as they came in (held, as the panel holds them, while a range picked is read). -->
         <PhoneStage data={(waiting || groupHeld ? shown : snapshot.dashboard)!} {rangeOptions} reading={waiting} grouping={pickedGroup} {regrouping} {sessions} view={view === 'live' ? 'cards' : view}
           entries={without(snapshot.entries, sessions)} problem={phoneProblem} material={snapshot.appearance} onrange={perform} ongroup={(key) => perform(['set-group', key])}
-          onview={chooseView} onshare={openShare} />
+          ondevice={(scope) => perform(['set-device-scope', scope])} deviceScope={pickedDevice ?? (waiting || groupHeld ? shown : snapshot.dashboard)?.deviceScope ?? 'all'}
+          onhublogout={onHub ? hubLogout : undefined} onview={chooseView} onshare={openShare} />
       {:else if snapshot && onPhone}
         <StageWaiting />
       {:else if snapshot}
@@ -1123,6 +1174,22 @@
   }
   .gate-title { margin: 6px 0 0; font-size: 18px; font-weight: 600; color: var(--label); }
   .gate-detail { margin: 0; max-width: 320px; font-size: 14px; line-height: 1.55; }
+  .hub-gate { background: linear-gradient(180deg, var(--night-top) 0%, var(--night-mid) 52%, var(--night-low) 100%); color: rgba(214, 222, 255, 0.72); }
+  .hub-gate .gate-glyph, .hub-gate .gate-title { color: rgba(240, 244, 255, 0.96); }
+  .hub-form { display: flex; gap: 8px; width: min(320px, 100%); margin-top: 10px; }
+  .hub-input {
+    flex: 1; min-width: 0; height: 38px; padding: 0 12px; border-radius: 10px;
+    border: 1px solid rgba(214, 222, 255, 0.22); background: rgba(10, 18, 54, 0.65);
+    color: rgba(240, 244, 255, 0.96); font: inherit; font-size: 14px; outline: none;
+  }
+  .hub-input:focus { border-color: rgb(165, 180, 252); box-shadow: 0 0 0 3px rgba(140, 170, 255, 0.22); }
+  .hub-btn {
+    height: 38px; padding: 0 18px; border-radius: 10px; border: 0; cursor: pointer;
+    background: rgb(129, 140, 248); color: #0c163c; font: inherit; font-size: 14px; font-weight: 650;
+  }
+  .hub-btn:disabled { opacity: 0.45; cursor: default; }
+  .hub-err { margin: 4px 0 0; font-size: 13px; color: rgb(255, 165, 130); }
+  .hub-tip { margin: 10px 0 0; max-width: 360px; font-size: 12px; color: rgba(214, 222, 255, 0.48); font-family: var(--mono, ui-monospace, monospace); }
   .window.phone::after { display: none; }
   .window.staged { background: transparent; }
   .view.centred { left: 50%; right: auto; width: var(--page-width); margin-left: calc(var(--page-width) / -2); }

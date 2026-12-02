@@ -8,6 +8,9 @@
 //!   view token is set — read endpoints are NEVER anonymous, `HUB-3`).
 
 mod store;
+mod assets {
+    include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
+}
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -23,7 +26,12 @@ use starmeter_core::object;
 use starmeter_core::runtime::{self, now};
 use store::{HeartbeatInput, HubStore, UsageInput};
 
-const WEB_HTML: &str = include_str!("web.html");
+const FALLBACK_HTML: &str = "<!doctype html><meta charset=\"utf-8\"><title>Starmeter Hub</title>\
+<body style=\"font-family:system-ui;background:#0a1236;color:#e8eeff;padding:48px;max-width:600px;margin:auto\">\
+<h1>Starmeter Hub</h1>\
+<p>The unified Starmeter Web UI was not bundled into this binary. Build the frontend first \
+(<code>npm --prefix app run build</code>) and rebuild <code>starmeter-hub</code>, or use the official Docker image \
+<code>ghcr.io/timecatbit/starmeter-hub:latest</code>.</p></body>";
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 4 << 20;
 const MAX_CONCURRENT_CONNS: usize = 64;
@@ -280,14 +288,40 @@ fn has_non_finite(value: &Json) -> bool {
     }
 }
 
-fn write_response(stream: &mut TcpStream, status: u16, reason: &str, content_type: &str, body: &[u8]) {
+fn write_response_with_cache(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    content_type: &str,
+    cache_control: &str,
+    body: &[u8],
+) {
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(body);
     let _ = stream.flush();
+}
+
+fn write_response(stream: &mut TcpStream, status: u16, reason: &str, content_type: &str, body: &[u8]) {
+    write_response_with_cache(stream, status, reason, content_type, "no-store", body);
+}
+
+fn serve_index(stream: &mut TcpStream) {
+    let html = match assets::ui_asset("/index.html") {
+        Some((_, bytes)) => {
+            let text = String::from_utf8_lossy(bytes);
+            if text.contains("</head>") {
+                text.replacen("</head>", "    <meta name=\"starmeter-hub\" content=\"1\" />\n  </head>", 1)
+            } else {
+                format!("<meta name=\"starmeter-hub\" content=\"1\" />\n{text}")
+            }
+        }
+        None => FALLBACK_HTML.to_string(),
+    };
+    write_response_with_cache(stream, 200, "OK", "text/html; charset=utf-8", "no-cache", html.as_bytes());
 }
 
 fn write_json(stream: &mut TcpStream, status: u16, reason: &str, value: &Json) {
@@ -333,7 +367,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
 
     match (head.method.as_str(), head.path.as_str()) {
         ("GET", "/") | ("GET", "/index.html") => {
-            write_response(&mut stream, 200, "OK", "text/html; charset=utf-8", WEB_HTML.as_bytes());
+            serve_index(&mut stream);
         }
         ("GET", "/healthz") => {
             write_json(
@@ -553,6 +587,34 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 }
             }
         }
+        ("GET", "/api/v1/snapshot") => {
+            if !has_view_auth(state, &head) {
+                write_json(&mut stream, 401, "Unauthorized", &Json::Object(object! { "error" => "unauthorized" }));
+                return;
+            }
+            let range = query_param(&head.query, "range").unwrap_or("today");
+            let group = query_param(&head.query, "group").unwrap_or("tool");
+            let device = query_param(&head.query, "device");
+            match state.store.snapshot(range, group, device, now(), assets::logo_svg) {
+                Ok(snap) => write_json(&mut stream, 200, "OK", &Json::Object(snap)),
+                Err(err) => {
+                    write_json(&mut stream, 500, "Internal Server Error", &Json::Object(object! { "error" => err }))
+                }
+            }
+        }
+        ("GET", "/api/v1/live") => {
+            if !has_view_auth(state, &head) {
+                write_json(&mut stream, 401, "Unauthorized", &Json::Object(object! { "error" => "unauthorized" }));
+                return;
+            }
+            let device = query_param(&head.query, "device");
+            match state.store.live(device, now(), assets::logo_svg) {
+                Ok(live) => write_json(&mut stream, 200, "OK", &Json::Object(live)),
+                Err(err) => {
+                    write_json(&mut stream, 500, "Internal Server Error", &Json::Object(object! { "error" => err }))
+                }
+            }
+        }
         ("GET", "/api/v1/widget") => {
             if !has_view_auth(state, &head) {
                 write_json(&mut stream, 401, "Unauthorized", &Json::Object(object! { "error" => "unauthorized" }));
@@ -563,6 +625,18 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 Err(err) => {
                     write_json(&mut stream, 500, "Internal Server Error", &Json::Object(object! { "error" => err }))
                 }
+            }
+        }
+        ("GET", path) => {
+            if let Some((mime, bytes)) = assets::ui_asset(path) {
+                let cache = if path.starts_with("/assets/") || path.starts_with("/fonts/") {
+                    "public, max-age=31536000, immutable"
+                } else {
+                    "no-cache"
+                };
+                write_response_with_cache(&mut stream, 200, "OK", mime, cache, bytes);
+            } else {
+                write_json(&mut stream, 404, "Not Found", &Json::Object(object! { "error" => "not found" }));
             }
         }
         _ => write_json(&mut stream, 404, "Not Found", &Json::Object(object! { "error" => "not found" })),
@@ -850,6 +924,33 @@ mod tests {
         assert_eq!(wid_resp.status, 200);
         let wid = Json::parse(&wid_resp.body).unwrap();
         assert_eq!(wid.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer), Some(8000));
+
+        // 8. Unified Web UI snapshot & live endpoints enforce auth and return PhoneStage-compatible payloads.
+        assert_eq!(get("/api/v1/snapshot", None).status, 401);
+        assert_eq!(get("/api/v1/live", None).status, 401);
+        let snap_resp = get("/api/v1/snapshot?range=today&group=tool", Some("secret-view-tok"));
+        assert_eq!(snap_resp.status, 200);
+        let snap = Json::parse(&snap_resp.body).unwrap();
+        let providers = snap.get("dashboard").and_then(|d| d.get("providers")).and_then(Json::as_array).unwrap();
+        assert_eq!(providers.len(), 2);
+        assert_eq!(snap.get("entries").and_then(Json::as_array).unwrap().len(), 1);
+        let snap_model =
+            Json::parse(&get("/api/v1/snapshot?range=today&group=model", Some("secret-view-tok")).body).unwrap();
+        assert_eq!(snap_model.get("dashboard").and_then(|d| d.get("grouping")).and_then(Json::as_str), Some("model"));
+        let snap_dev =
+            Json::parse(&get("/api/v1/snapshot?range=today&device=linux-gpu-1", Some("secret-view-tok")).body).unwrap();
+        assert_eq!(
+            snap_dev.get("dashboard").and_then(|d| d.get("deviceScope")).and_then(Json::as_str),
+            Some("linux-gpu-1")
+        );
+        assert_eq!(
+            snap_dev.get("dashboard").and_then(|d| d.get("providers")).and_then(Json::as_array).unwrap().len(),
+            1
+        );
+        assert_eq!(get("/api/v1/live", Some("secret-view-tok")).status, 200);
+        let index_resp = get("/", None);
+        assert_eq!(index_resp.status, 200);
+        assert!(String::from_utf8_lossy(&index_resp.body).contains("Starmeter"));
 
         stop.store(true, Ordering::Relaxed);
         let _ = server.join();

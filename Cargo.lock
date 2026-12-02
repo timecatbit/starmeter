@@ -3962,6 +3962,7 @@ dependencies = [
 name = "starmeter-hub"
 version = "6.0.34"
 dependencies = [
+ "jiff",
  "starmeter-core",
 ]
 

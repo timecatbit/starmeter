@@ -168,8 +168,16 @@ export interface Dashboard {
   deviceName?: string;
   /** Last sync timestamp (Unix seconds) of the focused remote device. */
   deviceUpdatedAt?: number;
-  /** Per-device range summaries when >= 2 computers participate in sync. */
-  deviceList?: { id: string; name: string; local?: boolean; fresh?: boolean; updatedAt?: number; tokens?: number; costUsd?: number | null }[];
+  /** Per-device range summaries when >= 2 computers participate in sync, or all machines on Starmeter Hub. */
+  deviceList?: {
+    id: string; name: string; local?: boolean; fresh?: boolean; updatedAt?: number; tokens?: number; costUsd?: number | null;
+    online?: boolean; os?: string; arch?: string; version?: string; runningSessions?: number; outputRate?: number;
+  }[];
+  /** Self-hosted Starmeter Hub live probe totals for the active device scope. */
+  hubOnline?: number;
+  hubTotal?: number;
+  hubRunning?: number;
+  hubOutputRate?: number;
 }
 
 export interface Project {

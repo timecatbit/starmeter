@@ -1,6 +1,6 @@
 # Starmeter Hub 部署说明
 
-`starmeter-hub` 是 Starmeter 的自建多端聚合服务端（单二进制 + 内置 SQLite + 内置网页看板）：接收 Mac / Windows / Linux 桌面端和无头 Linux 服务器 `starmeter agent` 的心跳与用量上报，同时把其他设备的用量同步回桌面面板合并展示。
+`starmeter-hub` 是 Starmeter 的自建多端聚合服务端（单二进制 + 内置 SQLite + 内嵌同一套 Starmeter 网页版）：接收 Mac / Windows / Linux 桌面端和无头 Linux 服务器 `starmeter agent` 的心跳与用量上报，同时把其他设备的用量同步回桌面面板合并展示。浏览器打开 Hub 地址即可看到与「在手机上看」同一套 Starmeter 网页版（外加多台设备的在线状态与切换栏）。
 
 ## 协议与端口
 
@@ -81,10 +81,10 @@ docker compose -f docker/hub/docker-compose.yml up -d --build
 sudo apt update && sudo apt install -y pkg-config libssl-dev
 ```
 
-构建并直接运行（无需传密钥，首次启动自动生成并打印密钥，同时保存在 `./starmeter-hub-data/agent-token`）：
+构建并直接运行（无需传密钥，首次启动自动生成并打印密钥，同时保存在 `./starmeter-hub-data/agent-token`；如需内嵌同一套网页版，需 Node.js 22+ 先编前端）：
 
 ```sh
-cargo build --release --locked -p starmeter-hub && ./target/release/starmeter-hub
+npm --prefix app ci && npm --prefix app run build && cargo build --release --locked -p starmeter-hub && ./target/release/starmeter-hub
 ```
 
 如需自定义端口或数据目录，只需加上 `--listen` / `--data`（例如 `./target/release/starmeter-hub --listen 127.0.0.1:18080`）。

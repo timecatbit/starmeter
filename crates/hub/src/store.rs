@@ -1,15 +1,17 @@
 //! SQLite persistence and multi-machine aggregation for Starmeter Hub (`hub.sqlite3`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+use starmeter_core::catalog;
+use starmeter_core::dashboard::{self, base64_encode, brand_logo, model_title};
 use starmeter_core::database::{self, Database, Mode, Value};
 use starmeter_core::devices::{merge_usage, range_is_fresh};
 use starmeter_core::files;
 use starmeter_core::json::{Json, Object};
 use starmeter_core::object;
 use starmeter_core::preferences::{MODULES, USAGE};
-use starmeter_core::runtime::RANGES;
+use starmeter_core::runtime::{HOURLY_RANGES, RANGES};
 
 /// A machine is considered online while its latest heartbeat is within 3 minutes (comfortably covering desktop 120s sync).
 pub const ONLINE_TIMEOUT_SECS: f64 = 180.0;
@@ -402,8 +404,558 @@ impl HubStore {
             "tools" => ov.get("tools").cloned().unwrap_or_else(|| Json::Array(vec![])),
         })
     }
+
+    /// Full `Snapshot` JSON matching `app/ui/src/lib/types.ts` so `starmeter-hub` serves the exact same unified
+    /// Starmeter Web UI (`PhoneStage.svelte` + `SharePage.svelte`) as "在手机上看", plus a multi-machine switcher.
+    pub fn snapshot(
+        &self,
+        range_key: &str,
+        group_key: &str,
+        device_filter: Option<&str>,
+        now: f64,
+        logo_bytes: impl Fn(&str) -> Option<&'static [u8]>,
+    ) -> Result<Object, String> {
+        let range = if RANGES.iter().any(|(k, _)| *k == range_key) { range_key } else { "today" };
+        let grouping = if group_key == "model" { "model" } else { "tool" };
+        let filter = device_filter.map(str::trim).filter(|s| !s.is_empty() && *s != "all");
+        let db = self.db()?;
+        let rows = db
+            .rows(
+                "SELECT device_id, name, os, arch, version, last_heartbeat, last_usage_at,
+                        running_sessions, output_rate, active_tools, usage_json, balances_json, subscriptions_json
+                 FROM devices ORDER BY last_heartbeat DESC, name ASC",
+                &[],
+            )
+            .map_err(|e| e.to_string())?;
+
+        let mut merged_tools: HashMap<String, Object> = HashMap::new();
+        let mut device_list: Vec<Json> = Vec::new();
+        let mut online_count = 0i64;
+        let mut total_in_scope = 0i64;
+        let mut total_running = 0i64;
+        let mut total_rate = 0.0_f64;
+        let mut latest_balances: Vec<Json> = Vec::new();
+        let mut latest_balances_at = 0.0_f64;
+        let mut latest_subs: Vec<Json> = Vec::new();
+        let mut latest_subs_at = 0.0_f64;
+        let mut focused_name: Option<String> = None;
+        let mut focused_updated: Option<f64> = None;
+        let mut latest_day: Option<String> = None;
+
+        for row in rows {
+            let device_id = database::text(&row[0]).unwrap_or("").to_string();
+            let name = database::text(&row[1]).unwrap_or(&device_id).to_string();
+            let os = database::text(&row[2]).unwrap_or("").to_string();
+            let arch = database::text(&row[3]).unwrap_or("").to_string();
+            let version = database::text(&row[4]).unwrap_or("").to_string();
+            let last_heartbeat = database::double(&row[5]).unwrap_or(0.0);
+            let last_usage_at = database::double(&row[6]).unwrap_or(0.0);
+            let running_sessions = database::int(&row[7]).unwrap_or(0);
+            let output_rate = database::double(&row[8]).unwrap_or(0.0);
+            let usage_obj = database::text(&row[10])
+                .and_then(|s| Json::parse_str(s).ok())
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+
+            let include = filter.is_none_or(|f| f == device_id || f.eq_ignore_ascii_case(&name));
+            let online = last_heartbeat > 0.0 && (now - last_heartbeat) <= ONLINE_TIMEOUT_SECS;
+            let written = usage_obj.get("updatedAt").and_then(Json::number).unwrap_or(last_usage_at);
+            let range_obj = usage_obj.get("ranges").and_then(|r| r.get(range)).and_then(Json::as_object);
+            let fresh_usage = range_obj.is_some_and(|ro| range_is_fresh(ro, range, written, now));
+
+            if include {
+                total_in_scope += 1;
+                if filter.is_some() && focused_name.is_none() {
+                    focused_name = Some(name.clone());
+                    focused_updated = Some(written.max(last_heartbeat));
+                }
+                if online {
+                    online_count += 1;
+                    total_running += running_sessions;
+                    total_rate += output_rate;
+                }
+                if let Some(d) = range_obj.and_then(|ro| ro.get("day")).and_then(Json::as_str)
+                    && latest_day.as_deref().is_none_or(|cur| d > cur)
+                {
+                    latest_day = Some(d.to_string());
+                }
+                if let Some(raw_b) = database::text(&row[11])
+                    && let Ok(Json::Array(arr)) = Json::parse_str(raw_b)
+                    && !arr.is_empty()
+                    && last_usage_at >= latest_balances_at
+                {
+                    latest_balances = arr;
+                    latest_balances_at = last_usage_at;
+                }
+                if let Some(raw_s) = database::text(&row[12])
+                    && let Ok(Json::Array(arr)) = Json::parse_str(raw_s)
+                    && !arr.is_empty()
+                    && last_usage_at >= latest_subs_at
+                {
+                    latest_subs = arr;
+                    latest_subs_at = last_usage_at;
+                }
+            }
+
+            let mut dev_tokens = 0.0_f64;
+            let mut dev_cost = 0.0_f64;
+            let mut has_cost = false;
+            if fresh_usage && let Some(sources) = range_obj.and_then(|r| r.get("sources")).and_then(Json::as_object) {
+                for (source, usage) in sources.iter() {
+                    if !USAGE.contains(&source.as_str()) {
+                        continue;
+                    }
+                    let Some(usage_map) = usage.as_object() else { continue };
+                    if let Some(summary) = usage_map.get("summary").and_then(Json::as_object) {
+                        dev_tokens += summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
+                        if let Some(c) = dashboard::summary_cost_value(summary).and_then(Json::number) {
+                            dev_cost += c;
+                            has_cost = true;
+                        }
+                    }
+                    if include {
+                        let entry = merged_tools.entry(source.clone()).or_default();
+                        merge_usage(entry, usage_map);
+                    }
+                }
+            }
+
+            device_list.push(
+                object! {
+                    "id" => device_id,
+                    "name" => name,
+                    "os" => os,
+                    "arch" => arch,
+                    "version" => version,
+                    "online" => online,
+                    "fresh" => online || fresh_usage,
+                    "updatedAt" => written.max(last_heartbeat),
+                    "runningSessions" => if online { running_sessions } else { 0 },
+                    "outputRate" => if online { output_rate } else { 0.0 },
+                    "tokens" => dev_tokens.round() as i64,
+                    "costUsd" => if has_cost { Json::from(dev_cost) } else { Json::Null },
+                }
+                .into(),
+            );
+        }
+
+        let hourly = HOURLY_RANGES.contains(&range);
+        let (dates, chart_unit, chart_span, tool_histories) = build_series(&merged_tools, hourly, now);
+
+        let mut providers: Vec<Json> = Vec::new();
+        let mut model_acc: HashMap<String, ModelCardAcc> = HashMap::new();
+
+        for source in USAGE {
+            let Some(merged) = merged_tools.get(source) else { continue };
+            let Some(summary) = merged.get("summary").and_then(Json::as_object) else { continue };
+            let tokens = summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
+            let requests = summary.get("requests").and_then(Json::number).unwrap_or(0.0).round() as i64;
+            if tokens <= 0.0 && requests <= 0 {
+                continue;
+            }
+            let output = summary.get("outputTokens").and_then(Json::number).unwrap_or(0.0);
+            let input = summary.get("inputTokens").and_then(Json::number).unwrap_or(0.0);
+            let cached = summary
+                .get("cachedInputTokens")
+                .or_else(|| summary.get("cacheReadTokens"))
+                .and_then(Json::number)
+                .unwrap_or(0.0);
+            let cache_inputs = (input + cached).max(cached);
+            let cache = if cache_inputs > 0.0 && cached > 0.0 { Some((cached / cache_inputs).min(1.0)) } else { None };
+            let unpriced = summary.get("unpricedRequests").and_then(Json::number).unwrap_or(0.0).round() as i64;
+            let cost = dashboard::summary_cost_value(summary).and_then(Json::number);
+            let credits = summary.get("credits").and_then(Json::number);
+            let sessions = summary.get("sessions").and_then(Json::number).unwrap_or(0.0).round() as i64;
+
+            let mut models: Vec<(f64, Json)> = Vec::new();
+            if let Some(raw_models) = merged.get("models").and_then(Json::as_array) {
+                for m in raw_models.iter().filter_map(Json::as_object) {
+                    let mname = m.get("model").and_then(Json::as_str).unwrap_or("").trim();
+                    if mname.is_empty() {
+                        continue;
+                    }
+                    let mt = m.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
+                    let mr = m.get("requests").and_then(Json::number).unwrap_or(0.0).round() as i64;
+                    let mo = m.get("outputTokens").and_then(Json::number).unwrap_or(0.0);
+                    let mc = dashboard::summary_cost_value(m).and_then(Json::number);
+                    let mi = m.get("inputTokens").and_then(Json::number).unwrap_or(0.0);
+                    let mcached = m
+                        .get("cachedInputTokens")
+                        .or_else(|| m.get("cacheReadTokens"))
+                        .and_then(Json::number)
+                        .unwrap_or(0.0);
+                    if mt > 0.0 {
+                        let share = if tokens > 0.0 { (mt / tokens).min(1.0) } else { 0.0 };
+                        models.push((mt, object! { "name" => mname, "tokens" => mt, "share" => share }.into()));
+                    }
+                    let acc = model_acc.entry(mname.to_string()).or_default();
+                    acc.tokens += mt;
+                    acc.output += mo;
+                    acc.requests += mr;
+                    if let Some(c) = mc {
+                        acc.cost += c;
+                        acc.has_cost = true;
+                    }
+                    acc.cached += mcached;
+                    acc.cache_inputs += (mi + mcached).max(mcached);
+                    *acc.by_tool.entry(tool_label(source)).or_default() += mt;
+                }
+            }
+            models.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let history = tool_histories.get(source).cloned().unwrap_or_else(|| vec![Json::Int(0); dates.len()]);
+
+            let mut card = object! {
+                "id" => source,
+                "name" => tool_label(source),
+                "subtitle" => "",
+                "status" => "",
+                "available" => true,
+                "cost" => cost.map(Json::from).unwrap_or(Json::Null),
+                "credits" => credits.map(Json::from).unwrap_or(Json::Null),
+                "tokens" => tokens,
+                "requests" => requests,
+                "output" => output,
+                "cache" => cache.map(Json::from).unwrap_or(Json::Null),
+                "cacheInputs" => cache_inputs,
+                "coverage" => Json::Null,
+                "sessions" => sessions,
+                "unpriced" => unpriced,
+                "summaryIncluded" => true,
+                "models" => Json::Array(models.into_iter().map(|(_, v)| v).collect()),
+                "history" => Json::Array(history),
+            };
+            attach_tool_icon(&mut card, source, &logo_bytes);
+            providers.push(card.into());
+        }
+
+        let cards: Json = if grouping == "model" {
+            let mut list: Vec<(f64, f64, Json)> = Vec::new();
+            for (mname, acc) in model_acc {
+                if acc.tokens <= 0.0 && acc.requests <= 0 {
+                    continue;
+                }
+                let mut tools_breakdown: Vec<(f64, Json)> = acc
+                    .by_tool
+                    .into_iter()
+                    .filter(|(_, t)| *t > 0.0)
+                    .map(|(tname, t)| {
+                        let share = if acc.tokens > 0.0 { (t / acc.tokens).min(1.0) } else { 0.0 };
+                        (t, object! { "name" => tname, "tokens" => t, "share" => share }.into())
+                    })
+                    .collect();
+                tools_breakdown.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let cache = if acc.cache_inputs > 0.0 && acc.cached > 0.0 {
+                    Some((acc.cached / acc.cache_inputs).min(1.0))
+                } else {
+                    None
+                };
+                let accent = model_accent(&mname);
+                let mut obj = object! {
+                    "id" => format!("model:{mname}"),
+                    "name" => model_title(&mname),
+                    "subtitle" => "",
+                    "status" => "",
+                    "available" => true,
+                    "cost" => if acc.has_cost { Json::from(acc.cost) } else { Json::Null },
+                    "credits" => Json::Null,
+                    "tokens" => acc.tokens,
+                    "requests" => acc.requests,
+                    "output" => acc.output,
+                    "cache" => cache.map(Json::from).unwrap_or(Json::Null),
+                    "cacheInputs" => acc.cache_inputs,
+                    "coverage" => Json::Null,
+                    "sessions" => 0,
+                    "unpriced" => 0,
+                    "summaryIncluded" => true,
+                    "models" => Json::Array(tools_breakdown.into_iter().map(|(_, v)| v).collect()),
+                    "history" => Json::Array(vec![]),
+                };
+                if let Some(a) = accent {
+                    obj.insert("accent", a);
+                }
+                list.push((if acc.has_cost { acc.cost } else { 0.0 }, acc.tokens, obj.into()));
+            }
+            list.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
+            Json::Array(list.into_iter().map(|(_, _, v)| v).collect())
+        } else {
+            Json::Null
+        };
+
+        let mut entries: Vec<Json> = Vec::new();
+        for sub in latest_subs.iter().filter_map(Json::as_object) {
+            let id = sub.get("id").and_then(Json::as_str).unwrap_or("");
+            let label = sub.get("label").and_then(Json::as_str).unwrap_or(id);
+            let value = sub.get("value").and_then(Json::as_str).unwrap_or("");
+            let level = sub.get("level").and_then(Json::as_str).unwrap_or("normal");
+            let percent = sub.get("percent").and_then(Json::number);
+            let mut row = object! {
+                "label" => label,
+                "module" => id,
+                "value" => value,
+                "usageLevel" => level,
+                "children" => Json::Array(vec![]),
+            };
+            if let Some(pct) = percent {
+                row.insert("share", (pct / 100.0).clamp(0.0, 1.0));
+                row.insert("shareLevel", level);
+            }
+            attach_service_icon(&mut row, id, &logo_bytes);
+            entries.push(row.into());
+        }
+        for bal in latest_balances.iter().filter_map(Json::as_object) {
+            let id = bal.get("id").and_then(Json::as_str).unwrap_or("");
+            let label = bal.get("label").and_then(Json::as_str).unwrap_or(id);
+            let value = bal.get("value").and_then(Json::as_str).unwrap_or("");
+            let mut row = object! {
+                "label" => label,
+                "module" => id,
+                "value" => value,
+                "children" => Json::Array(vec![]),
+            };
+            attach_service_icon(&mut row, id, &logo_bytes);
+            entries.push(row.into());
+        }
+
+        let range_label = RANGES.iter().find(|(k, _)| *k == range).map_or(range, |(_, l)| *l);
+        let range_options: Vec<Json> = RANGES
+            .iter()
+            .map(|(k, l)| {
+                object! {
+                    "label" => *l,
+                    "action" => Json::Array(vec![Json::from("set-range"), Json::from(*k)]),
+                    "checked" => *k == range,
+                    "children" => Json::Array(vec![]),
+                }
+                .into()
+            })
+            .collect();
+
+        let zone = jiff::tz::TimeZone::UTC;
+        let date_str = latest_day.unwrap_or_else(|| dashboard::format(now, &zone, "%Y-%m-%d"));
+        let updated_str = dashboard::format(now, &zone, "%H:%M");
+
+        let mut dash = object! {
+            "date" => date_str,
+            "dates" => Json::Array(dates.into_iter().map(Json::from).collect()),
+            "providers" => Json::Array(providers),
+            "rangeKey" => range,
+            "rangeLabel" => range_label,
+            "chartUnit" => chart_unit,
+            "chartSpan" => chart_span,
+            "chartStatus" => "",
+            "updated" => updated_str,
+            "fetchedAt" => now,
+            "showSummary" => true,
+            "grouping" => grouping,
+            "groupings" => Json::Array(vec![
+                object! { "key" => "tool", "label" => "工具" }.into(),
+                object! { "key" => "model", "label" => "模型" }.into(),
+            ]),
+            "cards" => cards,
+            "deviceScope" => filter.unwrap_or("all"),
+            "deviceList" => Json::Array(device_list),
+            "hubOnline" => online_count,
+            "hubTotal" => total_in_scope,
+            "hubRunning" => total_running,
+            "hubOutputRate" => total_rate,
+        };
+        if filter.is_none() && total_in_scope > 1 {
+            dash.insert("devices", total_in_scope - 1);
+        }
+        if let Some(name) = focused_name {
+            dash.insert("deviceName", name);
+        }
+        if let Some(u) = focused_updated {
+            dash.insert("deviceUpdatedAt", u);
+        }
+
+        Ok(object! {
+            "schema" => 1,
+            "project" => object! { "name" => "Starmeter", "url" => "https://github.com/timecatbit/starmeter" },
+            "appearance" => "frosted",
+            "theme" => "dark",
+            "style" => "standard",
+            "dashboard" => dash,
+            "entries" => Json::Array(entries),
+            "rangeOptions" => Json::Array(range_options),
+        })
+    }
+
+    /// Live answer for `PhoneStage.svelte` in Hub mode: today's figures + aggregate online/rate status.
+    pub fn live(
+        &self,
+        device_filter: Option<&str>,
+        now: f64,
+        logo_bytes: impl Fn(&str) -> Option<&'static [u8]>,
+    ) -> Result<Object, String> {
+        let snap = self.snapshot("today", "tool", device_filter, now, logo_bytes)?;
+        let dash = snap.get("dashboard").cloned().unwrap_or(Json::Null);
+        Ok(object! {
+            "at" => now,
+            "interval" => 15,
+            "dashboard" => dash,
+            "sessions" => Json::Null,
+            "turns" => object! {},
+            "slow" => true,
+        })
+    }
+}
+
+#[derive(Default)]
+struct ModelCardAcc {
+    tokens: f64,
+    output: f64,
+    requests: i64,
+    cost: f64,
+    has_cost: bool,
+    cached: f64,
+    cache_inputs: f64,
+    by_tool: HashMap<String, f64>,
 }
 
 fn tool_label(key: &str) -> String {
     MODULES.iter().find(|m| m.key == key).map_or_else(|| key.to_string(), |m| m.label.clone())
+}
+
+fn attach_tool_icon(card: &mut Object, key: &str, logo_bytes: &impl Fn(&str) -> Option<&'static [u8]>) {
+    let logo = match key {
+        "magpie" => Some(("magpie.svg", true)),
+        "claude" => Some(("claude.svg", false)),
+        "codex" => Some(("openai.svg", true)),
+        "opencode" => Some(("opencode.svg", true)),
+        "workbuddy" => Some(("workbuddy.svg", true)),
+        "qoder" => Some(("qoder.svg", true)),
+        "gemini" => Some(("gemini.svg", false)),
+        "cursor" => Some(("cursor.svg", true)),
+        "deepseek-harness" => Some(("deepseek.svg", false)),
+        _ => None,
+    };
+    if let Some((file, template)) = logo
+        && let Some(bytes) = logo_bytes(file)
+    {
+        card.insert("image", base64_encode(bytes));
+        card.insert("template", template);
+    } else if key == "opencodex" {
+        card.insert("symbol", "network");
+    }
+}
+
+fn attach_service_icon(row: &mut Object, module: &str, logo_bytes: &impl Fn(&str) -> Option<&'static [u8]>) {
+    let logo = catalog::SERVICES.iter().find(|s| s.key == module).and_then(|s| brand_logo(s.brand)).or(match module {
+        "deepseek" | "deepseek-api" => Some(("deepseek.svg", false)),
+        _ => None,
+    });
+    if let Some((file, template)) = logo
+        && let Some(bytes) = logo_bytes(file)
+    {
+        row.insert("image", base64_encode(bytes));
+        row.insert("template", template);
+    }
+}
+
+fn model_accent(model: &str) -> Option<&'static str> {
+    let lower = model.to_ascii_lowercase();
+    for (needle, accent) in [
+        ("claude", "claude"),
+        ("gpt", "codex"),
+        ("codex", "codex"),
+        ("o1", "codex"),
+        ("o3", "codex"),
+        ("o4", "codex"),
+        ("gemini", "gemini"),
+        ("deepseek", "deepseek-harness"),
+        ("kimi", "kimi-api"),
+        ("moonshot", "kimi-api"),
+        ("grok", "grok"),
+        ("minimax", "minimax"),
+        ("qwen", "qoder"),
+        ("qoder", "qoder"),
+        ("cursor", "cursor"),
+    ] {
+        if lower.contains(needle) {
+            return Some(accent);
+        }
+    }
+    None
+}
+
+/// Builds aligned time buckets (`dates`, `chartUnit`, `chartSpan`, and per-tool `history` arrays) from merged
+/// `hours` or `days` arrays across all devices in scope.
+fn build_series(
+    merged_tools: &HashMap<String, Object>,
+    hourly: bool,
+    now: f64,
+) -> (Vec<String>, &'static str, String, HashMap<String, Vec<Json>>) {
+    let zone = jiff::tz::TimeZone::UTC;
+    if hourly {
+        let mut buckets: BTreeMap<i64, HashMap<String, f64>> = BTreeMap::new();
+        for (source, merged) in merged_tools {
+            if let Some(hours) = merged.get("hours").and_then(Json::as_array) {
+                for row in hours.iter().filter_map(Json::as_object) {
+                    let Some(ts) = row.get("timestamp").and_then(Json::number) else { continue };
+                    let hour_key = (ts / 3600.0).floor() as i64 * 3600;
+                    let tok = row.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
+                    *buckets.entry(hour_key).or_default().entry(source.clone()).or_default() += tok;
+                }
+            }
+        }
+        if buckets.is_empty() {
+            let cur_hour = (now / 3600.0).floor() as i64 * 3600;
+            buckets.insert(cur_hour, HashMap::new());
+        }
+        let keys: Vec<i64> = buckets.keys().copied().collect();
+        let dates: Vec<String> = keys.iter().map(|&ts| dashboard::format(ts as f64, &zone, "%H:%M")).collect();
+        let span = match (dates.first(), dates.last()) {
+            (Some(a), Some(b)) if a != b => format!("{a}–{b}"),
+            (Some(a), _) => a.clone(),
+            _ => String::new(),
+        };
+        let mut histories: HashMap<String, Vec<Json>> = HashMap::new();
+        for source in merged_tools.keys() {
+            let series = keys
+                .iter()
+                .map(|k| {
+                    let v = buckets.get(k).and_then(|m| m.get(source)).copied().unwrap_or(0.0);
+                    Json::from(v.round() as i64)
+                })
+                .collect();
+            histories.insert(source.clone(), series);
+        }
+        (dates, "每小时", span, histories)
+    } else {
+        let mut buckets: BTreeMap<String, HashMap<String, f64>> = BTreeMap::new();
+        for (source, merged) in merged_tools {
+            if let Some(days) = merged.get("days").and_then(Json::as_array) {
+                for row in days.iter().filter_map(Json::as_object) {
+                    let Some(day) = row.get("date").and_then(Json::as_str) else { continue };
+                    if day.len() < 10 {
+                        continue;
+                    }
+                    let tok = row.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
+                    *buckets.entry(day[..10].to_string()).or_default().entry(source.clone()).or_default() += tok;
+                }
+            }
+        }
+        if buckets.is_empty() {
+            buckets.insert(dashboard::format(now, &zone, "%Y-%m-%d"), HashMap::new());
+        }
+        let keys: Vec<String> = buckets.keys().cloned().collect();
+        let span = match (keys.first(), keys.last()) {
+            (Some(a), Some(b)) if a != b => format!("{}–{}", &a[5..], &b[5..]),
+            (Some(a), _) => a[5..].to_string(),
+            _ => String::new(),
+        };
+        let mut histories: HashMap<String, Vec<Json>> = HashMap::new();
+        for source in merged_tools.keys() {
+            let series = keys
+                .iter()
+                .map(|k| {
+                    let v = buckets.get(k).and_then(|m| m.get(source)).copied().unwrap_or(0.0);
+                    Json::from(v.round() as i64)
+                })
+                .collect();
+            histories.insert(source.clone(), series);
+        }
+        (keys, "每天", span, histories)
+    }
 }

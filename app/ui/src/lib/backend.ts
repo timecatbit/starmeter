@@ -14,19 +14,22 @@ import { listen } from '@tauri-apps/api/event';
 import type { ActionReceipt, Dashboard, HistoryPage, HistoryQuery, LiveAnswer, LiveReading, Question, ShellInfo, Snapshot } from './types';
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-/** On a phone (在手机上看): the computer's app served this page, with its key in the address's fragment. */
-export const onPhone = !inTauri && typeof location !== 'undefined' && /(^#|&)k=[0-9a-f]{32}/.test(location.hash);
-/** Served by the phone server (outside the app, not the dev server) without a key that opens it: a link cut short, or
- *  typed in by hand (a Tailscale address with the port alone). The page says so instead of an empty panel; ?keyless
- *  shows it on the dev server. */
+/** Served by a self-hosted Starmeter Hub (`starmeter-hub` injects `<meta name="starmeter-hub" content="1">` into index.html). */
+export const onHub = !inTauri && typeof document !== 'undefined' && !!document.querySelector('meta[name="starmeter-hub"]');
+/** On a phone (在手机上看) or self-hosted Hub: uses the unified PhoneStage web UI. */
+export const onPhone = !inTauri && (onHub || (typeof location !== 'undefined' && /(^#|&)k=[0-9a-f]{32}/.test(location.hash)));
+/** Served by the phone server (outside the app, not the dev server, not Hub) without a key that opens it: a link cut
+ *  short, or typed in by hand (a Tailscale address with the port alone). The page says so instead of an empty panel;
+ *  ?keyless shows it on the dev server. */
 export const keyless = !inTauri && !onPhone && typeof location !== 'undefined'
   && (!import.meta.env.DEV || new URLSearchParams(location.search).has('keyless'));
 
 type Fixtures = typeof import('./fixtureBackend');
 let fixtures: Promise<Fixtures> | null = null;
-// A phone reads the computer's figures; only the dev server (and the tests on it) carries the fixtures; a release
+// A Hub or phone reads remote figures; only the dev server (and the tests on it) carries the fixtures; a release
 // build opened anywhere else has nothing to show.
-const browser = () => (fixtures ??= onPhone ? import('./phoneBackend')
+const browser = () => (fixtures ??= onHub ? import('./hubBackend')
+  : onPhone ? import('./phoneBackend')
   : import.meta.env.DEV ? import('./fixtureBackend') : Promise.reject(new Error('no backend outside the app')));
 
 /** A window event standing in for one of the app's (in a browser, where there is no app): its detail to `then`. */
@@ -42,7 +45,7 @@ export const backend = {
   dashboard: (range: string): Promise<Dashboard> => (inTauri ? invoke('dashboard', { range }) : browser().then((f) => f.dashboard(range))),
   action: (action: string[]): Promise<ActionReceipt> => (inTauri ? invoke('action', { action }) : browser().then((f) => f.action(action))),
   /** 网页版's live view (on a phone, what the computer read a moment ago), and the pinned panel's 正在运行 and 动态. */
-  live: (history = false): Promise<LiveAnswer> => (inTauri ? invoke('live_now', { history }) : onPhone ? import('./phoneBackend').then((f) => f.live(history)) : browser().then((f) => f.live(history))),
+  live: (history = false): Promise<LiveAnswer> => (inTauri ? invoke('live_now', { history }) : browser().then((f) => f.live(history))),
   /** The computer's last minutes of live readings only, at once (nothing read again): the panel pinned draws its live
    *  line from them before its first tick. */
   recent: (): Promise<{ at: number; history: LiveReading[] }> =>
