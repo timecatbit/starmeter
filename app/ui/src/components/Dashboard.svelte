@@ -29,13 +29,13 @@
   import { closeList, listOpen, openList } from '../lib/expanded.svelte';
   import SummaryChart from './SummaryChart.svelte';
 
-  let { data, rangeOptions, reveal, glows, summaryGlow, live, leaving = null, onleft, liveStamp, pinned, pinInterval, onrange, ondevice,
+  let { data, rangeOptions, reveal, glows, summaryGlow, live, leaving = null, onleft, liveStamp, pinned, pinInterval, onrange, ondevice, deviceScope = null,
     onshare, onphone, phoneOn = false, onpin, onsettings, ongroup, ontoggle, onopentool, onsize, onfloor, sessions = null, view = 'cards', onview, busy = null, onopen, onchoose,
     readonly = false, reading = false, grouping = null, regrouping = false, onprefetch, updateMark = null, updateSaid = '', onupdates }: {
     data: Dashboard; rangeOptions: Entry[]; reveal: number; glows: Record<string, number>; summaryGlow: number; live: LiveFeed | null;
     leaving?: number | null; onleft?: () => void;
     liveStamp: string | null; pinned: boolean; pinInterval: number;
-    onrange: (action: string[]) => void; ondevice?: (scope: string) => void; onshare: () => void; onpin: () => void;
+    onrange: (action: string[]) => void; ondevice?: (scope: string) => void; deviceScope?: string | null; onshare: () => void; onpin: () => void;
     /** 在手机上看, beside 分享用量图; `phoneOn`: a way of it on, a green dot on its icon. */
     onphone?: () => void; phoneOn?: boolean;
     onsettings: () => void; ongroup: (key: string) => void; ontoggle: (id: string, expanded: boolean) => void;
@@ -72,7 +72,7 @@
   const showSummary = $derived(data.showSummary !== false);
   const deviceList = $derived(data.deviceList && data.deviceList.length > 1 ? data.deviceList : []);
   const deviceBar = $derived(deviceList.length > 1 && !readonly ? 26 : 0);
-  const activeDevice = $derived(data.deviceScope ?? 'all');
+  const activeDevice = $derived(deviceScope ?? data.deviceScope ?? 'all');
   const deviceOptions = $derived(deviceList.length > 1 ? [
     { value: 'all', label: t('全部 {n} 台电脑（合并）', { n: deviceList.length }), short: t('全部 {n} 台', { n: deviceList.length }) },
     ...deviceList.map((d) => {

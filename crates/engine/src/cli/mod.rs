@@ -380,18 +380,79 @@ fn detect(runtime: &Runtime, options: &Options, words: Words, out: &mut impl Wri
     emit(out, &words.page(text), 0)
 }
 
+/// Resolves an explicit CLI `--device <VALUE>` flag into `(scope_id, display_name)` or returns a user-facing error
+/// for unknown or ambiguous device names (`DEV-3`).
+fn resolve_cli_device(runtime: &Runtime, requested: &str, words: Words) -> Result<(String, Option<String>), String> {
+    let wanted = requested.trim();
+    if wanted.is_empty() || wanted.eq_ignore_ascii_case("all") {
+        return Ok(("all".into(), None));
+    }
+    let my_id = runtime.device_id();
+    let my_name = runtime.device_name();
+    if wanted.eq_ignore_ascii_case("local") || wanted == my_id {
+        return Ok(("local".into(), Some(my_name)));
+    }
+    let others = runtime.other_devices();
+    let mut name_matches: Vec<(String, String)> = Vec::new();
+    if wanted.eq_ignore_ascii_case(&my_name) {
+        name_matches.push(("local".into(), my_name.clone()));
+    }
+    for dev in &others {
+        let id = dev.get("device").and_then(Json::as_str).unwrap_or("");
+        let name = dev.get("name").and_then(Json::as_str).unwrap_or(id);
+        if id == wanted {
+            return Ok((id.to_string(), Some(name.to_string())));
+        }
+        if !name.is_empty() && name.eq_ignore_ascii_case(wanted) {
+            name_matches.push((id.to_string(), name.to_string()));
+        }
+    }
+    if name_matches.len() == 1 {
+        let (id, name) = name_matches.remove(0);
+        return Ok((id, Some(name)));
+    }
+    if name_matches.len() > 1 {
+        let choices: Vec<String> = name_matches.iter().map(|(id, name)| format!("{name} ({id})")).collect();
+        return Err(if words.english {
+            format!("ambiguous device '{wanted}'; specify by id: {}", choices.join(", "))
+        } else {
+            format!("有多个同名设备「{wanted}」，请用设备 ID 指定：{}", choices.join("、"))
+        });
+    }
+    let mut known = vec![format!("local ({my_name})")];
+    for dev in &others {
+        let id = dev.get("device").and_then(Json::as_str).unwrap_or("");
+        let name = dev.get("name").and_then(Json::as_str).unwrap_or(id);
+        if !id.is_empty() {
+            known.push(format!("{name} ({id})"));
+        }
+    }
+    Err(if words.english {
+        format!("unknown device '{wanted}' (available: all, {})", known.join(", "))
+    } else {
+        format!("未找到设备「{wanted}」（可用：all、{}）", known.join("、"))
+    })
+}
+
 /// Everything one run shows, read the way the homepage reads it.
-fn read(runtime: &Runtime, options: &Options, words: Words) -> (report::Report, bool) {
+fn read(runtime: &Runtime, options: &Options, words: Words) -> Result<(report::Report, bool), String> {
     first_run(runtime);
     if options.refresh {
         runtime.refresh_quotas(true);
     }
+    // Without `--device`, CLI always defaults to `"all"` so the panel's last single-device view never silently changes
+    // script or terminal output (`DEV-3`).
+    let (resolved_scope, explicit_name) = match options.device.as_deref() {
+        Some(requested) => {
+            let (s, n) = resolve_cli_device(runtime, requested, words)?;
+            (s, n)
+        }
+        None => ("all".to_string(), None),
+    };
     let loaded = if options.command == Command::Quota {
         (None, None)
-    } else if let Some(scope) = options.device.as_deref() {
-        runtime.range_with_devices_scope(&options.range, scope)
     } else {
-        runtime.range_with_devices(&options.range)
+        runtime.range_with_devices_scope(&options.range, &resolved_scope)
     };
     let failed = loaded.0.is_none() && loaded.1.is_some();
     let zone = runtime.local_zone();
@@ -400,7 +461,14 @@ fn read(runtime: &Runtime, options: &Options, words: Words) -> (report::Report, 
         (dashboard, runtime.resource_panel_entries(&runtime.cached_data()))
     });
     let zone = zone.iana_name().unwrap_or("").to_string();
-    (report::build(&dashboard, &entries, &zone, words), failed)
+    let mut report = report::build(&dashboard, &entries, &zone, words);
+    if options.device.is_some() {
+        report.device_scope.get_or_insert(resolved_scope);
+        if report.device_name.is_none() {
+            report.device_name = explicit_name;
+        }
+    }
+    Ok((report, failed))
 }
 
 /// JSON indented two spaces a level, with lists of plain values kept on one line.
@@ -464,7 +532,13 @@ pub fn main(arguments: &[String]) -> i32 {
         _ => {}
     }
     let runtime = runtime(std::env::vars().collect());
-    let (report, failed) = read(&runtime, &options, words);
+    let (report, failed) = match read(&runtime, &options, words) {
+        Ok(done) => done,
+        Err(problem) => {
+            eprintln!("starmeter: {problem}");
+            return 2;
+        }
+    };
     let text = if options.json {
         let sections: &[&str] = match options.command {
             Command::Usage => &["usage"],

@@ -3,23 +3,32 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::dashboard::summary_parts;
+use crate::dashboard::{summary_cost_value, summary_parts};
 use crate::files;
-use crate::hub_sync::collect_balances_and_subscriptions;
+use crate::hub_sync::extract_balances_and_subscriptions;
 use crate::json::{Json, Object};
 use crate::object;
 use crate::py;
 use crate::runtime::{Runtime, now};
 
-const APP_GROUP_DIR: &str = "group.com.timecatbit.token-monitor";
-
 pub fn snapshot_path(state_dir: &Path) -> PathBuf {
     state_dir.join("widget-snapshot.json")
 }
 
-fn app_group_snapshot_path(home: &str) -> Option<PathBuf> {
-    let dir = Path::new(home).join("Library/Group Containers").join(APP_GROUP_DIR);
-    dir.is_dir().then(|| dir.join("widget-snapshot.json"))
+fn grouped(n: i64) -> String {
+    let neg = n < 0;
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + usize::from(neg));
+    if neg {
+        out.push('-');
+    }
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 fn format_tokens(n: f64) -> String {
@@ -34,72 +43,108 @@ fn format_tokens(n: f64) -> String {
     }
 }
 
+/// Matches panel currency formatting: `< 100` uses 2 decimals, `>= 100` uses comma-grouped integer (`WID-4`).
 fn format_money(cost_usd: Option<f64>, unit: &Object) -> String {
     let Some(usd) = cost_usd else { return "—".into() };
     let symbol = unit.get("symbol").and_then(Json::as_str).unwrap_or("$");
     let rate = unit.get("rate").and_then(Json::number).unwrap_or(1.0);
     let v = usd * rate;
-    if v >= 100.0 {
-        format!("{symbol}{v:.0}")
-    } else if v >= 10.0 {
-        format!("{symbol}{v:.1}")
-    } else {
-        format!("{symbol}{v:.2}")
+    if v < 100.0 { format!("{symbol}{v:.2}") } else { format!("{symbol}{}", grouped(v.round_ties_even() as i64)) }
+}
+
+fn read_language(state_dir: &Path) -> String {
+    match std::fs::read_to_string(state_dir.join("language")).ok().as_deref().map(str::trim) {
+        Some("en") => "en".into(),
+        Some("zh-Hant") => "zh-Hant".into(),
+        _ => "zh".into(),
     }
 }
 
-/// Builds the sanitized WidgetKit snapshot from the current dashboard and cached resource entries.
-pub fn build_snapshot(runtime: &Runtime, dashboard: &Object) -> Object {
+/// Builds the sanitized WidgetKit snapshot from today's usage and already-built panel entries (ZERO nested
+/// `runtime.render()` calls, ZERO extra cache reads; `WID-1`, `WID-2`, `WID-4`).
+pub fn build_snapshot(runtime: &Runtime, dashboard: &Object, entries: &[Json]) -> Object {
     let unit = dashboard.get("currency").and_then(Json::as_object).cloned().unwrap_or_default();
-    let parts = summary_parts(dashboard);
+    let is_today = dashboard.get("rangeKey").and_then(Json::as_str) == Some("today");
+
     let mut total_tokens = 0.0_f64;
     let mut total_requests = 0i64;
     let mut total_cost = 0.0_f64;
     let mut has_cost = false;
+    let mut partial = false;
     let mut tools_rows: Vec<(f64, f64, Object)> = Vec::new();
+    let mut devices = 1i64;
 
-    for part in &parts {
-        if part.get("available") != Some(&Json::Bool(true)) {
-            continue;
+    if is_today {
+        let parts = summary_parts(dashboard);
+        for part in &parts {
+            if part.get("available") != Some(&Json::Bool(true)) {
+                partial = true;
+                continue;
+            }
+            let tok = part.get("tokens").and_then(Json::number).unwrap_or(0.0);
+            let req = part.get("requests").and_then(Json::integer).unwrap_or(0);
+            let cost = part.get("cost").and_then(Json::number);
+            let unpriced = part.get("unpriced").and_then(Json::number).unwrap_or(0.0);
+            total_tokens += tok;
+            total_requests += req;
+            if unpriced > 0.0 || (tok > 0.0 && cost.is_none()) {
+                partial = true;
+            }
+            if let Some(c) = cost {
+                total_cost += c;
+                has_cost = true;
+            }
+            if tok > 0.0 || req > 0 {
+                let id = part.get("id").and_then(Json::as_str).unwrap_or("");
+                let name = part.get("name").and_then(Json::as_str).unwrap_or(id);
+                tools_rows.push((
+                    cost.unwrap_or(-1.0),
+                    tok,
+                    object! {
+                        "id" => id,
+                        "name" => name,
+                        "costText" => format_money(cost, &unit),
+                        "tokensText" => format_tokens(tok),
+                        "requests" => req,
+                    },
+                ));
+            }
         }
-        let tok = part.get("tokens").and_then(Json::number).unwrap_or(0.0);
-        let req = part.get("requests").and_then(Json::integer).unwrap_or(0);
-        let cost = part.get("cost").and_then(Json::number);
-        total_tokens += tok;
-        total_requests += req;
-        if let Some(c) = cost {
-            total_cost += c;
-            has_cost = true;
-        }
-        if tok > 0.0 || req > 0 {
-            let id = part.get("id").and_then(Json::as_str).unwrap_or("");
-            let name = part.get("name").and_then(Json::as_str).unwrap_or(id);
-            tools_rows.push((
-                cost.unwrap_or(-1.0),
-                tok,
-                object! {
-                    "id" => id,
-                    "name" => name,
-                    "costText" => format_money(cost, &unit),
-                    "tokensText" => format_tokens(tok),
-                    "requests" => req,
-                },
-            ));
+        devices = dashboard.get("devices").and_then(Json::integer).map(|n| n + 1).unwrap_or(1);
+    } else if let Some((_, summaries)) = runtime.today_counted() {
+        // Panel is viewing 7d/month/etc.: compute today's summary independently so WidgetKit never labels another
+        // range's total as "今日" (`WID-2`).
+        for summary in &summaries {
+            let tok = summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
+            let req = summary.get("requests").and_then(Json::number).unwrap_or(0.0).round() as i64;
+            let cost = summary_cost_value(summary).and_then(|v| v.python_float());
+            let unpriced = summary.get("unpricedRequests").and_then(Json::number).unwrap_or(0.0);
+            total_tokens += tok;
+            total_requests += req;
+            if unpriced > 0.0 || (tok > 0.0 && cost.is_none()) {
+                partial = true;
+            }
+            if let Some(c) = cost {
+                total_cost += c;
+                has_cost = true;
+            }
         }
     }
     tools_rows.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
     tools_rows.truncate(6);
 
-    let (balances, subscriptions) = collect_balances_and_subscriptions(runtime);
-    let range_label = dashboard.get("rangeLabel").and_then(Json::as_str).unwrap_or("今天");
-    let devices = dashboard.get("devices").and_then(Json::integer).map(|n| n + 1).unwrap_or(1);
+    let (balances, subscriptions) = extract_balances_and_subscriptions(entries);
+    let lang = read_language(Path::new(&runtime.state_dir));
+    let today_day = crate::tally::local_day(now(), &runtime.local_zone());
 
     object! {
         "schema" => 1,
         "updatedAt" => now(),
-        "rangeLabel" => range_label,
+        "day" => today_day,
+        "lang" => lang,
         "today" => object! {
             "costText" => format_money(has_cost.then_some(total_cost), &unit),
+            "costPartial" => partial && has_cost,
             "tokensText" => format_tokens(total_tokens),
             "requests" => total_requests,
             "devices" => devices,
@@ -110,23 +155,34 @@ pub fn build_snapshot(runtime: &Runtime, dashboard: &Object) -> Object {
     }
 }
 
-/// Atomically writes `widget-snapshot.json` into `<state_dir>` (and App Group container when present), skipping
-/// disk writes when the content hasn't changed.
-pub fn write_snapshot(runtime: &Runtime, dashboard: &Object) {
-    let mut payload = build_snapshot(runtime, dashboard);
+/// Atomically writes `widget-snapshot.json` into `<state_dir>` on macOS, skipping disk writes when the content
+/// (including calendar `day` and `lang`) hasn't changed.
+pub fn write_snapshot(runtime: &Runtime, dashboard: &Object, entries: &[Json]) {
+    let mut payload = build_snapshot(runtime, dashboard, entries);
+    // If panel is not on "today", preserve previously recorded today `tools` breakdown for the same calendar day
+    // so Large widget doesn't lose today's per-tool list while browsing 7d/month.
+    let state_dir = Path::new(&runtime.state_dir);
+    let target = snapshot_path(state_dir);
+    let existing = std::fs::read(&target).ok().and_then(|d| Json::parse(&d).ok()).and_then(|v| v.as_object().cloned());
+    if dashboard.get("rangeKey").and_then(Json::as_str) != Some("today")
+        && let Some(prev) = &existing
+        && prev.get("day") == payload.get("day")
+        && let Some(prev_tools) = prev.get("tools").and_then(Json::as_array)
+        && !prev_tools.is_empty()
+    {
+        payload.insert("tools", Json::Array(prev_tools.clone()));
+    }
+
     // Hash without `updatedAt` so identical renders don't churn disk.
     let mut comparable = payload.clone();
     comparable.remove("updatedAt");
     let content_hash = py::sha256_hex(Json::Object(comparable).serialized().as_bytes());
     payload.insert("hash", content_hash.as_str());
 
-    let state_dir = Path::new(&runtime.state_dir);
-    let target = snapshot_path(state_dir);
-    let unchanged = std::fs::read(&target)
-        .ok()
-        .and_then(|d| Json::parse(&d).ok())
-        .and_then(|v| v.as_object()?.get("hash")?.as_str().map(String::from))
-        .is_some_and(|prev| prev == content_hash);
+    let unchanged = existing
+        .as_ref()
+        .and_then(|prev| prev.get("hash")?.as_str())
+        .is_some_and(|prev_hash| prev_hash == content_hash);
     if unchanged {
         return;
     }
@@ -134,9 +190,6 @@ pub fn write_snapshot(runtime: &Runtime, dashboard: &Object) {
     let bytes = Json::Object(payload).serialized().into_bytes();
     let _ = files::make_directory(state_dir, 0o700);
     let _ = files::replace_atomically(&target, &bytes, ".widget-", || Ok(()));
-    if let Some(group_target) = app_group_snapshot_path(&runtime.home) {
-        let _ = files::replace_atomically(&group_target, &bytes, ".widget-", || Ok(()));
-    }
 }
 
 #[cfg(test)]
@@ -144,7 +197,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builds_and_writes_deduplicated_widget_snapshot() {
+    fn builds_and_writes_deduplicated_widget_snapshot_with_real_entries() {
         let dir = std::env::temp_dir().join(format!("starmeter-widget-{}", crate::runtime::random_hex(8)));
         let state = dir.join("state");
         let cache = dir.join("cache");
@@ -156,21 +209,59 @@ mod tests {
         env.insert("OCX_CACHE_DIR".into(), cache.to_string_lossy().into_owned());
         let rt = Runtime::new(env, "starmeter");
         let dash = object! {
+            "rangeKey" => "today",
             "rangeLabel" => "今天",
             "currency" => object! { "symbol" => "$", "rate" => 1.0 },
-            "providers" => Json::Array(vec![object! {
-                "id" => "claude", "name" => "Claude", "available" => true, "summaryIncluded" => true,
-                "tokens" => 1500000, "requests" => 12, "cost" => 4.25,
-            }.into()]),
+            "providers" => vec![object! {
+                "id" => "claude", "name" => "Claude", "available" => true,
+                "tokens" => 15000, "requests" => 3, "cost" => 12.34,
+            }],
         };
-        write_snapshot(&rt, &dash);
-        let text = std::fs::read_to_string(snapshot_path(&state)).unwrap();
-        let parsed = Json::parse_str(&text).unwrap();
-        let obj = parsed.as_object().unwrap();
-        let today = obj.get("today").unwrap().as_object().unwrap();
-        assert_eq!(today.get("costText").and_then(Json::as_str), Some("$4.25"));
-        assert_eq!(today.get("tokensText").and_then(Json::as_str), Some("1.50M"));
-        assert_eq!(today.get("requests").and_then(Json::integer), Some(12));
+        // Real resource_panel_entries shape (`module`, `usageLevel`, `share`) — verifies WID-1 fix!
+        let entries = vec![
+            object! {
+                "module" => "deepseek",
+                "label" => "DeepSeek",
+                "value" => "余额 ¥42.00",
+                "usageLevel" => "normal",
+            }
+            .into(),
+            object! {
+                "module" => "claude-subscription",
+                "label" => "Claude 订阅",
+                "value" => "本周已用 36%",
+                "usageLevel" => "normal",
+                "share" => 0.36,
+            }
+            .into(),
+            object! {
+                "module" => "chatgpt-api",
+                "label" => "ChatGPT API",
+                "value" => "已配置",
+            }
+            .into(),
+        ];
+        write_snapshot(&rt, &dash, &entries);
+        let path = snapshot_path(&state);
+        assert!(path.is_file());
+        let first = Json::parse(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(first.get("today").and_then(|t| t.get("tokensText")).and_then(Json::as_str), Some("15.0K"));
+        assert_eq!(first.get("today").and_then(|t| t.get("costText")).and_then(Json::as_str), Some("$12.34"));
+        // DeepSeek API balance included; ChatGPT API ("已配置") excluded; Claude plan included!
+        let balances = first.get("apiBalances").and_then(Json::as_array).unwrap();
+        assert_eq!(balances.len(), 1);
+        assert_eq!(balances[0].get("id").and_then(Json::as_str), Some("deepseek"));
+        assert_eq!(balances[0].get("value").and_then(Json::as_str), Some("余额 ¥42.00"));
+        let subs = first.get("subscriptions").and_then(Json::as_array).unwrap();
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].get("id").and_then(Json::as_str), Some("claude-subscription"));
+        assert_eq!(subs[0].get("percent").and_then(Json::number), Some(36.0));
+
+        // Second call with identical data must not rewrite disk (updatedAt unchanged).
+        let ts1 = first.get("updatedAt").and_then(Json::number).unwrap();
+        write_snapshot(&rt, &dash, &entries);
+        let second = Json::parse(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(second.get("updatedAt").and_then(Json::number).unwrap(), ts1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

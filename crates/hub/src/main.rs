@@ -4,23 +4,30 @@
 //! - Agents (macOS/Windows/Linux desktop Starmeter or headless Linux `starmeter agent`) push periodic heartbeats
 //!   (`POST /api/v1/heartbeat`) and sanitized range usage (`POST /api/v1/usage`) with `Authorization: Bearer <AGENT_TOKEN>`.
 //! - Users open the embedded midnight Web dashboard (`GET /`) or pull `/api/v1/overview`, `/api/v1/devices`,
-//!   and `/api/v1/widget` (optionally gated by `STARMETER_HUB_VIEW_TOKEN`).
+//!   and `/api/v1/widget` authenticated by `STARMETER_HUB_VIEW_TOKEN` (or `STARMETER_HUB_AGENT_TOKEN` when no separate
+//!   view token is set — read endpoints are NEVER anonymous, `HUB-3`).
 
 mod store;
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
+use starmeter_core::devices::is_safe_device_id;
+use starmeter_core::files;
 use starmeter_core::json::Json;
 use starmeter_core::object;
 use starmeter_core::runtime::{self, now};
 use store::{HeartbeatInput, HubStore, UsageInput};
 
 const WEB_HTML: &str = include_str!("web.html");
+const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 4 << 20;
+const MAX_CONCURRENT_CONNS: usize = 64;
+const TOTAL_READ_DEADLINE: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 struct Config {
@@ -47,6 +54,26 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+/// Persists an auto-generated agent token in `<data_dir>/agent-token` (0600) so container/process restarts keep the
+/// same token instead of breaking all agents (`HUB-3`, `HUB-9`).
+fn load_or_create_agent_token(data_dir: &Path) -> Result<String, String> {
+    files::make_directory(data_dir, 0o700).map_err(|e| e.to_string())?;
+    let path = data_dir.join("agent-token");
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        let tok = raw.trim();
+        if tok.len() >= 16 {
+            return Ok(tok.to_string());
+        }
+    }
+    let tok = runtime::random_hex(24);
+    files::replace_atomically(&path, format!("{tok}\n").as_bytes(), ".token-", || Ok(())).map_err(|e| e.to_string())?;
+    eprintln!(
+        "starmeter-hub: generated and persisted agent token in {} (set STARMETER_HUB_AGENT_TOKEN to override): {tok}",
+        path.display()
+    );
+    Ok(tok)
 }
 
 fn parse_args() -> Result<Option<Config>, String> {
@@ -87,18 +114,24 @@ fn parse_args() -> Result<Option<Config>, String> {
         }
     }
     if agent_token.trim().is_empty() {
-        agent_token = runtime::random_hex(16);
-        eprintln!("starmeter-hub: generated agent token (set STARMETER_HUB_AGENT_TOKEN to persist): {agent_token}");
+        agent_token = load_or_create_agent_token(&data_dir)?;
     }
     Ok(Some(Config { listen, data_dir, agent_token, view_token }))
 }
 
-struct HttpRequest {
+struct RequestHead {
     method: String,
     path: String,
     query: String,
-    auth_bearer: Option<String>,
-    body: Vec<u8>,
+    auth_token: Option<String>,
+    content_len: usize,
+    buffered_body: Vec<u8>,
+}
+
+enum HeadError {
+    Closed,
+    BadRequest,
+    HeadersTooLarge,
 }
 
 fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
@@ -112,60 +145,143 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<HttpRequest> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-    let mut reader = BufReader::new(stream.try_clone().ok()?);
-    let mut line = String::new();
-    if reader.read_line(&mut line).ok()? == 0 {
-        return None;
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(b) = u8::from_str_radix(hex, 16)
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
     }
-    let parts: Vec<&str> = line.split_whitespace().collect();
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn find_header_end(buf: &[u8]) -> Option<(usize, usize)> {
+    for i in 0..buf.len() {
+        if i + 4 <= buf.len() && &buf[i..i + 4] == b"\r\n\r\n" {
+            return Some((i, i + 4));
+        }
+        if i + 2 <= buf.len() && &buf[i..i + 2] == b"\n\n" {
+            return Some((i, i + 2));
+        }
+    }
+    None
+}
+
+/// Reads request line + headers with strict byte limit (`MAX_HEADER_BYTES`) and overall deadline (`HUB-1`, `HUB-2`).
+fn read_request_head(stream: &mut TcpStream, deadline: Instant) -> Result<RequestHead, HeadError> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    let (header_end, body_start) = loop {
+        if let Some(pos) = find_header_end(&buf) {
+            break pos;
+        }
+        if buf.len() >= MAX_HEADER_BYTES {
+            return Err(HeadError::HeadersTooLarge);
+        }
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(HeadError::Closed);
+        };
+        let _ = stream.set_read_timeout(Some(rem));
+        let max_read = (MAX_HEADER_BYTES - buf.len()).min(chunk.len());
+        match stream.read(&mut chunk[..max_read]) {
+            Ok(0) => return Err(HeadError::Closed),
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(_) => return Err(HeadError::Closed),
+        }
+    };
+
+    let head_str = std::str::from_utf8(&buf[..header_end]).map_err(|_| HeadError::BadRequest)?;
+    let mut lines = head_str.lines();
+    let request_line = lines.next().ok_or(HeadError::BadRequest)?;
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 {
-        return None;
+        return Err(HeadError::BadRequest);
     }
     let method = parts[0].to_string();
     let (path, query) = match parts[1].split_once('?') {
         Some((p, q)) => (p.to_string(), q.to_string()),
         None => (parts[1].to_string(), String::new()),
     };
+
     let mut content_len = 0usize;
-    let mut auth_bearer = None;
+    let mut auth_token = None;
     let mut header_count = 0usize;
-    loop {
-        line.clear();
-        if reader.read_line(&mut line).ok()? == 0 || line == "\r\n" || line == "\n" {
+    for line in lines {
+        if line.is_empty() {
             break;
         }
         header_count += 1;
         if header_count > 64 {
-            return None;
+            return Err(HeadError::HeadersTooLarge);
         }
         if let Some((k, v)) = line.split_once(':') {
             let kl = k.trim().to_ascii_lowercase();
             let val = v.trim();
             if kl == "content-length" {
-                content_len = val.parse().unwrap_or(0);
+                content_len = val.parse().map_err(|_| HeadError::BadRequest)?;
             } else if kl == "authorization"
                 && let Some(tok) = val.strip_prefix("Bearer ").or_else(|| val.strip_prefix("bearer "))
             {
-                auth_bearer = Some(tok.trim().to_string());
+                auth_token = Some(tok.trim().to_string());
+            } else if kl == "x-starmeter-token" && auth_token.is_none() {
+                auth_token = Some(percent_decode(val.trim()));
             }
         }
     }
-    if content_len > MAX_BODY_BYTES {
-        return None;
+
+    let buffered_body = buf[body_start..].to_vec();
+    Ok(RequestHead { method, path, query, auth_token, content_len, buffered_body })
+}
+
+/// Reads the remainder of an already-authenticated request body within the overall deadline (`HUB-1`, `HUB-2`, `HUB-9`).
+fn read_request_body(stream: &mut TcpStream, head: &RequestHead, deadline: Instant) -> Result<Vec<u8>, u16> {
+    if head.content_len > MAX_BODY_BYTES {
+        return Err(413);
     }
-    let mut body = vec![0u8; content_len];
-    if content_len > 0 && reader.read_exact(&mut body).is_err() {
-        return None;
+    if head.content_len == 0 {
+        return Ok(Vec::new());
     }
-    Some(HttpRequest { method, path, query, auth_bearer, body })
+    let mut body = Vec::with_capacity(head.content_len);
+    let initial = head.buffered_body.len().min(head.content_len);
+    body.extend_from_slice(&head.buffered_body[..initial]);
+    let mut buf = [0u8; 8192];
+    while body.len() < head.content_len {
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(408);
+        };
+        let _ = stream.set_read_timeout(Some(rem));
+        let want = (head.content_len - body.len()).min(buf.len());
+        match stream.read(&mut buf[..want]) {
+            Ok(0) => return Err(400),
+            Ok(n) => body.extend_from_slice(&buf[..n]),
+            Err(_) => return Err(408),
+        }
+    }
+    Ok(body)
+}
+
+fn has_non_finite(value: &Json) -> bool {
+    match value {
+        Json::Double(v) => !v.is_finite(),
+        Json::Array(arr) => arr.iter().any(has_non_finite),
+        Json::Object(obj) => obj.iter().any(|(_, v)| has_non_finite(v)),
+        _ => false,
+    }
 }
 
 fn write_response(stream: &mut TcpStream, status: u16, reason: &str, content_type: &str, body: &[u8]) {
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
@@ -178,22 +294,43 @@ fn write_json(stream: &mut TcpStream, status: u16, reason: &str, value: &Json) {
     write_response(stream, status, reason, "application/json; charset=utf-8", text.as_bytes());
 }
 
-fn has_agent_auth(state: &ServerState, req: &HttpRequest) -> bool {
-    req.auth_bearer.as_deref().is_some_and(|tok| constant_time_eq(tok, &state.agent_token))
+fn has_agent_auth(state: &ServerState, head: &RequestHead) -> bool {
+    head.auth_token.as_deref().is_some_and(|tok| constant_time_eq(tok, &state.agent_token))
 }
 
-fn has_view_auth(state: &ServerState, req: &HttpRequest) -> bool {
-    let Some(expected) = state.view_token.as_deref() else { return true };
-    if has_agent_auth(state, req) {
+/// Read-only endpoints always require authentication: `STARMETER_HUB_VIEW_TOKEN` if set, otherwise `agent_token` (`HUB-3`).
+fn has_view_auth(state: &ServerState, head: &RequestHead) -> bool {
+    if has_agent_auth(state, head) {
         return true;
     }
-    let given = req.auth_bearer.as_deref().or_else(|| query_param(&req.query, "token"));
-    given.is_some_and(|tok| constant_time_eq(tok, expected))
+    state
+        .view_token
+        .as_deref()
+        .is_some_and(|expected| head.auth_token.as_deref().is_some_and(|tok| constant_time_eq(tok, expected)))
 }
 
 fn handle(state: &ServerState, mut stream: TcpStream) {
-    let Some(req) = read_request(&mut stream) else { return };
-    match (req.method.as_str(), req.path.as_str()) {
+    let deadline = Instant::now() + TOTAL_READ_DEADLINE;
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let head = match read_request_head(&mut stream, deadline) {
+        Ok(h) => h,
+        Err(HeadError::Closed) => return,
+        Err(HeadError::BadRequest) => {
+            write_json(&mut stream, 400, "Bad Request", &Json::Object(object! { "error" => "bad request" }));
+            return;
+        }
+        Err(HeadError::HeadersTooLarge) => {
+            write_json(
+                &mut stream,
+                431,
+                "Request Header Fields Too Large",
+                &Json::Object(object! { "error" => "headers too large" }),
+            );
+            return;
+        }
+    };
+
+    match (head.method.as_str(), head.path.as_str()) {
         ("GET", "/") | ("GET", "/index.html") => {
             write_response(&mut stream, 200, "OK", "text/html; charset=utf-8", WEB_HTML.as_bytes());
         }
@@ -205,20 +342,62 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 &Json::Object(object! { "ok" => true, "version" => starmeter_core::VERSION }),
             );
         }
-        ("POST", "/api/v1/heartbeat") => {
-            if !has_agent_auth(state, &req) {
+        ("POST", "/api/v1/auth/check") => {
+            if !has_agent_auth(state, &head) {
                 write_json(&mut stream, 401, "Unauthorized", &Json::Object(object! { "error" => "unauthorized" }));
                 return;
             }
-            let Ok(Json::Object(obj)) = Json::parse(&req.body) else {
+            write_json(
+                &mut stream,
+                200,
+                "OK",
+                &Json::Object(object! { "ok" => true, "version" => starmeter_core::VERSION }),
+            );
+        }
+        ("POST", "/api/v1/heartbeat") => {
+            if !has_agent_auth(state, &head) {
+                write_json(&mut stream, 401, "Unauthorized", &Json::Object(object! { "error" => "unauthorized" }));
+                return;
+            }
+            let body = match read_request_body(&mut stream, &head, deadline) {
+                Ok(b) => b,
+                Err(413) => {
+                    write_json(
+                        &mut stream,
+                        413,
+                        "Payload Too Large",
+                        &Json::Object(object! { "error" => "payload too large" }),
+                    );
+                    return;
+                }
+                Err(_) => {
+                    write_json(&mut stream, 400, "Bad Request", &Json::Object(object! { "error" => "invalid body" }));
+                    return;
+                }
+            };
+            let Ok(parsed) = Json::parse(&body) else {
+                write_json(&mut stream, 400, "Bad Request", &Json::Object(object! { "error" => "invalid json" }));
+                return;
+            };
+            if has_non_finite(&parsed) {
+                write_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &Json::Object(object! { "error" => "non-finite number rejected" }),
+                );
+                return;
+            }
+            let Some(obj) = parsed.as_object() else {
                 write_json(&mut stream, 400, "Bad Request", &Json::Object(object! { "error" => "invalid json" }));
                 return;
             };
             let device_id = obj.get("device").and_then(Json::as_str).unwrap_or("").trim().to_string();
-            if device_id.is_empty() || device_id.len() > 64 {
-                write_json(&mut stream, 400, "Bad Request", &Json::Object(object! { "error" => "missing device id" }));
+            if !is_safe_device_id(&device_id) {
+                write_json(&mut stream, 400, "Bad Request", &Json::Object(object! { "error" => "invalid device id" }));
                 return;
             }
+            let rate = obj.get("outputRate").and_then(Json::number).unwrap_or(0.0);
             let input = HeartbeatInput {
                 device_id: device_id.clone(),
                 name: obj.get("name").and_then(Json::as_str).unwrap_or(&device_id).chars().take(64).collect(),
@@ -226,7 +405,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 arch: obj.get("arch").and_then(Json::as_str).unwrap_or("").chars().take(32).collect(),
                 version: obj.get("version").and_then(Json::as_str).unwrap_or("").chars().take(32).collect(),
                 running_sessions: obj.get("runningSessions").and_then(Json::integer).unwrap_or(0),
-                output_rate: obj.get("outputRate").and_then(Json::number).unwrap_or(0.0),
+                output_rate: if rate.is_finite() { rate.max(0.0) } else { 0.0 },
                 active_tools: obj
                     .get("activeTools")
                     .and_then(Json::as_array)
@@ -241,15 +420,43 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             }
         }
         ("POST", "/api/v1/usage") => {
-            if !has_agent_auth(state, &req) {
+            if !has_agent_auth(state, &head) {
                 write_json(&mut stream, 401, "Unauthorized", &Json::Object(object! { "error" => "unauthorized" }));
                 return;
             }
-            let Ok(Json::Object(obj)) = Json::parse(&req.body) else {
+            let body = match read_request_body(&mut stream, &head, deadline) {
+                Ok(b) => b,
+                Err(413) => {
+                    write_json(
+                        &mut stream,
+                        413,
+                        "Payload Too Large",
+                        &Json::Object(object! { "error" => "payload too large" }),
+                    );
+                    return;
+                }
+                Err(_) => {
+                    write_json(&mut stream, 400, "Bad Request", &Json::Object(object! { "error" => "invalid body" }));
+                    return;
+                }
+            };
+            let Ok(parsed) = Json::parse(&body) else {
                 write_json(&mut stream, 400, "Bad Request", &Json::Object(object! { "error" => "invalid json" }));
                 return;
             };
-            // Accept either wrapped `{ payload, os, arch, balances, subscriptions }` or raw `devices.rs` payload.
+            if has_non_finite(&parsed) {
+                write_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &Json::Object(object! { "error" => "non-finite number rejected" }),
+                );
+                return;
+            }
+            let Some(obj) = parsed.as_object() else {
+                write_json(&mut stream, 400, "Bad Request", &Json::Object(object! { "error" => "invalid json" }));
+                return;
+            };
             let payload = obj.get("payload").and_then(Json::as_object).cloned().unwrap_or_else(|| obj.clone());
             let device_id = payload
                 .get("device")
@@ -258,7 +465,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            if device_id.is_empty() || payload.get("ranges").and_then(Json::as_object).is_none() {
+            if !is_safe_device_id(&device_id) || payload.get("ranges").and_then(Json::as_object).is_none() {
                 write_json(
                     &mut stream,
                     400,
@@ -300,11 +507,11 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             }
         }
         ("GET", "/api/v1/devices") => {
-            if !(has_agent_auth(state, &req) || has_view_auth(state, &req)) {
+            if !has_view_auth(state, &head) {
                 write_json(&mut stream, 401, "Unauthorized", &Json::Object(object! { "error" => "unauthorized" }));
                 return;
             }
-            let exclude = query_param(&req.query, "exclude");
+            let exclude = query_param(&head.query, "exclude");
             match state.store.device_payloads(exclude) {
                 Ok(devices) => {
                     write_json(&mut stream, 200, "OK", &Json::Object(object! { "devices" => Json::Array(devices) }))
@@ -315,13 +522,13 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             }
         }
         ("DELETE", path) if path.starts_with("/api/v1/devices/") => {
-            if !has_agent_auth(state, &req) {
+            if !has_agent_auth(state, &head) {
                 write_json(&mut stream, 401, "Unauthorized", &Json::Object(object! { "error" => "unauthorized" }));
                 return;
             }
             let id = path.trim_start_matches("/api/v1/devices/").trim();
-            if id.is_empty() {
-                write_json(&mut stream, 400, "Bad Request", &Json::Object(object! { "error" => "missing id" }));
+            if !is_safe_device_id(id) {
+                write_json(&mut stream, 400, "Bad Request", &Json::Object(object! { "error" => "invalid id" }));
                 return;
             }
             match state.store.delete_device(id) {
@@ -332,12 +539,12 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             }
         }
         ("GET", "/api/v1/overview") => {
-            if !has_view_auth(state, &req) {
+            if !has_view_auth(state, &head) {
                 write_json(&mut stream, 401, "Unauthorized", &Json::Object(object! { "error" => "unauthorized" }));
                 return;
             }
-            let range = query_param(&req.query, "range").unwrap_or("today");
-            let device = query_param(&req.query, "device");
+            let range = query_param(&head.query, "range").unwrap_or("today");
+            let device = query_param(&head.query, "device");
             match state.store.overview(range, device, now()) {
                 Ok(ov) => write_json(&mut stream, 200, "OK", &Json::Object(ov)),
                 Err(err) => {
@@ -346,7 +553,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             }
         }
         ("GET", "/api/v1/widget") => {
-            if !has_view_auth(state, &req) {
+            if !has_view_auth(state, &head) {
                 write_json(&mut stream, 401, "Unauthorized", &Json::Object(object! { "error" => "unauthorized" }));
                 return;
             }
@@ -358,6 +565,13 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             }
         }
         _ => write_json(&mut stream, 404, "Not Found", &Json::Object(object! { "error" => "not found" })),
+    }
+}
+
+struct ConnGuard(Arc<AtomicUsize>);
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -391,9 +605,31 @@ fn main() {
         cfg.data_dir.display()
     );
     let state = Arc::new(ServerState { store, agent_token: cfg.agent_token, view_token: cfg.view_token });
-    for incoming in listener.incoming().flatten() {
+    let active = Arc::new(AtomicUsize::new(0));
+    for mut incoming in listener.incoming().flatten() {
+        if active.load(Ordering::Relaxed) >= MAX_CONCURRENT_CONNS {
+            write_json(
+                &mut incoming,
+                503,
+                "Service Unavailable",
+                &Json::Object(object! { "error" => "too many connections" }),
+            );
+            continue;
+        }
+        active.fetch_add(1, Ordering::Relaxed);
+        let guard = ConnGuard(active.clone());
         let state = state.clone();
-        std::thread::spawn(move || handle(&state, incoming));
+        if std::thread::Builder::new()
+            .name("hub-conn".into())
+            .spawn(move || {
+                let _guard = guard;
+                handle(&state, incoming);
+            })
+            .is_err()
+        {
+            // guard dropped automatically on spawn error
+            continue;
+        }
     }
 }
 
@@ -418,7 +654,7 @@ mod tests {
         let state_bg = state.clone();
         let server = std::thread::spawn(move || {
             listener.set_nonblocking(true).unwrap();
-            while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
+            while !stop_bg.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         stream.set_nonblocking(false).unwrap();
@@ -440,8 +676,9 @@ mod tests {
                         ("Content-Type", "application/json".into()),
                     ],
                     body: Some(body.serialized().into_bytes()),
+                    timeout: 5.0,
                     direct: true,
-                    ..Default::default()
+                    ..Request::default()
                 },
             )
             .unwrap()
@@ -451,118 +688,157 @@ mod tests {
             if let Some(t) = token {
                 headers.push(("Authorization", format!("Bearer {t}")));
             }
-            http::send(&format!("{base}{path}"), Request { method: "GET", headers, direct: true, ..Default::default() })
-                .unwrap()
+            http::send(
+                &format!("{base}{path}"),
+                Request { method: "GET", headers, timeout: 5.0, direct: true, ..Request::default() },
+            )
+            .unwrap()
         };
 
-        // 1) Unauthorized rejected with 401.
-        assert_eq!(post("/api/v1/heartbeat", "wrong", Json::Object(object! { "device" => "d1" })).status, 401);
-        assert_eq!(get("/api/v1/overview?range=today", None).status, 401);
+        // 1. HUB-3 & HUB-5: auth checks reject missing/wrong/view tokens on write endpoints.
+        assert_eq!(get("/api/v1/overview", None).status, 401);
+        assert_eq!(get("/api/v1/devices", None).status, 401);
+        assert_eq!(post("/api/v1/auth/check", "wrong", Json::Object(object! {})).status, 401);
+        assert_eq!(post("/api/v1/auth/check", "secret-view-tok", Json::Object(object! {})).status, 401);
+        assert_eq!(post("/api/v1/auth/check", "secret-agent-tok", Json::Object(object! {})).status, 200);
 
-        // 2) Two machines report heartbeats + usage (Mac desktop + headless Linux server).
+        // 2. HUB-1: oversized header gets 431 cleanly without OOM.
+        {
+            let mut raw = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+            let huge = format!("GET /healthz HTTP/1.1\r\nX-Big: {}\r\n\r\n", "A".repeat(20_000));
+            let _ = raw.write_all(huge.as_bytes());
+            let mut resp_buf = String::new();
+            let _ = raw.read_to_string(&mut resp_buf);
+            assert!(resp_buf.starts_with("HTTP/1.1 431"), "expected 431, got: {resp_buf}");
+        }
+
+        // 3. HUB-9(1): non-finite NaN / Infinity rejected with 400.
+        {
+            let mut raw = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+            let bad = r#"{"device":"gpu1","outputRate":Infinity}"#;
+            let req = format!(
+                "POST /api/v1/heartbeat HTTP/1.1\r\nAuthorization: Bearer secret-agent-tok\r\nContent-Length: {}\r\n\r\n{bad}",
+                bad.len()
+            );
+            raw.write_all(req.as_bytes()).unwrap();
+            let mut resp_buf = String::new();
+            let _ = raw.read_to_string(&mut resp_buf);
+            assert!(resp_buf.starts_with("HTTP/1.1 400"), "expected 400 for Infinity, got: {resp_buf}");
+        }
+
+        // 4. Push heartbeats & multi-machine usage (including stale yesterday record for HUB-6).
         let ts = now();
-        assert_eq!(
-            post(
-                "/api/v1/heartbeat",
-                "secret-agent-tok",
-                Json::Object(object! {
-                    "device" => "mac-1", "name" => "MacBook Pro", "os" => "macos", "arch" => "aarch64",
-                    "runningSessions" => 1, "outputRate" => 45.0, "activeTools" => Json::Array(vec!["Claude".into()]),
-                }),
-            )
-            .status,
-            200
-        );
-        assert_eq!(
-            post(
-                "/api/v1/usage",
-                "secret-agent-tok",
-                Json::Object(object! {
-                    "os" => "macos", "arch" => "aarch64",
-                    "payload" => object! {
-                        "schema" => 1, "device" => "mac-1", "name" => "MacBook Pro", "updatedAt" => ts,
-                        "ranges" => object! {
-                            "today" => object! {
-                                "start" => ts - 600.0, "end" => ts,
-                                "sources" => object! {
-                                    "claude" => object! {
-                                        "summary" => object! { "totalTokens" => 1000, "requests" => 3, "estimatedCostUsd" => 0.4 },
-                                        "models" => Json::Array(vec![object! { "model" => "claude-opus-4-5", "totalTokens" => 1000, "requests" => 3, "estimatedCostUsd" => 0.4 }.into()]),
-                                    },
-                                },
-                            },
-                        },
-                    },
-                    "balances" => Json::Array(vec![object! { "id" => "deepseek-api", "label" => "DeepSeek API", "value" => "余额 ¥42.00" }.into()]),
-                }),
-            )
-            .status,
-            200
-        );
-        assert_eq!(
-            post(
-                "/api/v1/usage",
-                "secret-agent-tok",
-                Json::Object(object! {
-                    "os" => "linux", "arch" => "x86_64",
-                    "payload" => object! {
-                        "schema" => 1, "device" => "linux-1", "name" => "GPU Server", "updatedAt" => ts,
-                        "ranges" => object! {
-                            "today" => object! {
-                                "start" => ts - 600.0, "end" => ts,
-                                "sources" => object! {
-                                    "codex" => object! {
-                                        "summary" => object! { "totalTokens" => 2500, "requests" => 5, "estimatedCostUsd" => 0.8 },
-                                        "models" => Json::Array(vec![object! { "model" => "gpt-5.4", "totalTokens" => 2500, "requests" => 5, "estimatedCostUsd" => 0.8 }.into()]),
-                                    },
-                                },
-                            },
-                        },
-                    },
-                }),
-            )
-            .status,
-            200
-        );
+        let today_start = ts - 600.0;
+        let today_end = ts;
+        let today_day = runtime::today();
+        let yesterday_day = "2000-01-01";
 
-        // 3) Overview merges both machines (3500 tokens, 8 requests, $1.20, 2 online).
+        let hb_ok = post(
+            "/api/v1/heartbeat",
+            "secret-agent-tok",
+            object! {
+                "device" => "linux-gpu-1", "name" => "Ubuntu GPU", "os" => "linux", "arch" => "x86_64",
+                "runningSessions" => 2, "outputRate" => 84.5, "activeTools" => vec!["claude"],
+            }
+            .into(),
+        );
+        assert_eq!(hb_ok.status, 200);
+
+        let usage_linux = post(
+            "/api/v1/usage",
+            "secret-agent-tok",
+            object! {
+                "os" => "linux", "arch" => "x86_64",
+                "payload" => object! {
+                    "schema" => 1, "device" => "linux-gpu-1", "name" => "Ubuntu GPU", "updatedAt" => ts,
+                    "ranges" => object! {
+                        "today" => object! {
+                            "start" => today_start, "end" => today_end, "day" => today_day.as_str(),
+                            "sources" => object! {
+                                "claude" => object! {
+                                    "summary" => object! { "totalTokens" => 5000, "requests" => 10, "estimatedCostUsd" => 0.42 },
+                                    "models" => vec![object! { "model" => "claude-sonnet-4-6", "totalTokens" => 5000, "requests" => 10, "estimatedCostUsd" => 0.42 }],
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .into(),
+        );
+        assert_eq!(usage_linux.status, 200);
+
+        let usage_mac = post(
+            "/api/v1/usage",
+            "secret-agent-tok",
+            object! {
+                "os" => "macos", "arch" => "aarch64",
+                "balances" => vec![object! { "id" => "deepseek", "label" => "DeepSeek", "value" => "余额 ¥42.00", "level" => "normal" }],
+                "payload" => object! {
+                    "schema" => 1, "device" => "macbook-pro", "name" => "MacBook Pro", "updatedAt" => ts,
+                    "ranges" => object! {
+                        "today" => object! {
+                            "start" => today_start, "end" => today_end, "day" => today_day.as_str(),
+                            "sources" => object! {
+                                "codex" => object! {
+                                    "summary" => object! { "totalTokens" => 3000, "requests" => 5, "estimatedCostUsd" => 0.18 },
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .into(),
+        );
+        assert_eq!(usage_mac.status, 200);
+
+        // Stale yesterday device (HUB-6): uploaded recently, but day is yesterday -> must NOT count in today!
+        let usage_stale = post(
+            "/api/v1/usage",
+            "secret-agent-tok",
+            object! {
+                "os" => "linux", "arch" => "x86_64",
+                "payload" => object! {
+                    "schema" => 1, "device" => "stale-box", "name" => "Stale Box", "updatedAt" => ts - 30.0 * 3600.0,
+                    "ranges" => object! {
+                        "today" => object! {
+                            "start" => today_start - 86_400.0, "end" => today_start - 1.0, "day" => yesterday_day,
+                            "sources" => object! {
+                                "claude" => object! {
+                                    "summary" => object! { "totalTokens" => 99999, "requests" => 99, "estimatedCostUsd" => 99.0 },
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .into(),
+        );
+        assert_eq!(usage_stale.status, 200);
+
+        // 5. Combined overview excludes stale yesterday device & merges linux + mac (5000 + 3000 = 8000).
         let ov_resp = get("/api/v1/overview?range=today", Some("secret-view-tok"));
         assert_eq!(ov_resp.status, 200);
         let ov = Json::parse(&ov_resp.body).unwrap();
-        let sum = ov.as_object().unwrap().get("summary").unwrap().as_object().unwrap();
-        assert_eq!(sum.get("tokens").and_then(Json::integer), Some(3500));
-        assert_eq!(sum.get("requests").and_then(Json::integer), Some(8));
-        assert_eq!(sum.get("onlineDevices").and_then(Json::integer), Some(2));
+        assert_eq!(ov.get("summary").and_then(|s| s.get("tokens")).and_then(Json::integer), Some(8000));
+        assert_eq!(ov.get("summary").and_then(|s| s.get("runningSessions")).and_then(Json::integer), Some(2));
+        assert_eq!(ov.get("apiBalances").and_then(Json::as_array).unwrap().len(), 1);
 
-        // 4) Per-device overview filters cleanly to linux-1 alone (2500 tokens).
-        let single_resp = get("/api/v1/overview?range=today&device=linux-1", Some("secret-view-tok"));
+        // 6. Per-device filter scopes summary, sessions, AND balances (HUB-9(5)).
+        let single_resp = get("/api/v1/overview?range=today&device=linux-gpu-1", Some("secret-view-tok"));
         let single = Json::parse(&single_resp.body).unwrap();
-        assert_eq!(
-            single
-                .as_object()
-                .unwrap()
-                .get("summary")
-                .unwrap()
-                .as_object()
-                .unwrap()
-                .get("tokens")
-                .and_then(Json::integer),
-            Some(2500)
-        );
+        assert_eq!(single.get("summary").and_then(|s| s.get("tokens")).and_then(Json::integer), Some(5000));
+        assert_eq!(single.get("summary").and_then(|s| s.get("totalDevices")).and_then(Json::integer), Some(1));
+        assert_eq!(single.get("summary").and_then(|s| s.get("runningSessions")).and_then(Json::integer), Some(2));
+        assert_eq!(single.get("apiBalances").and_then(Json::as_array).unwrap().len(), 0);
 
-        // 5) Widget API exposes redacted API balances + today summary.
-        let w_resp = get("/api/v1/widget", Some("secret-view-tok"));
-        assert_eq!(w_resp.status, 200);
-        let w = Json::parse(&w_resp.body).unwrap();
-        assert_eq!(w.as_object().unwrap().get("apiBalances").and_then(Json::as_array).map(Vec::len), Some(1));
+        // 7. Widget endpoint works with view token.
+        let wid_resp = get("/api/v1/widget", Some("secret-view-tok"));
+        assert_eq!(wid_resp.status, 200);
+        let wid = Json::parse(&wid_resp.body).unwrap();
+        assert_eq!(wid.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer), Some(8000));
 
-        // 6) `/api/v1/devices?exclude=mac-1` returns linux-1 payload for desktop pull sync.
-        let d_resp = get("/api/v1/devices?exclude=mac-1", Some("secret-agent-tok"));
-        assert_eq!(d_resp.status, 200);
-        let d_json = Json::parse(&d_resp.body).unwrap();
-        assert_eq!(d_json.as_object().unwrap().get("devices").and_then(Json::as_array).map(Vec::len), Some(1));
-
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        stop.store(true, Ordering::Relaxed);
         let _ = server.join();
         let _ = std::fs::remove_dir_all(&data_dir);
     }

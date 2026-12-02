@@ -151,6 +151,8 @@ pub struct Report {
     pub rate: f64,
     pub updated: Option<String>,
     pub devices: i64,
+    pub device_scope: Option<String>,
+    pub device_name: Option<String>,
     pub chart_status: String,
     pub cost: Option<f64>,
     pub cost_partial: bool,
@@ -427,6 +429,8 @@ pub fn build(dashboard: &Object, entries: &[Json], zone: &str, words: Words) -> 
         rate,
         updated: updated.split_once('：').map(|(_, time)| time.to_string()),
         devices: dashboard.get("devices").and_then(Json::integer).unwrap_or(0),
+        device_scope: dashboard.get("deviceScope").and_then(Json::as_str).map(String::from),
+        device_name: dashboard.get("deviceName").and_then(Json::as_str).map(String::from),
         chart_status: words.text(&text(dashboard.get("chartStatus"))),
         cost: number(totals.get("cost")),
         cost_partial: totals.get("costPartial").is_some_and(Json::is_truthy),
@@ -501,6 +505,12 @@ impl Report {
             "updated" => self.updated.as_deref().map_or(Json::Null, Json::from),
             "devices" => self.devices,
         };
+        if let Some(scope) = &self.device_scope {
+            out.insert("deviceScope", scope.as_str());
+        }
+        if let Some(name) = &self.device_name {
+            out.insert("deviceName", name.as_str());
+        }
         if sections.contains(&"usage") {
             out.insert(
                 "summary",

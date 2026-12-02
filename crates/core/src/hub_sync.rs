@@ -99,6 +99,19 @@ pub fn load_sync_state(cache_root: &Path) -> Object {
         .unwrap_or_default()
 }
 
+/// Returns true if a Hub sync is due right now (avoids building the 8-range payload when throttled, `DAV-4`).
+pub fn is_due(cache_root: &Path, force: bool) -> bool {
+    if force {
+        return true;
+    }
+    let sync_state = load_sync_state(cache_root);
+    let current_now = now();
+    !matches!(
+        sync_state.get("lastSyncAt").and_then(Json::number),
+        Some(last) if current_now - last >= 0.0 && current_now - last < SYNC_INTERVAL_SECS
+    )
+}
+
 fn save_sync_state(cache_root: &Path, state: &Object) {
     let _ = files::make_directory(cache_root, 0o700);
     let _ = files::replace_atomically(
@@ -135,52 +148,60 @@ fn send_hub(cfg: &HubConfig, method: &str, path: &str, body: Option<Vec<u8>>) ->
 }
 
 pub fn test_connection(cfg: &HubConfig) -> Result<(), String> {
-    let resp = send_hub(cfg, "GET", "/api/v1/devices", None)?;
+    // Strictly test an endpoint gated by agent_token so wrong or read-only tokens are always rejected (HUB-5).
+    let resp = send_hub(cfg, "POST", "/api/v1/auth/check", Some(b"{}".to_vec()))?;
     if resp.status == 200 {
         return Ok(());
     }
     match resp.status {
         401 | 403 => Err("Hub Agent Token 无效（HTTP 401）".into()),
-        404 => Err("找不到 Hub 接口，请确认地址是否为 Starmeter Hub（HTTP 404）".into()),
+        404 => Err("找不到 Hub 鉴权接口，请确认 Hub 已更新到最新版本（HTTP 404）".into()),
         code => Err(format!("连接 Hub 失败（HTTP {code}）")),
     }
 }
 
-/// Extracts redacted API remaining balance / spend readings and subscription progress from cached panel entries
-/// (ZERO keys, ZERO raw credentials). Reused by both Hub upload and macOS WidgetKit snapshot export.
-pub fn collect_balances_and_subscriptions(runtime: &Runtime) -> (Vec<Json>, Vec<Json>) {
-    let entries = runtime.render(|| runtime.resource_panel_entries(&runtime.cached_data()));
+/// Extracts redacted API remaining balance / spend readings and subscription progress from already-built panel
+/// entries (ZERO keys, ZERO raw credentials, ZERO nested `render()` calls; `WID-1`, `WID-4`).
+pub fn extract_balances_and_subscriptions(entries: &[Json]) -> (Vec<Json>, Vec<Json>) {
     let mut balances = Vec::new();
     let mut subscriptions = Vec::new();
-    let balance_apis: HashSet<&str> = ["deepseek-api", "kimi-api", "grok-api", "qoder-api", "claude-api"].into();
 
     for entry in entries {
         let Some(obj) = entry.as_object() else { continue };
-        let key = obj.get("key").and_then(Json::as_str).unwrap_or("");
-        let label = obj.get("label").and_then(Json::as_str).unwrap_or(key);
-        let value = obj.get("value").and_then(Json::as_str).unwrap_or("").trim();
-        let group = obj.get("group").and_then(Json::as_str).unwrap_or("");
-        let level = obj.get("valueLevel").and_then(Json::as_str).unwrap_or("normal");
-        let share = obj.get("share").and_then(Json::number);
-
-        if value.is_empty() || matches!(value, "未配置" | "待同步" | "无花费权限") {
+        let module = obj.get("module").and_then(Json::as_str).unwrap_or("");
+        if module.is_empty() {
             continue;
         }
-        if group == "api" && (balance_apis.contains(key) || value.starts_with("余额") || value.starts_with("本月已用"))
+        let Some(service) = crate::catalog::SERVICES.iter().find(|s| s.key == module) else {
+            continue;
+        };
+        let label = obj.get("label").and_then(Json::as_str).unwrap_or(module);
+        let value = obj.get("value").and_then(Json::as_str).unwrap_or("").trim();
+        let level = obj.get("usageLevel").and_then(Json::as_str).unwrap_or("normal");
+        let share = obj.get("share").and_then(Json::number);
+
+        if value.is_empty()
+            || matches!(
+                value,
+                "未配置" | "待同步" | "无花费权限" | "打开 Antigravity 后显示" | "未发现 Antigravity" | "已标记"
+            )
         {
+            continue;
+        }
+        if service.category == "API" && (value.starts_with("余额") || value.starts_with("本月已用")) {
             balances.push(
                 object! {
-                    "id" => key,
+                    "id" => module,
                     "label" => label,
                     "value" => value,
                     "level" => level,
                 }
                 .into(),
             );
-        } else if group == "subscription" {
+        } else if service.category == "订阅" {
             let pct = share.map(|s| (s * 100.0).clamp(0.0, 100.0)).or_else(|| parse_percent(value));
             let mut item = object! {
-                "id" => key,
+                "id" => module,
                 "label" => label,
                 "value" => value,
                 "level" => level,
@@ -192,6 +213,12 @@ pub fn collect_balances_and_subscriptions(runtime: &Runtime) -> (Vec<Json>, Vec<
         }
     }
     (balances, subscriptions)
+}
+
+/// Convenience wrapper for background Hub uploads outside `panel_snapshot`.
+pub fn collect_balances_and_subscriptions(runtime: &Runtime) -> (Vec<Json>, Vec<Json>) {
+    let entries = runtime.render(|| runtime.resource_panel_entries(&runtime.cached_data()));
+    extract_balances_and_subscriptions(&entries)
 }
 
 fn parse_percent(text: &str) -> Option<f64> {
@@ -264,6 +291,20 @@ pub fn sync_now(runtime: &Runtime, payload_obj: &Object, force: bool) -> Result<
         if resp.status != 200 {
             return Err(format!("上传用量到 Hub 失败（HTTP {}）", resp.status));
         }
+        // Keep desktop node online with current running session count alongside usage sync (HUB-7).
+        let running = runtime
+            .read_cache("sessions")
+            .get("payload")
+            .and_then(|p| p.get("sessions"))
+            .and_then(Json::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Json::as_object)
+                    .filter(|s| s.get("state").and_then(Json::as_str) == Some("running"))
+                    .count() as i64
+            })
+            .unwrap_or(0);
+        let _ = send_heartbeat(runtime, running, 0.0, &[]);
 
         let mut count = 0usize;
         if cfg.pull {
@@ -279,13 +320,17 @@ pub fn sync_now(runtime: &Runtime, payload_obj: &Object, force: bool) -> Result<
                 for item in arr {
                     let Some(dev) = item.as_object() else { continue };
                     let Some(id) = dev.get("device").and_then(Json::as_str) else { continue };
-                    if id.is_empty() || id == my_id || id.contains('/') || id.contains('\\') {
+                    if id == my_id || !crate::devices::is_safe_device_id(id) {
                         continue;
                     }
                     let fname = format!("{id}.json");
-                    active_files.insert(fname.clone());
+                    let target = mirror.join(&fname);
+                    if target.parent() != Some(mirror.as_path()) {
+                        continue;
+                    }
+                    active_files.insert(fname);
                     let bytes = Json::Object(dev.clone()).serialized().into_bytes();
-                    let _ = files::replace_atomically(&mirror.join(&fname), &bytes, ".hub-", || Ok(()));
+                    let _ = files::replace_atomically(&target, &bytes, ".hub-", || Ok(()));
                     count += 1;
                 }
                 if let Ok(entries) = std::fs::read_dir(&mirror) {

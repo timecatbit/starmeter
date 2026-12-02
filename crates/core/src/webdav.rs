@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::devices::FOLDER;
+use crate::devices::{FOLDER, is_safe_device_filename};
 use crate::files;
 use crate::http::{self, Request};
 use crate::json::{Json, Object};
@@ -17,8 +17,9 @@ use crate::object;
 use crate::py;
 use crate::runtime::{Runtime, now};
 
-const SYNC_INTERVAL_SECS: f64 = 300.0;
-const HTTP_TIMEOUT_SECS: f64 = 8.0;
+const SYNC_INTERVAL_SECS: f64 = 600.0;
+const KEEPALIVE_PUT_SECS: f64 = 24.0 * 3600.0;
+const HTTP_TIMEOUT_SECS: f64 = 20.0;
 const MAX_DEVICE_BYTES: usize = 4 << 20;
 const MANIFEST_NAME: &str = "_manifest.json";
 
@@ -29,11 +30,35 @@ pub struct WebDavConfig {
     pub password: String,
 }
 
+/// Returns true iff `a` and `b` point to the exact same `(scheme, host, port)` origin (`DAV-2`).
+pub fn same_origin(a: &str, b: &str) -> bool {
+    let Ok(ua) = reqwest::Url::parse(a.trim()) else { return false };
+    let Ok(ub) = reqwest::Url::parse(b.trim()) else { return false };
+    ua.scheme() == ub.scheme()
+        && ua.host_str() == ub.host_str()
+        && ua.port_or_known_default() == ub.port_or_known_default()
+}
+
+/// Strips any embedded `user:pass@` from a URL so UI prompts and HTTP headers never duplicate/leak credentials (`DAV-4`).
+pub fn strip_userinfo(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if let Ok(mut parsed) = reqwest::Url::parse(trimmed) {
+        let _ = parsed.set_username("");
+        let _ = parsed.set_password(None);
+        return parsed.as_str().trim_end_matches('/').to_string();
+    }
+    trimmed.to_string()
+}
+
 impl WebDavConfig {
-    /// Normalized collection base URL ending with `/starmeter-devices` (no trailing slash).
+    /// Normalized collection base URL ending with `/starmeter-devices` (no trailing slash, no embedded userinfo if explicit auth set).
     pub fn collection_url(&self) -> String {
-        let base = self.url.trim().trim_end_matches('/');
-        if base.ends_with(&format!("/{FOLDER}")) { base.to_string() } else { format!("{base}/{FOLDER}") }
+        let base = if !self.username.is_empty() || !self.password.is_empty() {
+            strip_userinfo(&self.url)
+        } else {
+            self.url.trim().trim_end_matches('/').to_string()
+        };
+        if base.ends_with(&format!("/{FOLDER}")) { base } else { format!("{base}/{FOLDER}") }
     }
 
     pub fn auth_header(&self) -> Option<String> {
@@ -44,13 +69,24 @@ impl WebDavConfig {
         Some(format!("Basic {}", base64_encode(raw.as_bytes())))
     }
 
-    /// Redacted host/path for UI display (never includes password).
+    /// Redacted host/path for UI display (properly parsed via `Url`, never leaks passwords with `@` or breaks Nextcloud paths).
     pub fn display_url(&self) -> String {
-        let trimmed = self.url.trim().trim_end_matches('/');
-        let without_scheme =
-            trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://")).unwrap_or(trimmed);
-        if let Some((_, rest)) = without_scheme.split_once('@') { rest.to_string() } else { without_scheme.to_string() }
+        let clean = strip_userinfo(&self.url);
+        clean.strip_prefix("https://").or_else(|| clean.strip_prefix("http://")).unwrap_or(&clean).to_string()
     }
+}
+
+/// Returns true if a WebDAV sync is due right now (avoids building the 8-range payload when throttled, `DAV-4`).
+pub fn is_due(cache_root: &Path, force: bool) -> bool {
+    if force {
+        return true;
+    }
+    let sync_state = load_sync_state(cache_root);
+    let current_now = now();
+    !matches!(
+        sync_state.get("lastSyncAt").and_then(Json::number),
+        Some(last) if current_now - last >= 0.0 && current_now - last < SYNC_INTERVAL_SECS
+    )
 }
 
 pub fn config_path(state_dir: &Path) -> PathBuf {
@@ -224,18 +260,34 @@ pub fn parse_propfind_json_files(xml: &str) -> Vec<String> {
         let path_part = raw_href.split(['?', '#']).next().unwrap_or(raw_href).trim_end_matches('/');
         let Some(segment) = path_part.rsplit('/').next() else { continue };
         let decoded = percent_decode(segment);
-        if decoded.ends_with(".json")
-            && !decoded.starts_with('.')
-            && decoded != MANIFEST_NAME
-            && !decoded.contains('/')
-            && !decoded.contains('\\')
-            && seen.insert(decoded.clone())
-        {
+        if decoded != MANIFEST_NAME && is_safe_device_filename(&decoded) && seen.insert(decoded.clone()) {
             found.push(decoded);
         }
     }
     found.sort();
     found
+}
+
+fn percent_encode_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Content hash of a device payload EXCLUDING volatile `updatedAt`, so unchanged usage skips PUT and lets peers
+/// hit HTTP 304 Not Modified (`DAV-3`).
+fn stable_payload_digest(payload_bytes: &[u8]) -> String {
+    if let Ok(Json::Object(mut obj)) = Json::parse(payload_bytes) {
+        obj.remove("updatedAt");
+        return py::sha256_hex(Json::Object(obj).serialized().as_bytes());
+    }
+    py::sha256_hex(payload_bytes)
 }
 
 fn percent_decode(input: &str) -> String {
@@ -293,21 +345,26 @@ fn list_remote_files(cfg: &WebDavConfig, my_file: &str) -> Result<Vec<String>, S
     }
     if matches!(resp.status, 405 | 501) {
         // Fallback: read and update `_manifest.json` containing the list of device filenames.
+        // On transient HTTP/network/parse errors (anything other than 200 or 404), abort instead of overwriting remote manifest (`DAV-4`).
         let manifest_url = format!("{}/{MANIFEST_NAME}", cfg.collection_url());
+        let mresp = send_dav(cfg, "GET", &manifest_url, &[], None)?;
         let mut names: Vec<String> = Vec::new();
-        if let Ok(mresp) = send_dav(cfg, "GET", &manifest_url, &[], None)
-            && mresp.status == 200
-            && let Ok(Json::Object(obj)) = Json::parse(&mresp.body)
-            && let Some(arr) = obj.get("files").and_then(Json::as_array)
-        {
-            for item in arr {
-                if let Some(s) = item.as_str()
-                    && s.ends_with(".json")
-                    && !s.contains('/')
-                {
-                    names.push(s.to_string());
+        if mresp.status == 200 {
+            let Ok(Json::Object(obj)) = Json::parse(&mresp.body) else {
+                return Err("WebDAV 清单格式无效，已跳过覆盖".into());
+            };
+            if let Some(arr) = obj.get("files").and_then(Json::as_array) {
+                for item in arr {
+                    if let Some(s) = item.as_str()
+                        && s != MANIFEST_NAME
+                        && is_safe_device_filename(s)
+                    {
+                        names.push(s.to_string());
+                    }
                 }
             }
+        } else if mresp.status != 404 {
+            return Err(status_error("读取设备清单", mresp.status));
         }
         if !names.iter().any(|n| n == my_file) {
             names.push(my_file.to_string());
@@ -335,120 +392,149 @@ fn list_remote_files(cfg: &WebDavConfig, my_file: &str) -> Result<Vec<String>, S
 pub fn sync_now(runtime: &Runtime, payload_bytes: &[u8], force: bool) -> Result<usize, String> {
     let state_dir = Path::new(&runtime.state_dir);
     let cache_root = Path::new(&runtime.cache_dir);
-    let Some(cfg) = load_config(state_dir) else {
-        return Ok(0);
-    };
-    let mut sync_state = load_sync_state(cache_root);
-    let current_now = now();
-    if !force
-        && let Some(last) = sync_state.get("lastSyncAt").and_then(Json::number)
-        && current_now - last >= 0.0
-        && current_now - last < SYNC_INTERVAL_SECS
-    {
+    if !is_due(cache_root, force) {
+        let sync_state = load_sync_state(cache_root);
         let cached = sync_state.get("remoteCount").and_then(Json::integer).unwrap_or(0).max(0) as usize;
         return Ok(cached);
     }
-
-    let result = (|| -> Result<usize, String> {
-        ensure_collection(&cfg)?;
-        let my_id = runtime.device_id();
-        let my_file = format!("{my_id}.json");
-        let digest = py::sha256_hex(payload_bytes);
-        let prev_digest = sync_state.get("lastPutHash").and_then(Json::as_str).unwrap_or("");
-        if force || digest != prev_digest {
-            let put_url = format!("{}/{my_file}", cfg.collection_url());
-            let resp = send_dav(
-                &cfg,
-                "PUT",
-                &put_url,
-                &[("Content-Type", "application/json; charset=utf-8".into())],
-                Some(payload_bytes.to_vec()),
-            )?;
-            if !(200..300).contains(&resp.status) {
-                return Err(status_error("上传本机数据", resp.status));
-            }
-            sync_state.insert("lastPutHash", digest);
+    // Serialize with `clear-webdav` so stopping WebDAV never races with an in-flight upload (`DAV-4`).
+    let Some(res) = runtime.with_lock("webdav-sync.lock", force, || {
+        let Some(cfg) = load_config(state_dir) else {
+            return Ok(0);
+        };
+        let mut sync_state = load_sync_state(cache_root);
+        let current_now = now();
+        if !force
+            && let Some(last) = sync_state.get("lastSyncAt").and_then(Json::number)
+            && current_now - last >= 0.0
+            && current_now - last < SYNC_INTERVAL_SECS
+        {
+            let cached = sync_state.get("remoteCount").and_then(Json::integer).unwrap_or(0).max(0) as usize;
+            return Ok(cached);
         }
 
-        let remote_files = list_remote_files(&cfg, &my_file)?;
-        let mirror = cache_dir(cache_root);
-        let _ = files::make_directory(&mirror, 0o700);
-        let mut prev_etags: HashMap<String, String> = sync_state
-            .get("etags")
-            .and_then(Json::as_object)
-            .map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
-            .unwrap_or_default();
-        let mut next_etags = Object::new();
-        let mut active_files = HashSet::new();
-        let mut count = 0usize;
+        let result = (|| -> Result<usize, String> {
+            let collection = cfg.collection_url();
+            if sync_state.get("mkcolUrl").and_then(Json::as_str) != Some(collection.as_str()) {
+                ensure_collection(&cfg)?;
+                sync_state.insert("mkcolUrl", collection.as_str());
+            }
+            let my_id = runtime.device_id();
+            let my_file = format!("{my_id}.json");
+            let digest = stable_payload_digest(payload_bytes);
+            let prev_digest = sync_state.get("lastPutHash").and_then(Json::as_str).unwrap_or("");
+            let last_put_at = sync_state.get("lastPutAt").and_then(Json::number).unwrap_or(0.0);
+            let keepalive_due = current_now - last_put_at >= KEEPALIVE_PUT_SECS;
 
-        for file in remote_files {
-            if file == my_file {
-                continue;
-            }
-            active_files.insert(file.clone());
-            let local_copy = mirror.join(&file);
-            let mut headers = Vec::new();
-            if local_copy.is_file()
-                && let Some(etag) = prev_etags.get(&file)
-            {
-                headers.push(("If-None-Match", etag.clone()));
-            }
-            let file_url = format!("{}/{file}", cfg.collection_url());
-            let resp = match send_dav(&cfg, "GET", &file_url, &headers, None) {
-                Ok(r) => r,
-                Err(_) => {
-                    if local_copy.is_file() {
-                        count += 1;
+            // Upload failure does not block pulling other machines (`DAV-4`).
+            let mut upload_err: Option<String> = None;
+            if force || digest != prev_digest || keepalive_due {
+                let put_url = format!("{}/{}", collection, percent_encode_segment(&my_file));
+                match send_dav(
+                    &cfg,
+                    "PUT",
+                    &put_url,
+                    &[("Content-Type", "application/json; charset=utf-8".into())],
+                    Some(payload_bytes.to_vec()),
+                ) {
+                    Ok(resp) if (200..300).contains(&resp.status) => {
+                        sync_state.insert("lastPutHash", digest);
+                        sync_state.insert("lastPutAt", current_now);
                     }
+                    Ok(resp) => upload_err = Some(status_error("上传本机数据", resp.status)),
+                    Err(err) => upload_err = Some(err),
+                }
+            }
+
+            let remote_files = list_remote_files(&cfg, &my_file)?;
+            let mirror = cache_dir(cache_root);
+            let _ = files::make_directory(&mirror, 0o700);
+            let mut prev_etags: HashMap<String, String> = sync_state
+                .get("etags")
+                .and_then(Json::as_object)
+                .map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
+                .unwrap_or_default();
+            let mut next_etags = Object::new();
+            let mut active_files = HashSet::new();
+            let mut count = 0usize;
+
+            for file in remote_files {
+                if file == my_file || !is_safe_device_filename(&file) {
                     continue;
                 }
-            };
-            if resp.status == 304 {
-                if let Some(etag) = prev_etags.remove(&file) {
-                    next_etags.insert(file, etag);
+                let local_copy = mirror.join(&file);
+                if local_copy.parent() != Some(mirror.as_path()) {
+                    continue;
                 }
-                count += 1;
-            } else if resp.status == 200
-                && let Ok(Json::Object(parsed)) = Json::parse(&resp.body)
-                && parsed.get("schema") == Some(&Json::Int(1))
-                && parsed.get("ranges").and_then(Json::as_object).is_some()
-            {
-                let _ = files::replace_atomically(&local_copy, &resp.body, ".dav-", || Ok(()));
-                if let Some(etag) = resp.header("etag") {
-                    next_etags.insert(file, etag);
+                active_files.insert(file.clone());
+                let mut headers = Vec::new();
+                if local_copy.is_file()
+                    && let Some(etag) = prev_etags.get(&file)
+                {
+                    headers.push(("If-None-Match", etag.clone()));
                 }
-                count += 1;
+                let file_url = format!("{}/{}", collection, percent_encode_segment(&file));
+                let resp = match send_dav(&cfg, "GET", &file_url, &headers, None) {
+                    Ok(r) => r,
+                    Err(_) => {
+                        if local_copy.is_file() {
+                            count += 1;
+                        }
+                        continue;
+                    }
+                };
+                if resp.status == 304 {
+                    if let Some(etag) = prev_etags.remove(&file) {
+                        next_etags.insert(file, etag);
+                    }
+                    count += 1;
+                } else if resp.status == 200
+                    && let Ok(Json::Object(parsed)) = Json::parse(&resp.body)
+                    && parsed.get("schema") == Some(&Json::Int(1))
+                    && parsed.get("ranges").and_then(Json::as_object).is_some()
+                {
+                    let _ = files::replace_atomically(&local_copy, &resp.body, ".dav-", || Ok(()));
+                    if let Some(etag) = resp.header("etag") {
+                        next_etags.insert(file, etag);
+                    }
+                    count += 1;
+                }
+            }
+
+            // Prune deleted remote devices from local cache mirror.
+            if let Ok(entries) = std::fs::read_dir(&mirror) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.ends_with(".json") && !active_files.contains(&name) {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+
+            sync_state.insert("etags", Json::Object(next_etags));
+            sync_state.insert("remoteCount", count as i64);
+            if let Some(err) = upload_err {
+                return Err(err);
+            }
+            Ok(count)
+        })();
+
+        sync_state.insert("lastSyncAt", current_now);
+        match &result {
+            Ok(_) => {
+                sync_state.insert("lastOkAt", current_now);
+                sync_state.insert("lastError", Json::Null);
+            }
+            Err(err) => {
+                sync_state.insert("lastError", err.as_str());
             }
         }
-
-        // Prune deleted remote devices from local cache mirror.
-        if let Ok(entries) = std::fs::read_dir(&mirror) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".json") && !active_files.contains(&name) {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-        }
-
-        sync_state.insert("etags", Json::Object(next_etags));
-        sync_state.insert("remoteCount", count as i64);
-        Ok(count)
-    })();
-
-    sync_state.insert("lastSyncAt", current_now);
-    match &result {
-        Ok(_) => {
-            sync_state.insert("lastOkAt", current_now);
-            sync_state.insert("lastError", Json::Null);
-        }
-        Err(err) => {
-            sync_state.insert("lastError", err.as_str());
-        }
-    }
-    save_sync_state(cache_root, &sync_state);
-    result
+        save_sync_state(cache_root, &sync_state);
+        result
+    }) else {
+        return Ok(0);
+    };
+    res
 }
 
 /// Best-effort deletion of this computer's file on WebDAV when the user stops WebDAV sync.
@@ -682,5 +768,33 @@ mod tests {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = server.join();
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn security_filename_validation_origin_match_and_stable_digest() {
+        // DAV-1: reject Windows traversal, drive letters, slashes, and dotfiles.
+        assert!(is_safe_device_filename("a1b2c3d4e5f60708.json"));
+        assert!(!is_safe_device_filename("..\\..\\keys\\webdav.json"));
+        assert!(!is_safe_device_filename("C:x.json"));
+        assert!(!is_safe_device_filename(".hidden.json"));
+        assert!(!is_safe_device_filename("../escape.json"));
+
+        // DAV-2: same_origin requires matching scheme, host, and port.
+        assert!(same_origin("https://dav.jianguoyun.com/dav/a", "https://dav.jianguoyun.com:443/dav/b"));
+        assert!(!same_origin("https://dav.jianguoyun.com/dav", "http://192.168.1.5:5244/dav"));
+        assert!(!same_origin("https://a.example.com/dav", "https://b.example.com/dav"));
+
+        // DAV-3: stable_payload_digest ignores volatile updatedAt.
+        let p1 = Json::Object(object! { "schema" => 1, "updatedAt" => 1000.0, "ranges" => object! {} }).serialized();
+        let p2 = Json::Object(object! { "schema" => 1, "updatedAt" => 9999.0, "ranges" => object! {} }).serialized();
+        assert_eq!(stable_payload_digest(p1.as_bytes()), stable_payload_digest(p2.as_bytes()));
+
+        // DAV-4: display_url preserves Nextcloud email paths & strips passwords containing '@'.
+        let cfg = WebDavConfig {
+            url: "https://user:p@ss@cloud.example.com/remote.php/dav/files/me@example.com/starmeter".into(),
+            username: String::new(),
+            password: String::new(),
+        };
+        assert_eq!(cfg.display_url(), "cloud.example.com/remote.php/dav/files/me@example.com/starmeter");
     }
 }

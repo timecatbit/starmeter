@@ -1311,7 +1311,7 @@ impl Runtime {
     /// What Summary counts of today, source by source, and when today was read: the summaries of the sources it adds
     /// (a gateway's carried requests counted once), with the other computers' (多台电脑合并). None until today has
     /// been read.
-    fn today_counted(&self) -> Option<(f64, Vec<Object>)> {
+    pub(crate) fn today_counted(&self) -> Option<(f64, Vec<Object>)> {
         let record = self.with_devices("today", self.read_cache(&self.range_cache_name(Some("today"))));
         let bundle = record.get("payload").and_then(Json::as_object).cloned().unwrap_or_default();
         if bundle.get("range") != Some(&Json::from("today")) {
@@ -1393,15 +1393,14 @@ impl Runtime {
         }
         let settings = self.settings();
         let range_key = dashboard.get("rangeKey").and_then(Json::as_str).map(String::from);
-        if range_key.as_deref() == Some("today") || !crate::widget::snapshot_path(Path::new(&self.state_dir)).is_file()
-        {
-            crate::widget::write_snapshot(self, &dashboard);
-        }
+        let entries = self.resource_panel_entries(data);
+        #[cfg(target_os = "macos")]
+        crate::widget::write_snapshot(self, &dashboard, &entries);
         object! {
             "schema" => 1, "project" => object! { "name" => PRODUCT, "url" => "https://github.com/timecatbit/starmeter" },
             "dashboard" => dashboard.clone(), "menuBarText" => self.menu_bar_value(Some(data)),
             "pinInterval" => settings.get("pinInterval").cloned().unwrap_or(Json::Int(2)),
-            "entries" => Json::Array(self.resource_panel_entries(data)),
+            "entries" => Json::Array(entries),
             "rangeOptions" => Json::Array(self.range_options(range_key.as_deref())), "moduleOptions" => Json::Array(options),
             "appearance" => settings.get("appearance").cloned().unwrap_or_else(|| Json::from("solid")),
             "theme" => settings.get("theme").cloned().unwrap_or_else(|| Json::from("system")),

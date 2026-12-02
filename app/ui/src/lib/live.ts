@@ -127,6 +127,7 @@ export class LiveFeed {
   /** The pinning zoom plays once per pin, not each time the homepage comes back. */
   zoomed = false;
   private rangeKey: string | null = null;
+  private deviceScope: string | undefined = undefined;
   /** The line carries on from the trend instead of starting at zero: it begins at the trend's newest point (this hour
    *  so far for today, today so far for a range of days) and rises by what Summary adds. Fixed when a line begins, so a
    *  later hour doesn't drop the line back down. */
@@ -180,8 +181,11 @@ export class LiveFeed {
     // rather than taken as the line standing at zero.
     if (!raw.size) return;
     const newRange = dashboard.rangeKey !== this.rangeKey;
+    const scope = dashboard.deviceScope ?? 'all';
+    const newDevice = this.deviceScope !== undefined && scope !== this.deviceScope;
     this.rangeKey = dashboard.rangeKey;
-    const comparable = !fresh && !newRange && this.raw.size > 0 && raw.size === this.raw.size && [...raw].every(([id, now]) => {
+    this.deviceScope = scope;
+    const comparable = !fresh && !newRange && !newDevice && this.raw.size > 0 && raw.size === this.raw.size && [...raw].every(([id, now]) => {
       const before = this.raw.get(id);
       return !!before && now.tokens >= before.tokens - 0.5 && now.output >= before.output - 0.5 && now.cost >= before.cost - 1e-9;
     });

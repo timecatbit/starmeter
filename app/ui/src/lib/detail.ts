@@ -31,6 +31,8 @@ const actionSymbols: Record<string, string> = {
   'set-subscription': 'checkmark.circle', 'set-claude-local': 'dot.radiowaves.left.and.right', 'set-claude-live': 'xmark.circle',
   'export-usage': 'square.and.arrow.down', 'set-cny-rate': 'arrow.left.arrow.right', 'detect-modules': 'sparkle.magnifyingglass',
   'choose-sync-folder': 'folder', 'set-device-name': 'pencil', 'clear-sync-folder': 'trash',
+  'configure-webdav': 'icloud', 'sync-webdav-now': 'arrow.clockwise', 'clear-webdav': 'trash',
+  'configure-hub': 'server.rack', 'sync-hub-now': 'arrow.clockwise', 'clear-hub': 'trash',
 };
 
 /** Every action on a page carries an icon, so a level's text starts in one column; a web link's icon is a globe, its
@@ -55,7 +57,7 @@ export const keepCommand = (detail: string) =>
     // as two); too long for what is left of the line, it moves whole to the next.
     lead + words.replaceAll('-', '-\u2060').replaceAll(' ', '\u00a0'));
 export const command = (e: Entry) => !e.children.length && (e.action !== undefined || e.href !== undefined) && e.value === undefined && e.checked === undefined && e.statusLight === undefined;
-export const destructive = (e: Entry) => ['remove-api-key', 'clear-connection', 'stop', 'reset-modules', 'clear-sync-folder'].includes(e.action?.[0] ?? '') || source(e).label.startsWith('删除') || source(e).label.startsWith('清除');
+export const destructive = (e: Entry) => ['remove-api-key', 'clear-connection', 'stop', 'reset-modules', 'clear-sync-folder', 'clear-webdav', 'clear-hub'].includes(e.action?.[0] ?? '') || source(e).label.startsWith('删除') || source(e).label.startsWith('清除');
 
 /** "已用 38%", "已用 main 76% · alt 20%": the tightest share, for the bar under a usage row. */
 export function usageShare(e: Entry): number | null {

@@ -4,17 +4,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use starmeter_core::database::{self, Database, Mode, Value};
-use starmeter_core::devices::merge_usage;
+use starmeter_core::devices::{merge_usage, range_is_fresh};
 use starmeter_core::files;
 use starmeter_core::json::{Json, Object};
 use starmeter_core::object;
 use starmeter_core::preferences::{MODULES, USAGE};
 use starmeter_core::runtime::RANGES;
 
-/// A machine is considered online while its latest heartbeat is within 90 seconds.
-pub const ONLINE_TIMEOUT_SECS: f64 = 90.0;
-/// Stale usage snapshots older than 2 days are excluded from active daily ranges (still kept in `all`).
-const STALE_USAGE_SECS: f64 = 2.0 * 86_400.0;
+/// A machine is considered online while its latest heartbeat is within 3 minutes (comfortably covering desktop 120s sync).
+pub const ONLINE_TIMEOUT_SECS: f64 = 180.0;
 
 pub struct HubStore {
     path: PathBuf,
@@ -193,6 +191,7 @@ impl HubStore {
         let mut devices_out = Vec::new();
         let mut merged_tools: HashMap<String, Object> = HashMap::new();
         let mut online_count = 0i64;
+        let mut total_devices_in_scope = 0i64;
         let mut total_running = 0i64;
         let mut total_rate = 0.0_f64;
         let mut latest_balances: Vec<Json> = Vec::new();
@@ -221,7 +220,10 @@ impl HubStore {
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
 
-            if let Some(raw_b) = database::text(&row[11])
+            let include_in_agg = filter.is_none_or(|f| f == device_id || f.eq_ignore_ascii_case(&name));
+
+            if include_in_agg
+                && let Some(raw_b) = database::text(&row[11])
                 && let Ok(Json::Array(arr)) = Json::parse_str(raw_b)
                 && !arr.is_empty()
                 && last_usage_at >= latest_balances_at
@@ -229,7 +231,8 @@ impl HubStore {
                 latest_balances = arr;
                 latest_balances_at = last_usage_at;
             }
-            if let Some(raw_s) = database::text(&row[12])
+            if include_in_agg
+                && let Some(raw_s) = database::text(&row[12])
                 && let Ok(Json::Array(arr)) = Json::parse_str(raw_s)
                 && !arr.is_empty()
                 && last_usage_at >= latest_subs_at
@@ -239,28 +242,24 @@ impl HubStore {
             }
 
             let online = last_heartbeat > 0.0 && (now - last_heartbeat) <= ONLINE_TIMEOUT_SECS;
-            if online {
-                online_count += 1;
-                total_running += running_sessions;
-                total_rate += output_rate;
+            if include_in_agg {
+                total_devices_in_scope += 1;
+                if online {
+                    online_count += 1;
+                    total_running += running_sessions;
+                    total_rate += output_rate;
+                }
             }
 
             let written = usage_obj.get("updatedAt").and_then(Json::number).unwrap_or(last_usage_at);
-            let fresh_usage = range == "all" || (written > 0.0 && (now - written) <= STALE_USAGE_SECS);
+            let range_obj = usage_obj.get("ranges").and_then(|r| r.get(range)).and_then(Json::as_object);
+            let fresh_usage = range_obj.is_some_and(|ro| range_is_fresh(ro, range, written, now));
             let mut dev_tokens = 0.0_f64;
             let mut dev_cost = 0.0_f64;
             let mut dev_requests = 0.0_f64;
             let mut dev_tools: Vec<String> = Vec::new();
 
-            let include_in_agg = filter.is_none_or(|f| f == device_id || f.eq_ignore_ascii_case(&name));
-
-            if fresh_usage
-                && let Some(sources) = usage_obj
-                    .get("ranges")
-                    .and_then(|r| r.get(range))
-                    .and_then(|r| r.get("sources"))
-                    .and_then(Json::as_object)
-            {
+            if fresh_usage && let Some(sources) = range_obj.and_then(|r| r.get("sources")).and_then(Json::as_object) {
                 for (source, usage) in sources.iter() {
                     if !USAGE.contains(&source.as_str()) {
                         continue;
@@ -372,7 +371,7 @@ impl HubStore {
                 "requests" => sum_requests.round() as i64,
                 "costUsd" => sum_cost,
                 "onlineDevices" => online_count,
-                "totalDevices" => devices_out.len() as i64,
+                "totalDevices" => total_devices_in_scope,
                 "runningSessions" => total_running,
                 "outputRate" => total_rate,
             },

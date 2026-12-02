@@ -250,6 +250,14 @@
   // MARK: The figures on screen: they roll from the last reading to the next, and a new range draws its trend in
 
   let shown = $state<DashboardData | null>(null);
+  let pickedDevice = $state<string | null>(null);
+  $effect(() => {
+    void version;
+    if (!pickedDevice) return;
+    if ((snapshot?.dashboard?.deviceScope ?? 'all') === pickedDevice && interaction.latest('set-device-scope') === null) {
+      pickedDevice = null;
+    }
+  });
   const regroupWaited = $derived(!!pickedGroup && groupWaitedOut < groupPickedAt);
   /** The reading come in isn't the grouping picked (one picked before it, on its way): the cards on screen stay as
    *  they are, so a grouping between is never drawn (GROUP-FLASH). */
@@ -341,7 +349,7 @@
       revealing = requestAnimationFrame(step);
     }
     // 网页版 rolls its own figures (StageNumber) and lights its own cards: the panel's blend frame by frame is not drawn.
-    if (!old || old.rangeKey !== next.rangeKey || old.grouping !== next.grouping || panel.reduceMotion || onPhone) { shown = next; glows = {}; summaryGlow = 0; return; }
+    if (!old || old.rangeKey !== next.rangeKey || old.grouping !== next.grouping || (old.deviceScope ?? 'all') !== (next.deviceScope ?? 'all') || panel.reduceMotion || onPhone) { shown = next; glows = {}; summaryGlow = 0; return; }
     const grew: Record<string, number> = {};
     for (const p of next.cards ?? next.providers) {
       const before = (old.cards ?? old.providers).find((q) => q.id === p.id);
@@ -610,7 +618,12 @@
   }
 
   function perform(action: string[]) {
-    if (action[0] === 'set-range' || action[0] === 'set-group') picks++;
+    if (action[0] === 'set-range' || action[0] === 'set-group' || action[0] === 'set-device-scope') picks++;
+    // Clicking another user action while an inline prompt is open cancels the pending prompt cleanly instead of
+    // leaving the new action silently queued behind it (e.g. clicking 选择同步文件夹… right after 连接自建 Hub…).
+    if (ask.current && !automatic(action) && action[0] !== 'refresh-live') {
+      answerQuestion(ask.current.question.kind === 'confirm' ? false : null);
+    }
     // 新手指引 from 通用: back to the homepage, then the tour.
     if (action[0] === 'show-guide') { startOver(false); dir = -1; guideWanted = true; return; }
     // 选择工具… opens the module grid in place.
@@ -646,6 +659,9 @@
       groupPickedAt = Date.now();
       const at = groupPickedAt;
       setTimeout(() => { groupWaitedOut = Math.max(groupWaitedOut, at); }, LONGEST);
+    }
+    if (action[0] === 'set-device-scope') {
+      pickedDevice = action[1];
     }
     const submitted = interaction.submit(action);
     syncBusy();
@@ -887,7 +903,7 @@
     guiding = false;
     guideWanted = false;
     setPinned(false, false);
-    ask.current = null;
+    if (ask.current) answerQuestion(ask.current.question.kind === 'confirm' ? false : null);
     free = null;
     startOver(false);
     if (!onPhone) {
@@ -1038,7 +1054,7 @@
 {#snippet dashboardView()}
   {#if shown && snapshot}
     <Dashboard data={shown} {rangeOptions} reading={waiting} onprefetch={prefetchRanges} {updateMark} {updateSaid} onupdates={openUpdates} {reveal} {glows} {summaryGlow} live={pinned || leaving !== null ? feed : null} {leaving} onleft={() => { if (pinned) return; leaving = null; feed = null; }} {liveStamp} {pinned}
-      {pinInterval} onrange={perform} ondevice={(scope) => perform(['set-device-scope', scope])} onshare={openShare} onphone={openPhone} phoneOn={!!phone.view}
+      {pinInterval} onrange={perform} ondevice={(scope) => perform(['set-device-scope', scope])} deviceScope={pickedDevice ?? shown.deviceScope ?? null} onshare={openShare} onphone={openPhone} phoneOn={!!phone.view}
       onpin={() => { panel.hint = null; setPinned(!pinned); if (pinned) perform(['refresh-live']); }} onsettings={openSettings}
       onopentool={openTool} grouping={pickedGroup} {regrouping} ongroup={(key) => perform(['set-group', key])} {sessions} {view} onview={chooseView} busy={busyNow}
       onsize={(h) => (dashboardHeight = h)} onfloor={(h) => (floorHeight = h)} ontoggle={(id, expanded) => perform(['set-expanded', id, expanded ? 'true' : 'false'])}

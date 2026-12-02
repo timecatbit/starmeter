@@ -59,7 +59,7 @@ def build_macos_widget(bundle, scratch, universal=False, target=None, identity='
         return
     swiftc = shutil.which('swiftc')
     if not swiftc:
-        return
+        raise SystemExit('swiftc is required to build the macOS WidgetKit extension (install Xcode Command Line Tools).')
     sdk = subprocess.run(['xcrun', '--show-sdk-path', '--sdk', 'macosx'], capture_output=True, text=True, check=True).stdout.strip()
     mod_cache = Path(scratch) / 'swift-mod-cache'
     mod_cache.mkdir(parents=True, exist_ok=True)
@@ -73,7 +73,7 @@ def build_macos_widget(bundle, scratch, universal=False, target=None, identity='
             '-module-cache-path', str(mod_cache),
             '-target', f'{arch}-apple-macos14.0',
             '-sdk', sdk,
-            '-framework', 'WidgetKit', '-framework', 'SwiftUI', '-framework', 'AppIntents',
+            '-framework', 'WidgetKit', '-framework', 'SwiftUI',
             str(source), '-o', str(out_bin),
         ], check=True)
         slices.append(out_bin)

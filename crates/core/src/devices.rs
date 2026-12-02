@@ -153,6 +153,34 @@ fn usable(entry: &Object, key: &str, start: f64, day: Option<&str>, written: f64
     }
 }
 
+/// Strict device ID validation shared across Hub, WebDAV, and local mirrors (`DAV-1`, `HUB-9`).
+pub fn is_safe_device_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('.')
+        && !id.contains("..")
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// Strict device JSON filename validation for WebDAV / mirror directories (`DAV-1`): rejects path traversal,
+/// Windows drive letters (`:`), slashes, and leading dots.
+pub fn is_safe_device_filename(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".json") else { return false };
+    !stem.is_empty()
+        && stem.len() <= 96
+        && !stem.starts_with('.')
+        && !stem.contains("..")
+        && stem.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '(' | ')' | '-'))
+}
+
+/// Range freshness check for Hub aggregation (`HUB-6`), applying the same calendar-day and window rules as `usable()`.
+pub fn range_is_fresh(entry: &Object, key: &str, written: f64, now_ts: f64) -> bool {
+    let zone = jiff::tz::TimeZone::system();
+    let (start, _) = crate::range_usage::range_bounds(key, now_ts, &zone);
+    let day = (key != "all" && key != "24h").then(|| crate::tally::local_day(start, &zone));
+    usable(entry, key, start, day.as_deref(), written, now_ts)
+}
+
 impl Runtime {
     /// Where this computer's file and the others' are, once a folder is picked and still there.
     pub fn devices_root(&self) -> Option<PathBuf> {
@@ -185,7 +213,8 @@ impl Runtime {
         id
     }
 
-    /// The name the other computers show for this one: the user's, else the computer's own.
+    /// The name the other computers show for this one: the user's, else the computer's own (cached per process so
+    /// snapshots don't spawn `scutil` repeatedly, `DEV-4`).
     pub fn device_name(&self) -> String {
         let chosen = self.settings().get("deviceName").and_then(Json::as_str).unwrap_or("").trim().to_string();
         if !chosen.is_empty() {
@@ -194,17 +223,22 @@ impl Runtime {
         if let Some(name) = self.env("COMPUTERNAME") {
             return name.to_string();
         }
-        #[cfg(target_os = "macos")]
-        if let Some(name) = crate::shell::run(&["/usr/sbin/scutil", "--get", "ComputerName"], 3.0, None, None) {
-            let name = name.trim();
-            if !name.is_empty() {
-                return name.to_string();
-            }
-        }
-        crate::shell::run(&["hostname"], 3.0, None, None)
-            .map(|name| name.trim().trim_end_matches(".local").to_string())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "这台电脑".into())
+        static HOST_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        HOST_NAME
+            .get_or_init(|| {
+                #[cfg(target_os = "macos")]
+                if let Some(name) = crate::shell::run(&["/usr/sbin/scutil", "--get", "ComputerName"], 3.0, None, None) {
+                    let name = name.trim();
+                    if !name.is_empty() {
+                        return name.to_string();
+                    }
+                }
+                crate::shell::run(&["hostname"], 3.0, None, None)
+                    .map(|name| name.trim().trim_end_matches(".local").to_string())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| "这台电脑".into())
+            })
+            .clone()
     }
 
     /// Whether built-in WebDAV multi-device sync is configured.
@@ -283,11 +317,13 @@ impl Runtime {
         }
     }
 
-    /// Publishes this computer's device snapshot to the local sync folder and/or WebDAV (`force` bypasses interval
-    /// throttle). The other computers' figures are never written back.
+    /// Publishes this computer's device snapshot to the local sync folder, WebDAV, and/or Hub (`force` bypasses
+    /// interval throttle). Avoids building the 8-range payload when every transport is throttled (`DAV-4`).
     pub fn publish_device(&self, force: bool) -> bool {
         let mut published = false;
+        let mut payload_cache: Option<Object> = None;
         let mut serialized: Option<Vec<u8>> = None;
+        let cache_root = Path::new(&self.cache_dir);
 
         if let Some(root) = self.devices_root() {
             let id = self.device_id();
@@ -298,25 +334,25 @@ impl Runtime {
                     .and_then(|file| file.get("updatedAt").and_then(Json::number))
                     .is_some_and(|written| now - written < WRITE_EVERY && written <= now);
             if due && files::make_directory(&root, 0o700).is_ok() {
-                let bytes = serialized
-                    .get_or_insert_with(|| Json::Object(self.build_device_payload()).serialized().into_bytes());
+                let obj = payload_cache.get_or_insert_with(|| self.build_device_payload());
+                let bytes = serialized.get_or_insert_with(|| Json::Object(obj.clone()).serialized().into_bytes());
                 if files::replace_atomically(&path, bytes, ".device-", || Ok(())).is_ok() {
                     published = true;
                 }
             }
         }
 
-        if self.webdav_configured() {
-            let bytes =
-                serialized.get_or_insert_with(|| Json::Object(self.build_device_payload()).serialized().into_bytes());
+        if self.webdav_configured() && crate::webdav::is_due(cache_root, force) {
+            let obj = payload_cache.get_or_insert_with(|| self.build_device_payload());
+            let bytes = serialized.get_or_insert_with(|| Json::Object(obj.clone()).serialized().into_bytes());
             if crate::webdav::sync_now(self, bytes, force).is_ok() {
                 published = true;
             }
         }
 
-        if self.hub_configured() {
-            let payload_obj = self.build_device_payload();
-            if crate::hub_sync::sync_now(self, &payload_obj, force).is_ok() {
+        if self.hub_configured() && crate::hub_sync::is_due(cache_root, force) {
+            let obj = payload_cache.get_or_insert_with(|| self.build_device_payload());
+            if crate::hub_sync::sync_now(self, obj, force).is_ok() {
                 published = true;
             }
         }
@@ -445,11 +481,20 @@ impl Runtime {
                         if USAGE.contains(&source.as_str())
                             && let Some(theirs) = usage.as_object()
                         {
-                            bundle.insert(source.clone(), Json::Object(theirs.clone()));
+                            // Already deduplicated on the remote computer: attach `others` so local gateway rules
+                            // never exclude this remote machine's direct ChatGPT/Claude usage from Summary (`DEV-1`).
+                            let mut remote_usage = theirs.clone();
+                            remote_usage.insert("others", Json::Object(theirs.clone()));
+                            bundle.insert(source.clone(), Json::Object(remote_usage));
                         }
                     }
                 }
                 for source in USAGE {
+                    // Never synthesize zero-value gateway placeholders (`opencodex`, `magpie`) when the remote
+                    // machine did not report them — otherwise `summary_usage` defers ChatGPT to the empty gateway (`DEV-1`).
+                    if matches!(source, "opencodex" | "magpie") {
+                        continue;
+                    }
                     if self.module_enabled(source) && !bundle.contains_key(source) {
                         bundle.insert(
                             source,
@@ -467,6 +512,10 @@ impl Runtime {
                 bundle.insert("deviceScope", dev_id);
                 bundle.insert("deviceName", dev_name);
                 bundle.insert("deviceUpdatedAt", written);
+                // Show the remote computer's sync time as "更新时间" when inspecting it alone (`DEV-4`).
+                if written > 0.0 {
+                    record.insert("fetchedAt", Json::from(written));
+                }
                 record.insert("payload", Json::Object(bundle));
                 return record;
             }
@@ -559,7 +608,11 @@ impl Runtime {
             }
             let dev_name = device.get("name").and_then(Json::as_str).unwrap_or(&dev_id).to_string();
             let written = device.get("updatedAt").and_then(Json::number).unwrap_or(0.0);
-            let fresh = now - written < STALE;
+            let fresh = now - written <= STALE && written - now <= 600.0;
+            // Ignore expired device files left behind after reinstalls so single-machine layout stays clean (`DEV-4`).
+            if !fresh {
+                continue;
+            }
             let mut dev_tokens = 0.0_f64;
             let mut dev_cost = 0.0_f64;
             let mut dev_has_cost = false;
@@ -590,7 +643,7 @@ impl Runtime {
                 "costUsd" => if dev_has_cost { Json::from(dev_cost) } else { Json::Null },
             });
         }
-        rows
+        if rows.len() <= 1 { vec![] } else { rows }
     }
 
     /// Stops merging: this computer's file leaves the folder, so the others stop counting it, and the folder is
@@ -903,6 +956,80 @@ mod tests {
         assert_eq!(list[1].get("name").and_then(Json::as_str), Some("Mac Studio"));
         assert_eq!(list[1].get("tokens").and_then(Json::integer), Some(650));
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remote_only_view_counts_remote_chatgpt_even_when_local_uses_opencodex() {
+        let base = std::env::temp_dir().join(format!("starmeter-dev1-{}", runtime::random_hex(8)));
+        let folder = base.join("sync");
+        std::fs::create_dir_all(&folder).unwrap();
+        let make = |label: &str, name: &str, visible: Vec<&str>| {
+            let state = base.join(format!("{label}-state"));
+            let cache = base.join(format!("{label}-cache"));
+            std::fs::create_dir_all(&state).unwrap();
+            std::fs::create_dir_all(&cache).unwrap();
+            let mut prefs = crate::preferences::defaults();
+            prefs.insert("visible", Json::from(visible.into_iter().map(String::from).collect::<Vec<_>>()));
+            prefs.insert("syncFolder", folder.to_string_lossy().into_owned());
+            prefs.insert("deviceName", name);
+            std::fs::write(state.join("preferences.json"), Json::Object(prefs).serialized()).unwrap();
+            let mut env = std::collections::HashMap::new();
+            env.insert("OCX_STATE_DIR".into(), state.to_string_lossy().into_owned());
+            env.insert("OCX_CACHE_DIR".into(), cache.to_string_lossy().into_owned());
+            Runtime::new(env, "starmeter")
+        };
+        let a = make("a", "MacBook", vec!["summary", "opencodex", "codex"]);
+        let b = make("b", "Linux", vec!["summary", "codex"]);
+        let start = now() - 600.0;
+        let rec_a = object! {
+            "schema" => 1, "fetchedAt" => now(), "day" => runtime::today(),
+            "payload" => object! {
+                "range" => "today", "start" => start, "end" => now(),
+                "opencodex" => object! {
+                    "summary" => object! { "totalTokens" => 40, "requests" => 1, "estimatedCostUsd" => 0.1, "coverageRatio" => 1.0 },
+                    "models" => Json::Array(vec![]), "days" => Json::Array(vec![]), "hours" => Json::Array(vec![]),
+                },
+            }
+        };
+        let rec_b = object! {
+            "schema" => 1, "fetchedAt" => now(), "day" => runtime::today(),
+            "payload" => object! {
+                "range" => "today", "start" => start, "end" => now(),
+                "codex" => object! {
+                    "summary" => object! { "totalTokens" => 100, "requests" => 2, "estimatedCostUsd" => 0.5, "coverageRatio" => 1.0 },
+                    "models" => Json::Array(vec![]), "days" => Json::Array(vec![]), "hours" => Json::Array(vec![]),
+                },
+            }
+        };
+        a.write_json_cache(&a.cache_path(&a.range_cache_name(Some("today"))), &Json::Object(rec_a));
+        b.write_json_cache(&b.cache_path(&b.range_cache_name(Some("today"))), &Json::Object(rec_b));
+        assert!(a.publish_device(true));
+        assert!(b.publish_device(true));
+
+        let raw_a = a.read_cache(&a.range_cache_name(Some("today")));
+        let remote = a.with_devices_scope("today", raw_a, &b.device_id());
+        let bundle = remote.get("payload").and_then(Json::as_object).unwrap();
+        let selected: Vec<Selected> = MODULES
+            .iter()
+            .filter(|m| USAGE.contains(&m.key) && a.module_enabled(m.key))
+            .map(|m| {
+                (
+                    m.key.to_string(),
+                    m.label.clone(),
+                    bundle.get(m.key).and_then(Json::as_object).cloned().unwrap_or_default(),
+                )
+            })
+            .collect();
+        let counted = summary_usage(&selected);
+        let codex_summary_tok = counted
+            .get("codex")
+            .and_then(|c| c.get("usage"))
+            .and_then(|u| u.get("summary"))
+            .and_then(|s| s.get("totalTokens"))
+            .and_then(Json::integer);
+        // DEV-1: remote direct ChatGPT (100) MUST count in Summary even though local A has OpenCodex enabled!
+        assert_eq!(codex_summary_tok, Some(100));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

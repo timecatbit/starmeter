@@ -168,7 +168,7 @@ fn the_figures_are_the_ones_the_app_reads_for_the_range() {
     let words = Words { english: false, traditional: false };
     for (range, group) in [("today", "tool"), ("7d", "model"), ("all", "project")] {
         let options = parse(&arguments(&format!("usage -r {range} -g {group} --no-refresh"))).expect("options");
-        let (report, failed) = read(&runtime, &options, words);
+        let (report, failed) = read(&runtime, &options, words).unwrap();
         assert!(!failed);
         // The app's own read of the same range (its phone view and range switch use it).
         let app =
@@ -361,7 +361,7 @@ fn the_last_millisecond_before_midnight_is_yesterdays() {
     let words = Words { english: false, traditional: false };
     for (range, tokens) in [("yesterday", 30.0), ("today", 5.0)] {
         let options = parse(&arguments(&format!("usage -r {range} --no-refresh"))).expect("options");
-        let (report, failed) = read(&runtime, &options, words);
+        let (report, failed) = read(&runtime, &options, words).unwrap();
         assert!(!failed);
         assert_eq!(report.tokens, Some(tokens), "{range}");
     }

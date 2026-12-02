@@ -121,7 +121,9 @@ impl Writer<'_> {
         if let Some(time) = &report.updated {
             right = report.words.text(&format!("更新时间：{time}"));
         }
-        if report.devices > 0 {
+        if let Some(name) = &report.device_name {
+            right = if right.is_empty() { name.clone() } else { format!("{right} · {name}") };
+        } else if report.devices > 0 {
             let devices = report.words.say("含 {n} 台电脑", &[("n", &report.devices.to_string())]);
             right = if right.is_empty() { devices } else { format!("{right} · {devices}") };
         }

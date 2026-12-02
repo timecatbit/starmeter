@@ -236,32 +236,77 @@ fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
 }
 
 fn count_running_sessions(runtime: &Runtime) -> i64 {
-    let entries = runtime.render(|| runtime.resource_panel_entries(&runtime.cached_data()));
-    for entry in entries {
-        if let Some(obj) = entry.as_object()
-            && obj.get("key").and_then(Json::as_str) == Some("sessions")
-            && let Some(children) = obj.get("children").and_then(Json::as_array)
-        {
-            return children
-                .iter()
+    // Actively refresh local session transcripts so headless Linux servers report real running sessions (HUB-7).
+    let (payload, _) = runtime.sessions_cached(Some(0.0));
+    payload
+        .and_then(|p| p.get("sessions").and_then(Json::as_array).cloned())
+        .map(|list| {
+            list.iter()
                 .filter_map(Json::as_object)
-                .filter(|c| c.get("statusLight").and_then(Json::as_str) == Some("new"))
-                .count() as i64;
-        }
-    }
-    0
+                .filter(|s| s.get("state").and_then(Json::as_str) == Some("running"))
+                .count() as i64
+        })
+        .unwrap_or(0)
 }
 
-fn cmd_install_service(args: &[String]) -> i32 {
-    let system_wide = args.iter().any(|a| a == "--system");
+/// Resolves a stable `starmeter` command + prefix arguments for systemd/launchd (`HUB-8`):
+/// - Prefers stable PATH / package paths (`/usr/bin/starmeter`, `/opt/homebrew/bin/starmeter`, `/usr/local/bin/starmeter`)
+///   so Homebrew upgrades don't break pinned Cellar paths and `.deb` wrappers invoke CLI mode properly.
+/// - When falling back to `starmeter-engine`, automatically prepends `"cli"` so the engine enters CLI mode.
+fn resolve_service_command() -> (String, Vec<&'static str>) {
+    for candidate in ["/usr/bin/starmeter", "/opt/homebrew/bin/starmeter", "/usr/local/bin/starmeter"] {
+        if Path::new(candidate).is_file() {
+            return (candidate.to_string(), vec!["agent", "run"]);
+        }
+    }
     let exe = std::env::current_exe()
         .ok()
         .and_then(|p| p.canonicalize().ok().or(Some(p)))
         .unwrap_or_else(|| std::path::PathBuf::from("starmeter"));
-    let exe_str = exe.to_string_lossy();
+    let base = exe.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let exe_str = exe.to_string_lossy().into_owned();
+    if base.starts_with("starmeter-engine") {
+        (exe_str, vec!["cli", "agent", "run"])
+    } else {
+        (exe_str, vec!["agent", "run"])
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn systemd_quote(arg: &str) -> String {
+    let escaped = arg.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%");
+    format!("\"{escaped}\"")
+}
+
+#[cfg(target_os = "macos")]
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+}
+
+fn cmd_install_service(args: &[String]) -> i32 {
+    let system_wide = args.iter().any(|a| a == "--system");
+    let (exe_str, sub_args) = resolve_service_command();
 
     #[cfg(target_os = "linux")]
     {
+        let mut exec_parts = vec![systemd_quote(&exe_str)];
+        exec_parts.extend(sub_args.iter().map(|s| s.to_string()));
+        let exec_start = exec_parts.join(" ");
+        let mut user_lines = String::new();
+        if system_wide {
+            let target_user = std::env::var("SUDO_USER")
+                .ok()
+                .filter(|u| !u.trim().is_empty() && u != "root")
+                .or_else(|| std::env::var("USER").ok().filter(|u| !u.trim().is_empty()));
+            if let Some(user) = target_user {
+                user_lines.push_str(&format!("User={user}\n"));
+            }
+            if let Ok(home) = std::env::var("HOME")
+                && !home.trim().is_empty()
+            {
+                user_lines.push_str(&format!("Environment=HOME={}\n", systemd_quote(&home)));
+            }
+        }
         let unit = format!(
             "[Unit]\n\
              Description=Starmeter Headless Usage Agent\n\
@@ -269,7 +314,8 @@ fn cmd_install_service(args: &[String]) -> i32 {
              Wants=network-online.target\n\n\
              [Service]\n\
              Type=simple\n\
-             ExecStart={exe_str} agent run\n\
+             {user_lines}\
+             ExecStart={exec_start}\n\
              Restart=always\n\
              RestartSec=10\n\n\
              [Install]\n\
@@ -312,12 +358,16 @@ fn cmd_install_service(args: &[String]) -> i32 {
         if let Some(parent) = plist_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        let mut program_args = format!("<string>{}</string>", xml_escape(&exe_str));
+        for a in &sub_args {
+            program_args.push_str(&format!("<string>{}</string>", xml_escape(a)));
+        }
         let plist = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
              <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
              <plist version=\"1.0\"><dict>\n\
                <key>Label</key><string>com.timecatbit.starmeter-agent</string>\n\
-               <key>ProgramArguments</key><array><string>{exe_str}</string><string>agent</string><string>run</string></array>\n\
+               <key>ProgramArguments</key><array>{program_args}</array>\n\
                <key>RunAtLoad</key><true/>\n\
                <key>KeepAlive</key><true/>\n\
              </dict></plist>\n"
@@ -333,7 +383,7 @@ fn cmd_install_service(args: &[String]) -> i32 {
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (system_wide, exe_str);
+        let _ = (system_wide, exe_str, sub_args);
         eprintln!("starmeter agent install-service is supported on Linux (systemd) and macOS (launchd).");
         1
     }

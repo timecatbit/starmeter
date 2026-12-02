@@ -1,0 +1,14 @@
+.git
+.claude
+.vite
+target
+build
+app/node_modules
+app/ui/dist
+docs
+tests
+*.dmg
+*.zip
+*.tar.gz
+*.deb
+*.AppImage

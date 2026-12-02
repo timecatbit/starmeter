@@ -295,7 +295,7 @@ export const phrases: Record<string, string> = {
   '找不到 App 的数据文件夹': 'Couldn\'t find the app\'s data folder', 'cloudflared 没能启动': 'cloudflared couldn\'t start',
   多台电脑合并: 'Combine computers', '含 {n} 台电脑': '{n} computers', 未设置: 'Not set', 选择同步文件夹: 'Choose a synced folder', '选择同步文件夹…': 'Choose a synced folder…', 同步文件夹: 'Synced folder',
   查看设备: 'Device view', '全部 {n} 台': 'All {n} devices', '全部 {n} 台电脑（合并）': 'All {n} computers (combined)', '{name}（本机）': '{name} (this device)', 仅本机: 'This device only', 单机视图: 'Single device', 合并视图: 'Combined',
-  '配置 WebDAV 同步…': 'Set up WebDAV sync…', 'WebDAV 同步': 'WebDAV sync', '立即同步 WebDAV': 'Sync WebDAV now', '停用 WebDAV 同步': 'Disable WebDAV sync', 停止同步文件夹: 'Stop synced folder', 同步失败: 'Sync failed',
+  '配置 WebDAV 同步…': 'Set up WebDAV sync…', 'WebDAV 同步': 'WebDAV sync', '立即同步 WebDAV': 'Sync WebDAV now', '停用 WebDAV 同步': 'Disable WebDAV sync', 停止同步文件夹: 'Stop synced folder', 同步失败: 'Sync failed', 已启用: 'Enabled',
   '连接自建 Hub…': 'Connect Starmeter Hub…', '立即同步 Hub': 'Sync Hub now', '断开自建 Hub': 'Disconnect Hub', 已连接: 'Connected',
   '其他电脑连上同一目录或 WebDAV 后会出现在这里': 'Other computers appear here once they connect to the same folder, WebDAV, or Hub',
   '支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub（含无头 Linux 探针）合并多台设备用量，也可按单台机器查看；只同步工具、模型与用量数字':
@@ -388,6 +388,8 @@ export const rules: Rule[] = [
   [/^截至 (.+)$/, (m) => `as of ${m[1]}`],
   [/^(\d+) 个账户$/, (m) => `${m[1]} accounts`],
   [/^(\d+) 台电脑$/, (m) => `${m[1]} ${plural(m[1], 'computer', 'computers')}`],
+  [/^全部 (\d+) 台电脑（合并）$/, (m) => `All ${m[1]} computers (combined)`],
+  [/^(.+)（本机）$/, (m) => `${m[1]} (this device)`],
   [/^还剩 (\d+) 分钟$/, (m) => `${m[1]} min left`],
   [/^端口 (\d+) 被别的程序占用$/, (m) => `Port ${m[1]} is taken by another app`],
   [/^电脑暂时没有返回数据（HTTP (\d+)），稍后会自动重试$/, (m) => `The computer sent nothing this time (HTTP ${m[1]}); trying again shortly`],

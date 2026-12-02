@@ -138,11 +138,21 @@
       ['week', '本周', 'This week'], ['month', '本月', 'This month'],
       ['30d', '近 30 天', 'Last 30d'], ['all', '全部', 'All time'],
     ];
+    function readHashToken() {
+      const m = location.hash.match(/(?:^|[#&])token=([^&]+)/);
+      if (!m) return '';
+      try {
+        history.replaceState(null, '', location.pathname + location.search);
+        return decodeURIComponent(m[1]).trim();
+      } catch {
+        return '';
+      }
+    }
     let state = {
       range: localStorage.getItem('starmeter.hub.range') || 'today',
       device: 'all',
       lang: localStorage.getItem('starmeter.hub.lang') || (navigator.language.startsWith('zh') ? 'zh' : 'en'),
-      token: new URLSearchParams(location.search).get('token') || localStorage.getItem('starmeter.hub.token') || '',
+      token: readHashToken() || localStorage.getItem('starmeter.hub.token') || '',
       data: null,
       needAuth: false,
       error: '',
@@ -167,7 +177,7 @@
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 
     async function load() {
-      const headers = state.token ? { Authorization: 'Bearer ' + state.token } : {};
+      const headers = state.token ? { 'X-Starmeter-Token': encodeURIComponent(state.token) } : {};
       try {
         const res = await fetch(`/api/v1/overview?range=${encodeURIComponent(state.range)}&device=${encodeURIComponent(state.device)}`, { headers });
         if (res.status === 401) {
@@ -246,7 +256,7 @@
           <div class="stat-card">
             <div class="stat-label">${T('接入设备', 'Nodes')}</div>
             <div class="stat-val">${s.onlineDevices || 0} / ${s.totalDevices || 0}</div>
-            <div class="stat-sub">${T('90 秒内心跳视为在线', 'Online within 90s heartbeat')}</div>
+            <div class="stat-sub">${T('3 分钟内心跳视为在线', 'Online within 3m heartbeat')}</div>
           </div>
         </div>
 

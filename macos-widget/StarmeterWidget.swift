@@ -1,4 +1,3 @@
-import AppIntents
 import Foundation
 import SwiftUI
 import WidgetKit
@@ -8,6 +7,7 @@ import WidgetKit
 struct WidgetSnapshot: Decodable {
     struct Today: Decodable {
         let costText: String
+        let costPartial: Bool?
         let tokensText: String
         let requests: Int
         let devices: Int?
@@ -33,7 +33,8 @@ struct WidgetSnapshot: Decodable {
     }
 
     let updatedAt: Double?
-    let rangeLabel: String?
+    let day: String?
+    let lang: String?
     let today: Today?
     let apiBalances: [BalanceItem]?
     let subscriptions: [SubscriptionItem]?
@@ -41,14 +42,9 @@ struct WidgetSnapshot: Decodable {
 }
 
 enum SnapshotStore {
-    static let appGroupId = "group.com.timecatbit.token-monitor"
-
     static func load() -> WidgetSnapshot? {
         let fm = FileManager.default
         var candidates: [URL] = []
-        if let groupURL = fm.containerURL(forSecurityApplicationGroupIdentifier: appGroupId) {
-            candidates.append(groupURL.appendingPathComponent("widget-snapshot.json"))
-        }
         if let pw = getpwuid(getuid()), let homePtr = pw.pointee.pw_dir {
             let realHome = URL(fileURLWithPath: String(cString: homePtr))
             candidates.append(realHome.appendingPathComponent("Library/Application Support/SwiftBarToken/widget-snapshot.json"))
@@ -65,38 +61,13 @@ enum SnapshotStore {
     }
 }
 
-// MARK: - Widget Configuration Intent (macOS 14+)
+// MARK: - Focus Mode & Static Timeline Provider (Works 100% natively without Xcode AppIntents metadata)
 
-enum WidgetFocus: String, AppEnum {
+enum WidgetFocus {
     case apiBalances
     case overview
     case subscriptions
-
-    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "展示内容")
-    static var caseDisplayRepresentations: [WidgetFocus: DisplayRepresentation] = [
-        .apiBalances: DisplayRepresentation(title: "API 剩余金额"),
-        .overview: DisplayRepresentation(title: "今日总览 + API 余额"),
-        .subscriptions: DisplayRepresentation(title: "订阅额度"),
-    ]
 }
-
-struct StarmeterWidgetConfigIntent: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "配置 Starmeter 小组件"
-    static var description = IntentDescription("选择桌面小组件优先展示 API 剩余金额、今日总览还是订阅额度。")
-
-    @Parameter(title: "展示焦点", default: .apiBalances)
-    var focus: WidgetFocus
-}
-
-struct RefreshStarmeterWidgetIntent: AppIntent {
-    static var title: LocalizedStringResource = "刷新 Starmeter 小组件"
-    func perform() async throws -> some IntentResult {
-        WidgetCenter.shared.reloadTimelines(ofKind: "StarmeterWidget")
-        return .result()
-    }
-}
-
-// MARK: - Timeline Provider
 
 struct StarmeterEntry: TimelineEntry {
     let date: Date
@@ -104,44 +75,51 @@ struct StarmeterEntry: TimelineEntry {
     let snapshot: WidgetSnapshot?
 }
 
-struct StarmeterProvider: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> StarmeterEntry {
-        StarmeterEntry(
-            date: Date(),
-            focus: .apiBalances,
-            snapshot: WidgetSnapshot(
-                updatedAt: Date().timeIntervalSince1970,
-                rangeLabel: "今天",
-                today: .init(costText: "$6.40", tokensText: "1.8M", requests: 28, devices: 1),
-                apiBalances: [
-                    .init(id: "deepseek-api", label: "DeepSeek API", value: "余额 ¥42.00", level: "normal"),
-                    .init(id: "kimi-api", label: "Kimi API", value: "余额 ¥18.50", level: "normal"),
-                    .init(id: "grok-api", label: "Grok API", value: "余额 $12.00", level: "normal"),
-                ],
-                subscriptions: [
-                    .init(id: "claude", label: "Claude 订阅", value: "本周已用 36%", percent: 36, level: "normal"),
-                    .init(id: "chatgpt", label: "ChatGPT 订阅", value: "本周已用 24%", percent: 24, level: "normal"),
-                ],
-                tools: [
-                    .init(id: "claude", name: "Claude", costText: "$4.10", tokensText: "1.2M"),
-                    .init(id: "codex", name: "ChatGPT", costText: "$2.30", tokensText: "600K"),
-                ]
-            )
+struct StarmeterProvider: TimelineProvider {
+    let focus: WidgetFocus
+
+    private func previewSnapshot() -> WidgetSnapshot {
+        WidgetSnapshot(
+            updatedAt: Date().timeIntervalSince1970,
+            day: nil,
+            lang: nil,
+            today: .init(costText: "$6.40", costPartial: false, tokensText: "1.8M", requests: 28, devices: 1),
+            apiBalances: [
+                .init(id: "deepseek", label: "DeepSeek", value: "余额 ¥42.00", level: "normal"),
+                .init(id: "kimi-api", label: "Kimi API", value: "余额 ¥18.50", level: "normal"),
+                .init(id: "grok-api", label: "Grok API", value: "余额 $12.00", level: "normal"),
+            ],
+            subscriptions: [
+                .init(id: "claude-subscription", label: "Claude 订阅", value: "本周已用 36%", percent: 36, level: "normal"),
+                .init(id: "chatgpt", label: "ChatGPT 订阅", value: "本周已用 24%", percent: 24, level: "normal"),
+            ],
+            tools: [
+                .init(id: "claude", name: "Claude", costText: "$4.10", tokensText: "1.2M"),
+                .init(id: "codex", name: "ChatGPT", costText: "$2.30", tokensText: "600K"),
+            ]
         )
     }
 
-    func snapshot(for configuration: StarmeterWidgetConfigIntent, in context: Context) async -> StarmeterEntry {
-        if let real = SnapshotStore.load() {
-            return StarmeterEntry(date: Date(), focus: configuration.focus, snapshot: real)
-        }
-        return placeholder(in: context)
+    func placeholder(in context: Context) -> StarmeterEntry {
+        StarmeterEntry(date: Date(), focus: focus, snapshot: previewSnapshot())
     }
 
-    func timeline(for configuration: StarmeterWidgetConfigIntent, in context: Context) async -> Timeline<StarmeterEntry> {
+    func getSnapshot(in context: Context, completion: @escaping (StarmeterEntry) -> Void) {
+        if let real = SnapshotStore.load() {
+            completion(StarmeterEntry(date: Date(), focus: focus, snapshot: real))
+        } else if context.isPreview {
+            // Only show illustrative sample numbers inside the macOS Widget Gallery preview (`WID-4`).
+            completion(placeholder(in: context))
+        } else {
+            completion(StarmeterEntry(date: Date(), focus: focus, snapshot: nil))
+        }
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<StarmeterEntry>) -> Void) {
         let now = Date()
-        let entry = StarmeterEntry(date: now, focus: configuration.focus, snapshot: SnapshotStore.load())
+        let entry = StarmeterEntry(date: now, focus: focus, snapshot: SnapshotStore.load())
         let next = Calendar.current.date(byAdding: .minute, value: 5, to: now) ?? now.addingTimeInterval(300)
-        return Timeline(entries: [entry], policy: .after(next))
+        completion(Timeline(entries: [entry], policy: .after(next)))
     }
 }
 
@@ -152,15 +130,28 @@ struct StarmeterWidgetView: View {
     @Environment(\.colorScheme) private var colorScheme
     let entry: StarmeterEntry
 
-    private var isEnglish: Bool {
-        Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true
+    private var lang: String {
+        if let configured = entry.snapshot?.lang, !configured.isEmpty {
+            return configured
+        }
+        let sys = Locale.preferredLanguages.first?.lowercased() ?? ""
+        if sys.hasPrefix("en") { return "en" }
+        if sys.contains("hant") || sys.contains("tw") || sys.contains("hk") { return "zh-Hant" }
+        return "zh"
     }
 
-    private func tr(_ zh: String, _ en: String) -> String { isEnglish ? en : zh }
+    private var isEnglish: Bool { lang == "en" }
+    private var isHant: Bool { lang == "zh-Hant" }
+
+    private func tr(_ zh: String, _ hant: String, _ en: String) -> String {
+        if isEnglish { return en }
+        if isHant { return hant }
+        return zh
+    }
 
     private func levelColor(_ level: String?) -> Color {
         switch level {
-        case "high", "critical", "error": return .red
+        case "high", "critical", "danger", "error": return .red
         case "warn", "warning", "medium": return .orange
         default: return .primary
         }
@@ -176,7 +167,39 @@ struct StarmeterWidgetView: View {
                 .replacingOccurrences(of: "余额 ", with: "")
                 .replacingOccurrences(of: "本月已用 ", with: "Mo ")
         }
+        if isHant {
+            return value
+                .replacingOccurrences(of: "余额 ", with: "")
+                .replacingOccurrences(of: "本月已用 ", with: "本月已用 ")
+        }
         return value.replacingOccurrences(of: "余额 ", with: "")
+    }
+
+    private func shortPlanValue(_ value: String) -> String {
+        if !isEnglish {
+            return isHant ? value.replacingOccurrences(of: "本周", with: "本週").replacingOccurrences(of: "余 ", with: "餘 ") : value
+        }
+        return value
+            .replacingOccurrences(of: "本周已用 ", with: "Week ")
+            .replacingOccurrences(of: "本周期已用 ", with: "Cycle ")
+            .replacingOccurrences(of: "已用 ", with: "")
+            .replacingOccurrences(of: "余 ", with: "Left ")
+    }
+
+    private func shortPlanLabel(_ label: String) -> String {
+        if isEnglish {
+            return label.replacingOccurrences(of: " 订阅", with: " Plan")
+        }
+        return isHant ? label.replacingOccurrences(of: "订阅", with: "訂閱") : label
+    }
+
+    private func updatedLabel(_ snap: WidgetSnapshot?) -> (String, Bool) {
+        guard let ts = snap?.updatedAt, ts > 0 else { return ("", false) }
+        let dt = Date(timeIntervalSince1970: ts)
+        let age = Date().timeIntervalSince(dt)
+        let fmt = DateFormatter()
+        fmt.dateFormat = age >= 86400 ? "MM/dd" : "HH:mm"
+        return (fmt.string(from: dt), age > 1800)
     }
 
     var body: some View {
@@ -213,9 +236,9 @@ struct StarmeterWidgetView: View {
 
     private var emptyView: some View {
         VStack(alignment: .leading, spacing: 8) {
-            header(subtitle: nil)
+            header(subtitle: nil, snap: nil)
             Spacer()
-            Text(tr("打开 Starmeter 后显示", "Open Starmeter to sync"))
+            Text(tr("打开 Starmeter 后显示", "打開 Starmeter 後顯示", "Open Starmeter to sync"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
@@ -223,8 +246,9 @@ struct StarmeterWidgetView: View {
         .padding(2)
     }
 
-    private func header(subtitle: String?) -> some View {
-        HStack(spacing: 5) {
+    private func header(subtitle: String?, snap: WidgetSnapshot?) -> some View {
+        let (stamp, stale) = updatedLabel(snap)
+        return HStack(spacing: 5) {
             Image(systemName: "sparkles")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.blue)
@@ -238,13 +262,20 @@ struct StarmeterWidgetView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 2)
-            Button(intent: RefreshStarmeterWidgetIntent()) {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
+            if !stamp.isEmpty {
+                Text(stamp)
+                    .font(.system(size: 9.5, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(stale ? .orange : .secondary)
             }
-            .buttonStyle(.plain)
         }
+    }
+
+    private func costDisplay(_ today: WidgetSnapshot.Today) -> String {
+        if today.costPartial == true {
+            return tr("已知 \(today.costText)", "已知 \(today.costText)", "Known \(today.costText)")
+        }
+        return today.costText
     }
 
     @ViewBuilder
@@ -254,14 +285,14 @@ struct StarmeterWidgetView: View {
         VStack(alignment: .leading, spacing: 6) {
             switch entry.focus {
             case .apiBalances:
-                header(subtitle: tr("余额", "Balance"))
+                header(subtitle: tr("余额", "餘額", "Balance"), snap: snap)
                 if balances.isEmpty {
                     Spacer()
-                    Text(tr("暂无 API 余额", "No API balances"))
+                    Text(tr("暂无 API 余额", "暫無 API 餘額", "No API balances"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if let today = snap.today {
-                        Text("\(tr("今日", "Today")) \(today.costText)")
+                        Text("\(tr("今日", "今日", "Today")) \(costDisplay(today))")
                             .font(.system(size: 14, weight: .bold, design: .rounded))
                             .monospacedDigit()
                     }
@@ -284,65 +315,63 @@ struct StarmeterWidgetView: View {
                     }
                     Spacer(minLength: 0)
                 }
-            case .subscriptions:
-                header(subtitle: tr("订阅", "Plans"))
-                if subs.isEmpty {
-                    Spacer()
-                    Text(tr("暂无订阅额度", "No plan limits"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                } else {
-                    Spacer(minLength: 2)
-                    ForEach(subs.prefix(3)) { item in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(item.label.replacingOccurrences(of: " 订阅", with: ""))
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .lineLimit(1)
-                                Spacer(minLength: 2)
-                                Text(item.value)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(levelColor(item.level))
-                                    .lineLimit(1)
-                            }
-                            if let pct = item.percent {
-                                ProgressView(value: min(100, max(0, pct)), total: 100)
-                                    .tint(levelColor(item.level) == .primary ? .blue : levelColor(item.level))
-                            }
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
             case .overview:
-                header(subtitle: snap.rangeLabel)
+                header(subtitle: tr("今日", "今日", "Today"), snap: snap)
                 Spacer(minLength: 2)
                 if let today = snap.today {
-                    Text(today.costText)
-                        .font(.system(size: 24, weight: .bold, design: .rounded))
+                    Text(costDisplay(today))
+                        .font(.system(size: 26, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .minimumScaleFactor(0.75)
+                        .minimumScaleFactor(0.65)
                         .lineLimit(1)
-                    Text("\(today.tokensText) Token · \(today.requests)\(tr(" 次", " req"))")
-                        .font(.system(size: 10.5))
+                    Text("\(today.tokensText) · \(today.requests) \(tr("次", "次", "req"))")
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                        .monospacedDigit()
                         .lineLimit(1)
                 }
-                Spacer(minLength: 2)
                 if let first = balances.first {
-                    HStack {
+                    Divider().opacity(0.35)
+                    HStack(spacing: 4) {
                         Text(shortApiName(first.label))
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 10))
                             .foregroundStyle(.secondary)
-                        Spacer()
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
                         Text(shortBalance(first.value))
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(levelColor(first.level))
                     }
                 }
+            case .subscriptions:
+                header(subtitle: tr("订阅", "訂閱", "Plans"), snap: snap)
+                Spacer(minLength: 2)
+                if subs.isEmpty {
+                    Text(tr("暂无订阅读数", "暫無訂閱讀數", "No active plans"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(subs.prefix(3)) { sub in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(shortPlanLabel(sub.label))
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .lineLimit(1)
+                                Spacer(minLength: 2)
+                                Text(shortPlanValue(sub.value))
+                                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(levelColor(sub.level))
+                                    .lineLimit(1)
+                            }
+                            if let pct = sub.percent {
+                                ProgressView(value: min(max(pct, 0), 100), total: 100)
+                                    .tint(levelColor(sub.level) == .primary ? .blue : levelColor(sub.level))
+                            }
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
             }
         }
         .padding(2)
@@ -353,70 +382,72 @@ struct StarmeterWidgetView: View {
         let balances = snap.apiBalances ?? []
         let subs = snap.subscriptions ?? []
         VStack(alignment: .leading, spacing: 8) {
-            header(subtitle: snap.rangeLabel)
+            header(
+                subtitle: (snap.today?.devices ?? 1) > 1
+                    ? tr("\(snap.today?.devices ?? 1) 台设备", "\(snap.today?.devices ?? 1) 台設備", "\(snap.today?.devices ?? 1) devices")
+                    : tr("今日", "今日", "Today"),
+                snap: snap
+            )
             HStack(alignment: .top, spacing: 14) {
-                // Left column: Today summary
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(tr("API 等值估算", "API Estimate"))
-                        .font(.system(size: 10))
+                    Text(tr("今日 API 估算", "今日 API 估算", "Today Estimate"))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
-                    Text(snap.today?.costText ?? "—")
-                        .font(.system(size: 24, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .minimumScaleFactor(0.75)
-                        .lineLimit(1)
                     if let today = snap.today {
-                        Text("\(today.tokensText) Token")
-                            .font(.system(size: 11.5, weight: .medium))
+                        Text(costDisplay(today))
+                            .font(.system(size: 24, weight: .bold, design: .rounded))
                             .monospacedDigit()
-                        Text("\(today.requests) \(tr("次请求", "requests"))")
+                            .minimumScaleFactor(0.7)
+                            .lineLimit(1)
+                        Text("\(today.tokensText) Token")
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundStyle(.secondary)
+                        Text("\(today.requests) \(tr("次请求", "次請求", "requests"))")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
-                            .monospacedDigit()
                     }
                     Spacer(minLength: 0)
                 }
-                .frame(maxWidth: 120, alignment: .leading)
+                .frame(maxWidth: 116, alignment: .leading)
 
                 Divider().opacity(0.35)
 
-                // Right column: API Remaining Balances (or Subscriptions if configured)
                 VStack(alignment: .leading, spacing: 5) {
                     if entry.focus == .subscriptions && !subs.isEmpty {
-                        Text(tr("订阅额度", "Subscriptions"))
-                            .font(.system(size: 10, weight: .medium))
+                        Text(tr("订阅额度", "訂閱額度", "Plans"))
+                            .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.secondary)
-                        ForEach(subs.prefix(3)) { item in
+                        ForEach(subs.prefix(3)) { sub in
                             HStack(spacing: 6) {
-                                Text(item.label.replacingOccurrences(of: " 订阅", with: ""))
-                                    .font(.system(size: 11, weight: .medium))
+                                Text(shortPlanLabel(sub.label))
+                                    .font(.system(size: 11))
                                     .lineLimit(1)
-                                Spacer(minLength: 2)
-                                Text(item.value)
-                                    .font(.system(size: 11, weight: .semibold))
+                                Spacer(minLength: 4)
+                                Text(shortPlanValue(sub.value))
+                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                                     .monospacedDigit()
-                                    .foregroundStyle(levelColor(item.level))
+                                    .foregroundStyle(levelColor(sub.level))
                                     .lineLimit(1)
                             }
                         }
                     } else {
-                        Text(tr("API 剩余金额", "API Balances"))
-                            .font(.system(size: 10, weight: .medium))
+                        Text(tr("API 剩余金额", "API 剩餘金額", "API Balances"))
+                            .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.secondary)
                         if balances.isEmpty {
-                            Text(tr("配置 DeepSeek / Kimi / Grok / Qoder / Claude API 后在此显示余额", "Configure API keys with balance support to display here"))
+                            Text(tr("在 Starmeter 中配置 DeepSeek / Kimi / Grok / Qoder / Claude API 后自动显示", "在 Starmeter 中配置 DeepSeek / Kimi / Grok / Qoder / Claude API 後自動顯示", "Configure DeepSeek, Kimi, Grok, Qoder or Claude API in Starmeter"))
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
-                                .lineLimit(3)
                         } else {
                             ForEach(balances.prefix(4)) { item in
                                 HStack(spacing: 6) {
                                     Text(shortApiName(item.label))
-                                        .font(.system(size: 11.5, weight: .medium))
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
                                         .lineLimit(1)
-                                    Spacer(minLength: 2)
+                                    Spacer(minLength: 4)
                                     Text(shortBalance(item.value))
-                                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                        .font(.system(size: 12, weight: .semibold, design: .rounded))
                                         .monospacedDigit()
                                         .foregroundStyle(levelColor(item.level))
                                         .lineLimit(1)
@@ -438,39 +469,50 @@ struct StarmeterWidgetView: View {
         let subs = snap.subscriptions ?? []
         let tools = snap.tools ?? []
         VStack(alignment: .leading, spacing: 10) {
-            header(subtitle: snap.rangeLabel)
-            HStack(spacing: 14) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(tr("API 估算", "Estimate")).font(.system(size: 10)).foregroundStyle(.secondary)
-                    Text(snap.today?.costText ?? "—").font(.system(size: 20, weight: .bold, design: .rounded)).monospacedDigit()
-                }
-                Spacer()
-                VStack(alignment: .center, spacing: 2) {
-                    Text("Token").font(.system(size: 10)).foregroundStyle(.secondary)
-                    Text(snap.today?.tokensText ?? "—").font(.system(size: 18, weight: .semibold, design: .rounded)).monospacedDigit()
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(tr("请求", "Requests")).font(.system(size: 10)).foregroundStyle(.secondary)
-                    Text("\(snap.today?.requests ?? 0)").font(.system(size: 18, weight: .semibold, design: .rounded)).monospacedDigit()
+            header(
+                subtitle: (snap.today?.devices ?? 1) > 1
+                    ? tr("合并 \(snap.today?.devices ?? 1) 台设备", "合併 \(snap.today?.devices ?? 1) 台設備", "\(snap.today?.devices ?? 1) devices")
+                    : tr("今日总览", "今日總覽", "Today"),
+                snap: snap
+            )
+
+            if let today = snap.today {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(costDisplay(today))
+                        .font(.system(size: 30, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .minimumScaleFactor(0.7)
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("\(today.tokensText) Token")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                        Text("\(today.requests) \(tr("次请求", "次請求", "requests"))")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 
             Divider().opacity(0.35)
 
             VStack(alignment: .leading, spacing: 5) {
-                Text(tr("API 剩余金额", "API Balances"))
-                    .font(.system(size: 10.5, weight: .semibold))
+                Text(tr("API 剩余金额", "API 剩餘金額", "API Balances"))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
                 if balances.isEmpty {
-                    Text(tr("暂无余额读数", "No API balances yet")).font(.caption).foregroundStyle(.secondary)
+                    Text(tr("暂无余额接口读数", "暫無餘額接口讀數", "No API balance readings"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 } else {
                     ForEach(balances.prefix(4)) { item in
                         HStack {
-                            Text(shortApiName(item.label)).font(.system(size: 12, weight: .medium))
+                            Text(shortApiName(item.label))
+                                .font(.system(size: 12))
+                                .lineLimit(1)
                             Spacer()
                             Text(shortBalance(item.value))
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(levelColor(item.level))
                         }
@@ -479,66 +521,94 @@ struct StarmeterWidgetView: View {
             }
 
             if !subs.isEmpty {
-                Divider().opacity(0.3)
+                Divider().opacity(0.35)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(tr("订阅额度", "Subscriptions"))
-                        .font(.system(size: 10.5, weight: .semibold))
+                    Text(tr("订阅额度", "訂閱額度", "Plans"))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
-                    ForEach(subs.prefix(3)) { item in
+                    ForEach(subs.prefix(3)) { sub in
                         HStack {
-                            Text(item.label.replacingOccurrences(of: " 订阅", with: "")).font(.system(size: 11.5))
+                            Text(shortPlanLabel(sub.label))
+                                .font(.system(size: 11.5))
+                                .lineLimit(1)
                             Spacer()
-                            Text(item.value)
-                                .font(.system(size: 11.5, weight: .semibold))
+                            Text(shortPlanValue(sub.value))
+                                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                                 .monospacedDigit()
-                                .foregroundStyle(levelColor(item.level))
+                                .foregroundStyle(levelColor(sub.level))
                         }
                     }
                 }
-            }
-
-            if !tools.isEmpty {
-                Divider().opacity(0.3)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(tr("工具用量", "Tools"))
-                        .font(.system(size: 10.5, weight: .semibold))
+            } else if !tools.isEmpty {
+                Divider().opacity(0.35)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(tr("今日工具", "今日工具", "Tools Today"))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
                     ForEach(tools.prefix(3)) { tool in
                         HStack {
-                            Text(tool.name).font(.system(size: 11.5))
+                            Text(tool.name)
+                                .font(.system(size: 11.5))
+                                .lineLimit(1)
                             Spacer()
-                            Text("\(tool.costText) · \(tool.tokensText)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                            Text("\(tool.tokensText) · \(tool.costText)")
+                                .font(.system(size: 11.5, weight: .medium, design: .rounded))
                                 .monospacedDigit()
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
             }
+
             Spacer(minLength: 0)
         }
-        .padding(2)
+        .padding(4)
     }
 }
 
-// MARK: - Widget Entrypoint
+// MARK: - Three Native Widgets in Widget Gallery (Zero AppIntents metadata needed)
+
+struct StarmeterBalancesWidget: Widget {
+    let kind: String = "StarmeterBalancesWidget"
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: StarmeterProvider(focus: .apiBalances)) { entry in
+            StarmeterWidgetView(entry: entry)
+        }
+        .configurationDisplayName("Starmeter · API 剩余金额")
+        .description("在桌面随时查看 DeepSeek、Kimi、Grok、Qoder、Claude 等 API 剩余金额与花费。")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    }
+}
+
+struct StarmeterOverviewWidget: Widget {
+    let kind: String = "StarmeterOverviewWidget"
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: StarmeterProvider(focus: .overview)) { entry in
+            StarmeterWidgetView(entry: entry)
+        }
+        .configurationDisplayName("Starmeter · 今日总览")
+        .description("在桌面查看今日 AI Token 用量、API 等值估算与剩余余额。")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    }
+}
+
+struct StarmeterPlansWidget: Widget {
+    let kind: String = "StarmeterPlansWidget"
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: StarmeterProvider(focus: .subscriptions)) { entry in
+            StarmeterWidgetView(entry: entry)
+        }
+        .configurationDisplayName("Starmeter · 订阅额度")
+        .description("在桌面查看 ChatGPT、Claude、Cursor、Gemini 等订阅周期已用进度。")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    }
+}
 
 @main
 struct StarmeterWidgetBundle: WidgetBundle {
     var body: some Widget {
-        StarmeterDesktopWidget()
-    }
-}
-
-struct StarmeterDesktopWidget: Widget {
-    let kind: String = "StarmeterWidget"
-
-    var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: kind, intent: StarmeterWidgetConfigIntent.self, provider: StarmeterProvider()) { entry in
-            StarmeterWidgetView(entry: entry)
-        }
-        .configurationDisplayName("Starmeter")
-        .description("在 macOS 桌面和通知中心查看 API 剩余金额、订阅额度与今日 AI 用量。")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        StarmeterBalancesWidget()
+        StarmeterOverviewWidget()
+        StarmeterPlansWidget()
     }
 }
