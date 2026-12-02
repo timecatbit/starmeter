@@ -21,8 +21,9 @@
   onMount(() => {
     if (!sheet) ask.placed++;
     // The focus comes into the question, its field or else its first button (取消, 好), so Esc cancels it rather than
-    // going on to the panel's own Esc (back, or closing the panel).
-    if (field) { field.focus(); field.select(); }
+    // going on to the panel's own Esc (back, or closing the panel). preventScroll keeps the page from jumping before
+    // the window grows to fit the inline form.
+    if (field) { field.focus({ preventScroll: true }); field.select(); }
     else buttons?.querySelector('button')?.focus({ preventScroll: true });
   });
   onDestroy(() => { if (!sheet) ask.placed--; });
@@ -37,8 +38,8 @@
   }
 
   const grow = (_node: Element) => ({
-    duration: panel.reduceMotion ? 0 : 220, easing: pageCurve,
-    css: (t: number) => `opacity: ${t}; transform: translateY(${-4 * (1 - t)}px)`,
+    duration: panel.reduceMotion ? 0 : 140, easing: pageCurve,
+    css: (t: number) => `opacity: ${t}`,
   });
 </script>
 

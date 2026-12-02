@@ -376,6 +376,8 @@ impl Files {
     }
 
     /// A question the plugin is waiting on (it runs the action): shown once, under the row that asked.
+    /// Native folder/file pickers (`kind == "path"`) run directly in the Tauri panel above the open window so the
+    /// panel never disappears when choosing a folder.
     fn pass_question(&self, app: &AppHandle) {
         let Some(question) = read(&self.folder.join("panel-ask.json")) else { return };
         let Some(id) = question.get("id").and_then(Value::as_str).map(String::from) else { return };
@@ -383,7 +385,28 @@ impl Files {
         if asked.as_deref() == Some(id.as_str()) {
             return;
         }
-        *asked = Some(id);
+        *asked = Some(id.clone());
+        drop(asked);
+        if question.get("kind").and_then(Value::as_str) == Some("path") {
+            let folder = question.get("folder").and_then(Value::as_bool).unwrap_or(false);
+            let title = question.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+            let app = app.clone();
+            let files_folder = self.folder.clone();
+            let _ = std::thread::Builder::new().name("swiftbar-path-picker".into()).spawn(move || {
+                use tauri_plugin_dialog::DialogExt;
+                crate::panel::step_aside(&app, true);
+                #[cfg(target_os = "macos")]
+                crate::macos::on_main(&app, crate::macos::activate);
+                let dialog = app.dialog().file().set_title(&title);
+                let picked = if folder { dialog.blocking_pick_folder() } else { dialog.blocking_pick_file() }
+                    .and_then(|p| p.into_path().ok())
+                    .map(|p| p.to_string_lossy().into_owned());
+                crate::panel::step_aside(&app, false);
+                let answer = picked.map(Value::String).unwrap_or(Value::Null);
+                write_private(&files_folder.join("panel-answer.json"), &json!({"id": id, "answer": answer}));
+            });
+            return;
+        }
         let _ = tauri::Emitter::emit(app, "panel-ask", question);
     }
 

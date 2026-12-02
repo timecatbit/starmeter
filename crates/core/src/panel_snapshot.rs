@@ -1014,7 +1014,6 @@ impl Runtime {
                     ]),
                 },
             ),
-            self.devices_row(),
         ];
         // The settings first, a group of their own like the modules' below.
         let mut options = vec![
@@ -1023,6 +1022,7 @@ impl Runtime {
             with("通用", object! { "symbol" => "slider.horizontal.3", "children" => Json::Array(general) }),
             with("提醒", object! { "symbol" => "bell", "children" => Json::Array(alerts) }),
             with("数据", object! { "symbol" => "externaldrive", "children" => Json::Array(data_rows) }),
+            self.devices_row(),
         ];
         let mut group: Option<&str> = None;
         let visible = settings.get("visible").and_then(Json::as_array).cloned().unwrap_or_default();
@@ -1074,7 +1074,7 @@ impl Runtime {
             .collect()
     }
 
-    /// 多台电脑合并 on the 数据 page: supports synced folder, built-in WebDAV, and self-hosted Starmeter Hub
+    /// Hub top-level settings page: supports synced folder, built-in WebDAV, and self-hosted Starmeter Hub
     /// (plus per-machine switching).
     pub fn devices_row(&self) -> Json {
         let detail = "支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub（含无头 Linux 探针）合并多台设备用量，也可按单台机器查看；只同步工具、模型与用量数字";
@@ -1083,10 +1083,12 @@ impl Runtime {
         let hub_cfg = crate::hub_sync::load_config(Path::new(&self.state_dir));
         if folder_root.is_none() && webdav_cfg.is_none() && hub_cfg.is_none() {
             return with(
-                "多台电脑合并",
+                "Hub",
                 object! {
-                    "symbol" => "arrow.left.arrow.right", "value" => "未设置", "detail" => detail,
+                    "symbol" => "arrow.left.arrow.right",
                     "children" => Json::Array(vec![
+                        leaf(detail),
+                        separator(),
                         with("选择同步文件夹…", object! { "symbol" => "folder", "action" => action(&["choose-sync-folder"]) }),
                         with("配置 WebDAV 同步…", object! { "symbol" => "icloud", "action" => action(&["configure-webdav"]) }),
                         with("连接自建 Hub…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
@@ -1097,7 +1099,7 @@ impl Runtime {
         let others = self.other_devices();
         let active_scope = self.selected_device();
         let now = now();
-        let mut children = Vec::new();
+        let mut children = vec![leaf(detail), separator()];
         if let Some(root) = &folder_root {
             let folder = root.parent().map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
             let shown = folder.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(&folder).to_string();
@@ -1262,13 +1264,15 @@ impl Runtime {
         if hub_cfg.is_some() {
             children.push(with("断开自建 Hub", object! { "symbol" => "trash", "action" => action(&["clear-hub"]) }));
         }
-        with(
-            "多台电脑合并",
-            object! {
-                "symbol" => "arrow.left.arrow.right", "value" => format!("{} 台电脑", others.len() + 1), "detail" => detail,
-                "children" => Json::Array(children),
-            },
-        )
+        let mut fields = object! {
+            "symbol" => "arrow.left.arrow.right",
+            "statusLight" => "ok",
+            "children" => Json::Array(children),
+        };
+        if !others.is_empty() {
+            fields.insert("value", format!("{} 台电脑", others.len() + 1));
+        }
+        with("Hub", fields)
     }
 
     /// 主页顺序: how to change it (drag a row on the homepage, or ⌥↑ ⌥↓), and the way back once it is changed.

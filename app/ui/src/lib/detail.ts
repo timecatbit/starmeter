@@ -106,8 +106,8 @@ export const passive = (action: string[]) =>
 /** Actions that hand the user to another app (an App, a log or the config file in an editor, Finder, a terminal). */
 const handOff = new Set(['open-claude', 'open-cli-update-log', 'open-home', 'open-settings', 'reveal-source', 'reveal-client-home', 'update-cli', 'logs', 'panel',
   'panel-modules']);
-/** Actions that may open a file picker: in SwiftBar's panel AppleScript draws it under the panel, which steps aside. */
-const pickers = new Set(['choose-source', 'choose-client-home', 'choose-admin-token', 'configure-connection', 'export-usage', 'choose-sync-folder']);
+/** Actions that still fall back to AppleScript save dialogs in SwiftBar mode (folder/file pickers now float natively above the panel). */
+const pickers = new Set(['export-usage']);
 
 /** The panel stays open for everything but a hand-off to another app: the core's questions (and the plugin's, in
  *  SwiftBar's panel) are answered in it, and the app's file pickers show above it. */

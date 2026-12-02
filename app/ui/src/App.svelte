@@ -208,21 +208,30 @@
     : Math.min(phoneOpen ? wanted.phone : sharing ? wanted.share : toolId ? wanted.tool : pageEntry ? wanted.page : managerOnly ? wanted.grid : wanted.home, info.maxHeight));
   $effect(() => { panel.width = onPhone ? phoneWidth : free?.width ?? 360; });
   let lastSize = '';
+  let lastSizedView = '';
+  let lastSizedWidth = 0;
   let resizeFrame = 0;
   /** The latest size asked of the shell, for an opening to wait on. */
   let sizing: Promise<void> = Promise.resolve();
   $effect(() => {
     const w = panelWidth, h = Math.round(panelHeight), resizable = pinned && !grid;
+    const view = viewKey;
     const size = `${w}x${h}${resizable ? ' resizable' : ''}`;
     // Always cancel any pending frame first so an A -> B -> A change never fires a stale resize for B.
     cancelAnimationFrame(resizeFrame);
     if (size === lastSize) return;
+    // Animate smoothly when switching pages/widths; snap height in 1 frame when staying on the same page
+    // (e.g. opening/closing InlineAsk for WebDAV/Hub) so macOS NSWindow doesn't vertically sweep the whole page.
+    const samePageHeightOnly = view === lastSizedView && w === lastSizedWidth;
+    const animate = !panel.reduceMotion && !samePageHeightOnly;
     // Coalesce rapid same-transition size changes (e.g. viewKey width change + Scroller's real height 1 frame later)
     // into a single shell.resize call so entering settings/detail pages never triggers two back-to-back animations (PERF-11).
     resizeFrame = requestAnimationFrame(() => {
       if (size === lastSize) return;
       lastSize = size;
-      sizing = shell.resize(w, h, !panel.reduceMotion, resizable).catch(() => {});
+      lastSizedView = view;
+      lastSizedWidth = w;
+      sizing = shell.resize(w, h, animate, resizable).catch(() => {});
     });
   });
 

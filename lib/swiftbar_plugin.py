@@ -2998,11 +2998,12 @@ def today_counted():
 
 
 def devices_row():
-    """多台电脑合并 on the 数据 page. Merging the other computers' figures lives in the Rust engine only; this
-    reference draws the row as it stands before a folder, WebDAV, or Hub is configured."""
-    return {'label':'多台电脑合并','symbol':'arrow.left.arrow.right','value':'未设置',
-            'detail':'支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub（含无头 Linux 探针）合并多台设备用量，也可按单台机器查看；只同步工具、模型与用量数字',
+    """Hub top-level settings page (synced folder, built-in WebDAV, and self-hosted Starmeter Hub). Merging the
+    other computers' figures lives in the Rust engine only; this reference draws the page before any sync is set up."""
+    return {'label':'Hub','symbol':'arrow.left.arrow.right',
             'children':[
+                {'label':'支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub（含无头 Linux 探针）合并多台设备用量，也可按单台机器查看；只同步工具、模型与用量数字','children':[]},
+                {'label':'','separator':True,'children':[]},
                 {'label':'选择同步文件夹…','symbol':'folder','action':['choose-sync-folder'],'children':[]},
                 {'label':'配置 WebDAV 同步…','symbol':'icloud','action':['configure-webdav'],'children':[]},
                 {'label':'连接自建 Hub…','symbol':'server.rack','action':['configure-hub'],'children':[]},
@@ -3959,14 +3960,14 @@ def module_options(data=None):
                            'checked':settings['serviceStatus'],'action':['set-service-status','false' if settings['serviceStatus'] else 'true'],'children':[]}]
     data_rows=[{'label':'保留已清理记录的用量','detail':'工具删掉旧记录后仍计入“全部”等统计','symbol':'archivebox','checked':settings['keepCleanedUsage'],'action':['set-keep-usage','false' if settings['keepCleanedUsage'] else 'true'],'children':[]},
                           {'label':'导出用量','symbol':'square.and.arrow.up','value':RANGES[selected_range()],
-                           'children':[{'label':'CSV（每天每个工具一行）…','action':['export-usage','csv'],'children':[]},{'label':'JSON…','action':['export-usage','json'],'children':[]}]},
-                          devices_row()]
+                           'children':[{'label':'CSV（每天每个工具一行）…','action':['export-usage','csv'],'children':[]},{'label':'JSON…','action':['export-usage','json'],'children':[]}]}]
     # The settings first, a group of their own like the modules' below.
     options=[{'label':'设置','section':True,'children':[]},
              {'label':'外观','symbol':'circle.lefthalf.filled','children':appearance},
              {'label':'通用','symbol':'slider.horizontal.3','children':general},
              {'label':'提醒','symbol':'bell','children':alert_page},
-             {'label':'数据','symbol':'externaldrive','children':data_rows}];group=None
+             {'label':'数据','symbol':'externaldrive','children':data_rows},
+             devices_row()];group=None
     for key,label,category in preferences.MODULES:
         if category!=group:
             options.append({'label':catalog.GROUP_LABELS.get(category,category),'section':True,'children':[]});group=category

@@ -169,7 +169,11 @@ impl Host for PanelAskHost {
     }
 
     fn choose_path(&self, message: &str, folder: bool) -> Option<String> {
-        self.dialogs.choose_path(message, folder)
+        let question = object! { "kind" => "path", "title" => message, "folder" => folder };
+        match self.ask(question) {
+            Some(answer) => answer.as_str().map(String::from),
+            None => self.dialogs.choose_path(message, folder),
+        }
     }
 
     fn save_path(&self, message: &str, name: &str) -> Option<String> {
