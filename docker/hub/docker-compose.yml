@@ -1,5 +1,7 @@
 services:
   starmeter-hub:
+    image: ghcr.io/timecatbit/starmeter-hub:latest
+    # Pulls the prebuilt multi-arch image from GHCR; add `--build` to compile locally from source instead.
     build:
       context: ../..
       dockerfile: docker/hub/Dockerfile

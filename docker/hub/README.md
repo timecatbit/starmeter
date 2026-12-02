@@ -16,6 +16,12 @@
 
 ## 方式一：Docker Compose（推荐）
 
+每次发版时 GitHub Actions 会自动构建多架构镜像（`linux/amd64` + `linux/arm64`）并推送到 GHCR：
+
+- `ghcr.io/timecatbit/starmeter-hub:latest`（或指定版本号如 `:6.0.34`）
+
+`docker-compose.yml` 默认直接拉取该预构建镜像（无需在服务器上克隆整个源码库或安装 Rust）；如果需要从本地源码现编，在命令后加 `--build` 即可。
+
 在仓库根目录或本目录创建 `.env`（可选）：
 
 ```env

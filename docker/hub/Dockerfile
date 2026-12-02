@@ -1,4 +1,4 @@
-FROM rust:1.89-slim AS builder
+FROM rust:1.89-slim-bookworm AS builder
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -9,7 +9,10 @@ RUN mkdir -p app/src-tauri/src && printf 'fn main() {}\n' > app/src-tauri/src/ma
 RUN cargo build --release --locked -p starmeter-hub
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/* \
+LABEL org.opencontainers.image.source="https://github.com/timecatbit/starmeter" \
+      org.opencontainers.image.description="Starmeter Hub — self-hosted multi-machine AI usage aggregation server" \
+      org.opencontainers.image.licenses="MIT"
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libssl3 && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home --home-dir /data starmeter
 COPY --from=builder /src/target/release/starmeter-hub /usr/local/bin/starmeter-hub
 USER starmeter
