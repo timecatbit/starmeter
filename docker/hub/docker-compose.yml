@@ -6,8 +6,9 @@ services:
     container_name: starmeter-hub
     restart: unless-stopped
     ports:
-      # Bind to localhost by default; put behind Caddy/Nginx/Tailscale with HTTPS for remote access.
-      - "127.0.0.1:9870:9870"
+      # Bind to localhost:9870 by default; set STARMETER_HUB_PORT / STARMETER_HUB_BIND in .env to customize.
+      # Put behind Caddy / Nginx / Cloudflare Tunnel / Tailscale with HTTPS for remote access.
+      - "${STARMETER_HUB_BIND:-127.0.0.1}:${STARMETER_HUB_PORT:-9870}:9870"
     environment:
       STARMETER_HUB_LISTEN: "0.0.0.0:9870"
       STARMETER_HUB_DATA: "/data"
