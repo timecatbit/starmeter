@@ -84,8 +84,7 @@ sudo apt update && sudo apt install -y pkg-config libssl-dev
 构建并直接运行（无需传密钥，首次启动自动生成并打印密钥，同时保存在 `./starmeter-hub-data/agent-token`）：
 
 ```sh
-cargo build --release --locked -p starmeter-hub
-./target/release/starmeter-hub
+cargo build --release --locked -p starmeter-hub && ./target/release/starmeter-hub
 ```
 
 如需自定义端口或数据目录，只需加上 `--listen` / `--data`（例如 `./target/release/starmeter-hub --listen 127.0.0.1:18080`）。
