@@ -155,7 +155,7 @@ pub fn defaults() -> Object {
         "cursorUsage" => false, "cursorKeychain" => false, "usageAlert" => 90, "resetReminder" => false, "balanceAlerts" => Object::new(),
         "keepCleanedUsage" => true, "subscriptionPrices" => Object::new(), "groupBy" => "tool", "menuBar" => "none",
         "sessionAlerts" => false, "serviceStatus" => false, "currency" => "USD", "cnyRate" => Json::Null, "pinInterval" => 2,
-        "syncFolder" => "", "deviceName" => "", "homeOrder" => Json::Array(vec![]),
+        "syncFolder" => "", "deviceName" => "", "deviceScope" => "all", "homeOrder" => Json::Array(vec![]),
     }
 }
 
@@ -254,9 +254,13 @@ pub fn read(directory: &Path) -> Object {
     {
         settings.insert("pinInterval", interval.clone());
     }
-    // 多台电脑合并: the folder picked, and this computer's name there.
-    for (name, size) in [("syncFolder", 512), ("deviceName", 64)] {
+    // 多台电脑合并: the folder picked, this computer's name, and which device view is active ("all", "local", or id).
+    for (name, size) in [("syncFolder", 512), ("deviceName", 64), ("deviceScope", 64)] {
         if let Some(text) = get(name).and_then(Json::as_str) {
+            let text = if name == "deviceScope" { text.trim() } else { text };
+            if name == "deviceScope" && text.is_empty() {
+                continue;
+            }
             settings.insert(name, text.chars().take(size).collect::<String>());
         }
     }
@@ -406,6 +410,11 @@ fn update_holding(directory: &Path, kind: &str, key: Option<&str>, value: Option
         }
         "device-name" => {
             current.insert("deviceName", key.unwrap_or("").trim().chars().take(64).collect::<String>());
+        }
+        "device-scope" => {
+            let scope = key.unwrap_or("all").trim();
+            let value = if scope.is_empty() { "all".to_string() } else { scope.chars().take(64).collect() };
+            current.insert("deviceScope", value);
         }
         "pin-interval" => {
             let interval = PIN_INTERVALS.into_iter().find(|interval| Some(interval.to_string().as_str()) == key);

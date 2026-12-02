@@ -29,13 +29,13 @@
   import { closeList, listOpen, openList } from '../lib/expanded.svelte';
   import SummaryChart from './SummaryChart.svelte';
 
-  let { data, rangeOptions, reveal, glows, summaryGlow, live, leaving = null, onleft, liveStamp, pinned, pinInterval, onrange,
+  let { data, rangeOptions, reveal, glows, summaryGlow, live, leaving = null, onleft, liveStamp, pinned, pinInterval, onrange, ondevice,
     onshare, onphone, phoneOn = false, onpin, onsettings, ongroup, ontoggle, onopentool, onsize, onfloor, sessions = null, view = 'cards', onview, busy = null, onopen, onchoose,
     readonly = false, reading = false, grouping = null, regrouping = false, onprefetch, updateMark = null, updateSaid = '', onupdates }: {
     data: Dashboard; rangeOptions: Entry[]; reveal: number; glows: Record<string, number>; summaryGlow: number; live: LiveFeed | null;
     leaving?: number | null; onleft?: () => void;
     liveStamp: string | null; pinned: boolean; pinInterval: number;
-    onrange: (action: string[]) => void; onshare: () => void; onpin: () => void;
+    onrange: (action: string[]) => void; ondevice?: (scope: string) => void; onshare: () => void; onpin: () => void;
     /** 在手机上看, beside 分享用量图; `phoneOn`: a way of it on, a green dot on its icon. */
     onphone?: () => void; phoneOn?: boolean;
     onsettings: () => void; ongroup: (key: string) => void; ontoggle: (id: string, expanded: boolean) => void;
@@ -70,8 +70,19 @@
   const inner = $derived(panel.width - 16);
   const right = $derived(inner - 12);
   const showSummary = $derived(data.showSummary !== false);
+  const deviceList = $derived(data.deviceList && data.deviceList.length > 1 ? data.deviceList : []);
+  const deviceBar = $derived(deviceList.length > 1 && !readonly ? 26 : 0);
+  const activeDevice = $derived(data.deviceScope ?? 'all');
+  const deviceOptions = $derived(deviceList.length > 1 ? [
+    { value: 'all', label: t('全部 {n} 台电脑（合并）', { n: deviceList.length }), short: t('全部 {n} 台', { n: deviceList.length }) },
+    ...deviceList.map((d) => {
+      const baseName = d.local ? t('{name}（本机）', { name: d.name }) : d.name;
+      const stats = d.tokens ? ` · ${tokens(d.tokens)}` : '';
+      return { value: d.id, label: `${baseName}${stats}`, short: baseName };
+    }),
+  ] : []);
   const extra = $derived(chartExtra(data, right - left));
-  const summaryHeight = $derived(showSummary ? 230 + extra : 44);
+  const summaryHeight = $derived(showSummary ? 230 + deviceBar + extra : 44 + deviceBar);
   const column = $derived(labelColumn(data));
   const dot = $derived(panelDot(panel.width));
   const heatmapLayout = $derived(data.heatmap ? new HeatmapLayout(left + column, summaryHeight + 8, right - left - column, data.heatmap.columns, heatmapRows(data.heatmap), dot) : null);
@@ -199,8 +210,13 @@
   const figurePens = $derived(style.current === 'sketch' ? (['blue', 'green', 'violet'] as const).map((name) => pen(name, panel.dark)) : null);
   const legendColours = $derived([summaryColour(panel.dark), ...counted.map((p) => toolColour(p.id, panel.dark))]);
   const legendCells = $derived(legendLayout(legend, right - left).flatMap((row, r) => row.map((cell) => ({ ...cell, row: r }))));
-  // 多台电脑合并: the other computers counted in, beside the update time (this one included).
-  const note = $derived(reading ? t('正在读取…') : [data.chartStatus, liveStamp ?? data.updated ?? '', data.devices ? t('含 {n} 台电脑', { n: data.devices + 1 }) : '']
+  // 多台电脑合并: show merged count or the focused single device beside the update time.
+  const deviceNote = $derived(
+    data.deviceScope && data.deviceScope !== 'all' && data.deviceName
+      ? data.deviceName
+      : data.devices ? t('含 {n} 台电脑', { n: data.devices + 1 }) : '',
+  );
+  const note = $derived(reading ? t('正在读取…') : [data.chartStatus, liveStamp ?? data.updated ?? '', deviceNote]
     .filter(Boolean).join(' · '));
 
   // Header: the star and Starmeter, then share, the pin and the gear leftward from the range picker, 2pt apart. (No
@@ -308,21 +324,27 @@
         <Dropdown label={t('统计范围')} value={chosen} options={rangeOptions.map((o) => ({ value: o.action?.[1] ?? '', label: o.label, short: brief(o.label) }))} onpick={pickRange} onopen={onprefetch} />
       </span>
     </div>
+    {#if deviceBar > 0}
+      <div class="device-bar" style:left="{left}px" style:width="{right - left}px">
+        <Dropdown label={t('查看设备')} value={activeDevice} options={deviceOptions} onpick={(v) => { if (v !== activeDevice) ondevice?.(v); }} />
+        <span class="device-mode">{activeDevice === 'all' ? t('合并视图') : activeDevice === 'local' ? t('仅本机') : t('单机视图')}</span>
+      </div>
+    {/if}
     {#if showSummary}
       {#each [0, 1, 2] as i (i)}
         {@const x = left + third * i + 2 * i}
         {@const align = (['left', 'center', 'right'] as const)[i]}
-        <span class="figure-label" style:left="{x}px" style:width="{third - 4}px" style:text-align={align}>{labels[i]}</span>
+        <span class="figure-label" style:top="{40 + deviceBar}px" style:left="{x}px" style:width="{third - 4}px" style:text-align={align}>{labels[i]}</span>
         <!-- 手绘: each figure in its own pen, the estimate over a highlighter swash. -->
-        <span class="figure" class:first={i === 0} style:left="{x}px" style:--pen={figurePens?.[i]}><Figure value={values[i]} size={22} room={third - 4} {align}
+        <span class="figure" class:first={i === 0} style:top="{55 + deviceBar}px" style:left="{x}px" style:--pen={figurePens?.[i]}><Figure value={values[i]} size={22} room={third - 4} {align}
           color={figurePens?.[i] ?? glowColour} /></span>
       {/each}
       {#each legendCells as cell, i (i)}
         <!-- Centred on the name's middle (Chinese and capitals, 8.5pt type in a line from 90: 95.15), not its top. -->
-        <span class="swatch" style:left="{left + cell.x}px" style:top="{95.15 - (i === 0 ? 1.5 : 1) + cell.row * 17}px" style:height="{i === 0 ? 3 : 2}px" style:background={legendColours[i]}></span>
-        <span class="legend" style:left="{left + cell.x + 16}px" style:top="{90 + cell.row * 17}px" style:width="{cell.w - 16}px">{legend[i]}</span>
+        <span class="swatch" style:left="{left + cell.x}px" style:top="{95.15 + deviceBar - (i === 0 ? 1.5 : 1) + cell.row * 17}px" style:height="{i === 0 ? 3 : 2}px" style:background={legendColours[i]}></span>
+        <span class="legend" style:left="{left + cell.x + 16}px" style:top="{90 + deviceBar + cell.row * 17}px" style:width="{cell.w - 16}px">{legend[i]}</span>
       {/each}
-      <div class="trend" style:transform="translateY({extra}px)">
+      <div class="trend" style:transform="translateY({deviceBar + extra}px)">
         {#if live}
           <LiveChart feed={live} {column} {counted} {data} {note} {leaving} {onleft} {runningTools} {runningSince} width={right - left} />
         {:else}
@@ -451,6 +473,20 @@
     height: 28px;
     display: flex;
     justify-content: flex-end;
+  }
+  .device-bar {
+    position: absolute;
+    top: 37px;
+    height: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .device-mode {
+    font-size: 9.5px;
+    color: var(--tertiary);
+    white-space: nowrap;
   }
   .figure-label {
     top: 40px;

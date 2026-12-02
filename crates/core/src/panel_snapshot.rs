@@ -1092,6 +1092,7 @@ impl Runtime {
         let folder = root.parent().map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
         let shown = folder.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(&folder).to_string();
         let others = self.other_devices();
+        let active_scope = self.selected_device();
         let now = now();
         let mut children = vec![
             with(
@@ -1106,8 +1107,27 @@ impl Runtime {
         ];
         if others.is_empty() {
             children.push(leaf("其他电脑选同一个文件夹后会出现在这里"));
+        } else {
+            children.push(with(
+                &format!("全部 {} 台电脑（合并）", others.len() + 1),
+                object! {
+                    "symbol" => "square.stack.3d.up",
+                    "checked" => active_scope == "all",
+                    "action" => action(&["set-device-scope", "all"]),
+                },
+            ));
+            children.push(with(
+                &format!("{}（本机）", self.device_name()),
+                object! {
+                    "symbol" => "desktopcomputer",
+                    "statusLight" => "ok",
+                    "checked" => active_scope == "local",
+                    "action" => action(&["set-device-scope", "local"]),
+                },
+            ));
         }
         for device in &others {
+            let dev_id = device.get("device").and_then(Json::as_str).unwrap_or("");
             let written = device.get("updatedAt").and_then(Json::number).unwrap_or(0.0);
             let minutes = ((now - written).max(0.0) / 60.0) as i64;
             let ago = if minutes < 1 {
@@ -1137,7 +1157,13 @@ impl Runtime {
             let detail = if tools.is_empty() { ago } else { format!("{ago} · {}", tools.join("、")) };
             children.push(with(
                 &py::str(device.get("name")),
-                object! { "statusLight" => if fresh { "ok" } else { "unknown" }, "detail" => detail },
+                object! {
+                    "symbol" => "desktopcomputer",
+                    "statusLight" => if fresh { "ok" } else { "unknown" },
+                    "detail" => detail,
+                    "checked" => !dev_id.is_empty() && active_scope == dev_id,
+                    "action" => if dev_id.is_empty() { Json::Null } else { action(&["set-device-scope", dev_id]) },
+                },
             ));
         }
         children.push(separator());

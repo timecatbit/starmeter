@@ -4,7 +4,7 @@ import { automatic, choices, isPreference } from './detail';
 import type { Entry, PresentationPreferences, Snapshot } from './types';
 
 const same = (a: string[] | undefined, b: string[]) => !!a && a.length === b.length && a.every((x, i) => x === b[i]);
-const lastWins = (action: string[]) => action[0] === 'set-range' || action[0] === 'set-group';
+const lastWins = (action: string[]) => action[0] === 'set-range' || action[0] === 'set-group' || action[0] === 'set-device-scope';
 
 export class PanelInteraction {
   source: Snapshot | null = null;

@@ -46,6 +46,8 @@ pub struct Options {
     /// detect: add what it finds without asking.
     pub yes: bool,
     pub colour: String,
+    /// Optional device view override (`all`, `local`, or a synced device id/name).
+    pub device: Option<String>,
     /// zh, zh-Hant or en when asked for (zh-TW and zh-HK are zh-Hant); the system's language otherwise.
     pub language: Option<String>,
 }
@@ -61,6 +63,7 @@ pub fn parse(arguments: &[String]) -> Result<Options, String> {
         refresh: true,
         yes: false,
         colour: "auto".into(),
+        device: None,
         language: None,
     };
     let mut command: Option<Command> = None;
@@ -93,6 +96,7 @@ pub fn parse(arguments: &[String]) -> Result<Options, String> {
             "--json" => options.json = bare().map(|_| true)?,
             "--no-refresh" => options.refresh = bare().map(|_| false)?,
             "--color" | "--colour" => options.colour = value("--color")?,
+            "--device" => options.device = Some(value("--device")?),
             "--lang" => options.language = Some(value("--lang")?),
             _ if RANGES.iter().any(|(key, _)| *key == name) => options.range = name.to_string(),
             _ if GROUPS.contains(&name) => options.group = name.to_string(),
@@ -138,6 +142,7 @@ Options:
   -r, --range {ranges}
                        the homepage's ranges (default today)
   -g, --group tool|model|project       cards per tool (default), per model or per project
+      --device all|local|<name>        combined across computers, this computer only, or one synced device
   -d, --detail         each card's top models (usage)
       --json           the figures for scripts
       --no-refresh     show the plans' and APIs' last figures instead of refreshing those that are due
@@ -165,6 +170,7 @@ The settings, connections and caches are the Starmeter app's on this computer; t
   -r, --range {ranges}
                        统计范围，与主页相同（默认 today）
   -g, --group tool|model|project   按工具（默认）、模型或项目分组
+      --device all|local|<机器名>   全部合并、仅本机或指定同步设备
   -d, --detail         每张卡片列出用得最多的模型（usage）
       --json           输出 JSON，给脚本用
       --no-refresh     订阅额度、API 余额直接用上次的结果，不刷新到期的数据
@@ -375,8 +381,13 @@ fn read(runtime: &Runtime, options: &Options, words: Words) -> (report::Report, 
     if options.refresh {
         runtime.refresh_quotas(true);
     }
-    let loaded =
-        if options.command == Command::Quota { (None, None) } else { runtime.range_with_devices(&options.range) };
+    let loaded = if options.command == Command::Quota {
+        (None, None)
+    } else if let Some(scope) = options.device.as_deref() {
+        runtime.range_with_devices_scope(&options.range, scope)
+    } else {
+        runtime.range_with_devices(&options.range)
+    };
     let failed = loaded.0.is_none() && loaded.1.is_some();
     let zone = runtime.local_zone();
     let (dashboard, entries) = runtime.render(|| {

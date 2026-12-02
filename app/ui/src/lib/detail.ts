@@ -99,7 +99,7 @@ export const isPreference = (action: string[]) =>
   ['set-module', 'set-appearance', 'set-theme', 'reset-modules', 'set-collapse', 'set-expanded', 'move-module', 'reset-module-order'].includes(action[0]);
 export const automatic = (action: string[]) => ['refresh-view', 'refresh-source', 'refresh-live'].includes(action[0]);
 export const passive = (action: string[]) =>
-  ['refresh-source', 'refresh-view', 'refresh', 'refresh-live', 'refresh-monitor', 'refresh-now', 'check-app-updates', 'set-range', 'set-group', 'retry-claude-usage'].includes(action[0]);
+  ['refresh-source', 'refresh-view', 'refresh', 'refresh-live', 'refresh-monitor', 'refresh-now', 'check-app-updates', 'set-range', 'set-group', 'set-device-scope', 'retry-claude-usage'].includes(action[0]);
 
 /** Actions that hand the user to another app (an App, a log or the config file in an editor, Finder, a terminal). */
 const handOff = new Set(['open-claude', 'open-cli-update-log', 'open-home', 'open-settings', 'reveal-source', 'reveal-client-home', 'update-cli', 'logs', 'panel',

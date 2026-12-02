@@ -1094,6 +1094,9 @@ impl Runtime {
                 self.update("device-name", Some(name.trim()), None)?;
                 self.publish_device(true);
             }
+            "set-device-scope" => {
+                self.update("device-scope", Some(&one()), None)?;
+            }
             "clear-sync-folder" => {
                 if self.confirm(
                     "停止合并多台电脑？",
@@ -1102,6 +1105,7 @@ impl Runtime {
                 ) {
                     self.leave_devices();
                     self.update("sync-folder", Some(""), None)?;
+                    self.update("device-scope", Some("all"), None)?;
                 }
             }
             "refresh-source" => self.refresh_resource(&one())?,

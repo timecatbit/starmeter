@@ -162,6 +162,14 @@ export interface Dashboard {
   groupNote?: string | null;
   /** 多台电脑合并: how many other computers' figures are in this range. */
   devices?: number;
+  /** Active device scope: "all" (merged), "local", or a remote device id. */
+  deviceScope?: string;
+  /** Display name of the focused device when `deviceScope !== 'all'`. */
+  deviceName?: string;
+  /** Last sync timestamp (Unix seconds) of the focused remote device. */
+  deviceUpdatedAt?: number;
+  /** Per-device range summaries when >= 2 computers participate in sync. */
+  deviceList?: { id: string; name: string; local?: boolean; fresh?: boolean; updatedAt?: number; tokens?: number; costUsd?: number | null }[];
 }
 
 export interface Project {

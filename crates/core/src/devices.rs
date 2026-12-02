@@ -318,8 +318,22 @@ impl Runtime {
         found
     }
 
-    /// A cached range record with the other computers' figures for the same range added in.
-    pub fn with_devices(&self, key: &str, mut record: Object) -> Object {
+    /// Which device view is currently active: `"all"` (merged), `"local"`, or a remote device id.
+    pub fn selected_device(&self) -> String {
+        let settings = self.settings();
+        let scope = settings.get("deviceScope").and_then(Json::as_str).unwrap_or("all").trim();
+        if scope.is_empty() { "all".into() } else { scope.into() }
+    }
+
+    /// A cached range record with the other computers' figures applied according to the saved `deviceScope`.
+    pub fn with_devices(&self, key: &str, record: Object) -> Object {
+        let scope = self.selected_device();
+        self.with_devices_scope(key, record, &scope)
+    }
+
+    /// A cached range record with multi-device selection applied for an explicit `scope` (`"all"`, `"local"`,
+    /// or a remote device id / name). Single-machine setups return `record` untouched.
+    pub fn with_devices_scope(&self, key: &str, mut record: Object, scope: &str) -> Object {
         let devices = self.other_devices();
         if devices.is_empty() {
             return record;
@@ -331,6 +345,74 @@ impl Runtime {
         let start = bundle.get("start").and_then(Json::number).unwrap_or(0.0);
         let day = range_day(&bundle, &self.local_zone());
         let now = now();
+        let wanted = scope.trim();
+        let my_id = self.device_id();
+        let my_name = self.device_name();
+
+        // Explicit local-only view: keep local counts untouched and tag metadata for UI/CLI display.
+        if wanted == "local" || wanted == my_id || wanted.eq_ignore_ascii_case(&my_name) {
+            bundle.insert("deviceScope", "local");
+            bundle.insert("deviceName", my_name);
+            record.insert("payload", Json::Object(bundle));
+            return record;
+        }
+
+        // Explicit single remote device view (matched by id or case-insensitive device name).
+        if !wanted.is_empty() && wanted != "all" {
+            let found = devices.iter().find(|device| {
+                let id = device.get("device").and_then(Json::as_str).unwrap_or("");
+                let name = device.get("name").and_then(Json::as_str).unwrap_or("");
+                id == wanted || (!name.is_empty() && name.eq_ignore_ascii_case(wanted))
+            });
+            if let Some(device) = found {
+                let dev_id = device.get("device").and_then(Json::as_str).unwrap_or(wanted).to_string();
+                let dev_name = device.get("name").and_then(Json::as_str).unwrap_or(&dev_id).to_string();
+                let written = device.get("updatedAt").and_then(Json::number).unwrap_or(0.0);
+                // Replace local source payloads with this remote device's own payloads for the range.
+                for source in USAGE {
+                    bundle.remove(source);
+                }
+                bundle.remove("devices");
+                let usable_entry = device
+                    .get("ranges")
+                    .and_then(|ranges| ranges.get(key))
+                    .and_then(Json::as_object)
+                    .filter(|entry| usable(entry, key, start, day.as_deref(), written, now));
+                if let Some(entry) = usable_entry {
+                    for (source, usage) in
+                        entry.get("sources").and_then(Json::as_object).into_iter().flat_map(Object::iter)
+                    {
+                        if USAGE.contains(&source.as_str())
+                            && let Some(theirs) = usage.as_object()
+                        {
+                            bundle.insert(source.clone(), Json::Object(theirs.clone()));
+                        }
+                    }
+                }
+                for source in USAGE {
+                    if self.module_enabled(source) && !bundle.contains_key(source) {
+                        bundle.insert(
+                            source,
+                            object! {
+                                "summary" => object! {
+                                    "totalTokens" => 0, "requests" => 0, "estimatedCostUsd" => 0.0, "coverageRatio" => 1.0,
+                                },
+                                "models" => Json::Array(vec![]),
+                                "days" => Json::Array(vec![]),
+                                "hours" => Json::Array(vec![]),
+                            },
+                        );
+                    }
+                }
+                bundle.insert("deviceScope", dev_id);
+                bundle.insert("deviceName", dev_name);
+                bundle.insert("deviceUpdatedAt", written);
+                record.insert("payload", Json::Object(bundle));
+                return record;
+            }
+        }
+
+        // Default `"all"` merged view across this computer + every usable remote device.
         let mut merged = 0;
         for device in &devices {
             let written = device.get("updatedAt").and_then(Json::number).unwrap_or(0.0);
@@ -351,11 +433,104 @@ impl Runtime {
                 bundle.insert(source.clone(), Json::Object(mine));
             }
         }
+        bundle.insert("deviceScope", "all");
         if merged > 0 {
             bundle.insert("devices", Json::Int(merged));
-            record.insert("payload", Json::Object(bundle));
         }
+        record.insert("payload", Json::Object(bundle));
         record
+    }
+
+    /// Per-device summary rows for the active range (empty on single-machine setups): local computer first, followed
+    /// by each discovered remote device with its range token & cost totals.
+    pub fn device_summaries(&self, key: &str, local_record: &Object) -> Vec<Object> {
+        let others = self.other_devices();
+        if others.is_empty() {
+            return vec![];
+        }
+        let now = now();
+        let local_bundle = local_record.get("payload").and_then(Json::as_object);
+        let start = local_bundle.and_then(|b| b.get("start")).and_then(Json::number).unwrap_or(0.0);
+        let day = local_bundle.and_then(|b| range_day(b, &self.local_zone()));
+
+        let mut local_tokens = 0.0_f64;
+        let mut local_cost = 0.0_f64;
+        let mut local_has_cost = false;
+        if let Some(bundle) = local_bundle
+            && bundle.get("range") == Some(&Json::from(key))
+        {
+            let selected: Vec<Selected> = MODULES
+                .iter()
+                .filter(|module| USAGE.contains(&module.key) && self.module_enabled(module.key))
+                .map(|module| {
+                    (
+                        module.key.to_string(),
+                        module.label.clone(),
+                        bundle.get(module.key).and_then(Json::as_object).cloned().unwrap_or_default(),
+                    )
+                })
+                .collect();
+            let counted = summary_usage(&selected);
+            for part in counted.values() {
+                if let Some(summary) = part.get("usage").and_then(|u| u.get("summary")).and_then(Json::as_object) {
+                    local_tokens += summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
+                    if let Some(cost) = summary.get("estimatedCostUsd").and_then(Json::number) {
+                        local_cost += cost;
+                        local_has_cost = true;
+                    }
+                }
+            }
+        }
+
+        let mut rows = vec![object! {
+            "id" => "local",
+            "name" => self.device_name(),
+            "local" => true,
+            "fresh" => true,
+            "updatedAt" => now,
+            "tokens" => local_tokens.round() as i64,
+            "costUsd" => if local_has_cost { Json::from(local_cost) } else { Json::Null },
+        }];
+
+        for device in &others {
+            let dev_id = device.get("device").and_then(Json::as_str).unwrap_or("").to_string();
+            if dev_id.is_empty() {
+                continue;
+            }
+            let dev_name = device.get("name").and_then(Json::as_str).unwrap_or(&dev_id).to_string();
+            let written = device.get("updatedAt").and_then(Json::number).unwrap_or(0.0);
+            let fresh = now - written < STALE;
+            let mut dev_tokens = 0.0_f64;
+            let mut dev_cost = 0.0_f64;
+            let mut dev_has_cost = false;
+            if let Some(entry) = device.get("ranges").and_then(|r| r.get(key)).and_then(Json::as_object)
+                && usable(entry, key, start, day.as_deref(), written, now)
+                && let Some(sources) = entry.get("sources").and_then(Json::as_object)
+            {
+                for (source, usage) in sources.iter() {
+                    if !USAGE.contains(&source.as_str()) || !self.module_enabled(source) {
+                        continue;
+                    }
+                    if let Some(summary) = usage.get("summary").and_then(Json::as_object) {
+                        dev_tokens += summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
+                        if let Some(cost) = summary.get("estimatedCostUsd").and_then(Json::number) {
+                            dev_cost += cost;
+                            dev_has_cost = true;
+                        }
+                    }
+                }
+            }
+            rows.push(object! {
+                "id" => dev_id,
+                "name" => dev_name,
+                "local" => false,
+                "fresh" => fresh,
+                "updatedAt" => written,
+                "tokens" => dev_tokens.round() as i64,
+                "costUsd" => if dev_has_cost { Json::from(dev_cost) } else { Json::Null },
+            });
+        }
+        rows
     }
 
     /// Stops merging: this computer's file leaves the folder, so the others stop counting it, and the folder is
@@ -575,5 +750,99 @@ mod tests {
         assert!(!usable(&entry, "24h", 1000.0 + 3.0 * 3600.0, None, written, written + 100.0));
         assert!(usable(&entry, "all", 0.0, None, 5000.0, 5100.0));
         assert!(!usable(&entry, "all", 0.0, None, 5000.0, 5000.0 + 3.0 * day), "a file two days old is left out");
+    }
+
+    #[test]
+    fn per_machine_scope_switches_between_merged_local_and_remote_computer() {
+        let base = std::env::temp_dir().join(format!("starmeter-devices-scope-{}", crate::runtime::random_hex(8)));
+        let folder = base.join("shared");
+        std::fs::create_dir_all(&folder).unwrap();
+        let make = |label: &str, name: &str| {
+            let state = base.join(format!("{label}-state"));
+            let cache = base.join(format!("{label}-cache"));
+            std::fs::create_dir_all(&state).unwrap();
+            std::fs::create_dir_all(&cache).unwrap();
+            let mut prefs = crate::preferences::defaults();
+            prefs.insert("visible", Json::from(vec!["summary".to_string(), "claude".to_string(), "codex".to_string()]));
+            prefs.insert("syncFolder", folder.to_string_lossy().into_owned());
+            prefs.insert("deviceName", name);
+            std::fs::write(state.join("preferences.json"), Json::Object(prefs).serialized()).unwrap();
+            let mut env = std::collections::HashMap::new();
+            env.insert("OCX_STATE_DIR".into(), state.to_string_lossy().into_owned());
+            env.insert("OCX_CACHE_DIR".into(), cache.to_string_lossy().into_owned());
+            Runtime::new(env, "starmeter")
+        };
+        let a = make("a", "MacBook Pro");
+        let b = make("b", "Mac Studio");
+        let start = now() - 600.0;
+        let write_today = |rt: &Runtime, claude_tok: i64, codex_tok: i64| {
+            let mut payload = object! {
+                "range" => "today", "start" => start, "end" => now(),
+                "claude" => object! {
+                    "summary" => object! { "totalTokens" => claude_tok, "requests" => 1, "estimatedCostUsd" => 1.0, "coverageRatio" => 1.0 },
+                    "models" => Json::Array(vec![]), "days" => Json::Array(vec![]), "hours" => Json::Array(vec![]),
+                },
+            };
+            if codex_tok > 0 {
+                payload.insert(
+                    "codex",
+                    object! {
+                        "summary" => object! { "totalTokens" => codex_tok, "requests" => 2, "estimatedCostUsd" => 2.0, "coverageRatio" => 1.0 },
+                        "models" => Json::Array(vec![]), "days" => Json::Array(vec![]), "hours" => Json::Array(vec![]),
+                    },
+                );
+            }
+            let record =
+                object! { "schema" => 1, "fetchedAt" => now(), "day" => runtime::today(), "payload" => payload };
+            rt.write_json_cache(&rt.cache_path(&rt.range_cache_name(Some("today"))), &Json::Object(record));
+        };
+        write_today(&a, 100, 0);
+        write_today(&b, 400, 250);
+        assert!(a.publish_device(true));
+        assert!(b.publish_device(true));
+
+        let raw_a = a.read_cache(&a.range_cache_name(Some("today")));
+        let tok = |rec: &Object, src: &str| {
+            rec.get("payload")
+                .and_then(|p| p.get(src))
+                .and_then(|s| s.get("summary"))
+                .and_then(|s| s.get("totalTokens"))
+                .and_then(Json::integer)
+        };
+
+        // 1) "all" merges both machines (100 + 400 = 500 for claude, 250 for codex).
+        let merged = a.with_devices_scope("today", raw_a.clone(), "all");
+        assert_eq!(tok(&merged, "claude"), Some(500));
+        assert_eq!(tok(&merged, "codex"), Some(250));
+
+        // 2) "local" shows ONLY A (100 for claude, no codex).
+        let local = a.with_devices_scope("today", raw_a.clone(), "local");
+        assert_eq!(tok(&local, "claude"), Some(100));
+        assert_eq!(tok(&local, "codex"), None);
+
+        // 3) Remote by id or by name shows ONLY B (400 for claude, 250 for codex).
+        let remote_by_id = a.with_devices_scope("today", raw_a.clone(), &b.device_id());
+        assert_eq!(tok(&remote_by_id, "claude"), Some(400));
+        assert_eq!(tok(&remote_by_id, "codex"), Some(250));
+        assert_eq!(
+            remote_by_id.get("payload").and_then(|p| p.get("deviceName")).and_then(Json::as_str),
+            Some("Mac Studio")
+        );
+        let remote_by_name = a.with_devices_scope("today", raw_a.clone(), "mac studio");
+        assert_eq!(tok(&remote_by_name, "claude"), Some(400));
+
+        // 4) Unknown scope gracefully falls back to merged "all".
+        let fallback = a.with_devices_scope("today", raw_a.clone(), "missing-device");
+        assert_eq!(tok(&fallback, "claude"), Some(500));
+
+        // 5) device_summaries lists local first, then Mac Studio with accurate per-machine totals.
+        let list = a.device_summaries("today", &raw_a);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].get("id").and_then(Json::as_str), Some("local"));
+        assert_eq!(list[0].get("tokens").and_then(Json::integer), Some(100));
+        assert_eq!(list[1].get("name").and_then(Json::as_str), Some("Mac Studio"));
+        assert_eq!(list[1].get("tokens").and_then(Json::integer), Some(650));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

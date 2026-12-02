@@ -944,9 +944,15 @@ impl Runtime {
     /// One range's figures as the homepage has them, read when the cache is due: this computer's sources with the
     /// other computers' added (多台电脑合并), and the read's error.
     pub fn range_with_devices(&self, range: &str) -> runtime::Loaded {
+        let scope = self.selected_device();
+        self.range_with_devices_scope(range, &scope)
+    }
+
+    /// Same as `range_with_devices`, overriding `deviceScope` (e.g. CLI `--device`).
+    pub fn range_with_devices_scope(&self, range: &str, scope: &str) -> runtime::Loaded {
         let (bundle, error) = self.range_usage(Some(range), None);
         let bundle = bundle.and_then(|bundle| {
-            let record = self.with_devices(range, object! { "payload" => bundle });
+            let record = self.with_devices_scope(range, object! { "payload" => bundle }, scope);
             record.get("payload").and_then(Json::as_object).cloned()
         });
         (bundle, error)
@@ -955,9 +961,15 @@ impl Runtime {
     /// One range's figures from its cache alone (never triggering an unlocked `range_usage` refresh), merged with the
     /// other computers' figures. Used by live ticks after their locked refresh attempt.
     pub fn range_cached_with_devices(&self, range: &str) -> runtime::Loaded {
+        let scope = self.selected_device();
+        self.range_cached_with_devices_scope(range, &scope)
+    }
+
+    /// Same as `range_cached_with_devices`, overriding `deviceScope` (e.g. CLI `--device --no-refresh`).
+    pub fn range_cached_with_devices_scope(&self, range: &str, scope: &str) -> runtime::Loaded {
         let name = self.range_cache_name(Some(range));
         let record = self.read_cache(&name);
-        let merged = self.with_devices(range, record);
+        let merged = self.with_devices_scope(range, record, scope);
         let bundle = merged.get("payload").and_then(Json::as_object).cloned();
         let error = merged.get("error").and_then(Json::as_str).map(String::from);
         (bundle, error)
@@ -1491,9 +1503,22 @@ impl Runtime {
             "allowCollapse" => settings.get("allowCollapse").cloned().unwrap_or(Json::Bool(false)),
             "expandedProviders" => settings.get("expandedProviders").cloned().unwrap_or(Json::Array(vec![])),
         };
-        // 多台电脑合并: how many other computers' figures are in, said beside the update time.
+        // 多台电脑合并: merged count plus per-machine list & active device scope (omitted on single-machine setups).
         if let Some(devices) = bundle.get("devices").and_then(Json::integer).filter(|devices| *devices > 0) {
             payload.insert("devices", devices);
+        }
+        let local_record = self.read_cache(&self.range_cache_name(Some(&key)));
+        let device_list = self.device_summaries(&key, &local_record);
+        if device_list.len() > 1 {
+            let scope = bundle.get("deviceScope").and_then(Json::as_str).unwrap_or("all");
+            payload.insert("deviceScope", scope);
+            if let Some(name) = bundle.get("deviceName").and_then(Json::as_str) {
+                payload.insert("deviceName", name);
+            }
+            if let Some(updated_at) = bundle.get("deviceUpdatedAt").and_then(Json::number) {
+                payload.insert("deviceUpdatedAt", updated_at);
+            }
+            payload.insert("deviceList", Json::Array(device_list.into_iter().map(Json::Object).collect()));
         }
         payload
     }
