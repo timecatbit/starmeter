@@ -1393,6 +1393,10 @@ impl Runtime {
         }
         let settings = self.settings();
         let range_key = dashboard.get("rangeKey").and_then(Json::as_str).map(String::from);
+        if range_key.as_deref() == Some("today") || !crate::widget::snapshot_path(Path::new(&self.state_dir)).is_file()
+        {
+            crate::widget::write_snapshot(self, &dashboard);
+        }
         object! {
             "schema" => 1, "project" => object! { "name" => PRODUCT, "url" => "https://github.com/timecatbit/starmeter" },
             "dashboard" => dashboard.clone(), "menuBarText" => self.menu_bar_value(Some(data)),

@@ -79,7 +79,11 @@ def dmg(output, identity, notary, arch):
             subprocess.run(['codesign', '--verify', '--deep', '--strict', str(installed)], check=True)
             if not (mount / 'README.txt').is_file() or os.readlink(mount / 'Applications') != '/Applications':
                 raise SystemExit('Disk image is missing the installation guide or Applications shortcut')
-            for binary in (installed / 'Contents/MacOS/Starmeter', installed / 'Contents/Resources/bin/starmeter-engine'):
+            binaries = [installed / 'Contents/MacOS/Starmeter', installed / 'Contents/Resources/bin/starmeter-engine']
+            widget_bin = installed / 'Contents/PlugIns/StarmeterWidget.appex/Contents/MacOS/StarmeterWidget'
+            if widget_bin.is_file():
+                binaries.append(widget_bin)
+            for binary in binaries:
                 found = subprocess.run(['lipo', '-archs', str(binary)], capture_output=True, text=True, check=True).stdout.split()
                 if found != [arch]:
                     raise SystemExit('%s is built for %s, not %s' % (binary.name, ' '.join(found), arch))

@@ -36,16 +36,68 @@ def npm():
     return found
 
 
-def sign(path, identity='-'):
+def sign(path, identity='-', entitlements=None, deep=True):
     """Ad hoc by default; a Developer ID signature also gets the hardened runtime and a timestamp."""
     if sys.platform != 'darwin':
         return
     options = ['--force', '--sign', identity]
     if identity != '-':
         options += ['--options', 'runtime', '--timestamp']
-    if Path(path).is_dir():
+    if entitlements:
+        options += ['--entitlements', str(entitlements)]
+    if deep and Path(path).is_dir():
         options.append('--deep')
     subprocess.run(['codesign'] + options + [str(path)], check=True, capture_output=True)
+
+
+def build_macos_widget(bundle, scratch, universal=False, target=None, identity='-'):
+    """Compiles the native SwiftUI macOS WidgetKit extension (StarmeterWidget.appex) and embeds it inside
+    Starmeter.app/Contents/PlugIns/ so users can place API balances, plans, and today's summary on the desktop."""
+    widget_dir = ROOT / 'macos-widget'
+    source = widget_dir / 'StarmeterWidget.swift'
+    if not source.is_file():
+        return
+    swiftc = shutil.which('swiftc')
+    if not swiftc:
+        return
+    sdk = subprocess.run(['xcrun', '--show-sdk-path', '--sdk', 'macosx'], capture_output=True, text=True, check=True).stdout.strip()
+    mod_cache = Path(scratch) / 'swift-mod-cache'
+    mod_cache.mkdir(parents=True, exist_ok=True)
+
+    arches = ['arm64', 'x86_64'] if universal else ['x86_64' if target == 'x86_64-apple-darwin' else 'arm64' if target == 'aarch64-apple-darwin' else os.uname().machine]
+    slices = []
+    for arch in arches:
+        out_bin = Path(scratch) / f'StarmeterWidget-{arch}'
+        subprocess.run([
+            swiftc, '-O', '-parse-as-library', '-application-extension',
+            '-module-cache-path', str(mod_cache),
+            '-target', f'{arch}-apple-macos14.0',
+            '-sdk', sdk,
+            '-framework', 'WidgetKit', '-framework', 'SwiftUI', '-framework', 'AppIntents',
+            str(source), '-o', str(out_bin),
+        ], check=True)
+        slices.append(out_bin)
+
+    appex = bundle / 'Contents' / 'PlugIns' / 'StarmeterWidget.appex'
+    macos_dir = appex / 'Contents' / 'MacOS'
+    macos_dir.mkdir(parents=True, exist_ok=True)
+    final_bin = macos_dir / 'StarmeterWidget'
+    if len(slices) > 1:
+        subprocess.run(['lipo', '-create'] + [str(s) for s in slices] + ['-output', str(final_bin)], check=True)
+    else:
+        shutil.copy2(slices[0], final_bin)
+    final_bin.chmod(0o755)
+
+    # Stamp the current workspace version into the extension's Info.plist.
+    widget_plist = plistlib.loads((widget_dir / 'Info.plist').read_bytes())
+    app_plist = plistlib.loads((bundle / 'Contents' / 'Info.plist').read_bytes())
+    ver = app_plist.get('CFBundleShortVersionString', '6.0.33')
+    widget_plist.update(CFBundleShortVersionString=ver, CFBundleVersion=ver)
+    (appex / 'Contents' / 'Info.plist').write_bytes(plistlib.dumps(widget_plist))
+
+    # Sign the sandboxed extension with its entitlements BEFORE signing the outer app bundle.
+    entitlements = widget_dir / 'StarmeterWidget.entitlements'
+    sign(appex, identity, entitlements=entitlements if entitlements.is_file() else None)
 
 
 def build_engine(output, universal=False, target=None):
@@ -151,14 +203,18 @@ def build_app(output, flavor='app', universal=False, target=None, bundles=None, 
             if flavor == 'app':
                 metadata.update(TokenMonitorStandalone=True, NSAppleEventsUsageDescription='在你点击更新 CLI 时打开终端并显示结果。')
             info.write_bytes(plistlib.dumps(metadata))
-            # codesign --deep leaves programs among the resources alone; the engine is signed on its own first.
+            if flavor == 'app':
+                build_macos_widget(bundle, scratch, universal=universal, target=target, identity=identity)
+            # Sign nested executables and PlugIns first, then sign the outer app without `--deep` when PlugIns are
+            # present so the WidgetKit extension keeps its own App Sandbox entitlements intact.
             for file in sorted((bundle / 'Contents' / 'Resources').rglob('*')):
                 if file.is_file() and not file.is_symlink():
                     with file.open('rb') as stream:
                         magic = stream.read(4)
                     if magic in MACH_O:
                         sign(file, identity)
-            sign(bundle, identity)
+            has_plugins = (bundle / 'Contents' / 'PlugIns').is_dir()
+            sign(bundle, identity, deep=not has_plugins)
             subprocess.run(['codesign', '--verify', '--deep', '--strict', str(bundle)], check=True)
             # The old bundle was removed above: ditto would merge into it, and a file the new build no longer has
             # would stay and break its seal.
