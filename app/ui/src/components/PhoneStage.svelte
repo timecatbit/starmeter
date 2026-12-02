@@ -1384,6 +1384,7 @@
   }
   .hub-all.active, .hub-all:hover { background: var(--pill); color: var(--ink); border-color: var(--star); }
   .hub-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+  .desk .hub-list, .side .hub-list { max-height: 280px; overflow-y: auto; scrollbar-width: thin; }
   .hub-card {
     display: flex; flex-direction: column; gap: 6px; text-align: left; cursor: pointer;
     padding: 12px 14px; border-radius: 16px; background: var(--glass);

@@ -928,7 +928,7 @@ fn build_series(
             if let Some(days) = merged.get("days").and_then(Json::as_array) {
                 for row in days.iter().filter_map(Json::as_object) {
                     let Some(day) = row.get("date").and_then(Json::as_str) else { continue };
-                    if day.len() < 10 {
+                    if !day.is_ascii() || day.len() < 10 {
                         continue;
                     }
                     let tok = row.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
@@ -941,8 +941,10 @@ fn build_series(
         }
         let keys: Vec<String> = buckets.keys().cloned().collect();
         let span = match (keys.first(), keys.last()) {
-            (Some(a), Some(b)) if a != b => format!("{}–{}", &a[5..], &b[5..]),
-            (Some(a), _) => a[5..].to_string(),
+            (Some(a), Some(b)) if a != b => {
+                format!("{}–{}", a.get(5..).unwrap_or(a), b.get(5..).unwrap_or(b))
+            }
+            (Some(a), _) => a.get(5..).unwrap_or(a).to_string(),
             _ => String::new(),
         };
         let mut histories: HashMap<String, Vec<Json>> = HashMap::new();

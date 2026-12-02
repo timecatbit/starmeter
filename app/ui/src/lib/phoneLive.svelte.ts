@@ -12,7 +12,7 @@
 //    turning to working.
 //
 // The figures are the panel's (Summary's tools as the live chart counts them); the sessions are 会话's rows.
-import { backend, onPhone } from './backend';
+import { backend, onHub, onPhone } from './backend';
 import { currency, legendName, money, summaryPart, tokens as tokenText } from './format';
 import { english, localize, source, t } from './i18n.svelte';
 import { GAP, IDLE_GAP, LiveFeed, RATE_TAU, readingDashboard } from './live';
@@ -226,8 +226,8 @@ export class PhoneLive {
   trouble = $state(false);
   /** When the computer was last read, on this phone's clock; 0 not yet. */
   readAt = $state(0);
-  /** User-chosen live refresh cadence in seconds (`pinInterval`, 1–5s), synced from `/api/live` or the desktop panel. */
-  interval = $state(2);
+  /** User-chosen live refresh cadence in seconds (`pinInterval`, 1–5s on desktop/phone; 15s on self-hosted Hub). */
+  interval = $state(onHub ? 15 : 2);
   /** Requests landed at the last reading, for the curve to drop in. */
   landings = $state<Landing[]>([]);
   /** Today's estimate and what the last reading added to it. */
@@ -285,10 +285,10 @@ export class PhoneLive {
    *  dropped onto the curve). */
   private round = 0;
 
-  /** Updates the polling cadence in seconds (from the user's `pinInterval` preference, clamped to 1–5s). */
+  /** Updates the polling cadence in seconds (1–5s on desktop/phone; up to 30s on self-hosted Hub). */
   setIntervalSec(seconds: number) {
     if (!Number.isFinite(seconds)) return;
-    const clamped = Math.min(5, Math.max(1, Math.round(seconds)));
+    const clamped = Math.min(onHub ? 30 : 5, Math.max(1, Math.round(seconds)));
     if (clamped !== this.interval) this.interval = clamped;
     this.feed.intervalMs = clamped * 1000;
   }
@@ -310,7 +310,11 @@ export class PhoneLive {
     let answer: LiveAnswer;
     // The first reading asks for the computer's last minutes too (a page opened or reloaded while the work goes on), and
     // the first after being away.
-    try { answer = await backend.live(this.wantHistory); } catch { if (round === this.round) this.trouble = true; return; }
+    try { answer = await backend.live(this.wantHistory); } catch (err) {
+      if (onHub && err instanceof Error && err.name === 'HubAuthError') { this.stop(); return; }
+      if (round === this.round) this.trouble = true;
+      return;
+    }
     if (this.stopped || round !== this.round) return;
     this.trouble = false;
     this.wantHistory = false;
