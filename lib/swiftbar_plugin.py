@@ -3004,8 +3004,16 @@ def devices_row():
             'children':[
                 {'label':'支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub（含无头 Linux 探针）合并多台设备用量，也可按单台机器查看；只同步工具、模型与用量数字','children':[]},
                 {'label':'','separator':True,'children':[]},
-                {'label':'选择同步文件夹…','symbol':'folder','action':['choose-sync-folder'],'children':[]},
-                {'label':'配置 WebDAV 同步…','symbol':'icloud','action':['configure-webdav'],'children':[]},
+                {'label':'同步文件夹','symbol':'folder','value':'未连接','children':[
+                    {'label':'把各台电脑指向同一个 iCloud 云盘、Dropbox 或 OneDrive 目录，自动汇总用量','children':[]},
+                    {'label':'','separator':True,'children':[]},
+                    {'label':'选择同步文件夹…','symbol':'folder','action':['choose-sync-folder'],'children':[]},
+                ]},
+                {'label':'WebDAV 同步','symbol':'icloud','value':'未连接','children':[
+                    {'label':'内置 WebDAV 客户端，支持坚果云、Alist、Nextcloud、NAS 等，无需本地挂载','children':[]},
+                    {'label':'','separator':True,'children':[]},
+                    {'label':'配置 WebDAV 同步…','symbol':'icloud','action':['configure-webdav'],'children':[]},
+                ]},
                 {'label':'自建 Hub','symbol':'server.rack','value':'未连接','children':[
                     {'label':'服务端：docker compose -f docker/hub/docker-compose.yml up -d（默认端口 9870，建议反代 HTTPS）','children':[]},
                     {'label':'Linux 探针：starmeter agent init --hub <地址> --token <Token> && starmeter agent install-service','children':[]},

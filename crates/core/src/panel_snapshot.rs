@@ -1078,6 +1078,8 @@ impl Runtime {
     /// (plus per-machine switching).
     pub fn devices_row(&self) -> Json {
         let detail = "支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub（含无头 Linux 探针）合并多台设备用量，也可按单台机器查看；只同步工具、模型与用量数字";
+        let folder_guide = "把各台电脑指向同一个 iCloud 云盘、Dropbox 或 OneDrive 目录，自动汇总用量";
+        let webdav_guide = "内置 WebDAV 客户端，支持坚果云、Alist、Nextcloud、NAS 等，无需本地挂载";
         let hub_guide_server =
             "服务端：docker compose -f docker/hub/docker-compose.yml up -d（默认端口 9870，建议反代 HTTPS）";
         let hub_guide_agent =
@@ -1086,6 +1088,30 @@ impl Runtime {
         let folder_root = self.devices_root();
         let webdav_cfg = crate::webdav::load_config(Path::new(&self.state_dir));
         let hub_cfg = crate::hub_sync::load_config(Path::new(&self.state_dir));
+        let unconfigured_folder_row = with(
+            "同步文件夹",
+            object! {
+                "symbol" => "folder",
+                "value" => "未连接",
+                "children" => Json::Array(vec![
+                    leaf(folder_guide),
+                    separator(),
+                    with("选择同步文件夹…", object! { "symbol" => "folder", "action" => action(&["choose-sync-folder"]) }),
+                ]),
+            },
+        );
+        let unconfigured_webdav_row = with(
+            "WebDAV 同步",
+            object! {
+                "symbol" => "icloud",
+                "value" => "未连接",
+                "children" => Json::Array(vec![
+                    leaf(webdav_guide),
+                    separator(),
+                    with("配置 WebDAV 同步…", object! { "symbol" => "icloud", "action" => action(&["configure-webdav"]) }),
+                ]),
+            },
+        );
         let unconfigured_hub_row = with(
             "自建 Hub",
             object! {
@@ -1108,8 +1134,8 @@ impl Runtime {
                     "children" => Json::Array(vec![
                         leaf(detail),
                         separator(),
-                        with("选择同步文件夹…", object! { "symbol" => "folder", "action" => action(&["choose-sync-folder"]) }),
-                        with("配置 WebDAV 同步…", object! { "symbol" => "icloud", "action" => action(&["configure-webdav"]) }),
+                        unconfigured_folder_row,
+                        unconfigured_webdav_row,
                         unconfigured_hub_row,
                     ]),
                 },
@@ -1124,13 +1150,20 @@ impl Runtime {
             let shown = folder.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(&folder).to_string();
             children.push(with(
                 "同步文件夹",
-                object! { "symbol" => "folder", "value" => shown, "detail" => folder.as_str(), "action" => action(&["choose-sync-folder"]) },
+                object! {
+                    "symbol" => "folder",
+                    "value" => shown,
+                    "statusLight" => "ok",
+                    "children" => Json::Array(vec![
+                        leaf(&folder),
+                        separator(),
+                        with("更改同步文件夹…", object! { "symbol" => "folder", "action" => action(&["choose-sync-folder"]) }),
+                        with("停止同步文件夹", object! { "symbol" => "trash", "action" => action(&["clear-sync-folder"]) }),
+                    ]),
+                },
             ));
         } else {
-            children.push(with(
-                "选择同步文件夹…",
-                object! { "symbol" => "folder", "action" => action(&["choose-sync-folder"]) },
-            ));
+            children.push(unconfigured_folder_row);
         }
         if let Some(cfg) = &webdav_cfg {
             let sync_state = crate::webdav::load_sync_state(Path::new(&self.cache_dir));
@@ -1152,21 +1185,19 @@ impl Runtime {
                 "WebDAV 同步",
                 object! {
                     "symbol" => "icloud",
-                    "value" => if last_err.is_some() { "同步失败" } else { "已启用" },
+                    "value" => if last_err.is_some() { "同步失败" } else { "已连接" },
                     "statusLight" => if last_err.is_some() { "fail" } else { "ok" },
-                    "detail" => dav_detail,
-                    "action" => action(&["configure-webdav"]),
+                    "children" => Json::Array(vec![
+                        leaf(&dav_detail),
+                        separator(),
+                        with("修改 WebDAV 配置…", object! { "symbol" => "icloud", "action" => action(&["configure-webdav"]) }),
+                        with("立即同步 WebDAV", object! { "symbol" => "arrow.clockwise", "action" => action(&["sync-webdav-now"]) }),
+                        with("停用 WebDAV 同步", object! { "symbol" => "trash", "action" => action(&["clear-webdav"]) }),
+                    ]),
                 },
             ));
-            children.push(with(
-                "立即同步 WebDAV",
-                object! { "symbol" => "arrow.clockwise", "action" => action(&["sync-webdav-now"]) },
-            ));
         } else {
-            children.push(with(
-                "配置 WebDAV 同步…",
-                object! { "symbol" => "icloud", "action" => action(&["configure-webdav"]) },
-            ));
+            children.push(unconfigured_webdav_row);
         }
         if let Some(cfg) = &hub_cfg {
             let sync_state = crate::hub_sync::load_sync_state(Path::new(&self.cache_dir));
@@ -1268,19 +1299,6 @@ impl Runtime {
                     "action" => if dev_id.is_empty() { Json::Null } else { action(&["set-device-scope", dev_id]) },
                 },
             ));
-        }
-        if folder_root.is_some() || webdav_cfg.is_some() {
-            children.push(separator());
-        }
-        if folder_root.is_some() {
-            children.push(with(
-                "停止同步文件夹",
-                object! { "symbol" => "trash", "action" => action(&["clear-sync-folder"]) },
-            ));
-        }
-        if webdav_cfg.is_some() {
-            children
-                .push(with("停用 WebDAV 同步", object! { "symbol" => "trash", "action" => action(&["clear-webdav"]) }));
         }
         let mut fields = object! {
             "symbol" => "arrow.left.arrow.right",
