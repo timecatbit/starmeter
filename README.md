@@ -116,18 +116,18 @@ python3 install.py
 ghcr.io/timecatbit/starmeter-hub:latest
 ```
 
-无需克隆仓库，直接运行一条命令即可启动（默认纯 HTTP 端口 `9870`，改端口只改 `-p` 左侧即可；`STARMETER_HUB_AGENT_TOKEN` 留空则首次启动自动生成并保存在数据卷的 `/data/agent-token`）：
+无需克隆仓库，也无需自己编密钥——首次启动会自动生成高强度随机密钥并持久化保存到数据目录，直接在终端/日志中打印（类似 Komari，重启不变；默认纯 HTTP 端口 `9870`，改端口改 `-p` 左侧即可）：
 
 ```sh
 docker run -d --name starmeter-hub --restart unless-stopped \
   -p 127.0.0.1:9870:9870 \
-  -e STARMETER_HUB_AGENT_TOKEN="换成长随机口令" \
-  -e STARMETER_HUB_VIEW_TOKEN="" \
   -v starmeter-hub-data:/data \
   ghcr.io/timecatbit/starmeter-hub:latest
+
+docker logs starmeter-hub   # 查看首次启动自动生成的密钥
 ```
 
-或直接新建 `docker-compose.yml` 后执行 `docker compose up -d`：
+或直接新建 `docker-compose.yml` 后执行 `docker compose up -d`（密钥自动保存在 `./data/agent-token`）：
 
 ```yaml
 services:
@@ -137,14 +137,11 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:9870:9870"
-    environment:
-      STARMETER_HUB_AGENT_TOKEN: "换成长随机口令"
-      STARMETER_HUB_VIEW_TOKEN: ""
     volumes:
       - ./data:/data
 ```
 
-如需在本地从源码构建 Docker 镜像，在仓库根目录执行 `docker compose -f docker/hub/docker-compose.yml up -d --build`；或用 Rust 1.89+ 直接编译二进制（`cargo build --release -p starmeter-hub`，Linux 需先装 `pkg-config` 和 `libssl-dev`）。公网访问请放在 Caddy / Nginx / Cloudflare Tunnel 后绑定你自己的 HTTPS 域名，完整配置见 [docker/hub/README.md](docker/hub/README.md)。
+如需在本地从源码构建：执行 `docker compose -f docker/hub/docker-compose.yml up -d --build`，或用 Rust 1.89+ 直接编译运行（Linux 需先装 `pkg-config` 和 `libssl-dev`）：`cargo build --release --locked -p starmeter-hub && ./target/release/starmeter-hub`（同样自动生成并打印密钥）。公网访问请放在 Caddy / Nginx / Cloudflare Tunnel 后绑定你自己的 HTTPS 域名，完整配置见 [docker/hub/README.md](docker/hub/README.md)。
 
 ## 更新
 

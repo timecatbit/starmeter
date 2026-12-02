@@ -29,14 +29,6 @@ const MAX_BODY_BYTES: usize = 4 << 20;
 const MAX_CONCURRENT_CONNS: usize = 64;
 const TOTAL_READ_DEADLINE: Duration = Duration::from_secs(10);
 
-#[derive(Clone)]
-struct Config {
-    listen: String,
-    data_dir: PathBuf,
-    agent_token: String,
-    view_token: Option<String>,
-}
-
 struct ServerState {
     store: HubStore,
     agent_token: String,
@@ -58,22 +50,28 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 
 /// Persists an auto-generated agent token in `<data_dir>/agent-token` (0600) so container/process restarts keep the
 /// same token instead of breaking all agents (`HUB-3`, `HUB-9`).
-fn load_or_create_agent_token(data_dir: &Path) -> Result<String, String> {
+/// Returns `(token, newly_created)`.
+fn load_or_create_agent_token(data_dir: &Path) -> Result<(String, bool), String> {
     files::make_directory(data_dir, 0o700).map_err(|e| e.to_string())?;
     let path = data_dir.join("agent-token");
     if let Ok(raw) = std::fs::read_to_string(&path) {
         let tok = raw.trim();
         if tok.len() >= 16 {
-            return Ok(tok.to_string());
+            return Ok((tok.to_string(), false));
         }
     }
     let tok = runtime::random_hex(24);
     files::replace_atomically(&path, format!("{tok}\n").as_bytes(), ".token-", || Ok(())).map_err(|e| e.to_string())?;
-    eprintln!(
-        "starmeter-hub: generated and persisted agent token in {} (set STARMETER_HUB_AGENT_TOKEN to override): {tok}",
-        path.display()
-    );
-    Ok(tok)
+    Ok((tok, true))
+}
+
+#[derive(Clone)]
+struct Config {
+    listen: String,
+    data_dir: PathBuf,
+    agent_token: String,
+    view_token: Option<String>,
+    generated_token: bool,
 }
 
 fn parse_args() -> Result<Option<Config>, String> {
@@ -113,10 +111,13 @@ fn parse_args() -> Result<Option<Config>, String> {
             other => return Err(format!("unknown argument: {other}")),
         }
     }
+    let mut generated_token = false;
     if agent_token.trim().is_empty() {
-        agent_token = load_or_create_agent_token(&data_dir)?;
+        let (tok, created) = load_or_create_agent_token(&data_dir)?;
+        agent_token = tok;
+        generated_token = created;
     }
-    Ok(Some(Config { listen, data_dir, agent_token, view_token }))
+    Ok(Some(Config { listen, data_dir, agent_token, view_token, generated_token }))
 }
 
 struct RequestHead {
@@ -604,6 +605,18 @@ fn main() {
         cfg.listen,
         cfg.data_dir.display()
     );
+    let token_path = cfg.data_dir.join("agent-token");
+    if cfg.generated_token {
+        eprintln!("================================================================");
+        eprintln!("  Starmeter Hub 首次启动，已自动生成并保存密钥（重启不变）:");
+        eprintln!("  Token: {}", cfg.agent_token);
+        eprintln!("  文件 : {}", token_path.display());
+        eprintln!("  看板 : 浏览器打开 http://{} 输入上方 Token 登录", cfg.listen);
+        eprintln!("  探针 : starmeter agent init --hub http://<你的Hub地址> --token {}", cfg.agent_token);
+        eprintln!("================================================================");
+    } else if token_path.is_file() {
+        eprintln!("starmeter-hub: using saved token from {}", token_path.display());
+    }
     let state = Arc::new(ServerState { store, agent_token: cfg.agent_token, view_token: cfg.view_token });
     let active = Arc::new(AtomicUsize::new(0));
     for mut incoming in listener.incoming().flatten() {

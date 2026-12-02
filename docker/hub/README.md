@@ -22,18 +22,24 @@
 ghcr.io/timecatbit/starmeter-hub:latest
 ```
 
-### 一条命令直接启动（无需克隆仓库）
+无需手动写密钥，也无需克隆仓库——**首次启动会自动生成随机密钥并持久化保存**（类似 Komari，重启不变）：
+
+### 一条命令直接启动
 
 ```sh
 docker run -d --name starmeter-hub --restart unless-stopped \
   -p 127.0.0.1:9870:9870 \
-  -e STARMETER_HUB_AGENT_TOKEN="换成长随机口令" \
-  -e STARMETER_HUB_VIEW_TOKEN="" \
   -v starmeter-hub-data:/data \
   ghcr.io/timecatbit/starmeter-hub:latest
 ```
 
-### 使用 Docker Compose（无需克隆仓库）
+查看自动生成的密钥（桌面端、Linux 探针和网页看板共用）：
+
+```sh
+docker logs starmeter-hub
+```
+
+### 使用 Docker Compose
 
 在服务器上新建一份 `docker-compose.yml`：
 
@@ -46,30 +52,20 @@ services:
     ports:
       # 如需改端口，把左边的 9870 改成你想要的端口；公网访问请配合反代上 HTTPS
       - "127.0.0.1:9870:9870"
-    environment:
-      # 留空则首次启动自动生成并持久化到 ./data/agent-token
-      STARMETER_HUB_AGENT_TOKEN: "换成长随机口令"
-      # 可选：独立的只读网页看板口令
-      STARMETER_HUB_VIEW_TOKEN: ""
     volumes:
       - ./data:/data
 ```
 
-启动服务：
+启动并查看自动生成的密钥：
 
 ```sh
 docker compose up -d
-```
-
-如果 `STARMETER_HUB_AGENT_TOKEN` 留空，查看首次自动生成的口令：
-
-```sh
 cat ./data/agent-token
 ```
 
 ### 在仓库内从源码本地构建镜像
 
-如果你已克隆本仓库并想自己从源码构建镜像（同目录可放 `.env` 设置 `STARMETER_HUB_PORT` / `STARMETER_HUB_BIND` / `STARMETER_HUB_AGENT_TOKEN`）：
+如果你已克隆本仓库并想自己从源码构建镜像（同目录可选放 `.env` 改 `STARMETER_HUB_PORT` / `STARMETER_HUB_BIND`）：
 
 ```sh
 docker compose -f docker/hub/docker-compose.yml up -d --build
@@ -85,25 +81,23 @@ docker compose -f docker/hub/docker-compose.yml up -d --build
 sudo apt update && sudo apt install -y pkg-config libssl-dev
 ```
 
-构建并运行：
+构建并直接运行（无需传密钥，首次启动自动生成并打印密钥，同时保存在 `./starmeter-hub-data/agent-token`）：
 
 ```sh
 cargo build --release --locked -p starmeter-hub
-./target/release/starmeter-hub \
-  --listen 127.0.0.1:9870 \
-  --data ./starmeter-hub-data \
-  --agent-token "<上报口令>" \
-  --view-token "<只读看板口令>"
+./target/release/starmeter-hub
 ```
 
-常用参数与环境变量：
+如需自定义端口或数据目录，只需加上 `--listen` / `--data`（例如 `./target/release/starmeter-hub --listen 127.0.0.1:18080`）。
+
+常用参数与环境变量（全部可选）：
 
 | 参数 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `--listen <HOST:PORT>` | `STARMETER_HUB_LISTEN` | `0.0.0.0:9870` | 监听地址与端口 |
-| `--data <DIR>` | `STARMETER_HUB_DATA` | `./starmeter-hub-data` | SQLite 数据目录 |
-| `--agent-token <TOKEN>` | `STARMETER_HUB_AGENT_TOKEN` | 自动生成并持久化 | 桌面端与探针上报口令 |
-| `--view-token <TOKEN>` | `STARMETER_HUB_VIEW_TOKEN` | 同 `AGENT_TOKEN` | 网页看板只读口令 |
+| `--data <DIR>` | `STARMETER_HUB_DATA` | `./starmeter-hub-data` | SQLite 数据与密钥保存目录 |
+| `--agent-token <TOKEN>` | `STARMETER_HUB_AGENT_TOKEN` | 首次启动自动生成并持久化 | 自定义上报口令（一般无需填写） |
+| `--view-token <TOKEN>` | `STARMETER_HUB_VIEW_TOKEN` | 同自动生成的口令 | 可选：单独的只读网页看板口令 |
 
 ---
 

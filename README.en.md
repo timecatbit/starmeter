@@ -116,18 +116,18 @@ Prebuilt multi-arch image (`linux/amd64`, `linux/arm64`):
 ghcr.io/timecatbit/starmeter-hub:latest
 ```
 
-No need to clone the repo — start directly with one command (plain HTTP on port `9870` by default; change the left side of `-p` to use another host port; leave `STARMETER_HUB_AGENT_TOKEN` empty to auto-generate and persist one in `/data/agent-token`):
+No need to clone the repo or invent a token — on first start Hub automatically generates a random key, persists it in the data folder, and prints it to the logs (plain HTTP on port `9870` by default; change the left side of `-p` to use another host port):
 
 ```sh
 docker run -d --name starmeter-hub --restart unless-stopped \
   -p 127.0.0.1:9870:9870 \
-  -e STARMETER_HUB_AGENT_TOKEN="replace-with-a-long-random-token" \
-  -e STARMETER_HUB_VIEW_TOKEN="" \
   -v starmeter-hub-data:/data \
   ghcr.io/timecatbit/starmeter-hub:latest
+
+docker logs starmeter-hub   # see the auto-generated key
 ```
 
-Or save a standalone `docker-compose.yml` and run `docker compose up -d`:
+Or save a standalone `docker-compose.yml` and run `docker compose up -d` (the key is saved to `./data/agent-token`):
 
 ```yaml
 services:
@@ -137,14 +137,11 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:9870:9870"
-    environment:
-      STARMETER_HUB_AGENT_TOKEN: "replace-with-a-long-random-token"
-      STARMETER_HUB_VIEW_TOKEN: ""
     volumes:
       - ./data:/data
 ```
 
-To build the Docker image locally from source instead, run `docker compose -f docker/hub/docker-compose.yml up -d --build` in the repo root, or build the binary with **Rust 1.89+** (`cargo build --release -p starmeter-hub`; Linux also needs `pkg-config` and `libssl-dev`). For public access, put it behind Caddy, Nginx or Cloudflare Tunnel on your own HTTPS domain — full examples are in [docker/hub/README.md](docker/hub/README.md).
+To build locally from source instead, run `docker compose -f docker/hub/docker-compose.yml up -d --build` in the repo root, or build and run the binary with **Rust 1.89+** (`cargo build --release --locked -p starmeter-hub && ./target/release/starmeter-hub`; Linux also needs `pkg-config` and `libssl-dev`, and it auto-generates & prints the key the same way). For public access, put it behind Caddy, Nginx or Cloudflare Tunnel on your own HTTPS domain — full examples are in [docker/hub/README.md](docker/hub/README.md).
 
 ## Updates
 
