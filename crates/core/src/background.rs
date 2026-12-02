@@ -732,8 +732,8 @@ impl Runtime {
         if settings.get("menuBar") == Some(&Json::from("cost")) && key != "today" && range_due("today", 60.0) {
             due.push("today".into());
         }
-        // 多台电脑合并: every range is kept to ten minutes for this computer's file in the folder.
-        if self.devices_root().is_some() {
+        // 多台电脑合并: every range is kept to ten minutes for folder / WebDAV / Hub device sync.
+        if self.devices_sync_enabled() {
             for (range, _) in RANGES {
                 if range != key && !due.iter().any(|known| known == range) && range_due(range, 600.0) {
                     due.push(range.to_string());

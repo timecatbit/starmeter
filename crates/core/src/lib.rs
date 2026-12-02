@@ -51,6 +51,7 @@ pub mod time;
 pub mod tool_sessions;
 pub mod update_products;
 pub mod updates;
+pub mod webdav;
 pub mod wsl;
 pub mod zstd;
 

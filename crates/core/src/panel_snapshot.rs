@@ -1074,39 +1074,83 @@ impl Runtime {
             .collect()
     }
 
-    /// 多台电脑合并 on the 数据 page: the folder, this computer's name, the other computers heard from, and the way
-    /// out. Before a folder is picked, what it does and the one way in.
+    /// 多台电脑合并 on the 数据 page: supports synced folder and built-in WebDAV (plus per-machine switching).
     pub fn devices_row(&self) -> Json {
-        let detail = "每台电脑都选同一个同步文件夹（iCloud 云盘、Dropbox、OneDrive…），各自写一份用量，合起来显示；文件里只有工具、模型和用量数字";
-        let Some(root) = self.devices_root() else {
+        let detail = "支持同步文件夹（iCloud、Dropbox、OneDrive…）或 WebDAV（坚果云、Alist、NAS…）合并多台电脑用量，也可按单台机器查看；只同步工具、模型与用量数字";
+        let folder_root = self.devices_root();
+        let webdav_cfg = crate::webdav::load_config(Path::new(&self.state_dir));
+        if folder_root.is_none() && webdav_cfg.is_none() {
             return with(
                 "多台电脑合并",
                 object! {
                     "symbol" => "arrow.left.arrow.right", "value" => "未设置", "detail" => detail,
                     "children" => Json::Array(vec![
                         with("选择同步文件夹…", object! { "symbol" => "folder", "action" => action(&["choose-sync-folder"]) }),
+                        with("配置 WebDAV 同步…", object! { "symbol" => "icloud", "action" => action(&["configure-webdav"]) }),
                     ]),
                 },
             );
-        };
-        let folder = root.parent().map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
-        let shown = folder.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(&folder).to_string();
+        }
         let others = self.other_devices();
         let active_scope = self.selected_device();
         let now = now();
-        let mut children = vec![
-            with(
+        let mut children = Vec::new();
+        if let Some(root) = &folder_root {
+            let folder = root.parent().map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
+            let shown = folder.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(&folder).to_string();
+            children.push(with(
                 "同步文件夹",
                 object! { "symbol" => "folder", "value" => shown, "detail" => folder.as_str(), "action" => action(&["choose-sync-folder"]) },
-            ),
-            with(
-                "本机名称…",
-                object! { "symbol" => "pencil", "value" => self.device_name(), "action" => action(&["set-device-name"]) },
-            ),
-            separator(),
-        ];
+            ));
+        } else {
+            children.push(with(
+                "选择同步文件夹…",
+                object! { "symbol" => "folder", "action" => action(&["choose-sync-folder"]) },
+            ));
+        }
+        if let Some(cfg) = &webdav_cfg {
+            let sync_state = crate::webdav::load_sync_state(Path::new(&self.cache_dir));
+            let last_err = sync_state.get("lastError").and_then(Json::as_str);
+            let last_ok = sync_state.get("lastOkAt").and_then(Json::number);
+            let dav_detail = if let Some(err) = last_err {
+                err.to_string()
+            } else if let Some(ok_at) = last_ok {
+                let mins = ((now - ok_at).max(0.0) / 60.0) as i64;
+                if mins < 1 {
+                    format!("{} · 刚刚同步", cfg.display_url())
+                } else {
+                    format!("{} · {mins} 分钟前同步", cfg.display_url())
+                }
+            } else {
+                cfg.display_url()
+            };
+            children.push(with(
+                "WebDAV 同步",
+                object! {
+                    "symbol" => "icloud",
+                    "value" => if last_err.is_some() { "同步失败" } else { "已启用" },
+                    "statusLight" => if last_err.is_some() { "fail" } else { "ok" },
+                    "detail" => dav_detail,
+                    "action" => action(&["configure-webdav"]),
+                },
+            ));
+            children.push(with(
+                "立即同步 WebDAV",
+                object! { "symbol" => "arrow.clockwise", "action" => action(&["sync-webdav-now"]) },
+            ));
+        } else {
+            children.push(with(
+                "配置 WebDAV 同步…",
+                object! { "symbol" => "icloud", "action" => action(&["configure-webdav"]) },
+            ));
+        }
+        children.push(with(
+            "本机名称…",
+            object! { "symbol" => "pencil", "value" => self.device_name(), "action" => action(&["set-device-name"]) },
+        ));
+        children.push(separator());
         if others.is_empty() {
-            children.push(leaf("其他电脑选同一个文件夹后会出现在这里"));
+            children.push(leaf("其他电脑连上同一目录或 WebDAV 后会出现在这里"));
         } else {
             children.push(with(
                 &format!("全部 {} 台电脑（合并）", others.len() + 1),
@@ -1139,7 +1183,6 @@ impl Runtime {
             } else {
                 format!("{} 天前同步", minutes / 1440)
             };
-            // The tools it counted this month, by the names the homepage uses.
             let tools: Vec<String> = device
                 .get("ranges")
                 .and_then(|ranges| ranges.get("month"))
@@ -1167,7 +1210,16 @@ impl Runtime {
             ));
         }
         children.push(separator());
-        children.push(with("停止合并", object! { "symbol" => "trash", "action" => action(&["clear-sync-folder"]) }));
+        if folder_root.is_some() {
+            children.push(with(
+                "停止同步文件夹",
+                object! { "symbol" => "trash", "action" => action(&["clear-sync-folder"]) },
+            ));
+        }
+        if webdav_cfg.is_some() {
+            children
+                .push(with("停用 WebDAV 同步", object! { "symbol" => "trash", "action" => action(&["clear-webdav"]) }));
+        }
         with(
             "多台电脑合并",
             object! {

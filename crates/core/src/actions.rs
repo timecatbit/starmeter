@@ -1097,6 +1097,75 @@ impl Runtime {
             "set-device-scope" => {
                 self.update("device-scope", Some(&one()), None)?;
             }
+            "configure-webdav" => {
+                let state = Path::new(&self.state_dir);
+                let prev = crate::webdav::load_config(state);
+                let default_url =
+                    prev.as_ref().map(|c| c.url.as_str()).unwrap_or("https://dav.jianguoyun.com/dav/starmeter");
+                let Some(url) = self.host.text_dialog(
+                    "输入 WebDAV 目录地址（如坚果云、Alist、群晖/飞牛 NAS 或 Nextcloud；将自动在其下创建 starmeter-devices/）",
+                    default_url,
+                    false,
+                    "WebDAV 同步地址",
+                ) else {
+                    return Ok(0);
+                };
+                let url = url.trim().to_string();
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    self.host.error("WebDAV 地址无效", "请输入以 http:// 或 https:// 开头的 WebDAV 目录地址。");
+                    return Ok(0);
+                }
+                let default_user = prev.as_ref().map(|c| c.username.as_str()).unwrap_or("");
+                let Some(username) =
+                    self.host.text_dialog("输入 WebDAV 账号（如无需认证可留空）", default_user, false, "WebDAV 账号")
+                else {
+                    return Ok(0);
+                };
+                let Some(password) = self.host.text_dialog(
+                    "输入 WebDAV 应用密码（仅加密权限保存于本机 keys/，不上传也不进偏好）",
+                    "",
+                    true,
+                    "WebDAV 密码",
+                ) else {
+                    return Ok(0);
+                };
+                let cfg = crate::webdav::WebDavConfig {
+                    url,
+                    username: username.trim().to_string(),
+                    password: if password.is_empty() { prev.map(|c| c.password).unwrap_or_default() } else { password },
+                };
+                if let Err(err) = crate::webdav::test_connection(&cfg) {
+                    self.host.error("WebDAV 连接失败", &err);
+                    return Ok(0);
+                }
+                if let Err(err) = crate::webdav::save_config(state, &cfg) {
+                    self.host.error("保存 WebDAV 配置失败", &err);
+                    return Ok(0);
+                }
+                self.publish_device(true);
+                self.schedule_background_refresh();
+            }
+            "sync-webdav-now" => {
+                let bytes = Json::Object(self.build_device_payload()).serialized().into_bytes();
+                if let Err(err) = crate::webdav::sync_now(self, &bytes, true) {
+                    self.host.error("WebDAV 同步失败", &err);
+                }
+            }
+            "clear-webdav" => {
+                if self.confirm(
+                    "停用 WebDAV 同步？",
+                    "将删除本机保存在 WebDAV 的用量文件与本地密码副本，其他电脑不再计入本机。",
+                    "停用 WebDAV",
+                ) {
+                    let state = Path::new(&self.state_dir);
+                    let cache = Path::new(&self.cache_dir);
+                    crate::webdav::delete_remote_device(state, &self.device_id());
+                    crate::webdav::clear_config(state, cache);
+                    if !self.devices_sync_enabled() {
+                        self.update("device-scope", Some("all"), None)?;
+                    }
+                }
+            }
             "clear-sync-folder" => {
                 if self.confirm(
                     "停止合并多台电脑？",
@@ -1105,7 +1174,9 @@ impl Runtime {
                 ) {
                     self.leave_devices();
                     self.update("sync-folder", Some(""), None)?;
-                    self.update("device-scope", Some("all"), None)?;
+                    if !self.devices_sync_enabled() {
+                        self.update("device-scope", Some("all"), None)?;
+                    }
                 }
             }
             "refresh-source" => self.refresh_resource(&one())?,

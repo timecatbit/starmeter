@@ -207,20 +207,20 @@ impl Runtime {
             .unwrap_or_else(|| "这台电脑".into())
     }
 
-    /// This computer's file: what Summary counts of every range read so far, written at most every ten minutes
-    /// (`force` writes now). The other computers' figures are never written back.
-    pub fn publish_device(&self, force: bool) -> bool {
-        let Some(root) = self.devices_root() else { return false };
+    /// Whether built-in WebDAV multi-device sync is configured.
+    pub fn webdav_configured(&self) -> bool {
+        crate::webdav::load_config(Path::new(&self.state_dir)).is_some()
+    }
+
+    /// Whether any multi-device sync transport (synced folder, WebDAV, or Hub) is active.
+    pub fn devices_sync_enabled(&self) -> bool {
+        self.devices_root().is_some() || self.webdav_configured()
+    }
+
+    /// Builds this computer's sanitized device usage payload (shared by Folder, WebDAV, and Hub).
+    pub fn build_device_payload(&self) -> Object {
         let id = self.device_id();
-        let path = root.join(format!("{id}.json"));
         let now = now();
-        if !force
-            && let Some(written) = read_object(&path).and_then(|file| file.get("updatedAt").and_then(Json::number))
-            && now - written < WRITE_EVERY
-            && written <= now
-        {
-            return false;
-        }
         let mut ranges = Object::new();
         let zone = self.local_zone();
         for (key, _) in RANGES {
@@ -272,40 +272,82 @@ impl Runtime {
                 },
             );
         }
-        let file = object! {
+        object! {
             "schema" => SCHEMA, "device" => id.as_str(), "name" => self.device_name(), "version" => runtime::VERSION,
             "updatedAt" => now, "ranges" => ranges,
-        };
-        if files::make_directory(&root, 0o700).is_err() {
-            return false;
         }
-        files::replace_atomically(&path, Json::Object(file).serialized().as_bytes(), ".device-", || Ok(())).is_ok()
     }
 
-    /// The other computers' files, newest first, one each; this computer's own is left out. A cloud drive keeps a
-    /// conflicted copy of a file under another name (`…sync-conflict….json`, `… (conflicted copy).json`), so a computer
-    /// is known by the device the file names, not by the file's name: a copy counted it twice, or this one as another.
+    /// Publishes this computer's device snapshot to the local sync folder and/or WebDAV (`force` bypasses interval
+    /// throttle). The other computers' figures are never written back.
+    pub fn publish_device(&self, force: bool) -> bool {
+        let mut published = false;
+        let mut serialized: Option<Vec<u8>> = None;
+
+        if let Some(root) = self.devices_root() {
+            let id = self.device_id();
+            let path = root.join(format!("{id}.json"));
+            let now = now();
+            let due = force
+                || !read_object(&path)
+                    .and_then(|file| file.get("updatedAt").and_then(Json::number))
+                    .is_some_and(|written| now - written < WRITE_EVERY && written <= now);
+            if due && files::make_directory(&root, 0o700).is_ok() {
+                let bytes = serialized
+                    .get_or_insert_with(|| Json::Object(self.build_device_payload()).serialized().into_bytes());
+                if files::replace_atomically(&path, bytes, ".device-", || Ok(())).is_ok() {
+                    published = true;
+                }
+            }
+        }
+
+        if self.webdav_configured() {
+            let bytes =
+                serialized.get_or_insert_with(|| Json::Object(self.build_device_payload()).serialized().into_bytes());
+            if crate::webdav::sync_now(self, bytes, force).is_ok() {
+                published = true;
+            }
+        }
+
+        published
+    }
+
+    /// The other computers' files across all configured sync roots (local folder + WebDAV cache mirror), newest first,
+    /// deduplicated by device id; this computer's own is always excluded.
     pub fn other_devices(&self) -> Vec<Object> {
-        let Some(root) = self.devices_root() else { return vec![] };
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Some(root) = self.devices_root() {
+            roots.push(root);
+        }
+        if self.webdav_configured() {
+            let mirror = crate::webdav::cache_dir(Path::new(&self.cache_dir));
+            if mirror.is_dir() {
+                roots.push(mirror);
+            }
+        }
+        if roots.is_empty() {
+            return vec![];
+        }
         let id = self.device_id();
         let mine = format!("{id}.json");
-        let mut found: Vec<Object> = std::fs::read_dir(&root)
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .filter(|entry| {
-                        let name = entry.file_name().to_string_lossy().into_owned();
-                        name.ends_with(".json") && !name.starts_with('.') && name != mine
-                    })
-                    .filter_map(|entry| read_object(&entry.path()))
-                    .filter(|file| {
-                        file.get("schema") == Some(&Json::Int(SCHEMA))
-                            && file.get("ranges").and_then(Json::as_object).is_some()
-                            && file.get("updatedAt").and_then(Json::number).is_some()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut found: Vec<Object> = Vec::new();
+        for root in roots {
+            if let Ok(entries) = std::fs::read_dir(&root) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if !(name.ends_with(".json") && !name.starts_with('.') && name != mine) {
+                        continue;
+                    }
+                    if let Some(file) = read_object(&entry.path())
+                        && file.get("schema") == Some(&Json::Int(SCHEMA))
+                        && file.get("ranges").and_then(Json::as_object).is_some()
+                        && file.get("updatedAt").and_then(Json::number).is_some()
+                    {
+                        found.push(file);
+                    }
+                }
+            }
+        }
         found.sort_by(|a, b| {
             let at = |file: &Object| file.get("updatedAt").and_then(Json::number).unwrap_or(0.0);
             at(b).total_cmp(&at(a))
