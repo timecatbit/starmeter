@@ -82,7 +82,7 @@ export class HubReader {
           }
         }
         const stamp = [statsRoute,value.usageVersion,Math.floor(value.now/3600)].join('/');
-        if (!live && !loading && (stamp !== this.snapshotKey || justOpened)) void statistics(stamp);
+        if (!live && !loading && (!this.snapshot || stamp !== this.snapshotKey || justOpened)) void statistics(stamp);
       } catch (e) {
         if (abort.signal.aborted || denied(e)) return;
         this.trouble=true;

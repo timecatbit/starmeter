@@ -75,6 +75,32 @@ test('Devices, status polling, conditional snapshots, scoped live and background
   expect(h.legacyCalls).toBe(0);
 });
 
+test('returning before the device snapshot arrives restores the fleet chart at the same usage version',async({page})=>{
+  const h=await hub(page);
+  await page.goto('/#l=en');
+  const chart=page.locator('.hero-pane .curve svg.chart');
+  await expect(chart).toBeVisible();
+  const deviceRequest=page.waitForRequest(req=>{
+    const url=new URL(req.url());
+    return url.pathname==='/api/v1/snapshot' && url.searchParams.has('device');
+  });
+  let resume!:()=>void;
+  const hold=new Promise<void>(resolve=>{resume=resolve;});
+  await page.route('**/api/v1/snapshot?**',async route=>{
+    if(!new URL(route.request().url()).searchParams.has('device')) return route.fallback();
+    await hold;
+    await route.abort().catch(()=>{});
+  });
+  try {
+    await page.locator('.machine').first().click();
+    await deviceRequest;
+    await page.locator('button.back').click();
+    await expect(chart).toBeVisible();
+    await expect(page.locator('.hub button.icon[aria-label]').first()).toBeVisible();
+    expect(h.snapshots).toHaveLength(2);
+  } finally { resume(); }
+});
+
 test('offline devices keep their last five minutes of samples without showing a current rate',async({page})=>{
   const h=await hub(page);
   h.deviceCount=1;
