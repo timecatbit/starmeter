@@ -280,7 +280,7 @@ const CURRENT_INDEXES: [&str; 7] = [
     "harness-v7-codex-",
     "harness-v6-qoder-",
     "harness-v8-magpie-",
-    "harness-gemini-v5-",
+    crate::harness::GEMINI_INDEX_PREFIX,
     "harness-gateway-v2-",
 ];
 const RETIRED_INDEXES: [&str; 6] = [

@@ -1045,6 +1045,8 @@ pub(crate) fn gemini_files(root: &str) -> Vec<String> {
     sorted_paths(found.into_iter().collect())
 }
 
+pub(crate) const GEMINI_INDEX_PREFIX: &str = "harness-gemini-v6-";
+
 /// Gemini's usage on this computer: Gemini CLI's JSON and JSONL sessions (spent rewinds included) and Antigravity's
 /// conversations (the app's, the agy CLI's and the IDE's), all under the Gemini root.
 #[allow(clippy::too_many_arguments)]
@@ -1069,8 +1071,8 @@ pub fn gemini_usage(
         return Ok(object! { "error" => "暂无 Gemini 用量记录" });
     }
     // v3: Antigravity's models are kept by the API model they name (antigravity_model); v4: each of its generations
-    // says how exactly its time is known (AGY-1); v5: its project, from its workspace. Older readings are read again.
-    let target = cache.join(format!("harness-gemini-v5-{}.sqlite3", root_identity(&root)));
+    // says how exactly its time is known (AGY-1); v5: its project, from its workspace; v6: the effort recorded with the generation.
+    let target = cache.join(format!("{GEMINI_INDEX_PREFIX}{}.sqlite3", root_identity(&root)));
     files::make_directory(cache, 0o700)?;
     let db = Database::open(&target, 10.0, Mode::ReadWrite)?;
     files::owner_only(&target);
@@ -1143,9 +1145,7 @@ pub fn gemini_usage(
         {
             continue;
         }
-        if (mtime as f64) / 1e9 < start {
-            continue;
-        }
+        // Index changed stores even outside the card range so the request archive can backfill on upgrade.
         match antigravity_file(path, mtime as f64 / 1e9) {
             Ok(events) => keep(&file_id, &events, size, mtime)?,
             Err(_) => errors += 1,
@@ -1353,14 +1353,18 @@ fn proto_moment(bytes: &[u8]) -> Option<f64> {
 /// The API model an Antigravity id names. Google writes its ids as the model and the thinking level chosen
 /// (claude-opus-5-5-medium, gemini-3.8-flash-high, gpt-oss-120b-medium), which no price table carries; an Orchestrator
 /// runs on the Gemini 4 model it is named for (its own catalog lists gemini-pro-orchestrator as Carbon's).
-fn antigravity_model(id: &str) -> String {
-    let id = id.to_lowercase();
-    let base = ["-xhigh", "-high", "-medium", "-low"].iter().find_map(|level| id.strip_suffix(level)).unwrap_or(&id);
-    match base.strip_prefix("gemini-pro-orchestrator") {
+fn antigravity_model(id: &str) -> (String, Option<String>) {
+    let id = id.to_ascii_lowercase();
+    let (base, effort) = match id.rsplit_once('-') {
+        Some((model, level @ ("low" | "medium" | "high" | "xhigh"))) => (model, Some(level.to_owned())),
+        _ => (id.as_str(), None),
+    };
+    let model = match base.strip_prefix("gemini-pro-orchestrator") {
         Some("") => "gemini-4-carbon".into(),
         Some(variant) if variant.starts_with('-') => format!("gemini-4{variant}"),
         _ => base.to_string(),
-    }
+    };
+    (model, effort)
 }
 
 /// The model a generation's display name names when it has no id of its own, in the ids' own form: Gemini 4 Carbon
@@ -1372,6 +1376,20 @@ fn display_model(name: &str) -> String {
     }
     let id = base.trim().to_lowercase().split_whitespace().collect::<Vec<_>>().join("-");
     if id.starts_with("claude-") { id.replace('.', "-") } else { id }
+}
+
+/// Some generation IDs omit the tier even though the same generation's display name includes it.
+fn generation_model(id: Option<&str>, name: Option<&str>) -> (Option<String>, Option<String>) {
+    let (model, suffix) = match id {
+        Some(id) => {
+            let (model, effort) = antigravity_model(id);
+            (Some(model), effort)
+        }
+        None => (name.map(display_model), None),
+    };
+    let label =
+        name.and_then(|n| n.strip_suffix(')')?.rsplit_once(" (")).map(|(_, level)| level.trim().to_ascii_lowercase());
+    (model, suffix.or_else(|| label.filter(|level| tally::effort_level(level).is_some())))
 }
 
 /// Real user prompt timestamps (`step_type = 14`) in an Antigravity conversation store, ordered oldest first.
@@ -1467,9 +1485,8 @@ fn antigravity_file(path: &str, changed: f64) -> Result<Vec<Event>, FileError> {
         } else {
             (changed, 0)
         };
-        let model = proto_text(&generation, 19)
-            .map(|id| antigravity_model(&id))
-            .or_else(|| proto_text(&generation, 21).map(|name| display_model(&name)));
+        let (model, effort) =
+            generation_model(proto_text(&generation, 19).as_deref(), proto_text(&generation, 21).as_deref());
         let count = |number| Json::Int(proto_number(&usage, number).unwrap_or(0) as i64);
         let mut event = metrics(
             model.map(Json::from).as_ref(),
@@ -1485,6 +1502,9 @@ fn antigravity_file(path: &str, changed: f64) -> Result<Vec<Event>, FileError> {
         event.insert("timestamp", at);
         event.insert("provider", "google");
         event.insert("timing", timing);
+        if let Some(level) = effort {
+            event.insert("effort", level);
+        }
         if let Some(project) = &project {
             event.insert("project", project.as_str());
         }
@@ -1755,7 +1775,7 @@ mod tests {
             ("gemini-pro-orchestrator-argon", "gemini-4-argon"),
             ("Gemini-4-Hydrogen-High", "gemini-4-hydrogen"),
         ] {
-            assert_eq!(antigravity_model(id), model, "{id}");
+            assert_eq!(antigravity_model(id).0, model, "{id}");
         }
         for (name, model) in [
             ("Claude Opus 5.5 (Medium)", "claude-opus-5-5"),
@@ -1764,6 +1784,21 @@ mod tests {
             ("GPT-OSS 120B (Medium)", "gpt-oss-120b"),
         ] {
             assert_eq!(display_model(name), model, "{name}");
+        }
+    }
+
+    #[test]
+    fn generation_effort_uses_only_the_recorded_level() {
+        for (id, label, model, level) in [
+            (Some("gemini-4-neon"), Some("Gemini 4 Neon (High)"), "gemini-4-neon", Some("high")),
+            (Some("gemini-4-neon"), Some("Gemini 4 Neon (Medium)"), "gemini-4-neon", Some("medium")),
+            (None, Some("Gemini 4 Neon (High)"), "gemini-4-neon", Some("high")),
+            (Some("gemini-4-neon-xhigh"), None, "gemini-4-neon", Some("xhigh")),
+            (None, Some("Orchestrator (Neon)"), "gemini-4-neon", None),
+            (Some("gemini-4-neon"), None, "gemini-4-neon", None),
+        ] {
+            let pair = super::generation_model(id, label);
+            assert_eq!((pair.0.as_deref(), pair.1.as_deref()), (Some(model), level));
         }
     }
 

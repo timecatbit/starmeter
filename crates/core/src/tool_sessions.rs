@@ -344,7 +344,7 @@ fn gemini_cli_running(path: &str) -> Option<bool> {
 /// and the like, each a conversation of its own with no title) are part of that task's session, as Antigravity shows
 /// them: their requests counted in it, and it running while any of them is (用户：反重力会启动很多会话).
 fn gemini_records(cache: &Path, root: &str, since: f64) -> Vec<Record> {
-    let index = cache.join(format!("harness-gemini-v5-{}.sqlite3", harness::root_identity(root)));
+    let index = cache.join(format!("{}{}.sqlite3", harness::GEMINI_INDEX_PREFIX, harness::root_identity(root)));
     let Some(db) = open_index(&index) else { return vec![] };
     let mut records: Vec<Record> = harness::gemini_files(root)
         .into_iter()
@@ -643,12 +643,16 @@ fn session_of(
     if running && prompt_index < prompts.len() {
         turns.push(turn(Json::Double(*prompts.last().expect("prompt"))));
     }
+    // A new prompt can arrive before its first generation reports a model setting.
+    let effort = latest
+        .filter(|event| prompts.last().is_none_or(|at| number(event, "timestamp") >= *at))
+        .and_then(|event| crate::tally::reasoning_effort(event.get("effort")));
     let started = events.first().map_or(Json::Null, |event| Json::Double(number(event, "timestamp")));
     Some(object! {
         "tool" => tool, "module" => module, "id" => hash(&record.key),
         "title" => record.title.map_or(Json::Null, Json::from), "project" => project,
         "model" => latest.and_then(|event| text_of(event.get("model"))).map_or(Json::Null, Json::from),
-        "effort" => Json::Null, "context" => Json::Null,
+        "effort" => effort, "context" => Json::Null,
         "state" => if running { "running" } else { "waiting" }, "started" => started, "at" => record.changed,
         "turns" => Json::Array(last_turns(turns)),
         "spent" => object! {
@@ -1130,6 +1134,23 @@ mod tests {
         let session =
             session_of("WorkBuddy", "workbuddy", record(now - 90.0, events), now, &price, &ranges, &zone).unwrap();
         assert_eq!(session.get("state"), Some(&Json::from("waiting")));
+    }
+
+    #[test]
+    fn an_antigravity_session_shows_only_its_latest_requests_effort() {
+        let now = 1_800_000_000.0;
+        let mut first = event(now - 20.0, "gemini-4-neon", 1, None);
+        first.insert("effort", "high");
+        let mut next = event(now - 10.0, "gemini-4-neon", 1, None);
+        for (level, next_prompt, expected) in
+            [(Some("medium"), false, Some("medium")), (None, false, None), (Some("medium"), true, None)]
+        {
+            next.insert("effort", level);
+            let mut chat = record(now, vec![first.clone(), next.clone()]);
+            chat.prompts = Some(if next_prompt { vec![now - 30.0, now - 2.0] } else { vec![now - 30.0] });
+            let session = session_of("Gemini", "gemini", chat, now, &|_| None, &[], &TimeZone::UTC).unwrap();
+            assert_eq!(session.get("effort").and_then(Json::as_str), expected);
+        }
     }
 
     #[test]

@@ -198,7 +198,7 @@ fn classify_index(name: &str) -> Option<&'static str> {
     if name.starts_with("claude-app-usage-v6-") {
         return Some("claude");
     }
-    if name.starts_with("harness-gemini-v5-") {
+    if name.starts_with(harness::GEMINI_INDEX_PREFIX) {
         return Some("gemini");
     }
     for source in ["magpie", "codex", "qoder", "workbuddy", "deepseek-harness"] {
@@ -820,7 +820,12 @@ fn sync_harness_index(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from)
-            .or_else(|| Some(tool_name(source).to_string()));
+            .or_else(|| {
+                Some(
+                    if source == "gemini" && event.contains_key("timing") { "Antigravity" } else { tool_name(source) }
+                        .to_string(),
+                )
+            });
         let req_model = event.get("requestedModel").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty());
         let provider = event.get("provider").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty());
         let account = event.get("account").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty());
@@ -1500,6 +1505,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn antigravity_history_keeps_the_gemini_source_and_each_requests_level() {
+        let root = temp_dir("antigravity-effort");
+        let state = root.join("state");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let path = cache.join(format!("{}test.sqlite3", harness::GEMINI_INDEX_PREFIX));
+        let db = Database::open(&path, 5.0, Mode::ReadWrite).unwrap();
+        db.execute("CREATE TABLE events(id TEXT, ts REAL, data TEXT)").unwrap();
+        for (id, ts, details) in [
+            ("older", 100.0, r#"{"timing":2,"model":"gemini-4-neon","effort":"medium"}"#),
+            ("newer", 200.0, r#"{"timing":3,"model":"gemini-4-neon","effort":"high"}"#),
+            ("cli", 300.0, r#"{"model":"gemini-4-neon"}"#),
+        ] {
+            db.run(
+                "INSERT INTO events VALUES(?,?,?)",
+                &[Value::Text(id.into()), Value::Real(ts), Value::Text(details.into())],
+            )
+            .unwrap();
+        }
+        sync_and_archive(&state, &cache, 301.0, true).unwrap();
+        let result = query(&state, &HistoryQuery::default());
+        let items = result.get("items").and_then(Json::as_array).unwrap();
+        assert_eq!(items.len(), 3);
+        for (item, (agent, effort)) in
+            items.iter().zip([("Gemini", None), ("Antigravity", Some("high")), ("Antigravity", Some("medium"))])
+        {
+            assert_eq!(item.get("source").and_then(Json::as_str), Some("gemini"));
+            assert_eq!(item.get("agent").and_then(Json::as_str), Some(agent));
+            assert_eq!(item.get("effort").and_then(Json::as_str), effort);
+        }
+        drop(db);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

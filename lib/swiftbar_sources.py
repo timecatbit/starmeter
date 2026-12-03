@@ -1118,15 +1118,20 @@ def proto_moment(data):
     return at if 0 < at < 32503680000 else None
 
 
-def antigravity_model(ident):
+def _antigravity_model_and_effort(ident):
     """The API model an Antigravity id names. Google writes its ids as the model and the thinking level chosen
     (claude-opus-5-5-medium, gemini-3.8-flash-high, gpt-oss-120b-medium), which no price table carries; an Orchestrator
     runs on the Gemini 4 model it is named for (its own catalog lists gemini-pro-orchestrator as Carbon's)."""
     ident = ident.lower()
-    base = next((ident[:-len(level)] for level in ('-xhigh', '-high', '-medium', '-low') if ident.endswith(level)), ident)
-    if base == 'gemini-pro-orchestrator':return 'gemini-4-carbon'
-    if base.startswith('gemini-pro-orchestrator-'):return 'gemini-4' + base[len('gemini-pro-orchestrator'):]
-    return base
+    base, sep, level = ident.rpartition('-')
+    base, effort = (base, level) if sep and level in ('low', 'medium', 'high', 'xhigh') else (ident, None)
+    if base == 'gemini-pro-orchestrator':base = 'gemini-4-carbon'
+    elif base.startswith('gemini-pro-orchestrator-'):base = 'gemini-4' + base[len('gemini-pro-orchestrator'):]
+    return base, effort
+
+
+def antigravity_model(ident):
+    return _antigravity_model_and_effort(ident)[0]
 
 
 def display_model(name):
@@ -1227,10 +1232,16 @@ def antigravity_file(path, changed):
             if at is None:at, timing = (began, 1) if began is not None else (changed, 0)
             name = proto_text(generation, 21)
             ident = proto_text(generation, 19)
-            model = antigravity_model(ident) if ident else (display_model(name) if name else None)
+            model, effort = _antigravity_model_and_effort(ident) if ident else (display_model(name) if name else None, None)
+            if not effort and name and name.endswith(')'):
+                _, sep, level = name[:-1].rpartition(' (')
+                level = level.strip().lower()
+                if sep and level in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'auto', 'adaptive'):
+                    effort = level
             event = metrics(model, proto_number(usage, 2) or 0, output, proto_number(usage, 5) or 0, proto_number(usage, 4) or 0)
             event.update(id=identity('antigravity', response or '%s:%d' % (conversation, idx or 0)), session=identity(conversation),
                          timestamp=at, provider='google', timing=timing)
+            if effort:event['effort'] = effort
             if project:event['project'] = project
             events.append(event)
         return events
@@ -1264,7 +1275,7 @@ def gemini_usage(root, cache, start, end, zone, exclude_proxy=False, carriers=No
     if not paths and not stores and not (archive and Path(archive).is_file()): return {'error':'暂无 Gemini 用量记录'}
     # v3: Antigravity's models are kept by the API model they name (antigravity_model); v4: each of its generations says
     # how exactly its time is known (AGY-1). Older readings are read again.
-    target = Path(cache)/('harness-gemini-v5-'+identity(str(root.resolve()))[:12]+'.sqlite3')
+    target = Path(cache)/('harness-gemini-v6-'+identity(str(root.resolve()))[:12]+'.sqlite3')
     target.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
     db = sqlite3.connect(target,timeout=10);os.chmod(target,0o600)
     try:
@@ -1313,7 +1324,6 @@ def gemini_usage(root, cache, start, end, zone, exclude_proxy=False, carriers=No
             try:size,mtime=store_state(path)
             except OSError:errors+=1;continue
             if db.execute('SELECT size,mtime FROM files WHERE path=?',(file_id,)).fetchone()==(size,mtime):continue
-            if mtime/1e9<start:continue
             try:events=antigravity_file(path,mtime/1e9)
             except (OSError,sqlite3.Error):errors+=1;continue
             with db:

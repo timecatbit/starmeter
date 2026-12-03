@@ -657,6 +657,11 @@ class HarnessReaderParityTests(unittest.TestCase):
             listing.commit(); listing.close()
         result = self.compare('gemini', gemini, 'Antigravity alone')
         self.assertEqual(sorted((p['project'] or '', p['requests']) for p in result['projects']), [('', 1), ('harbor app', 4)])
+        with sqlite3.connect(next((self.root / 'cache-swift').glob('harness-gemini-v6-*.sqlite3'))) as index:
+            levels = set(index.execute("SELECT json_extract(data,'$.model'),json_extract(data,'$.effort') FROM events"))
+        self.assertIn(('gemini-4-carbon', 'high'), levels)
+        self.assertIn(('claude-opus-5-5', 'medium'), levels)
+        self.assertIn(('gemini-4-neon', None), levels)
         self.assertEqual(result['summary']['requests'], 5)
         self.assertEqual(sorted(m['model'] for m in result['models']),
                          ['claude-opus-5-5', 'gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-4-carbon', 'gemini-4-neon'])
