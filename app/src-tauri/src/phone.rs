@@ -2164,8 +2164,12 @@ fn short_sessions(entry: &Value) -> Value {
                 .and_then(Value::as_array)
                 .and_then(|turns| turns.iter().find(|turn| turn.get("detail").is_some()))
                 .map(|turn| json!({"label": turn["label"], "detail": turn["detail"]}));
-            json!({"label": row["label"], "key": row["key"], "statusLight": row["statusLight"], "detail": row["detail"],
-                   "children": turn.into_iter().collect::<Vec<_>>()})
+            let mut compact = json!({"label": row["label"], "key": row["key"], "statusLight": row["statusLight"], "detail": row["detail"],
+                   "children": turn.into_iter().collect::<Vec<_>>()});
+            if let Some(effort) = row.get("effort").and_then(Value::as_str) {
+                compact["effort"] = json!(effort);
+            }
+            compact
         })
         .collect();
     Value::Array(rows)
@@ -2720,7 +2724,7 @@ mod tests {
         let dashboard = serde_json::json!({"date": "2026-11-25", "rangeKey": "today", "providers": [{"id": "claude", "available": true, "tokens": 1.0}]});
         let sessions = |tools: &str| {
             serde_json::json!({"label": "会话", "children": [
-                {"label": "重做设置页", "key": "s1", "statusLight": "new", "detail": "运行中 · Opus 5.5", "value": "$0.92", "image": "x",
+                {"label": "重做设置页", "key": "s1", "statusLight": "new", "detail": "运行中 · Opus 5.5", "effort": "high", "value": "$0.92", "image": "x",
                  "children": [{"label": "15:36 · 2.41M Token · $0.92", "detail": tools}, {"label": "15:20 · 1K Token · $0.01", "detail": "1 次请求"}]},
                 {"label": "", "separator": true},
             ]})
@@ -2734,7 +2738,7 @@ mod tests {
         assert_eq!(
             recent[0]["sessions"],
             serde_json::json!([{"label": "重做设置页", "key": "s1", "statusLight": "new",
-            "detail": "运行中 · Opus 5.5", "children": [{"label": "15:36 · 2.41M Token · $0.92", "detail": "9 次请求 · Edit ×6"}]}])
+            "detail": "运行中 · Opus 5.5", "effort": "high", "children": [{"label": "15:36 · 2.41M Token · $0.92", "detail": "9 次请求 · Edit ×6"}]}])
         );
         // The first two go: the one left first carries 会话 as it stood then.
         super::keep_recent(

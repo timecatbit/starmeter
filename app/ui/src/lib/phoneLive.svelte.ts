@@ -41,8 +41,9 @@ export interface LiveSession {
   running: boolean;
   /** The model, effort and context as 会话 writes them, without the state at its head. */
   about: string;
-  /** The model and effort alone (the context is shown as its meter, `context`): the panel's 实时 and 网页版 alike. */
+  /** Display name of the model. A structured effort is rendered separately beside it. */
   model: string;
+  effort?: string;
   /** How full the context is (0–1), when 会话 says. */
   context: number | null;
   /** When this turn began on this phone's clock; `exact` when the computer said to the second (else to the minute). */
@@ -138,7 +139,7 @@ function readSession(
   }
   return {
     key, tool: sessionTool(e), title: e.label, image: e.image, template: e.template, symbol: e.symbol, running, about,
-    model: shownParts.slice(1).filter((part) => !/%/.test(part)).slice(0, 2).join(' · '), context: null,
+    model: shownParts.slice(1).filter((part) => !/%/.test(part) && part !== e.effort).slice(0, 2).join(' · '), effort: e.effort, context: null,
     began, exact, turnTokens: labelParts.length >= 3 ? labelParts[labelParts.length - 2] : null, turnCost: labelParts.length >= 3 ? labelParts[labelParts.length - 1] : null,
     requests: requests ? Number(requests[1]) : (running && pendingTurn ? 0 : null), tools: [...tools].sort((a, b) => b[1] - a[1]), called, value: e.value ?? '',
     idle: !running && detail.startsWith('空闲') ? shownParts[0] : null,

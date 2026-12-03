@@ -30,6 +30,7 @@ test('pinned, the homepage turns to 实时: the sessions at work and what happen
   await expect(radio(page, '实时')).toHaveAttribute('aria-checked', 'true');
   const live = page.locator('.panel-live');
   await expect(live.locator('.live-session')).toHaveCount(3);
+  await expect(live.locator('.live-session').first().getByTitle('推理强度 · xhigh')).toBeVisible();
   await expect(live.locator('.live-session .title').first()).toHaveText('重做设置页的分段控件');
   await expect(live.locator('.live-session .clock').first()).toHaveText(/^\d+:\d\d$/);
   await expect(live.locator('.live-session .spent').first()).toHaveText(/^本轮 .+ Token · \$/);
@@ -332,6 +333,8 @@ test('历史 tab in desktop panel shows 5 rows by default, expands details, filt
   const history = page.locator('.panel-history');
   await expect(history).toBeVisible();
   await expect(history.locator('.row')).toHaveCount(5);
+  await expect(history.locator('.row').first().getByTitle('推理强度 · high')).toBeVisible();
+  await expect(history.locator('.row').nth(1).locator('.effort')).toHaveCount(0);
   await history.locator('.row .head').first().click();
   await expect(history.locator('.row .detail').first()).toContainText('Google Gemini');
   await expect(history.locator('.row .detail').first()).toContainText('63 token/秒');

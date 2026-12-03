@@ -228,6 +228,9 @@ pub fn panel_entries(lines: &[String]) -> Vec<Json> {
             if let Some(key) = attr("panelkey") {
                 entry.insert("key", key);
             }
+            if let Some(effort) = attr("paneleffort") {
+                entry.insert("effort", effort);
+            }
             if let Some(tool) = attr("paneltool") {
                 entry.insert("tool", tool);
             }

@@ -275,16 +275,22 @@ pub fn key_ttl(provider: &str) -> Option<f64> {
 }
 
 const CURRENT_INDEXES: [&str; 7] = [
-    "claude-app-usage-v5-",
+    "claude-app-usage-v6-",
     "harness-v4-",
-    "harness-v6-codex-",
+    "harness-v7-codex-",
     "harness-v6-qoder-",
-    "harness-v7-magpie-",
+    "harness-v8-magpie-",
     "harness-gemini-v5-",
     "harness-gateway-v2-",
 ];
-const RETIRED_INDEXES: [&str; 4] =
-    ["harness-v4-magpie-", "harness-v6-magpie-", "harness-v4-codex-", "harness-v4-qoder-"];
+const RETIRED_INDEXES: [&str; 6] = [
+    "harness-v7-magpie-",
+    "harness-v6-codex-",
+    "harness-v4-magpie-",
+    "harness-v6-magpie-",
+    "harness-v4-codex-",
+    "harness-v4-qoder-",
+];
 
 fn retired_cache(name: &str) -> bool {
     ["startup.json", "usage_today.json", "usage_7d.json"].contains(&name)

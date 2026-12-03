@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::Fallible;
 use crate::database::{self, Database, Mode, Value};
 use crate::files::{self, paths};
-use crate::json::{Format, Json, Selection};
+use crate::json::{Format, Json, Object, Selection};
 use crate::lines::{ReadFailure, read_lines, without_byte_order_mark};
 use crate::time::IsoTime;
 
@@ -46,6 +46,7 @@ pub struct Record {
     pub speed: Option<String>,
     pub geo: String,
     pub tier: String,
+    pub effort: Option<String>,
     pub slot: i64,
     pub project: Option<String>,
     file: Vec<u8>,
@@ -98,6 +99,16 @@ pub fn normalize(usage: Option<&Json>) -> Result<[i64; 5], Skip> {
 /// The project of the folder a request ran in (see projects), by its name only.
 pub fn project_name(value: Option<&Json>) -> Option<String> {
     crate::projects::name_of(value.and_then(Json::as_str)?)
+}
+
+pub(crate) fn response_effort(row: &Object) -> Option<&str> {
+    [
+        row.get("perTurnEffort"),
+        row.get("effort"),
+        row.get("message").and_then(|m| m.get("output_config")).and_then(|o| o.get("effort")),
+    ]
+    .into_iter()
+    .find_map(crate::tally::reasoning_effort)
 }
 
 /// The responses one transcript line holds: the reply itself and any advisor calls inside it. Fails for a line
@@ -197,6 +208,8 @@ pub fn records(row: &Json, session_fallback: &str, location: (&str, i64)) -> Res
             tier: fields.get("service_tier").and_then(Json::as_str).unwrap_or("standard").to_string(),
             slot: slot as i64,
             project: project_name(row.get("cwd")),
+            effort: if slot == 0 { response_effort(row) } else { crate::tally::reasoning_effort(counts.get("effort")) }
+                .map(String::from),
             file: Vec::new(),
             offset: 0,
         });
@@ -265,7 +278,7 @@ pub fn deduplicate(events: impl IntoIterator<Item = Record>) -> Vec<Record> {
     output
 }
 
-const COLUMNS: &str = "key,message,request,session,ts,model,i,o,w5,w1,r,cost,sidechain,speed,geo,tier,project";
+const COLUMNS: &str = "key,message,request,session,ts,model,i,o,w5,w1,r,cost,sidechain,speed,geo,tier,project,effort";
 
 fn blob(value: &Value) -> Option<Vec<u8>> {
     database::blob(value).map(<[u8]>::to_vec)
@@ -291,6 +304,7 @@ fn stored_record(row: &[Value]) -> Record {
         tier: text(&row[15]).unwrap_or_default(),
         slot: 0,
         project: text(&row[16]),
+        effort: text(&row[17]),
         file: Vec::new(),
         offset: 0,
     }
@@ -404,6 +418,7 @@ fn patch_canonical(db: &Database, added: &[Record], allowed: Option<&HashSet<Vec
             && a.tier == b.tier
             && a.session == b.session
             && a.project == b.project
+            && a.effort == b.effort
     };
     let mut updates: Vec<(i64, Record)> = Vec::new();
     let mut updated_ids: HashSet<i64> = HashSet::new();
@@ -449,7 +464,7 @@ fn patch_canonical(db: &Database, added: &[Record], allowed: Option<&HashSet<Vec
         }
         // Locate the unique canonical row for `old_w` using the `canonical_ts` index.
         let candidates = db.rows(
-            "SELECT id,cost,speed,project FROM canonical WHERE ts=? AND model=? AND i=? AND o=? AND w5=? AND w1=? AND r=? AND geo=? AND tier=? AND session=?",
+            "SELECT id,cost,speed,project,effort FROM canonical WHERE ts=? AND model=? AND i=? AND o=? AND w5=? AND w1=? AND r=? AND geo=? AND tier=? AND session=?",
             &[
                 Value::Real(old_w.ts),
                 Value::Text(old_w.model.clone()),
@@ -466,7 +481,10 @@ fn patch_canonical(db: &Database, added: &[Record], allowed: Option<&HashSet<Vec
         let matches: Vec<i64> = candidates
             .iter()
             .filter(|r| {
-                database::double(&r[1]) == old_w.cost && text(&r[2]) == old_w.speed && text(&r[3]) == old_w.project
+                database::double(&r[1]) == old_w.cost
+                    && text(&r[2]) == old_w.speed
+                    && text(&r[3]) == old_w.project
+                    && text(&r[4]) == old_w.effort
             })
             .filter_map(|r| database::int(&r[0]))
             .collect();
@@ -485,10 +503,11 @@ fn patch_canonical(db: &Database, added: &[Record], allowed: Option<&HashSet<Vec
             Value::Text(row.tier.clone()),
             Value::Blob(row.session.clone()),
             optional_text(&row.project),
+            optional_text(&row.effort),
             Value::Integer(id),
         ]);
         db.run(
-            "UPDATE canonical SET ts=?,model=?,i=?,o=?,w5=?,w1=?,r=?,cost=?,speed=?,geo=?,tier=?,session=?,project=? WHERE id=?",
+            "UPDATE canonical SET ts=?,model=?,i=?,o=?,w5=?,w1=?,r=?,cost=?,speed=?,geo=?,tier=?,session=?,project=?,effort=? WHERE id=?",
             &values,
         )?;
         db.run(
@@ -530,8 +549,9 @@ fn store_canonical(db: &Database, rows: &[Record], first: i64) -> Fallible<()> {
             Value::Text(row.tier.clone()),
             Value::Blob(row.session.clone()),
             optional_text(&row.project),
+            optional_text(&row.effort),
         ]);
-        db.run("INSERT INTO canonical VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &values)?;
+        db.run("INSERT INTO canonical VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &values)?;
         db.run(
             "INSERT OR REPLACE INTO canonical_keys VALUES (?,?)",
             &[Value::Integer(row_id), Value::Blob(row.key.clone())],
@@ -582,12 +602,19 @@ fn wanted() -> Selection {
         ("sessionId", Selection::All),
         ("timestamp", Selection::All),
         ("requestId", Selection::All),
+        ("effort", Selection::All),
+        ("perTurnEffort", Selection::All),
         ("costUSD", Selection::All),
         ("isSidechain", Selection::All),
         ("cwd", Selection::All),
         (
             "message",
-            Selection::Keys(vec![("model", Selection::All), ("id", Selection::All), ("usage", Selection::All)]),
+            Selection::Keys(vec![
+                ("model", Selection::All),
+                ("id", Selection::All),
+                ("output_config", Selection::Keys(vec![("effort", Selection::All)])),
+                ("usage", Selection::All),
+            ]),
         ),
     ])
 }
@@ -631,11 +658,11 @@ fn index(
     db.execute(
         "CREATE TABLE IF NOT EXISTS files(path BLOB PRIMARY KEY,inode INTEGER,size INTEGER,mtime INTEGER,offset INTEGER);
         CREATE TABLE IF NOT EXISTS records(file BLOB,offset INTEGER,slot INTEGER,key BLOB,message BLOB,request BLOB,session BLOB,ts REAL,model TEXT,
-          i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,sidechain INTEGER,speed TEXT,geo TEXT,tier TEXT,project TEXT,PRIMARY KEY(file,offset,slot));
+          i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,sidechain INTEGER,speed TEXT,geo TEXT,tier TEXT,project TEXT,effort TEXT,PRIMARY KEY(file,offset,slot));
         CREATE INDEX IF NOT EXISTS records_key ON records(key);
         CREATE INDEX IF NOT EXISTS records_route ON records(message,session);
         CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT);
-        CREATE TABLE IF NOT EXISTS canonical(id INTEGER PRIMARY KEY,ts REAL,model TEXT,i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,speed TEXT,geo TEXT,tier TEXT,session BLOB,project TEXT);
+        CREATE TABLE IF NOT EXISTS canonical(id INTEGER PRIMARY KEY,ts REAL,model TEXT,i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,speed TEXT,geo TEXT,tier TEXT,session BLOB,project TEXT,effort TEXT);
         CREATE TABLE IF NOT EXISTS canonical_keys(id INTEGER PRIMARY KEY,stable_key BLOB NOT NULL);
         CREATE INDEX IF NOT EXISTS canonical_ts ON canonical(ts);",
     )?;
@@ -646,7 +673,8 @@ fn index(
         db.run("ATTACH DATABASE ? AS kept", &[Value::Text(archive.to_string_lossy().into_owned())])?;
         db.execute(
             "CREATE TABLE IF NOT EXISTS kept.records(file BLOB,offset INTEGER,slot INTEGER,key BLOB,message BLOB,request BLOB,session BLOB,ts REAL,model TEXT,
-              i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,sidechain INTEGER,speed TEXT,geo TEXT,tier TEXT,project TEXT,PRIMARY KEY(file,offset,slot))",
+              i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,sidechain INTEGER,speed TEXT,geo TEXT,tier TEXT,project TEXT,PRIMARY KEY(file,offset,slot));
+             CREATE TABLE IF NOT EXISTS kept.request_efforts(key BLOB PRIMARY KEY, effort TEXT NOT NULL)",
         )?;
         // Archives written before records knew their project gain the column, empty for what they hold.
         let columns = db.rows("PRAGMA kept.table_info(records)", &[])?;
@@ -656,7 +684,7 @@ fn index(
         files::owner_only(archive);
         // A transcript that comes back reads as itself again.
         db.execute(
-            "CREATE TEMP VIEW everything AS SELECT * FROM main.records UNION ALL SELECT * FROM kept.records WHERE file NOT IN (SELECT path FROM main.files)",
+            "CREATE TEMP VIEW everything AS SELECT * FROM main.records UNION ALL SELECT r.*, e.effort FROM kept.records r LEFT JOIN kept.request_efforts e ON e.key=r.key WHERE r.file NOT IN (SELECT path FROM main.files)",
         )?;
     } else {
         db.execute("CREATE TEMP VIEW everything AS SELECT * FROM main.records")?;
@@ -677,8 +705,10 @@ fn index(
         let Some(key) = blob(&row[0]).filter(|key| !active.contains(key)) else { continue };
         rebuild = true;
         if archive.is_some() {
+            db.run("INSERT OR REPLACE INTO kept.request_efforts SELECT key,effort FROM main.records WHERE file=? AND effort IS NOT NULL",
+                &[Value::Blob(key.clone())])?;
             db.run(
-                "INSERT OR IGNORE INTO kept.records SELECT * FROM main.records WHERE file=?",
+                "INSERT OR IGNORE INTO kept.records SELECT file,offset,slot,key,message,request,session,ts,model,i,o,w5,w1,r,cost,sidechain,speed,geo,tier,project FROM main.records WHERE file=?",
                 &[Value::Blob(key.clone())],
             )?;
         }
@@ -761,8 +791,12 @@ fn index(
                         Value::Text(event.geo.clone()),
                         Value::Text(event.tier.clone()),
                         optional_text(&event.project),
+                        optional_text(&event.effort),
                     ]);
-                    db.run("INSERT OR REPLACE INTO records VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &values)?;
+                    db.run(
+                        "INSERT OR REPLACE INTO records VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        &values,
+                    )?;
                     event.file = key.clone();
                     event.offset = position;
                     added.push(event);

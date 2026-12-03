@@ -42,6 +42,7 @@ fn last_sync_map() -> &'static Mutex<HashMap<(PathBuf, PathBuf), f64>> {
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS request_efforts(id TEXT PRIMARY KEY, effort TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS requests(
     id TEXT PRIMARY KEY,
     ts REAL NOT NULL,
@@ -194,7 +195,7 @@ fn classify_index(name: &str) -> Option<&'static str> {
     if !name.ends_with(".sqlite3") {
         return None;
     }
-    if name.starts_with("claude-app-usage-v5-") {
+    if name.starts_with("claude-app-usage-v6-") {
         return Some("claude");
     }
     if name.starts_with("harness-gemini-v5-") {
@@ -528,13 +529,21 @@ fn archive_in_tx(db: &Database, now: f64) -> Fallible<u64> {
 
 /// Inserts into the table corresponding to `ts < cutoff` and removes any stale copy with the same `id` from the other
 /// table (`HIST-2`). Returns true when the row was newly inserted or modified.
-fn upsert_row(db: &Database, cutoff: f64, ts: f64, id: &str, params: &[Value]) -> Fallible<bool> {
+fn upsert_row(db: &Database, cutoff: f64, ts: f64, id: &str, params: &[Value], effort: Option<&str>) -> Fallible<bool> {
     let (target_table, other_table, sql) = if ts < cutoff {
         ("archived_requests", "requests", INSERT_ARCHIVE)
     } else {
         ("requests", "archived_requests", INSERT_HOT)
     };
     let id_val = Value::Text(id.to_string());
+    // Keyed independently of storage temperature: the same request can move to the archive.
+    let effort_changed = if let Some(effort) = effort {
+        db.run("INSERT INTO request_efforts(id,effort) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET effort=excluded.effort WHERE effort<>excluded.effort",
+               &[id_val.clone(), Value::Text(effort.into())])?;
+        db.changes() > 0
+    } else {
+        false
+    };
     // Fast-path check: skip no-op rewrites inside the 120s overlap window so idle ticks don't dirty WAL (`HIST-6`).
     let existing = db
         .first(
@@ -555,7 +564,7 @@ fn upsert_row(db: &Database, cutoff: f64, ts: f64, id: &str, params: &[Value]) -
         && !other_exists
         && row_matches_params(&row, params)
     {
-        return Ok(false);
+        return Ok(effort_changed);
     }
     if other_exists {
         db.run(&format!("DELETE FROM {other_table} WHERE id = ?"), std::slice::from_ref(&id_val))?;
@@ -705,15 +714,14 @@ fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64
         .ok()
         .flatten()
         .is_some();
-    let sql = if has_keys_table {
-        "SELECT c.id, c.ts, c.model, c.i, c.o, c.w5, c.w1, c.r, c.cost, c.speed, c.geo, c.tier, c.project, c.session, ck.stable_key
-         FROM canonical c LEFT JOIN canonical_keys ck ON ck.id = c.id
-         WHERE c.ts >= ? ORDER BY c.ts ASC"
-    } else {
-        "SELECT id, ts, model, i, o, w5, w1, r, cost, speed, geo, tier, project, session, NULL
-         FROM canonical WHERE ts >= ? ORDER BY ts ASC"
-    };
-    let Ok(rows) = src.rows(sql, &[Value::Real(since)]) else {
+    let effort = if table_has_column(&src, "canonical", "effort") { "c.effort" } else { "NULL" };
+    let (key, join) =
+        if has_keys_table { ("ck.stable_key", "LEFT JOIN canonical_keys ck ON ck.id = c.id") } else { ("NULL", "") };
+    let sql = format!(
+        "SELECT c.id, c.ts, c.model, c.i, c.o, c.w5, c.w1, c.r, c.cost, c.speed, c.geo, c.tier,
+                       c.project, c.session, {key}, {effort} FROM canonical c {join} WHERE c.ts >= ? ORDER BY c.ts ASC"
+    );
+    let Ok(rows) = src.rows(&sql, &[Value::Real(since)]) else {
         return Ok((since, 0));
     };
     let mut max_ts = since;
@@ -763,7 +771,7 @@ fn sync_claude_index(dest: &Database, index_path: &Path, since: f64, cutoff: f64
             project.map_or(Value::Null, Value::Text),
             Value::Integer(0),
         ];
-        if upsert_row(dest, cutoff, ts, &id, &params)? {
+        if upsert_row(dest, cutoff, ts, &id, &params, database::text(&row[15]))? {
             changed += 1;
         }
         if ts > max_ts {
@@ -862,7 +870,7 @@ fn sync_harness_index(
             opt_text(event.get("project")),
             Value::Integer(0),
         ];
-        if upsert_row(dest, cutoff, ts, &id, &params)? {
+        if upsert_row(dest, cutoff, ts, &id, &params, crate::tally::reasoning_effort(event.get("effort")))? {
             changed += 1;
         }
         if ts > max_ts {
@@ -1142,6 +1150,7 @@ pub fn query_with_options(
 
     let has_via_gateway =
         table_has_column(&db, "requests", "via_gateway") && table_has_column(&db, "archived_requests", "via_gateway");
+    let has_effort = table_has_column(&db, "request_efforts", "effort");
     let hide_gateway_dup = q.source.is_none() && has_via_gateway;
 
     let hot_count =
@@ -1261,8 +1270,13 @@ pub fn query_with_options(
     for &(table, is_archived) in tables {
         let mut table_args = page_args.clone();
         table_args.push(Value::Integer(fetch_limit as i64));
+        let effort = if has_effort {
+            format!("(SELECT e.effort FROM request_efforts e WHERE e.id={table}.id)")
+        } else {
+            "NULL".into()
+        };
         let sql = format!(
-            "SELECT id, ts, source, agent, model, requested_model, provider, account, protocol, auth, input, output, cached, writes, cost, ms, ttft_ms, status, project FROM {table}{page_where} ORDER BY ts DESC, id DESC LIMIT ?"
+            "SELECT id, ts, source, agent, model, requested_model, provider, account, protocol, auth, input, output, cached, writes, cost, ms, ttft_ms, status, project, {effort} FROM {table}{page_where} ORDER BY ts DESC, id DESC LIMIT ?"
         );
         if let Ok(rows) = db.rows(&sql, &table_args) {
             for row in rows {
@@ -1345,6 +1359,9 @@ pub fn query_with_options(
         };
         if let Some(v) = agent {
             item.insert("agent", v);
+        }
+        if let Some(effort) = database::text(&row[19]) {
+            item.insert("effort", effort);
         }
         if let Some(v) = requested_model {
             item.insert("requestedModel", v);
@@ -1492,7 +1509,7 @@ mod tests {
         let cache = root.join("cache");
         std::fs::create_dir_all(&cache).unwrap();
 
-        let magpie_db_path = cache.join("harness-v7-magpie-abcdef123456.sqlite3");
+        let magpie_db_path = cache.join("harness-v8-magpie-abcdef123456.sqlite3");
         let mdb = Database::open(&magpie_db_path, 5.0, Mode::ReadWrite).unwrap();
         mdb.execute("CREATE TABLE events(id TEXT, file TEXT, ts REAL, data TEXT)").unwrap();
 
@@ -1506,6 +1523,7 @@ mod tests {
             "agent" => "Claude Desktop",
             "model" => "gemini-4-carbon",
             "requestedModel" => "google/gemini-4-carbon",
+            "effort" => "high",
             "provider" => "Google Gemini",
             "account" => "generative",
             "protocol" => "Anthropic -> Chat",
@@ -1561,6 +1579,7 @@ mod tests {
         let newest = items[0].as_object().unwrap();
         assert_eq!(newest.get("agent").and_then(Json::as_str), Some("Claude Desktop"));
         assert_eq!(newest.get("requestedModel").and_then(Json::as_str), Some("google/gemini-4-carbon"));
+        assert_eq!(newest.get("effort").and_then(Json::as_str), Some("high"));
         assert_eq!(newest.get("provider").and_then(Json::as_str), Some("Google Gemini"));
         assert_eq!(newest.get("account").and_then(Json::as_str), Some("generative"));
         assert_eq!(newest.get("protocol").and_then(Json::as_str), Some("Anthropic -> Chat"));
@@ -1597,7 +1616,7 @@ mod tests {
         let cache = root.join("cache");
         std::fs::create_dir_all(&cache).unwrap();
 
-        let claude_db_path = cache.join("claude-app-usage-v5-abcdef123456.sqlite3");
+        let claude_db_path = cache.join("claude-app-usage-v6-abcdef123456.sqlite3");
         let cdb = Database::open(&claude_db_path, 5.0, Mode::ReadWrite).unwrap();
         cdb.execute(
             "CREATE TABLE canonical(id INTEGER PRIMARY KEY,ts REAL,model TEXT,i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,speed TEXT,geo TEXT,tier TEXT,session BLOB,project TEXT);",
@@ -1702,12 +1721,12 @@ mod tests {
         std::fs::create_dir_all(&cache).unwrap();
         std::fs::create_dir_all(&logs).unwrap();
 
-        let claude_db = cache.join("claude-app-usage-v5-112233445566.sqlite3");
+        let claude_db = cache.join("claude-app-usage-v6-112233445566.sqlite3");
         let log1 = logs.join("old.jsonl");
         let log2 = logs.join("keep.jsonl");
         std::fs::write(
             &log1,
-            "{\"type\":\"assistant\",\"sessionId\":\"s1\",\"timestamp\":\"2026-11-01T10:00:00Z\",\"requestId\":\"req_old\",\"message\":{\"id\":\"msg_old\",\"model\":\"claude-sonnet-4-5-20250929\",\"usage\":{\"input_tokens\":100,\"output_tokens\":10}}}\n",
+            "{\"type\":\"assistant\",\"sessionId\":\"s1\",\"timestamp\":\"2026-11-01T10:00:00Z\",\"perTurnEffort\":\"medium\",\"requestId\":\"req_old\",\"message\":{\"id\":\"msg_old\",\"model\":\"claude-sonnet-4-5-20250929\",\"usage\":{\"input_tokens\":100,\"output_tokens\":10}}}\n",
         )
         .unwrap();
         std::fs::write(
@@ -1721,6 +1740,16 @@ mod tests {
         let now = 1_794_500_000.0;
         sync_and_archive(&state, &cache, now, true).unwrap();
         assert_eq!(query(&state, &HistoryQuery::default()).get("total").and_then(Json::integer), Some(2));
+
+        let first = query(&state, &HistoryQuery::default());
+        assert!(
+            first
+                .get("items")
+                .and_then(Json::as_array)
+                .unwrap()
+                .iter()
+                .any(|item| item.get("effort").and_then(Json::as_str) == Some("medium"))
+        );
 
         // Delete old transcript (triggers canonical full rebuild starting at id=0!) and add a brand-new transcript.
         std::fs::remove_file(&log1).unwrap();
@@ -1756,7 +1785,7 @@ mod tests {
         let cache = root.join("cache");
         std::fs::create_dir_all(&cache).unwrap();
 
-        let claude_db_path = cache.join("claude-app-usage-v5-abcdef123456.sqlite3");
+        let claude_db_path = cache.join("claude-app-usage-v6-abcdef123456.sqlite3");
         let cdb = Database::open(&claude_db_path, 5.0, Mode::ReadWrite).unwrap();
         cdb.execute(
             "CREATE TABLE canonical(id INTEGER PRIMARY KEY,ts REAL,model TEXT,i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,speed TEXT,geo TEXT,tier TEXT,session BLOB,project TEXT);",
@@ -1871,7 +1900,7 @@ mod tests {
         let ts = now - 30.0;
 
         // Same request recorded in both Magpie and Claude indexes.
-        let magpie_db_path = cache.join("harness-v7-magpie-abcdef123456.sqlite3");
+        let magpie_db_path = cache.join("harness-v8-magpie-abcdef123456.sqlite3");
         let mdb = Database::open(&magpie_db_path, 5.0, Mode::ReadWrite).unwrap();
         mdb.execute("CREATE TABLE events(id TEXT, file TEXT, ts REAL, data TEXT)").unwrap();
         let me = object! {
@@ -1886,7 +1915,7 @@ mod tests {
         .unwrap();
         drop(mdb);
 
-        let claude_db_path = cache.join("claude-app-usage-v5-abcdef123456.sqlite3");
+        let claude_db_path = cache.join("claude-app-usage-v6-abcdef123456.sqlite3");
         let cdb = Database::open(&claude_db_path, 5.0, Mode::ReadWrite).unwrap();
         cdb.execute(
             "CREATE TABLE canonical(id INTEGER PRIMARY KEY,ts REAL,model TEXT,i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,speed TEXT,geo TEXT,tier TEXT,session BLOB,project TEXT);",
@@ -1957,7 +1986,7 @@ mod tests {
         std::fs::create_dir_all(&cache).unwrap();
         std::fs::create_dir_all(&logs).unwrap();
 
-        let claude_db = cache.join("claude-app-usage-v5-112233445566.sqlite3");
+        let claude_db = cache.join("claude-app-usage-v6-112233445566.sqlite3");
         let log1 = logs.join("s1.jsonl");
         std::fs::write(
             &log1,
@@ -2040,7 +2069,7 @@ mod tests {
         .unwrap();
         drop(mdb);
 
-        let claude_db = cache.join("claude-app-usage-v5-abcdef123456.sqlite3");
+        let claude_db = cache.join("claude-app-usage-v6-abcdef123456.sqlite3");
         let cdb = Database::open(&claude_db, 5.0, Mode::ReadWrite).unwrap();
         cdb.execute(
             "CREATE TABLE canonical(id INTEGER PRIMARY KEY,ts REAL,model TEXT,i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,speed TEXT,geo TEXT,tier TEXT,session BLOB,project TEXT);",

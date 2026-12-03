@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ModelEffort from './ModelEffort.svelte';
   // 历史 on 网页版 (PhoneStage): on desktop (1320px full width), renders a clean request log table spanning both columns
   // (时间, AGENT, 模型, 输入, 输出, 缓存命中, 费用, plus 耗时 / 速度 / 状态 when present) with search, visually distinct
   // segmented filter groups (范围 vs 来源), keyset cursor pagination (safe when new requests arrive), and live head updates;
@@ -218,7 +219,7 @@
                 </span>
               </td>
               <td class="mono clip" title={[row.requestedModel && row.requestedModel !== row.model ? `${t('请求模型')}: ${row.requestedModel}` : null, row.provider, row.account, row.project ? (row.project === 'ChatGPT 项目' || row.project === 'ChatGPT 对话' ? t(row.project) : row.project) : null].filter(Boolean).join(' · ') || row.model}>
-                {row.model}
+                <ModelEffort model={row.model} effort={row.effort} />
                 {#if row.archived}<span class="tag">{t('归档')}</span>{/if}
               </td>
               <td class="num">{historyTokens(row.input)}</td>
@@ -250,7 +251,7 @@
           <button class="card-head" onclick={() => toggleRow(row.id)} aria-expanded={open}>
             <div class="c-line1">
               <span class="tool-dot" style:background={toolColour(row.source, panel.dark)} aria-hidden="true"></span>
-              <span class="c-model">{row.model}</span>
+              <span class="c-model"><ModelEffort model={row.model} effort={row.effort} /></span>
               <span class="c-cost num">{historyCost(row.cost)}</span>
             </div>
             <div class="c-line2 num">

@@ -340,6 +340,7 @@ fn claude_interrupted(message: &Object) -> bool {
 /// one the transcript records: the user's or the App's, else the one Claude Code made up.
 fn claude(path: &str) -> Result<Option<Object>, FileError> {
     let (mut last, mut reply, mut folder) = (None::<Object>, None::<Object>, None::<Json>);
+    let mut effort = None;
     let (mut named, mut made) = (None::<String>, None::<String>);
     for row in rows_back(path, TAIL, |rows| rows.iter().any(claude_activity))? {
         if kind_is(&row, "custom-title") {
@@ -353,11 +354,15 @@ fn claude(path: &str) -> Result<Option<Object>, FileError> {
         if let Some(cwd) = row.get("cwd").filter(|cwd| cwd.is_truthy()) {
             folder = Some(cwd.clone());
         }
+        if prompt(&row) {
+            effort = crate::claude_usage::response_effort(&row).map(String::from);
+        }
         if claude_activity(&row) {
             last = Some(row.clone());
         }
         let message = row.get("message").and_then(Json::as_object).cloned().unwrap_or_default();
         if kind_is(&row, "assistant") && message.get("usage").and_then(Json::as_object).is_some() {
+            effort = crate::claude_usage::response_effort(&row).map(String::from);
             reply = Some(message);
         }
     }
@@ -383,7 +388,7 @@ fn claude(path: &str) -> Result<Option<Object>, FileError> {
     }
     Ok(Some(object! {
         "tool" => "Claude", "state" => if waiting { "waiting" } else { "running" }, "title" => named.or(made),
-        "project" => claude_project(path, folder.as_ref()), "model" => model, "effort" => Json::Null, "context" => context,
+        "project" => claude_project(path, folder.as_ref()), "model" => model, "effort" => effort, "context" => context,
     }))
 }
 
@@ -407,7 +412,12 @@ fn codex(path: &str) -> Result<Option<Object>, ReadError> {
         let kind = data.get("type").and_then(Json::as_str);
         if kind_is(&row, "turn_context") {
             model = py::or(data.get("model"), model);
-            effort = text(data.get("effort")).or(effort);
+            effort = crate::tally::reasoning_effort(data.get("effort")).map(String::from);
+        }
+        if kind == Some("thread_settings_applied")
+            && let Some(value) = data.get("thread_settings").and_then(|o| o.get("reasoning_effort"))
+        {
+            effort = crate::tally::reasoning_effort(Some(value)).map(String::from);
         }
         if kind_is(&row, "session_meta")
             && let Some(cwd) = data.get("cwd").filter(|cwd| cwd.is_truthy())
@@ -442,7 +452,6 @@ fn codex(path: &str) -> Result<Option<Object>, ReadError> {
             if kind_is(&row, "turn_context") {
                 let data = row.get("payload").and_then(Json::as_object).cloned().unwrap_or_default();
                 model = py::or(data.get("model"), model);
-                effort = text(data.get("effort")).or(effort);
             }
         }
     }
@@ -1409,7 +1418,9 @@ pub fn active(
             if session.get("title").is_none_or(Json::is_null) {
                 session.insert("title", app.and_then(|(title, _)| title.clone()));
             }
-            session.insert("effort", app.and_then(|(_, effort)| effort.clone()));
+            if session.get("effort").is_none_or(Json::is_null) {
+                session.insert("effort", app.and_then(|(_, e)| e.as_deref()).and_then(crate::tally::effort_level));
+            }
         } else {
             let names = titles.get_or_insert_with(|| codex_titles(Path::new(codex_root.unwrap_or(""))));
             session.insert("title", thread.as_ref().and_then(|thread| names.get(thread)).cloned());

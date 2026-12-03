@@ -273,6 +273,10 @@ test('网页版 历史: full-width request log table starts with 时间, hides e
   await expect(page.locator('.stage .history-table thead th')).toHaveText(['时间', 'AGENT', '模型', '输入', '输出', '缓存命中', '费用', '耗时', '速度', '状态']);
   await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(5);
   await expect(page.locator('.stage .history-table')).toContainText('gemini-4-carbon');
+  await expect(page.locator('.stage .history-table').getByTitle('推理强度 · high')).toBeVisible();
+  await page.setViewportSize(PORTRAIT);
+  await expect(page.locator('.stage .c-model').getByTitle('推理强度 · high')).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
   await expect(page.locator('.stage .history-table')).toContainText('63 token/秒');
   // Filter groups are visually separated with explicit 范围 and 来源 labels and role="group" tracks.
   await expect(page.locator('.stage .stage-history').getByRole('group', { name: '范围' })).toBeVisible();

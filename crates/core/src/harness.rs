@@ -32,8 +32,9 @@ fn service_tier(name: &str) -> Option<&'static str> {
 /// A source's index version rises when what its events hold changes, so old indexes are rebuilt.
 pub fn index_version(source: &str) -> i64 {
     match source {
-        "magpie" => 7,
-        "codex" | "qoder" => 6,
+        "magpie" => 8,
+        "codex" => 7,
+        "qoder" => 6,
         _ => 4,
     }
 }
@@ -167,6 +168,11 @@ fn kind_is(row: &Object, kind: &str) -> bool {
 fn codex_event(row: &Object, state: &mut Object) -> Result<Option<Event>, ReadError> {
     let data = py::dict(row.get("payload"));
     if kind_is(row, "event_msg") && py::get(&data, "type")? == Some(&Json::from("thread_settings_applied")) {
+        if let Some(value) =
+            py::get(&data, "thread_settings")?.and_then(Json::as_object).and_then(|o| o.get("reasoning_effort"))
+        {
+            state.insert("effort", crate::tally::reasoning_effort(Some(value)));
+        }
         // A settings event without a tier says nothing; an unknown tier must not inherit the old one.
         if let Some(settings) = py::get(&data, "thread_settings")?.and_then(Json::as_object)
             && let Some(tier) = settings.get("service_tier").filter(|tier| !tier.is_null())
@@ -189,6 +195,7 @@ fn codex_event(row: &Object, state: &mut Object) -> Result<Option<Event>, ReadEr
             Json::from("未知模型"),
         );
         state.insert("model", py::str(Some(&model)));
+        state.insert("effort", crate::tally::reasoning_effort(py::get(&data, "effort")?));
     } else if kind_is(row, "event_msg") && py::get(&data, "type")? == Some(&Json::from("token_count")) {
         let info = py::dict(py::get(&data, "info")?);
         let total = py::dict(py::get(&info, "total_token_usage")?);
@@ -236,6 +243,9 @@ fn codex_event(row: &Object, state: &mut Object) -> Result<Option<Event>, ReadEr
             let time = row.get("timestamp").cloned().ok_or(LineError)?;
             Json::Array(vec![time, last])
         };
+        if let Some(effort) = crate::tally::reasoning_effort(state.get("effort")) {
+            result.insert("effort", effort);
+        }
         result.insert("id", py::identity(vec!["codex".into(), session.clone(), identifying]));
         result.insert("session", py::identity(vec![session]));
         let time = row.get("timestamp").ok_or(LineError)?;
@@ -484,6 +494,9 @@ pub fn magpie_event(row: &Object, offset: i64) -> Result<Option<Event>, ReadErro
     event.insert("cacheKnown", !row.get("cache_unknown").is_some_and(Json::is_truthy));
     event.insert("tier", tier.as_str().and_then(service_tier).map_or(Json::Null, Json::from));
     event.insert("fast", tier.as_str() == Some("fast"));
+    if let Some(effort) = crate::tally::reasoning_effort(row.get("effort")) {
+        event.insert("effort", effort);
+    }
     // Non-PII request routing & latency metadata for per-request history.
     event.insert("requestedModel", py::str(Some(requested_model)));
     event.insert("provider", py::str(Some(provider)));
@@ -1702,7 +1715,23 @@ pub fn magpie_price(event: &Event) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{antigravity_model, display_model, relative_to};
+    use super::{antigravity_model, codex_event, display_model, relative_to};
+    use crate::{json::Json, object};
+
+    #[test]
+    fn codex_effort_follows_the_request_and_clears_on_an_unannotated_turn() {
+        let mut state = object! { "session" => "test-session" };
+        for (number, level) in [Some("low"), Some("xhigh"), None, Some("not-a-level")].into_iter().enumerate() {
+            let context =
+                object! { "type" => "turn_context", "payload" => object! { "model" => "gpt-test", "effort" => level } };
+            codex_event(&context, &mut state).unwrap();
+            let usage = object! { "input_tokens" => 12, "output_tokens" => 5, "total_tokens" => 17 };
+            let row = object! { "type" => "event_msg", "timestamp" => format!("2026-11-01T10:00:0{number}Z"),
+            "payload" => object! { "type" => "token_count", "info" => object! { "last_token_usage" => usage } } };
+            let event = codex_event(&row, &mut state).unwrap().unwrap();
+            assert_eq!(event.get("effort").and_then(Json::as_str), level.filter(|s| *s != "not-a-level"));
+        }
+    }
 
     /// From just below the folder, whether or not it ends with its separator (a root such as / or C:\\).
     #[test]

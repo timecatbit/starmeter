@@ -401,6 +401,7 @@ impl Runtime {
                     "badge" => badge, "paneldetail" => detail.join(" · "),
                     "panelstatus" => if running { "new" } else { "unknown" },
                     // Two sessions can share a name: the panel tells them apart by this.
+                    "paneleffort" => crate::tally::reasoning_effort(session.get("effort")),
                     "panelkey" => session.get("id").cloned().unwrap_or(Json::Null),
                     "paneltool" => module.map(Json::from).unwrap_or(Json::Null),
                 },

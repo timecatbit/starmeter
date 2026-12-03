@@ -4,6 +4,7 @@
 /** One row: a homepage row, a page's row, a module in the grid or a setting. Rows nest through `children`. */
 export interface Entry {
   asOf?: number;
+  effort?: string;
   label: string;
   children: Entry[];
   separator?: boolean;
@@ -267,6 +268,7 @@ export interface HistoryItem {
   toolName: string;
   agent?: string | null;
   model: string;
+  effort?: string | null;
   requestedModel?: string | null;
   provider?: string | null;
   account?: string | null;

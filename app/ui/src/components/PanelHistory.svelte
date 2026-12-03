@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ModelEffort from './ModelEffort.svelte';
   // 历史: per-request history inside the 360pt desktop panel (6th tab, beside 实时). Shows 5 rows by default, expands
   // on click for full Magpie/tool details, supports clearly separated 范围 & 来源 segmented filters,
   // keyset cursor pagination (safe when new requests arrive), and live head updates.
@@ -196,7 +197,7 @@
           <button class="head" onclick={() => toggleRow(row.id)} aria-expanded={open}>
             <div class="line1">
               <span class="tool-dot" style:background={toolColour(row.source, panel.dark)} aria-hidden="true"></span>
-              <span class="model">{row.model}</span>
+              <span class="model"><ModelEffort model={row.model} effort={row.effort} /></span>
               {#if row.archived}<span class="badge">{t('归档')}</span>{/if}
               <span class="cost num">{historyCost(row.cost)}</span>
               <span class="when num">{historyTime(row.ts, timeZone)}</span>

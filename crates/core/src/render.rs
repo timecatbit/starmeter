@@ -12,7 +12,7 @@ use crate::runtime::{Runtime, VERSION, now};
 use crate::self_update::{AUTHOR, REPOSITORY};
 use crate::{claude_bridge, discovery, files, object, preferences, pricing, py};
 
-const NATIVE_ONLY: [&str; 15] = [
+const NATIVE_ONLY: [&str; 16] = [
     "color",
     "sfcolor",
     "sfcolors",
@@ -26,6 +26,7 @@ const NATIVE_ONLY: [&str; 15] = [
     "panelusagelevel",
     "panelkey",
     "paneltool",
+    "paneleffort",
     "panelshare",
     "panelsharelevel",
 ];

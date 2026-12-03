@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ModelEffort from './ModelEffort.svelte';
   // What the AI is doing, under the curve. 正在运行: each running session, its tool's mark in a ring that turns while it
   // works, the title and this turn's clock going second by second; its model and how full its context is; this turn's
   // tokens and cost, and the tools it has called (a tool called since the last reading lights for a moment: that is
@@ -49,9 +50,9 @@
               <span class="idle">{s.idle}</span>
             {/if}
           </div>
-          {#if s.model}
+          {#if s.model || s.effort}
             <div class="about">
-              <span class="about-text">{s.model}</span>
+              <span class="about-text"><ModelEffort model={s.model} effort={s.effort} /></span>
             </div>
           {/if}
           {#if spent}<div class="turn"><span class="turn-figures num">{spent}</span></div>{/if}

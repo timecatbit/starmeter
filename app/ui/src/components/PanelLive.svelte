@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ModelEffort from './ModelEffort.svelte';
   // 实时, the homepage's fifth tab (beside 会话): what the AI is doing now, as 网页版 has it (phoneLive.svelte.ts, from
   // the app's live_now: today by tool, 会话's sessions, each turn's start). 正在运行: each session at work in two lines,
   // its tool's mark, title and this turn's clock going second by second, then its model, this turn's tokens and cost;
@@ -67,7 +68,7 @@
         {/if}
       </div>
       <div class="about">
-        {#if s.model}<span class="model">{s.model}</span>{/if}
+        {#if s.model || s.effort}<span class="model"><ModelEffort model={s.model} effort={s.effort} /></span>{/if}
         {#if spent}<span class="spent num">{spent}</span>{/if}
       </div>
     </div>

@@ -15,6 +15,17 @@ use crate::lines::{ReadFailure, read_lines};
 use crate::py::{self, LineError, ReadError};
 use crate::{Fallible, harness, object};
 
+/// Only recorded levels may travel into the permanent request index or a display row.
+pub fn reasoning_effort(value: Option<&Json>) -> Option<&str> {
+    value.and_then(Json::as_str).and_then(effort_level)
+}
+
+pub(crate) fn effort_level(name: &str) -> Option<&str> {
+    Some(name).filter(|s| {
+        matches!(*s, "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "auto" | "adaptive")
+    })
+}
+
 pub type Event = Object;
 pub type Price<'a> = &'a dyn Fn(&Event) -> Option<f64>;
 
