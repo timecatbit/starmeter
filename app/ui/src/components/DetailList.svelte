@@ -90,9 +90,9 @@
       {#if item.kind === 'row'}
         <DetailRow entry={item.entry} depth={item.depth} aligned={item.aligned} open={open.has(item.id)} busy={isBusy(item.entry) && asking !== item.id} {rowWidth}
           onpress={() => press(item.id, item.entry)} />
-        {#if asking === item.id && ask.current}
-          <InlineAsk question={ask.current.question} indent={left(item.depth)} />
-        {/if}
+        {#each asking === item.id && ask.current ? [ask.current.question] : [] as question (question)}
+          <InlineAsk {question} indent={left(item.depth)} />
+        {/each}
       {:else if item.kind === 'section'}
         <div class="section" style:padding-left="{left(item.depth)}px">{item.entry.label}</div>
       {:else if item.kind === 'rule'}

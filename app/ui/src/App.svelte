@@ -1061,10 +1061,10 @@
     <Guide container={windowBox} stage={guideState} rowKeys={planKeys} onfinish={endGuide}
       onmodules={() => { endGuide(); openSettings(); }} />
   {/if}
-  {#if ask.current && sheetReady && ask.placed === 0}
+  {#each ask.current && sheetReady && ask.placed === 0 ? [ask.current.question] : [] as question (question)}
     <!-- A question no row on screen asked (from the homepage or the grid): the panel shows it at its foot. -->
-    <div class="ask-sheet"><InlineAsk question={ask.current.question} sheet /></div>
-  {/if}
+    <div class="ask-sheet"><InlineAsk {question} sheet /></div>
+  {/each}
 </div>
 
 {#snippet dashboardView()}
