@@ -1217,24 +1217,33 @@ impl Runtime {
             } else {
                 leaf("待同步")
             };
+            let mut rows = vec![
+                object! { "label" => cfg.display_url(), "verbatim" => true, "children" => Json::Array(vec![]) }.into(),
+                hub_status_leaf,
+            ];
+            // SwiftBar reports on the plugin timer and always sends live=false.
+            if self.mac_app || self.is_desktop() {
+                rows.push(with(
+                    "允许在 Hub 上实时查看",
+                    object! { "checked" => cfg.live,
+                    "action" => action(&["set-hub-live", if cfg.live { "false" } else { "true" }]) },
+                ));
+            }
+            rows.extend([
+                leaf(hub_guide_agent),
+                separator(),
+                with("修改 Hub 连接…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
+                with("立即同步 Hub", object! { "symbol" => "arrow.clockwise", "action" => action(&["sync-hub-now"]) }),
+                with("打开网页看板", object! { "symbol" => "arrow.up.right", "href" => cfg.base_url() }),
+                with("断开自建 Hub", object! { "symbol" => "trash", "action" => action(&["clear-hub"]) }),
+            ]);
             children.push(with(
                 "自建 Hub",
                 object! {
                     "symbol" => "server.rack",
                     "value" => if last_err.is_some() { "同步失败" } else { "已连接" },
                     "statusLight" => if last_err.is_some() { "fail" } else { "ok" },
-                    "children" => Json::Array(vec![
-                        object! { "label" => cfg.display_url(), "verbatim" => true, "children" => Json::Array(vec![]) }.into(),
-                        hub_status_leaf,
-                        with("允许在 Hub 上实时查看", object! { "checked" => cfg.live,
-                            "action" => action(&["set-hub-live", if cfg.live { "false" } else { "true" }]) }),
-                        leaf(hub_guide_agent),
-                        separator(),
-                        with("修改 Hub 连接…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
-                        with("立即同步 Hub", object! { "symbol" => "arrow.clockwise", "action" => action(&["sync-hub-now"]) }),
-                        with("打开网页看板", object! { "symbol" => "arrow.up.right", "href" => cfg.base_url() }),
-                        with("断开自建 Hub", object! { "symbol" => "trash", "action" => action(&["clear-hub"]) }),
-                    ]),
+                    "children" => Json::Array(rows),
                 },
             ));
         } else {
@@ -1507,5 +1516,32 @@ impl Runtime {
             "preferences" => self.presentation_settings(),
             "updateCount" => update_attention_count(&self.update_rows(data)) as i64,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub_sync::{HubConfig, save_config};
+
+    #[test]
+    fn hub_live_permission_is_offered_only_by_a_live_capable_host() {
+        let root = std::env::temp_dir().join(format!("starmeter-panel-hub-{}", crate::runtime::random_hex(8)));
+        let mut runtime = Runtime::new(
+            [
+                ("OCX_CACHE_DIR".into(), root.join("cache").to_string_lossy().into_owned()),
+                ("OCX_STATE_DIR".into(), root.join("state").to_string_lossy().into_owned()),
+            ]
+            .into(),
+            "starmeter",
+        );
+        let cfg = HubConfig { url: "https://hub.example".into(), token: "fixture".into(), pull: true, live: true };
+        save_config(Path::new(&runtime.state_dir), &cfg).unwrap();
+        let swiftbar = runtime.devices_row().serialized();
+        assert!(swiftbar.contains("sync-hub-now"));
+        assert!(!swiftbar.contains("set-hub-live"));
+        runtime.mac_app = true;
+        assert!(runtime.devices_row().serialized().contains("set-hub-live"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

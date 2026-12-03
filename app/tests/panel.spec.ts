@@ -1497,6 +1497,22 @@ test('the header has the pin, settings, 网络访问 and share in a row, Starmet
 /** The green dot on the homepage's 网络访问 button while a way of it is on. */
 const phoneDot = (page: Page) => page.locator('.summary .slot').filter({ has: button(page, '网络访问') }).locator('.phone-on');
 
+for (const [lang, label, scope] of [['zh', '网络访问', '多设备'], ['zh-Hant', '網絡訪問', '多設備'], ['en', 'Network access', 'Multiple devices']]) {
+  test(`网络访问: the scope selector fits beside the title in ${lang}`, async ({ page }) => {
+    await page.addInitScript((language) => localStorage.setItem('starmeter.language', language), lang);
+    await open(page);
+    await button(page, label).click();
+    const multi = page.getByRole('radio', { name: scope, exact: true });
+    await multi.click();
+    await expect(multi).toBeChecked();
+    const header = page.locator('.network-head');
+    const [title, scopes, box] = await Promise.all([header.locator('h2').boundingBox(), header.getByRole('radiogroup').boundingBox(), header.boundingBox()]);
+    expect(Math.abs(title!.y + title!.height / 2 - scopes!.y - scopes!.height / 2), JSON.stringify({ title, scopes, box })).toBeLessThan(2);
+    expect(title!.x + title!.width).toBeLessThan(scopes!.x);
+    expect(scopes!.x + scopes!.width).toBeLessThanOrEqual(box!.x + box!.width);
+  });
+}
+
 test('网络访问: single-device sharing survives a visit to Hub and the Hub rows follow connection changes', async ({ page }) => {
   await open(page);
   await page.evaluate(async () => {
@@ -1511,6 +1527,7 @@ test('网络访问: single-device sharing survives a visit to Hub and the Hub ro
         row.statusLight = 'ok';
         row.children = [
           { label: 'hub.example', verbatim: true, children: [] }, { label: '刚刚同步', children: [] },
+          { label: '允许在 Hub 上实时查看', checked: true, action: ['set-hub-live', 'false'], children: [] },
           { label: '修改 Hub 连接…', action: ['configure-hub'], children: [] },
           { label: '打开网页看板', href: 'https://hub.example/', children: [] },
           { label: '断开自建 Hub', action: ['clear-hub'], children: [] },
@@ -1543,6 +1560,8 @@ test('网络访问: single-device sharing survives a visit to Hub and the Hub ro
   await hub.getByText('连接自建 Hub…').click();
   await expect(hub).toContainText('已连接');
   await expect(hub).toContainText('刚刚同步');
+  await expect(hub.getByText('允许在 Hub 上实时查看')).toHaveCount(0);
+  await expect(hub.getByRole('button').first()).toContainText('打开网页看板');
   await hub.getByText('打开网页看板').click();
   await expect(page.locator('body')).toHaveAttribute('data-test-link', 'https://hub.example/');
   await hub.getByText('断开自建 Hub').click();

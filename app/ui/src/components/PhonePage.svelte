@@ -39,7 +39,11 @@
     phone.scope = next;
   }
   let hubOpen = $state(new Set<string>());
-  const hubActions = $derived(hub?.children.filter((row) => row.action || row.href) ?? []);
+  const hubActions = $derived.by(() => {
+    const actions = hub?.children.filter((row) => row.href || (row.action && row.action[0] !== 'set-hub-live')) ?? [];
+    // Connected: lead with the dashboard link. On first use, connecting precedes the setup guide.
+    return address ? [...actions.filter((row) => row.href), ...actions.filter((row) => !row.href)] : actions;
+  });
   const address = $derived(hub?.children.find((row) => row.verbatim));
   const syncStatus = $derived(address && hub?.children.find((row) => !row.verbatim && !row.action && !row.href && !row.separator)?.label);
 
@@ -577,13 +581,15 @@
   // A new link (another network, a public link) starts afresh.
   $effect(() => { void lan; void tailnet; void wireguard; void outside; void own; copied = null; });
 
+  let header: HTMLElement | undefined = $state();
   let body: HTMLDivElement | undefined = $state();
   $effect(() => {
-    const box = body;
-    if (!box) return;
+    const box = body, head = header;
+    if (!box || !head) return;
     let frame = 0;
-    const observer = new ResizeObserver(() => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => onheight(58 + box.offsetHeight)); });
+    const observer = new ResizeObserver(() => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => onheight(head.offsetHeight + box.offsetHeight)); });
     observer.observe(box);
+    observer.observe(head);
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   });
 </script>
@@ -689,22 +695,23 @@
 {/snippet}
 
 <div class="phone-page">
-  <div class="grip" class:movable={panel.pinned} aria-hidden="true"
-    onmousedown={grabWindow}></div>
-  <span class="back"><HintButton icon="chevron.left" size={17} hint={t('返回')} label={t('返回')} onclick={onback} /></span>
-  <span class="page-glyph"><Icon name="network" size={17} /></span>
-  <h2 class="title">{t('网络访问')}</h2>
-  <span class="rule"></span>
+  <header class="network-head" bind:this={header}>
+    <div class="grip" class:movable={panel.pinned} aria-hidden="true" onmousedown={grabWindow}></div>
+    <div class="heading">
+      <span class="back"><HintButton icon="chevron.left" size={17} hint={t('返回')} label={t('返回')} onclick={onback} /></span>
+      <h2 class="title">{t('网络访问')}</h2>
+    </div>
+    <div class="scopes" role="radiogroup" tabindex="-1" aria-label={t('设备范围')}
+      onkeydown={(event) => arrows(event, scopes, phone.scope, chooseScope)}>
+      {#each scopes as scope (scope)}
+        <button class="scope" role="radio" aria-checked={phone.scope === scope} tabindex={phone.scope === scope ? 0 : -1}
+          onclick={() => chooseScope(scope)}>{t(scope === 'single' ? '单设备' : '多设备')}</button>
+      {/each}
+    </div>
+  </header>
   <div class="scroll">
     <Scroller onswipeback={onback}>
       <div class="content" bind:this={body}>
-        <div class="scopes" role="radiogroup" tabindex="-1" aria-label={t('设备范围')}
-          onkeydown={(event) => arrows(event, scopes, phone.scope, chooseScope)}>
-          {#each scopes as scope (scope)}
-            <button class="scope" role="radio" aria-checked={phone.scope === scope} tabindex={phone.scope === scope ? 0 : -1}
-              onclick={() => chooseScope(scope)}>{t(scope === 'single' ? '单设备' : '多设备')}</button>
-          {/each}
-        </div>
         {#if phone.scope === 'multi'}
           <section class="hub" aria-label="Starmeter Hub">
             <div class="hub-heading">
@@ -712,8 +719,7 @@
               {#if hub?.value}<span class="hub-state" class:connected={hub.statusLight === 'ok'} class:issue={!!hub.statusLight && hub.statusLight !== 'ok'}>{hub.value}</span>{/if}
             </div>
             {#if address}
-              <p class="hub-address">{address.label}</p>
-              {#if syncStatus}<p>{syncStatus}</p>{/if}
+              <p class="hub-meta"><span class="hub-address">{address.label}</span>{#if syncStatus}<span>{syncStatus}</span>{/if}</p>
             {:else}
               <p>{t(hub ? '将设备连接到同一个 Hub，即可在网页看板查看各设备的用量。' : '请更新 Starmeter 以连接多设备看板。')}</p>
             {/if}
@@ -886,19 +892,22 @@
 </div>
 
 <style>
-  .phone-page { position: relative; width: 100%; height: 100%; }
-  .grip { position: absolute; left: 0; top: 0; width: 100%; height: 48px; }
+  .phone-page { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; }
+  .network-head {
+    position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 5px 4px; padding: 10px 14px 12px 8px; flex: none;
+  }
+  .network-head::after { content: ''; position: absolute; bottom: 0; left: 16px; right: 16px; height: 1px; background: var(--separator); }
+  .grip { position: absolute; inset: 0; }
   .grip.movable { cursor: grab; }
-  .back { position: absolute; left: 10px; top: 11px; }
-  .page-glyph { position: absolute; left: 48px; top: 16px; pointer-events: none; }
-  .title { position: absolute; left: 73px; top: 15px; margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; pointer-events: none; }
-  .rule { position: absolute; left: 16px; right: 16px; top: 49px; height: 1px; background: var(--separator); }
-  .scroll { position: absolute; left: 0; right: 0; top: 58px; bottom: 0; display: flex; }
-  /* Symmetrical 16px inset on left, right, and bottom edges. */
-  .content { padding: 0 16px 16px; display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
-  .scopes { display: flex; gap: 16px; border-bottom: 1px solid var(--separator); }
-  .scope { padding: 3px 3px 8px; font-size: 12px; color: var(--secondary); border-bottom: 2px solid transparent; }
-  .scope[aria-checked="true"] { color: var(--accent); font-weight: 600; border-bottom-color: currentColor; }
+  .heading { display: flex; align-items: center; gap: 4px; pointer-events: none; }
+  .back { position: relative; pointer-events: auto; }
+  .title { margin: 0; font-size: 14px; font-weight: 600; line-height: 20px; white-space: nowrap; }
+  .scopes { position: relative; display: flex; padding: 2px; margin-left: auto; border-radius: 8px; background: color-mix(in srgb, var(--label) 7%, transparent); }
+  .scope { padding: 4px; min-width: 48px; text-align: center; min-height: 24px; font-size: 11.5px; line-height: 16px; border-radius: 6px; color: var(--secondary); white-space: nowrap; }
+  .scope[aria-checked="true"] { color: var(--label); font-weight: 600; background: var(--solid); box-shadow: 0 0 0 .5px var(--separator), 0 1px 2px rgba(0, 0, 0, .1); }
+  .scroll { flex: 1; min-height: 0; display: flex; }
+  .content { padding: 12px 16px 16px; display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
   .hub { min-width: 0; }
   .hub-heading { display: flex; align-items: center; gap: 7px; }
   .hub-heading h3 { margin: 0; font-size: 14px; }
@@ -907,7 +916,9 @@
   .hub-state.connected::before { background: var(--green); }
   .hub-state.issue::before { background: var(--orange); }
   .hub p { margin: 8px 0; color: var(--secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
-  .hub-address { user-select: text; }
+  .hub-meta { display: flex; flex-wrap: wrap; gap: 3px 10px; }
+  .hub-address { min-width: 0; user-select: text; }
+  .hub-meta span + span { border-inline-start: 1px solid var(--separator); padding-inline-start: 10px; }
   .reach {
     position: relative; display: flex; height: 28px; padding: 2px; box-sizing: border-box; border-radius: 8px;
     background: color-mix(in srgb, var(--label) 6%, transparent);
