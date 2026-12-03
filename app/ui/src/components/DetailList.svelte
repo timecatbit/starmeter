@@ -50,9 +50,29 @@
     return out;
   });
 
+  /** Actions that immediately open an InlineAsk prompt: delay showing the row's busy spinner so clicking them never
+   *  flashes a 3ms spinner/dim before panel-ask arrives, while still showing a spinner if a post-prompt network check
+   *  (e.g. Hub/WebDAV connection test) takes longer than 150ms. */
+  const promptActions = new Set([
+    'configure-hub', 'configure-webdav', 'set-device-name', 'set-cny-rate', 'set-proxy-address',
+    'configure-connection', 'add-api-key', 'rename-api-key', 'set-subscription-price',
+  ]);
+  let delayedBusy = $state(false);
+  $effect(() => {
+    const active = !!busy && !ask.current && promptActions.has(busy[0] ?? '');
+    if (!active) { delayedBusy = false; return; }
+    delayedBusy = false;
+    const timer = setTimeout(() => { delayedBusy = true; }, 150);
+    return () => clearTimeout(timer);
+  });
+
   /** The row whose action is asking right now: the question opens under it. */
   const asking = $derived(ask.current ? items.find((item) => item.kind === 'row' && asks(item.entry))?.id ?? null : null);
-  const isBusy = (e: Entry) => !!busy && !!e.action && !toggle(e) && busy.length === e.action.length && busy.every((x, i) => x === e.action![i]);
+  const isBusy = (e: Entry) => {
+    if (!busy || !e.action || toggle(e)) return false;
+    if (busy.length !== e.action.length || !busy.every((x, i) => x === e.action![i])) return false;
+    return promptActions.has(busy[0] ?? '') ? delayedBusy : true;
+  };
 
   function press(id: string, entry: Entry) {
     if (toggle(entry)) { onchoose(entry); return; }

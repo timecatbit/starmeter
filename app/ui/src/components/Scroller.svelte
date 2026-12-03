@@ -38,6 +38,14 @@
 
   function scrolled() {
     if (!viewport) return;
+    // WebKit can programmatically scroll an overflow:hidden container on focus/selection; keep it pinned at 0 so the
+    // page never jumps or flashes the scrollbar knob before the window grows to fit.
+    if (!scrollable) {
+      if (viewport.scrollTop !== 0) viewport.scrollTop = 0;
+      top = 0;
+      scrollTop = 0;
+      return;
+    }
     top = viewport.scrollTop;
     scrollTop = top;
     scrolling = true;

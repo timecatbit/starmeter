@@ -217,7 +217,8 @@
   // on it, which holds until they leave it.
   const onPage = $derived(!grid && !!(phoneOpen || sharing || toolId || pageEntry));
   let pageHeight = $state<number | null>(null);
-  $effect(() => { void viewKey; pageHeight = null; });
+  let shrinkTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => { void viewKey; pageHeight = null; clearTimeout(shrinkTimer); });
   // Pinned, the homepage is never shorter than its top down to the heatmap, whatever size it was given.
   let floorHeight = $state(0);
   const homeFloor = $derived(Math.max(220, Math.round(8 + floorHeight + 8)));
@@ -234,30 +235,31 @@
     : Math.min(phoneOpen ? wanted.phone : sharing ? wanted.share : toolId ? wanted.tool : pageEntry ? wanted.page : managerOnly ? wanted.grid : wanted.home, info.maxHeight));
   $effect(() => { panel.width = onPhone ? phoneWidth : free?.width ?? 360; });
   let lastSize = '';
-  let lastSizedView = '';
-  let lastSizedWidth = 0;
   let resizeFrame = 0;
+  /** Updates wanted.page, holding a brief shrink while an interactive action is still running (e.g. moving from step 1
+   *  URL to step 2 Key in configure-hub / configure-webdav) so the window does not twitch closed and pop back open. */
+  function setPageHeight(h: number) {
+    clearTimeout(shrinkTimer);
+    if (h < wanted.page && busyNow && !ask.current) {
+      shrinkTimer = setTimeout(() => { wanted.page = h; }, 80);
+      return;
+    }
+    wanted.page = h;
+  }
   /** The latest size asked of the shell, for an opening to wait on. */
   let sizing: Promise<void> = Promise.resolve();
   $effect(() => {
     const w = panelWidth, h = Math.round(panelHeight), resizable = pinned && !grid;
-    const view = viewKey;
     const size = `${w}x${h}${resizable ? ' resizable' : ''}`;
     // Always cancel any pending frame first so an A -> B -> A change never fires a stale resize for B.
     cancelAnimationFrame(resizeFrame);
     if (size === lastSize) return;
-    // Animate smoothly when switching pages/widths or expanding cards; snap height in 1 frame only when an inline
-    // prompt (`InlineAsk`) is active on the same page so macOS NSWindow doesn't vertically sweep the form (`DEV-6`).
-    const samePageAsk = view === lastSizedView && w === lastSizedWidth && !!ask.current;
-    const animate = !panel.reduceMotion && !samePageAsk;
     // Coalesce rapid same-transition size changes (e.g. viewKey width change + Scroller's real height 1 frame later)
     // into a single shell.resize call so entering settings/detail pages never triggers two back-to-back animations (PERF-11).
     resizeFrame = requestAnimationFrame(() => {
       if (size === lastSize) return;
       lastSize = size;
-      lastSizedView = view;
-      lastSizedWidth = w;
-      sizing = shell.resize(w, h, animate, resizable).catch(() => {});
+      sizing = shell.resize(w, h, !panel.reduceMotion, resizable).catch(() => {});
     });
   });
 
@@ -1070,7 +1072,7 @@
           onopen={open} onchoose={choose} onheight={(h) => (wanted.tool = h)} />
       {:else if snapshot && pageEntry}
         <DetailPage page={pageEntry} open={pageOpen} busy={busyNow} bind:scrollTop={pageScroll} onback={back}
-          onopen={open} onchoose={choose} ontoggled={(next) => (pageOpen = next)} onheight={(h) => (wanted.page = h)} />
+          onopen={open} onchoose={choose} ontoggled={(next) => (pageOpen = next)} onheight={setPageHeight} />
       {:else if snapshot && managerOnly}
         <ModulesPage entries={snapshot.moduleOptions ?? []} {leading} fromHome={settingsFromHome} bind:scrollTop={gridScroll}
           onback={finishModules} ondone={finishModules} onaction={perform} onopen={push} onheight={(h) => (wanted.grid = h)} />

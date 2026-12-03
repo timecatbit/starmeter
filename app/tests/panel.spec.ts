@@ -682,8 +682,31 @@ test('a question under its row goes with its page: back is 取消, and nothing i
   await open(page);
   await button(page, '主页模块与设置').click();
   await page.getByText('外观', { exact: true }).click();
+  // Sample scrollTop & spinner across frames while opening an inline prompt: WebKit must not jump scrollTop on focus/select
+  // or flash a brief spinner on the prompt row before the inline form opens.
+  await page.evaluate(() => {
+    const win = window as unknown as { __askScrollMax?: number; __askSpinnerSeen?: boolean };
+    win.__askScrollMax = 0;
+    win.__askSpinnerSeen = false;
+    const sample = () => {
+      const vp = document.querySelector('.rows .viewport') as HTMLElement | null;
+      if (vp && vp.scrollTop > (win.__askScrollMax ?? 0)) win.__askScrollMax = vp.scrollTop;
+      if (document.querySelector('.detail-row .spinner')) win.__askSpinnerSeen = true;
+    };
+    const obs = new MutationObserver(sample);
+    obs.observe(document.body, { childList: true, subtree: true, attributes: true });
+    let frames = 0;
+    const tick = () => { sample(); if (++frames < 20) requestAnimationFrame(tick); else obs.disconnect(); };
+    requestAnimationFrame(tick);
+  });
   await page.getByText('汇率…').click();
   await expect(page.locator('.ask .field')).toBeFocused();
+  await page.waitForTimeout(380);
+  const flashCheck = await page.evaluate(() => {
+    const win = window as unknown as { __askScrollMax?: number; __askSpinnerSeen?: boolean };
+    return { maxScroll: win.__askScrollMax ?? 0, spinnerSeen: win.__askSpinnerSeen ?? false };
+  });
+  expect(flashCheck).toEqual({ maxScroll: 0, spinnerSeen: false });
   // Back by the button: the question is gone, from its row and from the foot.
   await button(page, '返回').click();
   await expect(page.locator('.modules')).toBeVisible();

@@ -21,10 +21,37 @@
   onMount(() => {
     if (!sheet) ask.placed++;
     // The focus comes into the question, its field or else its first button (取消, 好), so Esc cancels it rather than
-    // going on to the panel's own Esc (back, or closing the panel). preventScroll keeps the page from jumping before
-    // the window grows to fit the inline form.
-    if (field) { field.focus({ preventScroll: true }); field.select(); }
-    else buttons?.querySelector('button')?.focus({ preventScroll: true });
+    // going on to the panel's own Esc (back, or closing the panel). In WebKit, field.select() invokes revealSelection()
+    // and scrolls the parent .viewport even when focus({ preventScroll: true }) was passed and overflow is hidden —
+    // jumping the entire page up for 2 frames before the window grows to fit. Keep scrollTop locked during mount and
+    // only scroll into view after the window finishes resizing if the panel hit maxHeight.
+    const target = field ?? buttons?.querySelector('button') ?? null;
+    const scroller = target?.closest('.viewport') as HTMLElement | null;
+    const savedTop = scroller?.scrollTop ?? 0;
+    const restoreScroll = () => {
+      if (scroller && scroller.scrollTop !== savedTop) scroller.scrollTop = savedTop;
+    };
+    if (field) {
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(0, field.value.length);
+    } else {
+      buttons?.querySelector('button')?.focus({ preventScroll: true });
+    }
+    restoreScroll();
+    const frame = requestAnimationFrame(restoreScroll);
+    const settle = setTimeout(() => {
+      if (!scroller || !target || !target.isConnected) return;
+      if (scroller.scrollHeight <= scroller.clientHeight + 1) return;
+      const box = target.getBoundingClientRect();
+      const view = scroller.getBoundingClientRect();
+      if (box.bottom > view.bottom || box.top < view.top) {
+        target.scrollIntoView({ block: 'nearest', behavior: panel.reduceMotion ? 'instant' : 'smooth' });
+      }
+    }, panel.reduceMotion ? 20 : 340);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(settle);
+    };
   });
   onDestroy(() => { if (!sheet) ask.placed--; });
 
