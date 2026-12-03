@@ -1026,7 +1026,7 @@ def claude_usage_records(root, db_path=None, now=None, range_key="today", files=
     if files is None and not root.is_dir():return None,(0,'未找到 Claude 用量记录',None)
     now=now or datetime.now(local_zone());zone=now.tzinfo
     start,end=range_bounds(range_key,now)
-    db_path=db_path or os.path.join(CACHE_DIR,'claude-app-usage-v5-'+hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:12]+'.sqlite3')
+    db_path=db_path or os.path.join(CACHE_DIR,'claude-app-usage-v6-'+hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:12]+'.sqlite3')
     events,failures=claude_records.read_events(files if files is not None else root.rglob('*.jsonl'),db_path,allowed_sessions,start,end,archive)
     events=[row for row in events if start<=row['ts']<=end]
     def tally(rows):
@@ -2863,9 +2863,9 @@ def background_refresh(wait=False):
 
 
 # Index generations in use; older generations, removed snapshots and stray temp files are dropped.
-CURRENT_INDEXES = ('claude-app-usage-v5-', 'harness-v4-', 'harness-v6-codex-', 'harness-v6-qoder-', 'harness-v7-magpie-', 'harness-gemini-v6-', 'harness-gateway-v2-')
+CURRENT_INDEXES = ('claude-app-usage-v6-', 'harness-v4-', 'harness-v7-codex-', 'harness-v6-qoder-', 'harness-v8-magpie-', 'harness-gemini-v6-', 'harness-gateway-v2-')
 # Indexes a source outgrew, under a prefix the current ones still match.
-RETIRED_INDEXES = ('harness-v4-magpie-', 'harness-v6-magpie-', 'harness-v4-codex-', 'harness-v4-qoder-')
+RETIRED_INDEXES = ('harness-v7-magpie-', 'harness-v6-codex-', 'harness-v4-magpie-', 'harness-v6-magpie-', 'harness-v4-codex-', 'harness-v4-qoder-')
 INDEX_FILE = re.compile(r'(?:claude-app-usage|claude-usage|harness)-.+\.sqlite3(?:-journal|-wal|-shm)?')
 RETIRED_CACHES = ('startup.json', 'usage_today.json', 'usage_7d.json', *('cursor_usage_%s.json' % key for key in RANGES))
 
@@ -3315,7 +3315,7 @@ def sessions_lines(data):
         # Two sessions can share a name: the panel tells them apart by panelkey.
         module='claude' if s['tool']=='Claude' else 'codex' if s['tool']=='ChatGPT' else s.get('module')
         lines.append(item(name,level=1,badge=live,paneldetail=detail,panelstatus='new' if running else 'unknown',panelkey=s.get('id'),
-                          paneltool=module,**session_icon(s['tool'],s.get('module'))))
+                          paneltool=module,paneleffort=claude_records.reasoning_effort(s.get("effort")),**session_icon(s['tool'],s.get('module'))))
         lines.extend(turn_lines(turns,unit,s.get('project') if s.get('title') else None,total))
     if found is not None and not found:lines.append(item(label+'没有会话',level=1,color=MUTED,size=11))
     # Which sessions are listed and what their figures count.
@@ -4299,6 +4299,7 @@ def panel_entries(lines):
             if attrs.get("paneldetail"):
                 entry["detail"] = attrs["paneldetail"]
             if attrs.get("panelkey"):entry["key"] = attrs["panelkey"]
+            if attrs.get("paneleffort"):entry["effort"] = attrs["paneleffort"]
             if attrs.get("paneltool"):entry["tool"] = attrs["paneltool"]
             if attrs.get("href"):
                 entry["href"] = attrs["href"]
@@ -4712,7 +4713,7 @@ def native_menu_line(line):
     label,separator,raw=line.partition(' | ')
     if not separator:return line
     options=dict(part.split('=',1) for part in shlex.split(raw) if '=' in part)
-    for key in ('color','sfcolor','sfcolors','panelattention','paneldetail','panelfallback','panelgauges','panelsection','panelstatus','panelradio','panelusagelevel','panelkey','paneltool','panelshare','panelsharelevel'):options.pop(key,None)
+    for key in ('color','sfcolor','sfcolors','panelattention','paneldetail','panelfallback','panelgauges','panelsection','panelstatus','panelradio','panelusagelevel','panelkey','paneltool','paneleffort','panelshare','panelsharelevel'):options.pop(key,None)
     return label+separator+' '.join(as_option(k,v) for k,v in options.items())
 
 

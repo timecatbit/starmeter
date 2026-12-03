@@ -19,6 +19,7 @@ import time
 from datetime import datetime, timezone
 
 from urllib.parse import unquote
+from swiftbar_claude_usage import reasoning_effort
 import swiftbar_archive as kept
 import swiftbar_projects
 import swiftbar_sessions
@@ -393,6 +394,9 @@ def codex_event(row, state):
     kind = row.get('type'); data = row.get('payload') or {}
     if kind == 'event_msg' and data.get('type') == 'thread_settings_applied':
         # A settings event without a tier says nothing; an unknown tier must not inherit the old one.
+        settings = data.get('thread_settings')
+        if isinstance(settings, dict) and 'reasoning_effort' in settings:
+            state['effort'] = reasoning_effort(settings['reasoning_effort'])
         tier = (data.get('thread_settings') or {}).get('service_tier') if isinstance(data.get('thread_settings'), dict) else None
         if tier is not None:
             state['tier'] = SERVICE_TIERS.get(str(tier))
@@ -402,6 +406,7 @@ def codex_event(row, state):
         state.update(session=session, provider=str(data.get('model_provider') or ''), project=codex_project(data, session))
     elif kind == 'turn_context':
         state['model'] = str(data.get('model') or state.get('model') or '未知模型')
+        state['effort'] = reasoning_effort(data.get('effort'))
     elif kind == 'event_msg' and data.get('type') == 'token_count':
         info = data.get('info') or {}; total = info.get('total_token_usage') or {}
         last = info.get('last_token_usage') or {}
@@ -420,6 +425,7 @@ def codex_event(row, state):
         result = metrics(state.get('model'), inputs - cached, values.get('output_tokens'), cached)
         if inputs + result['output'] <= 0:
             return None
+        if state.get('effort'):result['effort'] = state['effort']
         result.update(id=identity('codex', state['session'], total or [row['timestamp'],last]), session=identity(state['session']),
                       timestamp=stamp(row['timestamp']), provider=state.get('provider', ''), tier=state.get('tier'), project=state.get('project'))
         return result
@@ -504,8 +510,9 @@ def magpie_event(row, state):
                  session=identity(row['session']) if row.get('session') else None,
                  write1h=min(event['writes'],number(row.get('cache_write_1h'))),
                  cacheKnown=not row.get('cache_unknown'),
-                 tier=SERVICE_TIERS.get(tier), fast=tier=='fast',
-                 requestedModel=str(row['model']), provider=str(row['provider']))
+                 tier=SERVICE_TIERS.get(tier), fast=tier=='fast')
+    if effort := reasoning_effort(row.get('effort')):event['effort'] = effort
+    event.update(requestedModel=str(row['model']), provider=str(row['provider']))
     for key, names in (('account', ('account', 'account_name')), ('protocol', ('protocol', 'wire', 'api')), ('auth', ('auth', 'auth_type'))):
         val = next((str(row[n]).strip() for n in names if isinstance(row.get(n), str) and str(row[n]).strip()), None)
         if val: event[key] = val
@@ -585,7 +592,7 @@ def _stream(path):
 
 # A source's index version rises when what its events hold changes, so old indexes are rebuilt.
 # Codex and Qoder CN went to 5 when their events learned the project they ran in.
-INDEX_VERSIONS = {'magpie': 7, 'codex': 6, 'qoder': 6}
+INDEX_VERSIONS = {'magpie': 8, 'codex': 7, 'qoder': 6}
 
 
 def jsonl_usage(source, root, cache, start, end, zone, exclude_proxy=False, carriers=None, price=None, archive=None):
@@ -1118,7 +1125,7 @@ def proto_moment(data):
     return at if 0 < at < 32503680000 else None
 
 
-def _antigravity_model_and_effort(ident):
+def antigravity_model(ident, *, with_effort=False):
     """The API model an Antigravity id names. Google writes its ids as the model and the thinking level chosen
     (claude-opus-5-5-medium, gemini-3.8-flash-high, gpt-oss-120b-medium), which no price table carries; an Orchestrator
     runs on the Gemini 4 model it is named for (its own catalog lists gemini-pro-orchestrator as Carbon's)."""
@@ -1127,11 +1134,7 @@ def _antigravity_model_and_effort(ident):
     base, effort = (base, level) if sep and level in ('low', 'medium', 'high', 'xhigh') else (ident, None)
     if base == 'gemini-pro-orchestrator':base = 'gemini-4-carbon'
     elif base.startswith('gemini-pro-orchestrator-'):base = 'gemini-4' + base[len('gemini-pro-orchestrator'):]
-    return base, effort
-
-
-def antigravity_model(ident):
-    return _antigravity_model_and_effort(ident)[0]
+    return (base, effort) if with_effort else base
 
 
 def display_model(name):
@@ -1232,7 +1235,7 @@ def antigravity_file(path, changed):
             if at is None:at, timing = (began, 1) if began is not None else (changed, 0)
             name = proto_text(generation, 21)
             ident = proto_text(generation, 19)
-            model, effort = _antigravity_model_and_effort(ident) if ident else (display_model(name) if name else None, None)
+            model, effort = antigravity_model(ident, with_effort=True) if ident else (display_model(name) if name else None, None)
             if not effort and name and name.endswith(')'):
                 _, sep, level = name[:-1].rpartition(' (')
                 level = level.strip().lower()

@@ -86,7 +86,7 @@ class SourceTests(unittest.TestCase):
         self.write(self.root/'one.jsonl',[self.codex()])
         self.assertNotIn('clients',self.read())
         # The index that predates clients is not reused.
-        self.assertTrue(any(path.name.startswith('harness-v7-magpie-') for path in self.cache.glob('*.sqlite3')))
+        self.assertTrue(any(path.name.startswith('harness-v8-magpie-') for path in self.cache.glob('*.sqlite3')))
     def test_magpie_skips_refusals_and_prices_the_tier_it_asked_for(self):
         base={'agent':'codex','provider':'codex','model':'gpt-6.1-sol','t':'2024-11-05T09:46:40Z','in':100,'out':10,'status':200}
         event=lambda **row:sources.magpie_event(dict(base,**row),{'offset':1})

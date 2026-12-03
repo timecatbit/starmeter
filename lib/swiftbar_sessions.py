@@ -5,6 +5,7 @@ its state, the title its client gave it (named by the user or by the client), th
 its model and reasoning effort, how much of its context window the last request filled, and when it last
 changed; never prompts, replies or paths. A session is identified by a hash.
 """
+from swiftbar_claude_usage import reasoning_effort, response_effort
 import hashlib
 import json
 import os
@@ -151,14 +152,17 @@ def claude(path):
     """A Claude Code transcript: waiting once the last reply ended its turn, running otherwise. Its title is the
     last one the transcript records: the name the user or the App gave it, else the one Claude Code made up."""
     last = reply = None; folder = None; named = made = None
+    effort = None
     for row in rows_back(path, lambda rows: any(claude_activity(r) for r in rows)):
         if row.get('type') == 'custom-title':named = text(row.get('customTitle')) or named
         elif row.get('type') == 'ai-title':made = text(row.get('aiTitle')) or made
         if row.get('isSidechain'):continue
         if row.get('cwd'):folder = row['cwd']
+        if prompt(row):effort = response_effort(row)
         if claude_activity(row):last = row
         message = row.get('message') if isinstance(row.get('message'), dict) else {}
-        if row.get('type') == 'assistant' and isinstance(message.get('usage'), dict):reply = message
+        if row.get('type') == 'assistant' and isinstance(message.get('usage'), dict):
+            reply = message; effort = response_effort(row)
     if last is None:return None
     message = last.get('message') if isinstance(last.get('message'), dict) else {}
     synthetic = message.get('model') in ('<synthetic>', 'synthetic')
@@ -174,7 +178,7 @@ def claude(path):
     project = swiftbar_projects.transcript_project(path)
     return {'tool': 'Claude', 'state': 'waiting' if waiting else 'running', 'title': named or made,
             'project': chat_free(project) if project else project_name(folder),
-            'model': model, 'effort': None, 'context': context}
+            'model': model, 'effort': effort, 'context': context}
 
 
 def codex(path):
@@ -184,10 +188,17 @@ def codex(path):
     if isinstance(payload.get('source'), dict) and 'subagent' in payload['source']:return None
     folder = payload.get('cwd') if head.get('type') == 'session_meta' else None
     state = None; model = None; context = None; effort = None
-    for row in rows_back(path, lambda rows: any(isinstance(r.get('payload'), dict) and r['payload'].get('type') in ('task_started', 'task_complete', 'turn_aborted') for r in rows)):
+    def has_context_and_state(rows):
+        return (any(r.get('type') in ('turn_context', 'session_meta') for r in rows)
+                and any(isinstance(r.get('payload'), dict) and r['payload'].get('type') in
+                        ('task_started', 'task_complete', 'turn_aborted') for r in rows))
+    for row in rows_back(path, has_context_and_state):
         data = row.get('payload') if isinstance(row.get('payload'), dict) else {}
         kind = data.get('type')
-        if row.get('type') == 'turn_context':model = data.get('model') or model;effort = text(data.get('effort')) or effort
+        if row.get('type') == 'turn_context':
+            model = data.get('model') or model; effort = reasoning_effort(data.get('effort'))
+        if kind == 'thread_settings_applied' and isinstance(data.get('thread_settings'), dict) and 'reasoning_effort' in data['thread_settings']:
+            effort = reasoning_effort(data['thread_settings']['reasoning_effort'])
         if row.get('type') == 'session_meta' and data.get('cwd'):folder = data['cwd']
         if kind == 'task_started':state = 'running'
         elif kind in ('task_complete', 'turn_aborted'):state = 'waiting'
@@ -201,7 +212,7 @@ def codex(path):
         for row in rows_at_start(path):
             if row.get('type') == 'turn_context':
                 data = row.get('payload') if isinstance(row.get('payload'), dict) else {}
-                model = data.get('model') or model; effort = text(data.get('effort')) or effort
+                model = data.get('model') or model
     return {'tool': 'ChatGPT', 'state': state, 'title': None, 'project': project_name(folder), 'model': model, 'effort': effort,
             'context': context}
 
@@ -518,7 +529,7 @@ def active(claude_roots, codex_root, now, prices=None, claude_app=None, ranges=N
         if session['state'] == 'running' and now - changed > STALLED:session['state'] = 'waiting'
         if session['tool'] == 'Claude':
             app = (claude_app or {}).get(path.stem) or {}
-            session['title'] = session['title'] or app.get('title'); session['effort'] = app.get('effort')
+            session['title'] = session['title'] or app.get('title'); session['effort'] = session.get('effort') or reasoning_effort(app.get('effort'))
         else:
             titles = codex_titles(codex_root) if titles is None else titles
             session['title'] = titles.get(thread) if thread else None

@@ -407,7 +407,11 @@ fn codex(path: &str) -> Result<Option<Object>, ReadError> {
         let kind = row.get("payload").and_then(|payload| payload.get("type")).and_then(Json::as_str);
         matches!(kind, Some("task_started" | "task_complete" | "turn_aborted"))
     };
-    for row in rows_back(path, TAIL, |rows| rows.iter().any(marks))? {
+    // A completion can sit after a large tool result. Read back to the turn's settings as well
+    // as its state, without using the unrelated effort of the first turn in the file.
+    for row in rows_back(path, TAIL, |rows| {
+        rows.iter().any(marks) && rows.iter().any(|r| kind_is(r, "turn_context") || kind_is(r, "session_meta"))
+    })? {
         let data = row.get("payload").and_then(Json::as_object).cloned().unwrap_or_default();
         let kind = data.get("type").and_then(Json::as_str);
         if kind_is(&row, "turn_context") {

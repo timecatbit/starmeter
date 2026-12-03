@@ -44,6 +44,17 @@ def project_name(path):
     return swiftbar_projects.name_of(path)
 
 
+def reasoning_effort(value):
+    return value if value in ('none','minimal','low','medium','high','xhigh','max','ultra','auto','adaptive') else None
+
+
+def response_effort(row):
+    message = row.get('message')
+    config = message.get('output_config') if isinstance(message,dict) else None
+    return (reasoning_effort(row.get('perTurnEffort')) or reasoning_effort(row.get('effort'))
+            or reasoning_effort(config.get('effort') if isinstance(config,dict) else None))
+
+
 def records(row,session_fallback,location):
     if not isinstance(row,dict) or row.get('type')!='assistant':return []
     message=row.get('message');usage=message.get('usage') if isinstance(message,dict) else None
@@ -81,7 +92,7 @@ def records(row,session_fallback,location):
                        'speed':counts.get('speed') if isinstance(counts.get('speed'),str) else None,
                        'geo':counts.get('inference_geo') if isinstance(counts.get('inference_geo'),str) else 'global',
                        'tier':counts.get('service_tier') if isinstance(counts.get('service_tier'),str) else 'standard',
-                       'slot':slot,'project':project_name(row.get('cwd'))})
+                       'slot':slot,'project':project_name(row.get('cwd')),'effort':reasoning_effort(counts.get('effort')) if slot else response_effort(row)})
     return output
 
 
@@ -108,13 +119,13 @@ def deduplicate(events):
     return output
 
 
-COLUMNS='key,message,request,session,ts,model,i,o,w5,w1,r,cost,sidechain,speed,geo,tier,project'
+COLUMNS='key,message,request,session,ts,model,i,o,w5,w1,r,cost,sidechain,speed,geo,tier,project,effort'
 
 
 def stored_event(row):
-    key,message,request,session,ts,model,i,o,w5,w1,r,cost,sidechain,speed,geo,tier,project=row
+    key,message,request,session,ts,model,i,o,w5,w1,r,cost,sidechain,speed,geo,tier,project,effort=row
     return {'key':key,'message':message,'request':request,'session':session,'ts':ts,'model':model,
-            'metrics':[i,o,w5,w1,r],'cost':cost,'sidechain':bool(sidechain),'speed':speed,'geo':geo,'tier':tier,'project':project}
+            'metrics':[i,o,w5,w1,r],'cost':cost,'sidechain':bool(sidechain),'speed':speed,'geo':geo,'tier':tier,'project':project,'effort':effort}
 
 
 def isolated(conn,added,allowed):
@@ -130,8 +141,8 @@ def isolated(conn,added,allowed):
 
 
 def store_canonical(conn,rows,first=0):
-    conn.executemany('INSERT INTO canonical VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        ((first+index,row['ts'],row['model'],*row['metrics'],row['cost'],row['speed'],row['geo'],row['tier'],row['session'],row.get('project')) for index,row in enumerate(rows)))
+    conn.executemany('INSERT INTO canonical VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        ((first+index,row['ts'],row['model'],*row['metrics'],row['cost'],row['speed'],row['geo'],row['tier'],row['session'],row.get('project'),row.get('effort')) for index,row in enumerate(rows)))
 
 
 def best_of(rows):
@@ -166,7 +177,7 @@ def patch_canonical(conn,added,allowed):
     def same_canonical(a,b):
         return (a['ts']==b['ts'] and a['model']==b['model'] and a['metrics']==b['metrics'] and a['cost']==b['cost']
                 and a['speed']==b['speed'] and a['geo']==b['geo'] and a['tier']==b['tier'] and a['session']==b['session']
-                and a['project']==b['project'])
+                and a['project']==b['project'] and a['effort']==b['effort'])
     updates=[];updated_ids=set();fresh_only=[]
     for key in keys:
         old_rows=[];all_rows=[]
@@ -182,14 +193,14 @@ def patch_canonical(conn,added,allowed):
         old_w,new_w=best_of(old_rows),best_of(all_rows)
         if same_canonical(old_w,new_w):continue
         candidates=conn.execute(
-            'SELECT id,cost,speed,project FROM canonical WHERE ts=? AND model=? AND i=? AND o=? AND w5=? AND w1=? AND r=? AND geo=? AND tier=? AND session=?',
+            'SELECT id,cost,speed,project,effort FROM canonical WHERE ts=? AND model=? AND i=? AND o=? AND w5=? AND w1=? AND r=? AND geo=? AND tier=? AND session=?',
             (old_w['ts'],old_w['model'],*old_w['metrics'],old_w['geo'],old_w['tier'],old_w['session'])).fetchall()
-        matches=[cid for cid,cost,speed,project in candidates if cost==old_w['cost'] and speed==old_w['speed'] and project==old_w['project']]
+        matches=[cid for cid,cost,speed,project,effort in candidates if cost==old_w['cost'] and speed==old_w['speed'] and project==old_w['project'] and effort==old_w['effort']]
         if len(matches)!=1 or matches[0] in updated_ids:return False
         updated_ids.add(matches[0]);updates.append((matches[0],new_w))
     for cid,row in updates:
-        conn.execute('UPDATE canonical SET ts=?,model=?,i=?,o=?,w5=?,w1=?,r=?,cost=?,speed=?,geo=?,tier=?,session=?,project=? WHERE id=?',
-                     (row['ts'],row['model'],*row['metrics'],row['cost'],row['speed'],row['geo'],row['tier'],row['session'],row['project'],cid))
+        conn.execute('UPDATE canonical SET ts=?,model=?,i=?,o=?,w5=?,w1=?,r=?,cost=?,speed=?,geo=?,tier=?,session=?,project=?,effort=? WHERE id=?',
+                     (row['ts'],row['model'],*row['metrics'],row['cost'],row['speed'],row['geo'],row['tier'],row['session'],row['project'],row['effort'],cid))
     if fresh_only:
         store_canonical(conn,deduplicate(fresh_only),conn.execute('SELECT COALESCE(MAX(id)+1,0) FROM canonical').fetchone()[0])
     return True
@@ -205,11 +216,11 @@ def read_events(files,db_path,allowed_sessions=None,start=0,end=float('inf'),arc
     try:
         conn.executescript('''CREATE TABLE IF NOT EXISTS files(path BLOB PRIMARY KEY,inode INTEGER,size INTEGER,mtime INTEGER,offset INTEGER);
           CREATE TABLE IF NOT EXISTS records(file BLOB,offset INTEGER,slot INTEGER,key BLOB,message BLOB,request BLOB,session BLOB,ts REAL,model TEXT,
-            i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,sidechain INTEGER,speed TEXT,geo TEXT,tier TEXT,project TEXT,PRIMARY KEY(file,offset,slot));
+            i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,sidechain INTEGER,speed TEXT,geo TEXT,tier TEXT,project TEXT,effort TEXT,PRIMARY KEY(file,offset,slot));
           CREATE INDEX IF NOT EXISTS records_key ON records(key);
           CREATE INDEX IF NOT EXISTS records_route ON records(message,session);
           CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT);
-          CREATE TABLE IF NOT EXISTS canonical(id INTEGER PRIMARY KEY,ts REAL,model TEXT,i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,speed TEXT,geo TEXT,tier TEXT,session BLOB,project TEXT);
+          CREATE TABLE IF NOT EXISTS canonical(id INTEGER PRIMARY KEY,ts REAL,model TEXT,i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,speed TEXT,geo TEXT,tier TEXT,session BLOB,project TEXT,effort TEXT);
           CREATE INDEX IF NOT EXISTS canonical_ts ON canonical(ts);''')
         if archive:
             Path(archive).parent.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -218,16 +229,19 @@ def read_events(files,db_path,allowed_sessions=None,start=0,end=float('inf'),arc
               i INTEGER,o INTEGER,w5 INTEGER,w1 INTEGER,r INTEGER,cost REAL,sidechain INTEGER,speed TEXT,geo TEXT,tier TEXT,project TEXT,PRIMARY KEY(file,offset,slot))''')
             # Archives written before records knew their project gain the column, empty for what they hold.
             if 'project' not in [row[1] for row in conn.execute('PRAGMA kept.table_info(records)')]:conn.execute('ALTER TABLE kept.records ADD COLUMN project TEXT')
+            conn.execute('CREATE TABLE IF NOT EXISTS kept.request_efforts(key BLOB PRIMARY KEY,effort TEXT NOT NULL)')
             os.chmod(archive,0o600)
             # A transcript that comes back reads as itself again.
-            conn.execute('CREATE TEMP VIEW everything AS SELECT * FROM main.records UNION ALL SELECT * FROM kept.records WHERE file NOT IN (SELECT path FROM main.files)')
+            conn.execute('CREATE TEMP VIEW everything AS SELECT * FROM main.records UNION ALL SELECT r.*,e.effort FROM kept.records r LEFT JOIN kept.request_efforts e ON e.key=r.key WHERE r.file NOT IN (SELECT path FROM main.files)')
         else:conn.execute('CREATE TEMP VIEW everything AS SELECT * FROM main.records')
         conn.execute('BEGIN')
         paths=sorted({Path(p).resolve() for p in files});active={digest(str(p)) for p in paths}
         for (key,) in conn.execute('SELECT path FROM files').fetchall():
             if key not in active:
                 rebuild=True
-                if archive:conn.execute('INSERT OR IGNORE INTO kept.records SELECT * FROM main.records WHERE file=?',(key,))
+                if archive:
+                    conn.execute('INSERT OR REPLACE INTO kept.request_efforts SELECT key,effort FROM main.records WHERE file=? AND effort IS NOT NULL',(key,))
+                    conn.execute('INSERT OR IGNORE INTO kept.records SELECT file,offset,slot,key,message,request,session,ts,model,i,o,w5,w1,r,cost,sidechain,speed,geo,tier,project FROM main.records WHERE file=?',(key,))
                 conn.execute('DELETE FROM records WHERE file=?',(key,));conn.execute('DELETE FROM files WHERE path=?',(key,))
         for path in paths:
             key=digest(str(path))
@@ -259,9 +273,9 @@ def read_events(files,db_path,allowed_sessions=None,start=0,end=float('inf'),arc
                                 for event in records(row,fallback,(key.hex(),position)):
                                     if project:event['project']=project
                                     elif folder and isinstance(row.get('cwd'),str) and (name:=swiftbar_projects.within(row['cwd'],folder)):event['project']=name
-                                    conn.execute('INSERT OR REPLACE INTO records VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                                    conn.execute('INSERT OR REPLACE INTO records VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                                                  (key,position,event['slot'],event['key'],event['message'],event['request'],event['session'],event['ts'],event['model'],
-                                                  *event['metrics'],event['cost'],int(event['sidechain']),event['speed'],event['geo'],event['tier'],event['project']))
+                                                  *event['metrics'],event['cost'],int(event['sidechain']),event['speed'],event['geo'],event['tier'],event['project'],event['effort']))
                                     added.append(dict(event,file=key,offset=position))
                             except (ValueError,TypeError,OverflowError):continue
                         offset=handle.tell()
