@@ -406,7 +406,9 @@ pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: boo
         let mut ran_claude_key_upgrade = false;
         for (path, source, file_name) in &index_files {
             // Cache-scoped watermark so standalone & SwiftBar caches never overwrite each other (`HIST-1`).
-            let wm_key = format!("wm:{cache_tag}:{file_name}");
+            // Gemini v1 stored both clients under the agent "Gemini". Revisit old requests once per index.
+            let projection = if *source == "gemini" { ":agent-v2" } else { "" };
+            let wm_key = format!("wm:{cache_tag}:{file_name}{projection}");
             let upgraded_key = format!("claude-k-ready:{cache_tag}:{file_name}");
             let mut need_claude_key_upgrade = false;
             if *source == "claude" {
@@ -548,7 +550,7 @@ fn upsert_row(db: &Database, cutoff: f64, ts: f64, id: &str, params: &[Value], e
     let existing = db
         .first(
             &format!(
-                "SELECT ts, model, input, output, cached, writes, cost, ms, ttft_ms, status, project FROM {target_table} WHERE id = ?"
+                "SELECT ts, model, input, output, cached, writes, cost, ms, ttft_ms, status, project, agent FROM {target_table} WHERE id = ?"
             ),
             std::slice::from_ref(&id_val),
         )
@@ -606,6 +608,7 @@ fn row_matches_params(row: &[Value], params: &[Value]) -> bool {
         && same_opt_f64(database::double(&row[7]), p_f64(15))
         && same_opt_f64(database::double(&row[8]), p_f64(16))
         && database::int(&row[9]) == p_i64(17)
+        && database::text(&row[11]) == p_str(3)
         && project_matches
 }
 
@@ -902,7 +905,7 @@ fn gateway_agent_source(agent: &str) -> Option<&'static str> {
         Some("claude")
     } else if lower.contains("codex") || lower.contains("chatgpt") {
         Some("codex")
-    } else if lower.contains("gemini") {
+    } else if lower.contains("gemini") || lower.contains("antigravity") {
         Some("gemini")
     } else {
         None
@@ -1528,6 +1531,11 @@ mod tests {
             .unwrap();
         }
         sync_and_archive(&state, &cache, 301.0, true).unwrap();
+        // An existing install already has rows, effort metadata and a watermark, but shows the old generic agent.
+        let archive = open_rw(&state).unwrap();
+        archive.execute("UPDATE requests SET agent='Gemini'; UPDATE meta SET key=replace(key, ':agent-v2', '') WHERE key LIKE 'wm:%:agent-v2'").unwrap();
+        drop(archive);
+        sync_and_archive(&state, &cache, 305.0, true).unwrap();
         let result = query(&state, &HistoryQuery::default());
         let items = result.get("items").and_then(Json::as_array).unwrap();
         assert_eq!(items.len(), 3);

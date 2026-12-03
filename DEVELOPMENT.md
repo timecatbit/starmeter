@@ -758,3 +758,5 @@ Hub 导航与相关提示统一称为「设备」，繁体为「設備」，英�
 验证覆盖 Codex 换档和缺值、Claude 历史重建、Magpie 历史查询，以及 WebKit 中的实时面板、历史筛选、宽屏表格和手机卡片。
 
 **Antigravity**　Gemini 工具模块从每次生成的模型 ID 后缀或显示名读取明确档位，如 `gemini-4-neon` 配 `Gemini 4 Neon (Medium)`。实时会话跟随最近一次生成，新一轮尚未返回时隐藏前一轮档位。历史标明 Antigravity，按原有请求 ID 回填，来源筛选仍归 Gemini。首次建新版索引时也读取所选时间段以前的会话；后续按数据库和 WAL 的改动读取。测试覆盖显示名、仅有 ID、未知档位、Orchestrator 变体、同一模型换档、新轮次和多副本。WorkBuddy 的本机回复样本没有明确档位。
+
+现有历史库升级时，快路径也比较 Agent，Gemini 索引重新同步一次，已有热记录与归档记录均可补正为 Antigravity。网关匹配仍按 Gemini 来源归组。
