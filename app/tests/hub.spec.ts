@@ -78,6 +78,9 @@ for(const lang of ['zh','zh-Hant','en']) for(const width of [360,1200]){
  test('password, disabled live and layout '+lang+' '+width,async({page})=>{
    const h=await hub(page);h.interval=0;h.password=true;await page.setViewportSize({width,height:780});
    await page.goto('/#view=live&l='+lang);
+   const mark = page.locator('.login-brand img');
+   await expect(mark).toBeVisible();
+   await mark.evaluate(async el => { await (el as HTMLImageElement).decode(); });
    await page.locator('input[type=password]').fill('test-password');await page.locator('form button').click();
    await expect(page.locator('.machine')).toHaveCount(3);await expect(page.locator('nav button')).toHaveCount(1);
    const tabName = lang === 'en' ? 'Devices' : lang === 'zh-Hant' ? '設備' : '设备';
@@ -117,3 +120,18 @@ for (const count of [0,1,2,9]) {
    rows.forEach((r,i)=>{if(i)expect(r.top).toBeGreaterThanOrEqual(rows[i-1].bottom-.5);});
  });
 }
+
+test('opening model details keeps the tool-share heading close to its ring', async ({page}) => {
+  await hub(page);
+  await page.setViewportSize({width:1320,height:820});
+  await page.goto('/#l=en');
+  const legend = page.locator('.shares .entry').first();
+  await legend.click();
+  await expect(legend).toHaveAttribute('aria-pressed','true');
+  await page.locator('.stats-b .card .head').first().click();
+  const heading = await page.locator('.shares .panel-head').boundingBox();
+  const graphic = await page.locator('.shares .ring-block').boundingBox();
+  expect(graphic!.y - heading!.y - heading!.height).toBeLessThan(20);
+  await legend.click();
+  await expect(legend).toHaveAttribute('aria-pressed','false');
+});

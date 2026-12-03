@@ -10,7 +10,7 @@
   import { panel } from '../lib/ui.svelte';
   import type { Dashboard } from '../lib/types';
 
-  let { data, draw = true, size = 148 }: { data: Dashboard; draw?: boolean; size?: number } = $props();
+  let { data, draw = true, size = 148, compact = false }: { data: Dashboard; draw?: boolean; size?: number; compact?: boolean } = $props();
 
   const SHOWN = 5;
   type Slice = { id: string; name: string; tokens: number; cost: number | null; colour: string };
@@ -87,7 +87,7 @@
 </script>
 
 {#if slices.length}
-  <div class="ring-room"><div class="ring-block">
+  <div class="ring-room" class:compact><div class="ring-block">
     <div class="ring" style:width="{size}px" style:height="{size}px">
       <svg width={size} height={size} viewBox="0 0 {size} {size}" aria-hidden="true">
         <circle class="track" cx={size / 2} cy={size / 2} r={radius} stroke-width={stroke} />
@@ -112,7 +112,7 @@
     <div class="legend-room"><ul class="legend">
       {#each arcs as arc (arc.id)}
         <li>
-          <button class="entry pressable" class:on={lit === arc.id} class:dim={lit !== null && lit !== arc.id} onclick={() => pick(arc.id)}>
+          <button class="entry pressable" class:on={lit === arc.id} class:dim={lit !== null && lit !== arc.id} aria-pressed={lit === arc.id} onclick={() => pick(arc.id)}>
             <span class="swatch" style:background={arc.colour}></span>
             <span class="name">{arc.name}</span>
             <span class="share num">{share(arc.share)}</span>
@@ -179,4 +179,14 @@
   .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
   .share { color: var(--ink); font-weight: 600; min-width: 3.2em; text-align: right; }
   .cost { color: var(--ink-3); min-width: 3.8em; text-align: right; font-size: 11.5px; }
+  .compact .ring-block {gap:14px}
+  .compact .entry {box-sizing:border-box;margin:0;padding:0 6px;gap:6px;height:30px}
+  .compact .entry.dim {opacity:1}
+  .compact .entry.dim .name,.compact .cost {color:var(--ink-2)}
+  .compact .entry.on {background:var(--line-faint)}
+  @container (min-width: 288px) {
+    .compact .ring-block {flex-direction:row}
+    .compact .legend-room {width:auto}
+  }
+  .compact .cost {display:inline}
 </style>

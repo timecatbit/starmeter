@@ -406,7 +406,7 @@ export const phrases: Record<string, string> = {
   '这个浏览器不支持保持亮屏（iPhone 需要 iOS 16.4 以上）': 'This browser can\'t keep the screen on (an iPhone needs iOS 16.4 or later)',
   '电脑上的 Starmeter 还没有今天的数字（SwiftBar 插件还没写入，或主页上还没有勾选工具）。一读到，这里就是实时用量。':
     'Starmeter on the computer has no figures for today yet (SwiftBar\'s plugin hasn\'t written them, or no tool is on the homepage). As soon as it has, live usage shows here.',
-  工具占比: 'Share by tool', '按 Token': 'by tokens',
+  工具占比: 'Share by tool', '今天每小时的 Token 用量': 'Hourly token usage today', '按 Token': 'by tokens',
   订阅与服务: 'Plans and services', '还有 {n} 个会话在运行': '{n} more running', 服务: 'Services', 统计: 'Figures', 保持亮屏: 'Keep the screen on', '屏幕会保持常亮，离开这一页就恢复自动锁屏': 'The screen stays on; leave this page and it locks as usual', '已恢复自动锁屏': 'The screen locks as usual again', '没能保持亮屏：浏览器没有允许（低电量模式下会这样）': 'Couldn\'t keep the screen on: the browser said no (as in Low Power Mode)', '没能保持亮屏：这个浏览器不支持': 'Couldn\'t keep the screen on: this browser can\'t', '屏幕保持常亮，点按恢复自动锁屏': 'The screen stays on; tap to let it lock', '保持亮屏：屏幕不自动锁定': 'Keep the screen on: no auto-lock', 连不上电脑: 'Can\'t reach the computer',
   '只读：实时数字每 2 秒从电脑上的 Starmeter 读一次，休息时每 2.5 秒': 'Read-only: the live figures come from Starmeter on your computer every 2 seconds, every 2.5 while it rests',
   '只读：实时数字每 {n} 秒从电脑上的 Starmeter 读一次，休息时每 2.5 秒': 'Read-only: the live figures come from Starmeter on your computer every {n} seconds, every 2.5 while it rests',

@@ -162,7 +162,7 @@
 <main class="hub" class:night={panel.dark}>
   {#if reader.auth !== null}
     <form class="login" onsubmit={e=>{e.preventDefault();if(password.trim())resetAuth(password.trim());}}>
-      <div class="login-brand"><span><i style:--mark={'url('+mark+')'}></i>Starmeter Hub</span>
+      <div class="login-brand"><span><img src={mark} alt="" width="24" height="24"/>Starmeter Hub</span>
         <select aria-label={t('切换语言')} value={language.current} onchange={e=>lang(e.currentTarget.value)}>
           {#each Object.entries(NAMES) as [key,name]}<option value={key}>{name}</option>{/each}
         </select>
@@ -220,7 +220,7 @@
     .share-box :global(.sheet > .stage) {height:clamp(220px,43dvh,370px)}
     .ranges {justify-content:flex-start}
   }
-  .login-brand i {display:block;width:24px;height:24px;mask:var(--mark) center/contain no-repeat;background:currentColor}
+  .login-brand img {display:block;flex:none}.night .login-brand img {filter:invert(1)}
   .login-brand span {display:flex;gap:8px;align-items:center}
   .login-brand {display:flex;align-items:center;justify-content:space-between;font:650 18px var(--rounded)}.login h1 {font-size:20px}.login p {font-size:14px}
   .login input {width:100%;box-sizing:border-box;border:1px solid #8995aa;border-radius:8px;padding:8px;color:inherit;background:transparent}

@@ -715,7 +715,7 @@
           {#if summary && place.shares === side && counted.some((p) => p.available && p.tokens > 0)}
             <div class="panel shares" class:reading bind:this={boxes.shares}>
               <div class="panel-head"><span>{t('工具占比')}</span><span class="quiet">{t('按 Token')}</span></div>
-              <div class="shares-ring"><StageRing {data} draw={intro} size={128} /></div>
+              <div class="shares-ring"><StageRing {data} draw={intro} size={sections ? 104 : 128} compact={!!sections} /></div>
             </div>
           {/if}
           {#if desk && hasPlans && place.plans === side}
@@ -1015,6 +1015,9 @@
   .desk.stacked .lead, .desk.stacked .activity-box { grid-column: 1 / -1; max-height: none; }
   .desk.stacked .activity-box { margin-top: 20px; }
   .stacked.narrow .frame { max-width: 900px; }
+  .desk.stacked .stats {grid-template-columns:minmax(320px,.85fr) minmax(0,1.15fr);align-items:start}
+  .desk.stacked .shares-ring {margin:0}
+  .desk.stacked .shares {flex:none}
   .desk.stacked .part.figures-part { flex: 0 1 auto; }
   .desk.stacked .stats-b .tabs { height:30px; margin-top:0; }
   .cache-summary { font-size: var(--type-caption); color:var(--ink-2) }

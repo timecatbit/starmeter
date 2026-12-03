@@ -1,6 +1,5 @@
 <script lang="ts">
   import { money, tokens } from '../lib/format';
-  import { monotoneCurve, svgPath } from '../lib/chart';
   import { language, t } from '../lib/i18n.svelte';
   import { toolName, type Device } from '../lib/hubStatus.svelte';
   import type { Dashboard } from '../lib/types';
@@ -15,10 +14,6 @@
     return new Date(device.lastSeen*1000).toLocaleString(language.current,
       {...(elapsed > 86400 ? {month:'short',day:'numeric'} as const : {}), hour:'2-digit',minute:'2-digit'});
   }
-  function spark(hours:number[]) {
-    const peak = Math.max(1,...hours);
-    return svgPath(monotoneCurve(hours.map((n,i) => [i*120/(hours.length-1), 21-n/peak*18])));
-  }
 </script>
 <div class="machines">
   {#each devices as d (d.id)}
@@ -32,9 +27,18 @@
         <span class="meta">{seen(d)}</span></span>
       <span class="amount"><b>{usage?.tokens == null ? '—' : tokens(usage.tokens)}</b> Token</span>
       <span class="cost">{money(usage?.costUsd)}</span>
-      <span class="spark">{#if hours.length > 1}
-        <svg viewBox="0 0 120 24" preserveAspectRatio="none" role="img" aria-label={t('今天')}><title>{t('今天')}</title><path d={spark(hours)}/></svg>
-      {/if}</span>
+      <span class="spark">
+        {#if hours.length}
+          {@const peak = Math.max(1, ...hours)}
+          <svg viewBox="0 0 120 24" preserveAspectRatio="none" role="img" aria-label={t('今天每小时的 Token 用量')}>
+            <title>{t('今天每小时的 Token 用量')}</title>
+            {#each hours as amount, hour}
+              {@const height = amount > 0 ? Math.max(2, 20 * amount / peak) : 1}
+              <rect x={hour * 5} y={23 - height} width="3.6" {height} rx="1" class:zero={amount === 0}/>
+            {/each}
+          </svg>
+        {/if}
+      </span>
       <span class="go" aria-hidden="true">›</span>
     </button>
   {:else}
@@ -55,9 +59,9 @@
   .activity {font-size:13px;overflow-wrap:anywhere}.offline .activity {color:var(--ink-2)}
   .amount {grid-area:usage;font-size:11px;color:var(--ink-2);text-align:right;white-space:nowrap}
   .amount b,.cost {font:600 16px var(--rounded);color:var(--ink)}.cost {grid-area:cost;text-align:right;font-size:14px}
-  .spark {grid-area:spark}.go {grid-area:go;color:var(--ink-3);font-size:21px;text-align:right;line-height:1}
-  svg {display:block;width:100%;height:22px;overflow:visible}
-  path {fill:none;stroke:var(--star);stroke-width:1.4;vector-effect:non-scaling-stroke;stroke-linecap:round}
+  .spark {grid-area:spark;justify-self:end;width:min(100%,112px)}.go {grid-area:go;color:var(--ink-3);font-size:21px;text-align:right;line-height:1}
+  svg {display:block;width:100%;height:22px;color:color-mix(in srgb,var(--star) 48%,var(--ink-2))}
+  rect {fill:currentColor;opacity:.76}.zero {opacity:.32}
   .empty {padding:16px;font-size:13px}.empty p {color:var(--ink-2);line-height:1.5;margin:5px 0 0}
   @media (max-width:680px) {
     .machines {padding:2px 9px}.machine {grid-template-columns:minmax(0,1fr) auto auto minmax(34px,65px) 8px;grid-template-areas:"name name usage cost go" "state state state spark go";gap:6px 8px;padding:11px 5px}
