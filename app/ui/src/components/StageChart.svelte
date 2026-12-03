@@ -3,15 +3,16 @@
   // when a range first shows (so the eye follows it), its latest point breathing while the range is still running. A
   // finger on the chart (or a pointer) reads it: a line at the nearest slot and a bubble with its time, the total and
   // the tools that made most of it. Vertical swipes still scroll the page.
+  import SummaryChart from './SummaryChart.svelte';
   import { alpha, summaryColour, toolColour } from '../lib/colors';
   import { style } from '../lib/style.svelte';
-  import { chartAxis, chartPositions, paceOf, seriesOf, smoothCurves, summaryProviders, svgPath } from '../lib/chart';
+  import { chartAxis, chartPositions, labelColumn, paceOf, seriesOf, smoothCurves, summaryProviders, svgPath } from '../lib/chart';
   import { legendName, tokens } from '../lib/format';
   import { t } from '../lib/i18n.svelte';
   import { panel } from '../lib/ui.svelte';
   import type { Dashboard } from '../lib/types';
 
-  let { data, height, draw = true }: { data: Dashboard; height: number; draw?: boolean } = $props();
+  let { data, height, draw = true, home = false }: { data: Dashboard; height: number; draw?: boolean; home?: boolean } = $props();
 
   let box: HTMLDivElement | undefined = $state();
   let width = $state(0);
@@ -32,8 +33,11 @@
   const totals = $derived(Array.from({ length: n }, (_, i) => series.reduce((s, row) => s + row[i], 0)));
   const axis = $derived(chartAxis(data));
   const positions = $derived(chartPositions(data));
-  const top = 18, foot = 20;
-  const plot = $derived({ x: 2, y: top, w: Math.max(10, width - 4), h: Math.max(20, height - top - foot) });
+  const top = 18;
+  const foot = $derived(home ? 25 : 20);
+  const left = $derived(home ? 2 + labelColumn(data) : 2);
+  const right = $derived(width - (home ? 7 : 2));
+  const plot = $derived({ x: left, y: top, w: Math.max(10, right - left), h: Math.max(20, height - top - foot) });
   const bottom = $derived(plot.y + plot.h);
   const curves = $derived(n > 1 && width > 0 ? smoothCurves(series, positions, plot, axis.ceiling) : []);
   const line = $derived(curves.length ? svgPath(curves[curves.length - 1]) : '');
@@ -104,6 +108,9 @@
 <div class="chart" bind:this={box} style:height="{height}px" role="img" aria-label={t('用量趋势图')} data-tap="beam"
   onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onpointerleave={up}>
   {#if width > 0}
+    {#if home}
+      <SummaryChart {data} note="" left={2} {right} plotTop={top} plotHeight={plot.h} />
+    {:else}
     <svg {width} {height} aria-hidden="true">
       <defs>
         <linearGradient id="{id}-fill" x1="0" y1={plot.y} x2="0" y2={bottom} gradientUnits="userSpaceOnUse">
@@ -137,16 +144,19 @@
       {:else if !empty && n === 1}
         <circle cx={plot.x + plot.w / 2} cy={y(totals[0])} r="4" fill={colour} />
       {/if}
-      {#if picked}
-        <line class="cursor" x1={picked.x} x2={picked.x} y1={plot.y - 6} y2={bottom} />
-        <circle cx={picked.x} cy={picked.y} r="5" fill={colour} stroke={panel.dark ? '#0B1638' : '#fff'} stroke-width="2" />
-      {/if}
     </svg>
     <span class="ceiling num">{axis.labels[2]}</span>
     {#each marks as i (i)}
       <span class="tick num" style:left="{x(i)}px" class:first={i === 0} class:last={i === n - 1 && n > 1}>{data.dates[i]}</span>
     {/each}
-    {#if empty}<span class="quiet">{waiting ? t('正在读取…') : data.chartStatus || t('此时段暂无调用')}</span>{/if}
+    {/if}
+    {#if picked}
+      <svg class="crosshair" {width} {height} aria-hidden="true">
+        <line class="cursor" x1={picked.x} x2={picked.x} y1={plot.y - 6} y2={bottom} />
+        <circle cx={picked.x} cy={picked.y} r="5" fill={colour} stroke={panel.dark ? '#0B1638' : '#fff'} stroke-width="2" />
+      </svg>
+    {/if}
+    {#if empty}<span class="quiet">{waiting && (!home || providers.length) ? t('正在读取…') : data.chartStatus || t('此时段暂无调用')}</span>{/if}
     {#if picked}
       <div class="bubble" style:left="{bubbleLeft}px">
         <div class="when num">{picked.label}</div>
@@ -183,6 +193,7 @@
   .drawn .end { opacity: 0; animation: rise 0.4s ease-out 1.15s forwards; }
   @keyframes trace { to { stroke-dashoffset: 0; } }
   @keyframes rise { to { opacity: 1; } }
+  .crosshair { position: absolute; inset: 0; pointer-events: none; }
   .cursor { stroke: var(--ink-2); stroke-width: 1; stroke-dasharray: 3 3; }
   .ceiling {
     position: absolute;

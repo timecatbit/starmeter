@@ -9,10 +9,10 @@
   import { panel } from '../lib/ui.svelte';
   import type { Dashboard } from '../lib/types';
 
-  let { data, note, reveal = 1, left = 12, right = 332 }: { data: Dashboard; note: string; reveal?: number; left?: number; right?: number } = $props();
+  let { data, note, reveal = 1, left = 12, right = 332, plotTop = 127, plotHeight = 78 }: { data: Dashboard; note: string; reveal?: number; left?: number; right?: number; plotTop?: number; plotHeight?: number } = $props();
 
   const column = $derived(labelColumn(data));
-  const plot = $derived({ x: left + column, y: 127, w: right - left - column, h: 78 });
+  const plot = $derived({ x: left + column, y: plotTop, w: right - left - column, h: plotHeight });
   const axis = $derived(chartAxis(data));
   const series = $derived(seriesOf(data));
   const providers = $derived(summaryProviders(data));
@@ -39,7 +39,7 @@
   const ring = $derived(sketch && n > 1 ? handRing(seeded(5), end[0], end[1], 4.5) : '');
 </script>
 
-<svg class="chart" width={right + 12} height="230" aria-hidden="true">
+<svg class="chart" width="100%" height={bottom + 25} aria-hidden="true">
   <defs>
     <linearGradient id="{gradient}-fill" x1="0" y1={plot.y} x2="0" y2={bottom} gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color={alpha(total, panel.dark ? 0.16 : 0.11)} />
@@ -93,14 +93,14 @@
   <span class="axis num" style:left="{left}px" style:top="{bottom - [0, 0.5, 1][i] * plot.h - 5}px" style:width="{column - 4}px">{label}</span>
 {/each}
 {#if note}
-  <span class="note" style:left="{plot.x}px" style:top="107px" style:width="{plot.w}px">{note}</span>
+  <span class="note" style:left="{plot.x}px" style:top="{plotTop - 20}px" style:width="{plot.w}px">{note}</span>
 {/if}
 {#if n === 1}
-  <span class="date" style:left="{plot.x + plot.w / 2 - 30}px" style:width="60px" style:text-align="center">{data.dates[0]}</span>
+  <span class="date" style:top="{bottom + 7}px" style:left="{plot.x + plot.w / 2 - 30}px" style:width="60px" style:text-align="center">{data.dates[0]}</span>
 {/if}
 {#each labelIndices as i (i)}
   {@const x = plot.x + positions[i] * plot.w}
-  <span class="date" style:left="{i === 0 ? x : i === n - 1 ? right - 48 : x - 25}px" style:width="{i === n - 1 ? 48 : 50}px"
+  <span class="date" style:top="{bottom + 7}px" style:left="{i === 0 ? x : i === n - 1 ? right - 48 : x - 25}px" style:width="{i === n - 1 ? 48 : 50}px"
     style:text-align={i === 0 ? 'left' : i === n - 1 ? 'right' : 'center'}>{data.dates[i]}</span>
 {/each}
 
@@ -129,7 +129,6 @@
     text-align: right;
   }
   .date {
-    top: 212px;
     font-size: 8.5px;
     color: var(--secondary);
   }

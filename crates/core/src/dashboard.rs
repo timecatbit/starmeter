@@ -190,6 +190,63 @@ pub fn format(moment: f64, zone: &TimeZone, pattern: &str) -> String {
         .replace("%M", &format!("{:02}", wall.seconds / 60 % 60))
 }
 
+/// Today's shared plot geometry. Slots are hourly bucket starts; the first two plotted samples are the zero lead-in.
+pub struct TodayChart {
+    pub times: Vec<f64>,
+    pub positions: Vec<Json>,
+    pub partial: Option<i64>,
+    groups: Vec<Vec<usize>>,
+}
+
+impl TodayChart {
+    pub fn history(&self, series: &[Json]) -> Vec<Json> {
+        let mut out = vec![Json::Int(0), Json::Int(0)];
+        out.extend(
+            self.groups.iter().map(|group| {
+                group.iter().fold(Json::Int(0), |sum, &i| add(&sum, series.get(i).unwrap_or(&Json::Int(0))))
+            }),
+        );
+        out
+    }
+}
+
+pub fn today_chart(slots: &[i64], first_index: usize, first_call: Option<f64>, start: f64, end: f64) -> TodayChart {
+    let first_call = first_call.unwrap_or_else(|| start.max(slots[first_index] as f64)).min(end - 0.001);
+    let padding = 300f64.min(30f64.max((end - first_call) * 0.06));
+    let chart_start = start.max(first_call - padding);
+    // A midnight request still receives a tiny visual zero lead-in.
+    let mut chart_times = vec![chart_start, first_call];
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (index, slot) in slots.iter().enumerate().skip(first_index) {
+        let stamp = (*slot as f64 + 3600.0).min(end);
+        if chart_times.len() > 2 && stamp <= *chart_times.last().expect("times") {
+            groups.last_mut().expect("groups").push(index);
+        } else {
+            chart_times.push(stamp);
+            groups.push(vec![index]);
+        }
+    }
+    let duration = (end - chart_start).max(0.001);
+    let mut positions: Vec<Json> =
+        chart_times.iter().map(|time| Json::Double((time - chart_start) / duration)).collect();
+    if positions[1].number().unwrap_or(0.0) < 0.01 {
+        let mut adjusted = vec![Json::Int(0), Json::Double(0.04)];
+        adjusted.extend(positions[2..].iter().map(|p| Json::Double(0.04 + 0.96 * p.number().unwrap_or(0.0))));
+        positions = adjusted;
+    }
+    // At the exact hour two slots may share an endpoint. Measure the partial hour from the first merged slot.
+    let partial = groups.last().and_then(|g| g.first()).and_then(|&i| {
+        let began = slots[i] as f64;
+        (began + 3600.0 > end).then(|| (end - began.max(start)).floor().max(0.0) as i64)
+    });
+    TodayChart { times: chart_times, positions, partial, groups }
+}
+
+/// Maximum of sixty plotted buckets, shared by the homepage and Hub for long daily histories.
+pub fn chart_day_step(days: usize) -> usize {
+    days.div_ceil(60).max(1)
+}
+
 pub fn day_number(moment: f64, zone: &TimeZone) -> i64 {
     let wall = Wall::at(moment, zone);
     days_from_civil(wall.year, wall.month, wall.day)
@@ -1341,62 +1398,19 @@ impl Runtime {
                     .map(|value| figure(Some(&value)))
                     .filter(|moment| start <= *moment && *moment <= end)
                     .collect();
-                let mut first_call = activity
-                    .iter()
-                    .copied()
-                    .reduce(f64::min)
-                    .unwrap_or_else(|| start.max(slots[first_index].integer().unwrap_or(0) as f64));
-                first_call = first_call.min(end - 0.001);
-                let padding = 300f64.min(30f64.max((end - first_call) * 0.06));
-                let chart_start = start.max(first_call - padding);
-                // A midnight request still receives a tiny visual zero lead-in.
-                let mut chart_times = vec![chart_start, first_call];
-                let mut groups: Vec<Vec<usize>> = Vec::new();
-                for (index, slot) in slots.iter().enumerate().skip(first_index) {
-                    let stamp = (slot.integer().unwrap_or(0) as f64 + 3600.0).min(end);
-                    if chart_times.len() > 2 && stamp <= *chart_times.last().expect("times") {
-                        groups.last_mut().expect("groups").push(index);
-                    } else {
-                        chart_times.push(stamp);
-                        groups.push(vec![index]);
-                    }
-                }
-                let duration = (end - chart_start).max(0.001);
-                let mut positions: Vec<Json> =
-                    chart_times.iter().map(|time| Json::Double((time - chart_start) / duration)).collect();
-                if positions[1].number().unwrap_or(0.0) < 0.01 {
-                    let mut adjusted = vec![Json::Int(0), Json::Double(0.04)];
-                    adjusted
-                        .extend(positions[2..].iter().map(|p| Json::Double(0.04 + 0.96 * p.number().unwrap_or(0.0))));
-                    positions = adjusted;
-                }
-                chart_positions = Json::Array(positions);
-                // The last point is the hour still under way: how far into it, for the chart to draw it at its pace so
-                // far rather than as a fall (an hour's tokens on the axis, 23 minutes' at the end). Take the last
-                // group's first slot so an exact top-of-hour merge ([14:00, 15:00] at 15:00:00) stays a full hour, and
-                // clamp to `start` for half-hour zones during 00:00-00:30 (R10-3).
-                if let Some(&first) = groups.last().and_then(|group| group.first()) {
-                    let slot_start = slots[first].integer().unwrap_or(0) as f64;
-                    if slot_start + 3600.0 > end {
-                        let began = slot_start.max(start);
-                        chart_partial = Json::Int((end - began).floor().max(0.0) as i64);
-                    }
-                }
-                rebucket(&mut providers, &|series: &[Json]| {
-                    let mut out = vec![Json::Int(0), Json::Int(0)];
-                    out.extend(groups.iter().map(|group| {
-                        group.iter().fold(Json::Int(0), |sum, &i| add(&sum, series.get(i).unwrap_or(&Json::Int(0))))
-                    }));
-                    out
-                });
-                labels = chart_times.iter().map(|time| format(*time, &zone, "%H:%M")).collect();
-                span = format!("{}–{}", format(chart_start, &zone, "%m/%d %H:%M"), format(end, &zone, "%H:%M"));
+                let hours = slots.iter().map(|s| s.integer().unwrap_or(0)).collect::<Vec<_>>();
+                let chart = today_chart(&hours, first_index, activity.into_iter().reduce(f64::min), start, end);
+                rebucket(&mut providers, &|series| chart.history(series));
+                labels = chart.times.iter().map(|time| format(*time, &zone, "%H:%M")).collect();
+                span = format!("{}–{}", format(chart.times[0], &zone, "%m/%d %H:%M"), format(end, &zone, "%H:%M"));
+                chart_positions = Json::Array(chart.positions);
+                chart_partial = chart.partial.map_or(Json::Null, Json::Int);
             }
         }
         // Keep long histories legible without dropping recorded totals from the cards.
         let mut unit = if short { "每小时".to_string() } else { "每天".to_string() };
         if slots.len() > 60 {
-            let size = slots.len().div_ceil(60);
+            let size = chart_day_step(slots.len());
             let count = slots.len();
             rebucket(&mut providers, &|series: &[Json]| {
                 (0..count)

@@ -75,6 +75,7 @@ function localizeHubDashboard(d: Dashboard | null | undefined): Dashboard | null
   let next: Dashboard = d;
   if (Array.isArray(d.bucketTimestamps) && d.bucketTimestamps.length === d.dates.length && d.bucketTimestamps.length > 0) {
     const dates = d.bucketTimestamps.map(fmtHM);
+    if (d.rangeKey === 'yesterday' && d.dates.at(-1) === '24:00' && dates.at(-1) === '23:59') dates[dates.length - 1] = '24:00';
     const chartSpan = dates.length > 1 ? `${dates[0]}–${dates[dates.length - 1]}` : dates[0];
     next = { ...next, dates, chartSpan };
   }

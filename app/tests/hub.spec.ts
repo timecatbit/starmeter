@@ -1,8 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import demo from '../ui/fixtures/default.json' with {type:'json'};
 
-async function hub(page: Page) {
-  const state={version:1,interval:2,live:false,working:false,down:false,password:false,deviceCount:3,
+async function hub(page: Page, dashboardOverride = (): Record<string, unknown> => ({})) {
+  const state={version:1,interval:2,live:false,working:false,down:false,password:false,deviceCount:3,offlineSince:0,
     calls:[] as URLSearchParams[],snapshots:[] as (string|null)[],legacyCalls:0};
   // WebKit's request interceptor rejects all 3xx fulfill calls. Restore the empty 304 at the fetch boundary.
   await page.addInitScript(() => {
@@ -22,13 +22,23 @@ async function hub(page: Page) {
       const devices=Array.from({length:state.deviceCount},(_,i)=>['Desktop','Legacy','Server'][i] ?? 'Device '+(i+1)).map((name,i)=>({id:name,name,os:'linux',arch:'arm64',version:'6',online:true,lastSeen:now,lastUsage:now,
         state:state.working?'working':'idle',runningSessions:state.working?1:0,activeTools:state.working?['claude']:[],outputRate:42,next:2,
         today:{day:'2026-12-03',tokens:123,costUsd:1,requests:4},live:i===1?'unsupported':state.live?'on':'starting'}));
+      if(state.offlineSince){
+        for(const device of devices){
+          device.online=false;
+          device.live='off';
+          device.lastSeen=state.offlineSince;
+        }
+      }
+      const initialSamples=state.offlineSince && !url.searchParams.has('since');
+      const points=initialSamples ? [{device:'Desktop',t:state.offlineSince-4,rate:20,tools:{claude:20}}] : [];
       return route.fulfill({json:{now,devices,heartbeat:10,liveInterval:state.interval,usageVersion:state.version,
-        ...(url.searchParams.get('watch')==='1'?{samples:{seq:1,points:[]},events:[]}:{}),hubCanDelete:false,hubAuthProtected:state.password}});
+        ...(url.searchParams.get('watch')==='1'?{samples:{seq:1,points},events:[]}:{}),hubCanDelete:false,hubAuthProtected:state.password}});
     }
     if(url.pathname.endsWith('/snapshot')){
       const etag='"'+state.version+'"';state.snapshots.push(headers['if-none-match']??null);
       if(headers['if-none-match']===etag)return route.fulfill({status:200,headers:{etag,"x-fixture-not-modified":"1"},body:""});
-      return route.fulfill({headers:{etag},json:{...demo.snapshot,dashboard:{...demo.dashboards.today,rangeKey:url.searchParams.get('range')??'today',deviceScope:url.searchParams.get('device')??'all'}}});
+      const noUsage = state.deviceCount === 0 ? {providers: [], cards: [], deviceList: []} : {};
+      return route.fulfill({headers:{etag},json:{...demo.snapshot,dashboard:{...demo.dashboards.today,...noUsage,...dashboardOverride(),rangeKey:url.searchParams.get('range')??'today',deviceScope:url.searchParams.get('device')??'all'}}});
     }
     state.legacyCalls++;return route.fulfill({status:404});
   });
@@ -63,6 +73,20 @@ test('Devices, status polling, conditional snapshots, scoped live and background
   await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'));});
   await expect.poll(()=>h.calls.length).toBeGreaterThan(count);expect(h.calls.at(-1)?.get('fresh')).toBe('1');
   expect(h.legacyCalls).toBe(0);
+});
+
+test('offline devices keep their last five minutes of samples without showing a current rate',async({page})=>{
+  const h=await hub(page);
+  h.deviceCount=1;
+  h.offlineSince=Math.floor(Date.now()/1000);
+  await page.goto('/#view=live&l=en');
+  await expect(page.locator('.plot .legend')).toContainText('Desktop');
+  await expect(page.locator('.plot canvas')).toBeVisible();
+  await expect(page.locator('.plot strong .number')).toHaveAttribute('data-value','—');
+  h.offlineSince-=310;
+  await page.reload();
+  await expect(page.locator('.details .row').first()).toContainText('Offline');
+  await expect(page.locator('.plot canvas')).toHaveCount(0);
 });
 
 test('keeps readings on failure, retries and revalidates unchanged statistics',async({page})=>{
@@ -111,6 +135,11 @@ for (const count of [0,1,2,9]) {
    await page.goto('/#l=en');
    await expect(page.locator('.fleet')).toBeVisible();
    await expect(page.locator('.machine')).toHaveCount(count);
+   if (count === 0) {
+     await expect(page.locator('.machines .empty')).toBeVisible();
+     await expect(page.locator('.hero-pane, .hub-stats')).toHaveCount(0);
+     return;
+   }
    const plot=await page.locator('section.lead').boundingBox();
    const list=await page.locator('.machines').boundingBox();
    expect(list!.y).toBeGreaterThan(plot!.y+plot!.height);
@@ -128,10 +157,111 @@ test('opening model details keeps the tool-share heading close to its ring', asy
   const legend = page.locator('.shares .entry').first();
   await legend.click();
   await expect(legend).toHaveAttribute('aria-pressed','true');
-  await page.locator('.stats-b .card .head').first().click();
+  await page.locator('.hub-details .card .head').first().click();
   const heading = await page.locator('.shares .panel-head').boundingBox();
   const graphic = await page.locator('.shares .ring-block').boundingBox();
   expect(graphic!.y - heading!.y - heading!.height).toBeLessThan(20);
   await legend.click();
   await expect(legend).toHaveAttribute('aria-pressed','false');
 });
+
+test('entering device details from a scrolled fleet opens the page at its heading', async ({page}) => {
+  const state = await hub(page);
+  state.deviceCount = 16;
+  await page.setViewportSize({width: 390, height: 700});
+  await page.goto('/');
+  const last = page.locator('.machine').last();
+  await last.scrollIntoViewIfNeeded();
+  expect(await page.locator('.stage .scroll').evaluate(e => e.scrollTop)).toBeGreaterThan(200);
+  await last.click();
+  await expect(page.locator('.detail')).toBeVisible();
+  await expect.poll(() => page.locator('.stage .scroll').evaluate(e => e.scrollTop)).toBe(0);
+  await page.locator('.detail button').first().click();
+  await expect(page.locator('.plot')).toBeVisible();
+  await expect.poll(() => page.locator('.stage .scroll').evaluate(e => e.scrollTop)).toBe(0);
+});
+
+for (const width of [320, 768, 1033, 1440]) {
+  test('statistics and subscriptions use the entire report width at ' + width, async ({page}) => {
+    await hub(page);
+    await page.emulateMedia({reducedMotion: 'reduce'});
+    await page.setViewportSize({width, height: 820});
+    await page.goto('/');
+    const cards = page.locator('.hub-details .list');
+    const services = page.locator('.hub-services');
+    await expect(cards.locator('.card').first()).toBeVisible();
+    await expect(services).toBeVisible();
+    const chart = (await page.locator('.hub-shares').boundingBox())!;
+    const columns = await cards.locator('.card').evaluateAll(items =>
+      items.filter(item => Math.abs(item.getBoundingClientRect().top-items[0].getBoundingClientRect().top)<1).length);
+    expect(columns).toBe(width === 320 ? 1 : width === 768 ? 2 : 3);
+    await cards.locator('.card .head').first().click();
+    await expect(cards.locator('.card.open .more')).toBeVisible();
+    const details = (await cards.boundingBox())!, plans = (await services.boundingBox())!;
+    expect(Math.abs(details.width - chart.width)).toBeLessThan(2);
+    expect(Math.abs(plans.width - chart.width)).toBeLessThan(2);
+    expect(plans.y).toBeGreaterThanOrEqual(details.y + details.height - 1);
+    await expect(cards.locator('.bar').first()).toHaveCSS('height','4px');
+  });
+}
+
+for (const width of [320,390,768,1033,1440]) {
+  test('homepage curves, legend wrapping and tool layout at ' + width, async ({page})=>{
+    test.setTimeout(90_000);
+    const base=demo.dashboards.today.providers[0];
+    let count=0;
+    const fleet=await hub(page,()=>({
+      providers:Array.from({length:count},(_,i)=>({...base,id:'tool-'+i,
+        name:i===0?'EnterpriseAnalyticsToolWithAnUnbrokenDisplayName':`Tool ${i+1}`,available:true,summaryIncluded:true,
+        history:demo.dashboards.today.dates.map((_,slot)=>(i+1)*(slot+1))})),
+      cards:null,grouping:'tool'
+    }));
+    fleet.deviceCount=2;
+    await page.setViewportSize({width,height:852});
+    await page.emulateMedia({reducedMotion:'reduce'});
+    for(count of [0,1,2,3,4,5,6,7,8,9,10,12,24]){
+      await page.goto('/?tool-count='+count+'#l=en');
+      await page.locator('.curve svg.chart').waitFor();
+      const legend=page.locator('.hero-pane .legend li');
+      await expect(legend).toHaveCount(count ? count+1 : 0);
+      await expect(page.locator('.curve svg.chart path[stroke-linejoin]')).toHaveCount(count ? count+1 : 0);
+      const cards=page.locator('.hub-details .list .card');
+      await expect(cards).toHaveCount(count);
+      await expect(page.locator('.machines .machine')).toHaveCount(2);
+      const report=await page.locator('.hub').evaluate(root=>{
+        const rect=(e:Element)=>e.getBoundingClientRect();
+        const items=[...root.querySelectorAll('.hero-pane .legend li,.hub-details .card,.machines .machine,.hub-shares .entry')];
+        const rows=new Map<number,number>();
+        for(const card of root.querySelectorAll('.hub-details .card')){
+          const y=Math.round(rect(card).top);
+          rows.set(y,(rows.get(y)??0)+1);
+        }
+        const overlap=items.some((e,i)=>items.slice(i+1).some(other=>{
+          if (e.parentElement!==other.parentElement) return false;
+          const a=rect(e),b=rect(other);
+          return Math.min(a.bottom,b.bottom)>Math.max(a.top,b.top)+1 && Math.min(a.right,b.right)>Math.max(a.left,b.left)+1;
+        }));
+        return {
+          overlap,
+          outside:items.filter(e=>rect(e).left<0 || rect(e).right>innerWidth+1).length,
+          rows:[...rows.values()],
+          lastEdge:root.querySelector('.hub-details .card:last-of-type')?.getBoundingClientRect().right,
+          gridEdge:root.querySelector('.hub-details .list')?.getBoundingClientRect().right,
+          machineColumns:new Set([...root.querySelectorAll('.machine')].map(e=>Math.round(rect(e).left))).size
+        };
+      });
+      expect(report.overlap).toBe(false);
+      expect(report.outside).toBe(0);
+      expect(report.machineColumns).toBe(1);
+      expect(report.rows[0]??0).toBe(Math.min(count,width<500?1:width===768||count===4?2:3));
+      if(width>768 && count>1) expect(report.rows).not.toContain(1);
+      if(width>768 && count) expect(Math.abs(report.lastEdge!-report.gridEdge!)).toBeLessThan(1);
+      if (count) {
+        await cards.last().locator('.head').click();
+        await expect(cards.last().locator('.more')).toBeVisible();
+        await page.locator('.hero-pane .curve .chart').first().hover();
+        await expect(page.locator('.curve .bubble')).toBeVisible();
+      }
+    }
+  });
+}

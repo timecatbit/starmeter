@@ -3,6 +3,7 @@
   /** The opening plays once a page load: back from the share page, the page is simply there, where it was left. */
   let played = false;
   let kept = 0;
+  let keptHubRoute: string | undefined;
   /** The live view's readings and what happened, kept while the share page is on screen (asked for only while this page is). */
   const live = new PhoneLive();
   /** The last turn done said at the top: said once, not again each time 网页版 comes back (from the share page). */
@@ -59,7 +60,7 @@
     data: Dashboard;
     /** A remote dashboard supplies its own monitor, activity and transport. The original sky,
      * responsive frame, range picker, cards and subscriptions still render here. */
-    sections?: { toolbar: Snippet; headline: Snippet; activity: Snippet; footer: Snippet; statistics: boolean; working: boolean };
+    sections?: { toolbar: Snippet; headline: Snippet; activity: Snippet; footer: Snippet; route: string; statistics: boolean; working: boolean };
     /** The computer's background (实色, 磨砂, 玻璃): the panes' material here, over the sky. */
     material?: string;
     /** Today's figures from the homepage, for the monitor until the live view has its own. */
@@ -93,6 +94,12 @@
    *  panel, the figures for a range are the cards and the plans. */
   const summary = $derived(data.showSummary !== false);
   let scroller: HTMLDivElement | undefined = $state();
+  const hubRoute = $derived(sections?.route);
+  $effect(() => {
+    if (!scroller || !hubRoute || hubRoute === keptHubRoute) return;
+    keptHubRoute = hubRoute;
+    kept = scroller.scrollTop = 0;
+  });
   let raised = $state(false);
   let headline: HTMLDivElement | undefined = $state();
   let headlineAway = $state(false);
@@ -614,7 +621,35 @@
       <section class="rest">
         <div class="activity-box">{#if sections}{@render sections.activity()}{:else}<StageActivity {live} {now} carded={desk} />{/if}</div>
 
-        {#if !sections || sections.statistics}
+        {#if sections}
+          {#if sections.statistics}
+            <section class="stats hub-stats">
+              <header class="hub-section-head">
+                <h2>{t('统计')}</h2>
+                {#if cache !== '—'}<span class="cache-summary">{t('缓存命中')} <strong>{cache}</strong></span>{/if}
+              </header>
+              {#if summary && valid.some((p) => p.tokens > 0)}
+                <div class="panel shares hub-shares" class:reading>
+                  <div class="panel-head"><span>{t('工具占比')}</span><span class="quiet">{t('按 Token')}</span></div>
+                  <StageRing {data} draw={intro} size={88} compact />
+                </div>
+              {/if}
+              <div class="hub-details">
+                {#if tabs.length > 1}
+                  <StagePills options={tabs} chosen={wantedGrouping} label={t('卡片分组')} onpick={pickTab} small />
+                {/if}
+                {@render providerList()}
+                {#if !cardList.length && !data.providers.length}<p class="note center">{t('此时段暂无调用')}</p>{/if}
+              </div>
+              {#if shownRows.length}
+                <section class="hub-services">
+                  <h2>{t('订阅与服务')}</h2>
+                  <div class="hub-service-list"><StagePlans {entries} enter={intro} /></div>
+                </section>
+              {/if}
+            </section>
+          {/if}
+        {:else}
         <div class="stats" class:history-full={desk && showingHistory} bind:this={statsBox}>
           {#if desk && showingHistory}
             <div class="history-full-pane">
@@ -628,10 +663,10 @@
           <div class="stats-a" class:placing={!placed}>
             <div class="part figures-part" bind:this={boxes.a}>
             <div class="stats-head">{t('统计')}</div>
-            {#if !sections && rangeChoices.length > 1}
+            {#if rangeChoices.length > 1}
               <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
             {/if}
-            {#if summary && !sections}
+            {#if summary}
               <div class="hero" class:reading>
                 <div class="hero-words">
                 <div class="hero-label">
@@ -639,7 +674,7 @@
                   <span class="range">{data.rangeLabel}</span>
                   <span class="sep">·</span>
                   <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
-                  {#if data.devices}<span class="devices">{t(sections ? '含 {n} 台设备' : '含 {n} 台电脑', { n: data.devices + 1 })}</span>{/if}
+                  {#if data.devices}<span class="devices">{t('含 {n} 台电脑', { n: data.devices + 1 })}</span>{/if}
                 </div>
                 <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
                 </div>
@@ -658,8 +693,6 @@
                   <StageChart {data} height={desk ? Math.max(190, trendRoom) : 156} draw={intro} />
                 </div>
               </div>
-            {:else if sections && cache !== '—'}
-              <div class="cache-summary">{t('缓存命中')} <strong>{cache}</strong></div>
             {/if}
             </div>
             {@render blocks('left')}
@@ -668,7 +701,7 @@
           <div class="stats-b" class:placing={!placed}>
             <div class="part cards" bind:this={boxes.b}>
             {#if tabs.length > 1}
-              <div class="tabs"><StagePills options={tabs} chosen={showingHistory ? 'history' : showingSessions ? 'sessions' : wantedGrouping} label={t('卡片分组')} onpick={pickTab} small /></div>
+              <div class="tabs"><StagePills options={tabs} chosen={showingHistory ? 'history' : showingSessions ? 'sessions' : wantedGrouping} label={t('卡片分组')} onpick={pickTab} small scroll={!desk} /></div>
             {:else if desk}
               <!-- A computer's screen with no tabs to show: their row all the same, the cards starting where the figures do. -->
               <div class="tabs" aria-hidden="true"></div>
@@ -688,16 +721,7 @@
                 {#each sessionNotes as note, i (i)}<p class="note">{note.label}</p>{/each}
               </div>
             {:else}
-              <div class="list" class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
-                {#if !cardList.length && data.providers.length}<p class="note center">{t('此时段暂无调用')}</p>{/if}
-                {#each listed as p, i (p.id)}
-                  <StageCard {p} part={parts.get(p.id) ?? 0} order={i} enter={entering} open={opened.has(p.id)} glow={glowing.has(p.id)} ontoggle={() => toggleCard(p.id)} />
-                {/each}
-                {#if unlisted || folds}
-                  <button class="more" onclick={() => (folds ? closeList : openList)(data.grouping ?? '')}>
-                    {folds ? t('收起') : t(data.grouping === 'project' ? '查看更多 {n} 个项目' : '查看更多 {n} 个模型', { n: unlisted })}</button>
-                {/if}
-              </div>
+              {@render providerList()}
             {/if}
 
             </div>
@@ -710,12 +734,24 @@
           {/if}
         </div>
         {/if}
+        {#snippet providerList()}
+          <div class="list" data-tail={sections ? listed.length % 3 : undefined} class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
+            {#if !cardList.length && data.providers.length}<p class="note center">{t('此时段暂无调用')}</p>{/if}
+            {#each listed as p, i (p.id)}
+              <StageCard {p} part={parts.get(p.id) ?? 0} order={i} enter={entering} open={opened.has(p.id)} glow={glowing.has(p.id)} ontoggle={() => toggleCard(p.id)} />
+            {/each}
+            {#if unlisted || folds}
+              <button class="more" onclick={() => (folds ? closeList : openList)(data.grouping ?? '')}>
+                {folds ? t('收起') : t(data.grouping === 'project' ? '查看更多 {n} 个项目' : '查看更多 {n} 个模型', { n: unlisted })}</button>
+            {/if}
+          </div>
+        {/snippet}
         {#snippet blocks(side: Side)}
           <!-- A column's blocks, in one order in either: the shares, the plans, the tiles. -->
           {#if summary && place.shares === side && counted.some((p) => p.available && p.tokens > 0)}
             <div class="panel shares" class:reading bind:this={boxes.shares}>
               <div class="panel-head"><span>{t('工具占比')}</span><span class="quiet">{t('按 Token')}</span></div>
-              <div class="shares-ring"><StageRing {data} draw={intro} size={sections ? 104 : 128} compact={!!sections} /></div>
+              <div class="shares-ring"><StageRing {data} draw={intro} size={128} /></div>
             </div>
           {/if}
           {#if desk && hasPlans && place.plans === side}
@@ -937,7 +973,7 @@
   .rest { margin-top: 18px; }
   .stats, .stats-a, .stats-b { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .stats { margin-top: 10px; }
-  .stats-head { margin: 8px 2px -4px; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; color: var(--ink); }
+  .stats-head { margin: 8px 2px -4px; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
 
   /* A phone on its side: the monitor held still on the left, the rest scrolling on the right. */
   /* As tall as what is seen of the page, not the window's height under Safari's bars. */
@@ -1015,13 +1051,39 @@
   .desk.stacked .lead, .desk.stacked .activity-box { grid-column: 1 / -1; max-height: none; }
   .desk.stacked .activity-box { margin-top: 20px; }
   .stacked.narrow .frame { max-width: 900px; }
-  .desk.stacked .stats {grid-template-columns:minmax(320px,.85fr) minmax(0,1.15fr);align-items:start}
-  .desk.stacked .shares-ring {margin:0}
-  .desk.stacked .shares {flex:none}
-  .desk.stacked .part.figures-part { flex: 0 1 auto; }
-  .desk.stacked .stats-b .tabs { height:30px; margin-top:0; }
-  .cache-summary { font-size: var(--type-caption); color:var(--ink-2) }
-  .cache-summary strong { color:var(--ink); font-family:var(--rounded) }
+  .stacked .stats.hub-stats {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    align-content: start;
+  }
+  .hub-section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 14px; }
+  .hub-stats h2 { margin: 0; font-size: var(--fig-m); font-weight: 600; letter-spacing: -.015em; }
+  .cache-summary { font-size: var(--type-caption); color: var(--ink-2); }
+  .cache-summary strong { color: var(--ink); font-family: var(--rounded); font-variant-numeric: tabular-nums; }
+  .hub-details, .hub-services { display: grid; gap: 10px; min-width: 0; }
+  .hub-services { margin-top: 8px; }
+  .hub-details .list, .hub-service-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, max(280px, 30%)), 1fr));
+    gap: 10px;
+    align-items: start;
+  }
+  .hub-service-list { align-items: stretch; }
+  .hub-details { container: hub-cards / inline-size; }
+  @container hub-cards (min-width: 860px) {
+    .hub-details .list { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .hub-details .list > :global(.card) { grid-column: span 2; }
+    /* An odd card left after full rows: arrange the last four in pairs. Count only cards, so the model list's
+       Show more button always comes underneath. A single tool uses the whole width. */
+    .hub-details .list[data-tail="1"] > :global(.card:where(:nth-last-child(-n+4 of .card))),
+    .hub-details .list[data-tail="2"] > :global(.card:where(:nth-last-child(-n+2 of .card))) { grid-column: span 3; }
+    .hub-details .list[data-tail="1"] > :global(.card:only-of-type) { grid-column: 1 / -1; }
+  }
+  .hub-service-list :global(.plans), .hub-service-list :global(.tiles) { display: contents; }
+  .hub-details .list > :is(.more, .note) { grid-column: 1 / -1; }
+  .hub-stats :global(.card), .hub-services :global(.tile), .hub-services :global(.plan) { min-width: 0; }
   .desk .stats.history-full { display: block; }
   .history-full-pane { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .history-full-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
@@ -1209,6 +1271,13 @@
   .trend-head, .panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 8px; font-size: var(--type-head); font-weight: 600; }
   .span, .quiet { font-size: 11px; font-weight: 500; color: var(--ink-3); }
   .tabs { display: flex; justify-content: center; margin-top: 4px; }
+  .narrow .tabs, .side .tabs { container: phone-tabs / inline-size; }
+  @container phone-tabs (max-width: 350px) {
+    .tabs :global(.small .choice) { padding-inline: 6px; }
+  }
+  @container phone-tabs (max-width: 270px) {
+    .tabs :global(.small .choice) { padding-inline: 4px; }
+  }
   /* A computer's screen: 统计's heading in a row of its own, the ranges under it and the cards' tabs beside them in rows
      as tall as each other, so what follows starts on one line in both columns. */
   .desk .stats-head { display: flex; align-items: center; height: 30px; margin: 0 2px; font-size: 20px; font-weight: 700; letter-spacing: -0.015em; color: var(--ink); }

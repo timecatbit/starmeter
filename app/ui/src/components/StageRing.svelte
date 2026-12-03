@@ -189,4 +189,18 @@
     .compact .legend-room {width:auto}
   }
   .compact .cost {display:inline}
+  .compact { container-name: shares; }
+  @container shares (min-width: 565px) {
+    .compact .ring-block { gap: 22px; }
+    .compact .legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(140px,30%), 1fr)); gap: 6px 12px; }
+    .compact .legend:has(> li:nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0,1fr)); }
+    .compact li { min-width: 0; border-inline-start: 1px solid var(--line); }
+    .compact .entry { display: grid; grid-template-columns: 8px auto minmax(0, 1fr);
+      grid-template-areas: "dot name name" ". share cost"; height: auto; min-height: 50px;
+      padding: 5px clamp(6px, 1.5vw, 18px); gap: 4px 7px; text-align: start; }
+    .compact .swatch { grid-area: dot; }
+    .compact .name { grid-area: name; }
+    .compact .share { grid-area: share; min-width: 0; text-align: start; font-size: var(--fig-m); }
+    .compact .cost { grid-area: cost; min-width: 0; text-align: start; }
+  }
 </style>

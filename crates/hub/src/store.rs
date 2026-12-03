@@ -637,7 +637,7 @@ impl HubStore {
         }
 
         let hourly = SHORT_RANGES.contains(&range);
-        let (dates, bucket_timestamps, chart_unit, chart_span, tool_histories) =
+        let BuiltSeries { dates, times, positions, partial, unit, span, histories } =
             build_series(&merged_tools, range, hourly, now);
 
         let mut providers: Vec<Json> = Vec::new();
@@ -700,7 +700,7 @@ impl HubStore {
                 }
             }
             models.sort_by(|a, b| b.0.total_cmp(&a.0));
-            let history = tool_histories.get(source).cloned().unwrap_or_else(|| vec![Json::Int(0); dates.len()]);
+            let history = histories.get(source).cloned().unwrap_or_else(|| vec![Json::Int(0); dates.len()]);
 
             let mut card = object! {
                 "id" => source,
@@ -860,8 +860,10 @@ impl HubStore {
             "providers" => Json::Array(providers),
             "rangeKey" => range,
             "rangeLabel" => range_label,
-            "chartUnit" => chart_unit,
-            "chartSpan" => chart_span,
+            "chartUnit" => unit,
+            "chartPositions" => positions.map_or(Json::Null, Json::Array),
+            "chartPartial" => partial.map_or(Json::Null, Json::Int),
+            "chartSpan" => span,
             "chartStatus" => "",
             "updated" => updated_str,
             "fetchedAt" => now,
@@ -881,7 +883,7 @@ impl HubStore {
             "hubRunning" => total_running,
             "hubOutputRate" => total_rate,
         };
-        if let Some(ts_list) = bucket_timestamps {
+        if let Some(ts_list) = times {
             dash.insert("bucketTimestamps", Json::Array(ts_list.into_iter().map(Json::from).collect()));
         }
         if filter.is_none() && total_in_scope > 1 {
@@ -1027,7 +1029,16 @@ fn model_accent(model: &str) -> Option<&'static str> {
     None
 }
 
-type BuiltSeries = (Vec<String>, Option<Vec<i64>>, &'static str, String, HashMap<String, Vec<Json>>);
+#[derive(Default)]
+struct BuiltSeries {
+    dates: Vec<String>,
+    times: Option<Vec<f64>>,
+    positions: Option<Vec<Json>>,
+    partial: Option<i64>,
+    unit: String,
+    span: String,
+    histories: HashMap<String, Vec<Json>>,
+}
 
 /// Builds continuous, aligned time buckets (`dates`, optional `bucketTimestamps`, `chartUnit`, `chartSpan`,
 /// and per-tool `history` arrays) from merged `hours` or `days` arrays across all devices in scope (`HUB-12`).
@@ -1045,23 +1056,12 @@ fn build_series(merged_tools: &HashMap<String, Object>, range: &str, hourly: boo
                 }
             }
         }
-        let cur_hour = (now / 3600.0).floor() as i64 * 3600;
-        let (first_hour, last_hour) = if range == "24h" {
-            let start = cur_hour - 23 * 3600;
-            let lo = buckets.keys().next().copied().map_or(start, |k| k.min(start));
-            let hi = buckets.keys().next_back().copied().map_or(cur_hour, |k| k.max(cur_hour));
-            (lo, hi)
-        } else if let (Some(&lo), Some(&hi)) = (buckets.keys().next(), buckets.keys().next_back()) {
-            let span_end = if range == "today" { hi.max(cur_hour) } else { hi };
-            // Cap to 48 hours to avoid absurd spans from malformed data while keeping continuous hourly bars.
-            let span_start = lo.max(span_end - 47 * 3600);
-            (span_start, span_end)
-        } else {
-            let (start_f, end_f) = starmeter_core::range_usage::range_bounds(range, now, &zone);
-            let s = (start_f / 3600.0).floor() as i64 * 3600;
-            let e = (((end_f - 1.0).max(start_f)) / 3600.0).floor() as i64 * 3600;
-            (s, e.min(s + 23 * 3600))
-        };
+        let (start, end) = starmeter_core::range_usage::range_bounds(range, now, &zone);
+        let hour = |t: f64| (t / 3600.0).floor() as i64 * 3600;
+        // A device may report its local day across the Hub's midnight. Preserve those absolute buckets.
+        let last_hour = buckets.keys().next_back().copied().unwrap_or(hour(end)).max(hour(end));
+        let first_hour =
+            buckets.keys().next().copied().unwrap_or(hour(start)).min(hour(start)).max(last_hour - 47 * 3600);
         let mut keys = Vec::new();
         let mut t = first_hour;
         while t <= last_hour && keys.len() < 48 {
@@ -1069,14 +1069,8 @@ fn build_series(merged_tools: &HashMap<String, Object>, range: &str, hourly: boo
             t += 3600;
         }
         if keys.is_empty() {
-            keys.push(cur_hour);
+            keys.push(hour(end));
         }
-        let dates: Vec<String> = keys.iter().map(|&ts| dashboard::format(ts as f64, &zone, "%H:%M")).collect();
-        let span = match (dates.first(), dates.last()) {
-            (Some(a), Some(b)) if a != b => format!("{a}–{b}"),
-            (Some(a), _) => a.clone(),
-            _ => String::new(),
-        };
         let mut histories: HashMap<String, Vec<Json>> = HashMap::new();
         for source in merged_tools.keys() {
             let series = keys
@@ -1088,7 +1082,41 @@ fn build_series(merged_tools: &HashMap<String, Object>, range: &str, hourly: boo
                 .collect();
             histories.insert(source.clone(), series);
         }
-        (dates, Some(keys), "每小时", span, histories)
+        let mut result = BuiltSeries { unit: "每小时".into(), histories, ..Default::default() };
+        let mut times = keys.iter().map(|&k| k as f64).collect::<Vec<_>>();
+        if range == "today"
+            && let Some(index) = keys.iter().position(|k| buckets.get(k).is_some_and(|m| m.values().any(|&v| v > 0.0)))
+        {
+            // Device-local days can begin before midnight in the Hub's own zone.
+            let start = if keys[index] < hour(start) { keys[index] as f64 } else { start };
+            let first = merged_tools
+                .values()
+                .filter_map(|m| m.get("firstActivityAt")?.number())
+                .filter(|&t| t >= start && t <= end)
+                .reduce(f64::min);
+            let chart = dashboard::today_chart(&keys, index, first, start, end);
+            for history in result.histories.values_mut() {
+                *history = chart.history(history);
+            }
+            times = chart.times;
+            result.positions = Some(chart.positions);
+            result.partial = chart.partial;
+        }
+        if result.positions.is_none() && times.len() > 1 {
+            if keys[0] == hour(start) {
+                times[0] = start;
+            }
+            if keys.last() == Some(&hour(end)) {
+                *times.last_mut().expect("time slots") = end;
+            }
+        }
+        result.dates = times.iter().map(|&t| dashboard::format(t, &zone, "%H:%M")).collect();
+        if range == "yesterday" && keys.last() == Some(&hour(end)) {
+            *result.dates.last_mut().expect("time slots") = "24:00".into();
+        }
+        result.span = format!("{}–{}", result.dates[0], result.dates.last().expect("time slots"));
+        result.times = Some(times);
+        result
     } else {
         let mut buckets: BTreeMap<String, HashMap<String, f64>> = BTreeMap::new();
         for (source, merged) in merged_tools {
@@ -1103,45 +1131,87 @@ fn build_series(merged_tools: &HashMap<String, Object>, range: &str, hourly: boo
                 }
             }
         }
-        // Fill continuous calendar days for fixed multi-day ranges (`7d`, `week`, `30d`, `month`) just like desktop (`HUB-12`).
-        if range != "all" {
-            let (start_f, end_f) = starmeter_core::range_usage::range_bounds(range, now, &zone);
-            let start_day = dashboard::format(start_f, &zone, "%Y-%m-%d");
-            let end_day = dashboard::format((end_f - 1.0).max(start_f), &zone, "%Y-%m-%d");
-            if let (Ok(mut d), Ok(end_d)) =
-                (start_day.parse::<jiff::civil::Date>(), end_day.parse::<jiff::civil::Date>())
-            {
-                let mut steps = 0usize;
-                while d <= end_d && steps < 62 {
-                    buckets.entry(d.to_string()).or_default();
-                    let Ok(next) = d.tomorrow() else { break };
-                    d = next;
-                    steps += 1;
+        let (start, end) = starmeter_core::range_usage::range_bounds(range, now, &zone);
+        let mut last = dashboard::day_number(end, &zone);
+        let mut first = if range == "all" { last } else { dashboard::day_number(start, &zone) };
+        let recorded = buckets
+            .into_iter()
+            .filter_map(|(date, tools)| Some((dashboard::day_from_iso(&date)?, tools)))
+            .collect::<Vec<_>>();
+        for (day, _) in &recorded {
+            first = first.min(*day);
+            last = last.max(*day);
+        }
+        let days = (last - first + 1) as usize;
+        let step = dashboard::chart_day_step(days);
+        let count = days.div_ceil(step);
+        let dates = (0..days).step_by(step).map(|i| dashboard::iso(first + i as i64)[5..].replace('-', "/")).collect();
+        let mut histories: HashMap<_, _> =
+            merged_tools.keys().map(|k| (k.clone(), vec![Json::Int(0); count])).collect();
+        for (day, tools) in recorded {
+            let index = (day - first) as usize / step;
+            for (name, value) in tools {
+                if let Some(history) = histories.get_mut(&name) {
+                    history[index] =
+                        Json::Int(history[index].integer().unwrap_or(0).saturating_add(value.round() as i64));
                 }
             }
         }
-        if buckets.is_empty() {
-            buckets.insert(dashboard::format(now, &zone, "%Y-%m-%d"), HashMap::new());
-        }
-        let keys: Vec<String> = buckets.keys().cloned().collect();
-        let span = match (keys.first(), keys.last()) {
-            (Some(a), Some(b)) if a != b => {
-                format!("{}–{}", a.get(5..).unwrap_or(a), b.get(5..).unwrap_or(b))
+        let span = format!("{}–{}", dashboard::iso(first), dashboard::iso(last));
+        let unit = if step == 1 { "每天".into() } else { format!("每 {step} 天") };
+        BuiltSeries { dates, span, unit, histories, ..Default::default() }
+    }
+}
+
+#[cfg(test)]
+mod chart_tests {
+    use super::*;
+
+    #[test]
+    fn today_uses_homepage_positions_and_counts_multi_tool_buckets_once() {
+        let zone = jiff::tz::TimeZone::system();
+        let (start, _) = starmeter_core::range_usage::range_bounds("today", 1_800_007_200.0, &zone);
+        let hour = ((start + 8.0 * 3600.0) / 3600.0).floor() as i64 * 3600;
+        let now = (hour + 3600 + 900) as f64;
+        let source = |tokens, first| {
+            object! {
+                "firstActivityAt" => hour + first,
+                "hours" => Json::Array(vec![
+                    object! { "timestamp" => hour, "totalTokens" => tokens }.into(),
+                    object! { "timestamp" => hour+3600, "totalTokens" => 12 }.into()
+                ])
             }
-            (Some(a), _) => a.get(5..).unwrap_or(a).to_string(),
-            _ => String::new(),
         };
-        let mut histories: HashMap<String, Vec<Json>> = HashMap::new();
-        for source in merged_tools.keys() {
-            let series = keys
-                .iter()
-                .map(|k| {
-                    let v = buckets.get(k).and_then(|m| m.get(source)).copied().unwrap_or(0.0);
-                    Json::from(v.round() as i64)
-                })
-                .collect();
-            histories.insert(source.clone(), series);
-        }
-        (keys, None, "每天", span, histories)
+        let sources = HashMap::from([("claude".into(), source(30i64, 540i64)), ("codex".into(), source(20, 120))]);
+        let chart = build_series(&sources, "today", true, now);
+        let positions = chart.positions.unwrap();
+        assert_eq!(chart.partial, Some(900));
+        assert_eq!(chart.times.as_ref().unwrap()[1], (hour + 120) as f64);
+        assert_eq!(chart.times.unwrap().last(), Some(&now));
+        assert_eq!(positions.first().and_then(Json::number), Some(0.0));
+        assert_eq!(positions.last().and_then(Json::number), Some(1.0));
+        assert_eq!(chart.histories["claude"], vec![Json::Int(0), Json::Int(0), Json::Int(30), Json::Int(12)]);
+        assert_eq!(chart.histories["codex"], vec![Json::Int(0), Json::Int(0), Json::Int(20), Json::Int(12)]);
+    }
+
+    #[test]
+    fn all_time_includes_silent_days_and_keeps_totals_in_at_most_sixty_buckets() {
+        let now = 1_800_007_200.0;
+        let day = dashboard::day_number(now, &jiff::tz::TimeZone::system());
+        let tools = HashMap::from([(
+            "claude".into(),
+            object! {
+                "days" => Json::Array(vec![
+                    object! {"date" => dashboard::iso(day-120), "totalTokens" => 7}.into(),
+                    object! {"date" => dashboard::iso(day), "totalTokens" => 4}.into(),
+                ])
+            },
+        )]);
+        let result = build_series(&tools, "all", false, now);
+        assert_eq!(result.dates.len(), 41);
+        assert_eq!(result.unit, "每 3 天");
+        let values = &result.histories["claude"];
+        assert_eq!(values.iter().filter_map(Json::integer).sum::<i64>(), 11);
+        assert!(values[1..40].iter().all(|v| v.integer() == Some(0)));
     }
 }
