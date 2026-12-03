@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "fa4fdc2262cafe07cc3db64857d7f885977f2d5e",
-  "committedAt": "2026-12-01T21:29:09Z",
+  "commit": "b126c67ab3d3f5c473daa5bc513be75ac60b0fc5",
+  "committedAt": "2026-12-03T03:52:48Z",
   "license": "MIT"
  },
  "models": {
@@ -85,12 +85,6 @@
    "cacheRead": 0.098,
    "cacheWrite": 1.225
   },
-  "qwen3.5-27b-blossom-v6.4-derestricted": {
-   "input": 0.306,
-   "output": 0.306,
-   "cacheRead": 0.153,
-   "cacheWrite": 0.3825
-  },
   "qwen3.5-27b-bluestar-v3-derestricted": {
    "input": 0.306,
    "output": 0.306,
@@ -109,17 +103,17 @@
    "cacheRead": 0.0306,
    "cacheWrite": 0.3825
   },
-  "qwen3.5-27b-queen-derestricted": {
-   "input": 0.306,
-   "output": 0.306,
-   "cacheRead": 0.153,
-   "cacheWrite": 0.3825
-  },
   "deepseek-3.2": {
    "input": 0.5,
    "output": 1.6,
    "cacheRead": 0.15,
    "cacheWrite": 0.625
+  },
+  "deepseek-4-1-flash-1017": {
+   "input": 0.15,
+   "output": 0.6,
+   "cacheRead": 0.006,
+   "cacheWrite": 0.1875
   },
   "deepseek-4-flash": {
    "input": 0.14,
@@ -128,10 +122,10 @@
    "cacheWrite": 0.175
   },
   "deepseek-chat": {
-   "input": 0.29,
-   "output": 1.16,
-   "cacheRead": 0.29,
-   "cacheWrite": 0.3625
+   "input": 0.15,
+   "output": 0.6,
+   "cacheRead": 0.003,
+   "cacheWrite": 0.1875
   },
   "deepseek-flash": {
    "input": 0.15,
@@ -152,40 +146,22 @@
    "cacheWrite": 1.112125
   },
   "deepseek-r1": {
-   "input": 0.574,
-   "output": 2.294,
-   "cacheRead": 0.0574,
-   "cacheWrite": 0.7175
+   "input": 1.35,
+   "output": 5.4,
+   "cacheRead": 0.135,
+   "cacheWrite": 1.6875
   },
   "deepseek-r1-0528": {
-   "input": 0.7,
-   "output": 2.5,
+   "input": 0.5,
+   "output": 2.15,
    "cacheRead": 0.35,
-   "cacheWrite": 0.875
+   "cacheWrite": 0.625
   },
   "deepseek-r1-distill-llama-70b": {
-   "input": 0.287,
-   "output": 0.861,
-   "cacheRead": 0.0287,
-   "cacheWrite": 0.35875
-  },
-  "deepseek-r1-distill-qwen-14b": {
-   "input": 0.144,
-   "output": 0.431,
-   "cacheRead": 0.0144,
-   "cacheWrite": 0.18
-  },
-  "deepseek-r1-distill-qwen-32b": {
-   "input": 0.287,
-   "output": 0.861,
-   "cacheRead": 0.0287,
-   "cacheWrite": 0.35875
-  },
-  "deepseek-r1-distill-qwen-7b": {
-   "input": 0.072,
-   "output": 0.144,
-   "cacheRead": 0.0072,
-   "cacheWrite": 0.09
+   "input": 0.03,
+   "output": 0.13,
+   "cacheRead": 0.003,
+   "cacheWrite": 0.0375
   },
   "deepseek-reasoner": {
    "input": 0.56,
@@ -206,10 +182,10 @@
    "cacheWrite": 0.7
   },
   "deepseek-v3-0324": {
-   "input": 0.29,
-   "output": 1.16,
-   "cacheRead": 0.29,
-   "cacheWrite": 0.3625
+   "input": 0.24,
+   "output": 0.9,
+   "cacheRead": 0.135,
+   "cacheWrite": 0.3
   },
   "deepseek-v3-1": {
    "input": 0.25,
@@ -217,23 +193,11 @@
    "cacheRead": 0.13,
    "cacheWrite": 0.3125
   },
-  "deepseek-v3-2-exp": {
-   "input": 0.287,
-   "output": 0.431,
-   "cacheRead": 0.0287,
-   "cacheWrite": 0.35875
-  },
   "deepseek-v3.1-terminus": {
    "input": 0.27,
    "output": 1,
    "cacheRead": 0.216,
    "cacheWrite": 0.3375
-  },
-  "deepseek-v3.2": {
-   "input": 0.28,
-   "output": 0.42,
-   "cacheRead": 0.03,
-   "cacheWrite": 0.35
   },
   "deepseek-v3.2-speciale": {
    "input": 0.58,
@@ -380,10 +344,10 @@
    "cacheWrite": 0.348906
   },
   "deepseek-v4.1-flash-1017-ultrafast": {
-   "input": 2.16,
-   "output": 8.64,
-   "cacheRead": 0.0432,
-   "cacheWrite": 2.7
+   "input": 1.08,
+   "output": 4.32,
+   "cacheRead": 0.0216,
+   "cacheWrite": 1.35
   },
   "deepseek-v4.1-flash-1017-uncensored": {
    "input": 0.45,
@@ -398,16 +362,10 @@
    "cacheWrite": 0.350469
   },
   "deepseek-v4.1-flash-abliterated": {
-   "input": 0.12,
-   "output": 0.45,
-   "cacheRead": 0.025,
-   "cacheWrite": 0.15
-  },
-  "deepseek-v4.1-flash-abliterated-free": {
-   "input": 0.14,
-   "output": 0.5,
-   "cacheRead": 0.035,
-   "cacheWrite": 0.175
+   "input": 0.27,
+   "output": 0.95,
+   "cacheRead": 0.06,
+   "cacheWrite": 0.27
   },
   "deepseek-v4.1-flash-cyber": {
    "input": 0.3,
@@ -451,6 +409,12 @@
    "cacheRead": 0.005,
    "cacheWrite": 0.225
   },
+  "deepseek.v3.2": {
+   "input": 0.62,
+   "output": 1.85,
+   "cacheRead": 0.062,
+   "cacheWrite": 0.775
+  },
   "deepseekv4.1-flash-1017": {
    "input": 0.148936,
    "output": 0.585106,
@@ -481,12 +445,6 @@
    "cacheRead": 0.01,
    "cacheWrite": 0.125
   },
-  "gemini-2.5-flash-lite-preview-06-17": {
-   "input": 0.09,
-   "output": 0.36,
-   "cacheRead": 0.009,
-   "cacheWrite": 0.1125
-  },
   "gemini-2.5-flash-lite-preview-09-2025": {
    "input": 0.1,
    "output": 0.4,
@@ -499,18 +457,6 @@
    "cacheRead": 0.03,
    "cacheWrite": 0.375
   },
-  "gemini-2.5-flash-nothinking": {
-   "input": 0.3,
-   "output": 2.5,
-   "cacheRead": 0.03,
-   "cacheWrite": 0.375
-  },
-  "gemini-2.5-flash-preview-05-20": {
-   "input": 0.1425,
-   "output": 3.325,
-   "cacheRead": 0.0285,
-   "cacheWrite": 0.178125
-  },
   "gemini-2.5-flash-preview-09-2025": {
    "input": 0.3,
    "output": 2.5,
@@ -518,23 +464,10 @@
    "cacheWrite": 0.375
   },
   "gemini-2.5-pro": {
-   "input": 1.25,
-   "output": 10,
-   "cacheRead": 0.125,
-   "cacheWrite": 1.5625,
-   "longContext": {
-    "input": 2.5,
-    "output": 15,
-    "cacheRead": 0.25,
-    "cacheWrite": 3.125,
-    "threshold": 200000
-   }
-  },
-  "gemini-2.5-pro-preview-06-05": {
-   "input": 1.1875,
-   "output": 9.5,
-   "cacheRead": 0.1187,
-   "cacheWrite": 1.484375
+   "input": 0.75,
+   "output": 3.75,
+   "cacheRead": 0.075,
+   "cacheWrite": 0.9375
   },
   "gemini-3-1-pro": {
    "input": 2,
@@ -597,7 +530,7 @@
    "input": 0.25,
    "output": 1.5,
    "cacheRead": 0.025,
-   "cacheWrite": 1
+   "cacheWrite": 0.083333
   },
   "gemini-3.1-pro-preview": {
    "input": 2,
@@ -662,10 +595,10 @@
    "cacheWrite": 0.9375
   },
   "gemini-4-argon": {
-   "input": 2,
-   "output": 10,
-   "cacheRead": 0.1,
-   "cacheWrite": 2.5
+   "input": 4,
+   "output": 20,
+   "cacheRead": 0.2,
+   "cacheWrite": 5.0
   },
   "gemini-4-argon-contributor": {
    "input": 4,
@@ -674,10 +607,10 @@
    "cacheWrite": 5.0
   },
   "gemini-4-carbon": {
-   "input": 2,
-   "output": 10,
-   "cacheRead": 0.1,
-   "cacheWrite": 2.5
+   "input": 4,
+   "output": 20,
+   "cacheRead": 0.2,
+   "cacheWrite": 5.0
   },
   "gemini-4-hydrogen": {
    "input": 1.5,
@@ -690,6 +623,12 @@
    "output": 15,
    "cacheRead": 0.15,
    "cacheWrite": 3.75
+  },
+  "gemini-4-neon-fast": {
+   "input": 5.4,
+   "output": 27,
+   "cacheRead": 0.27,
+   "cacheWrite": 6.75
   },
   "gemini-embedding-001": {
    "input": 0.15,
@@ -727,6 +666,12 @@
     "cacheWrite": 5.0,
     "threshold": 200000
    }
+  },
+  "gemini-robotics-er-2-preview": {
+   "input": 1,
+   "output": 5,
+   "cacheRead": 0.1,
+   "cacheWrite": 1.25
   },
   "glm-4-32b-0414-128k": {
    "input": 0.1,
@@ -817,10 +762,10 @@
    }
   },
   "glm-4.7-flash": {
-   "input": 0.08,
-   "output": 0.478,
-   "cacheRead": 0.008,
-   "cacheWrite": 0.1
+   "input": 0.06,
+   "output": 0.4,
+   "cacheRead": 0.01,
+   "cacheWrite": 0.075
   },
   "glm-4.7-flashx": {
    "input": 0.07,
@@ -920,12 +865,6 @@
    "cacheRead": 0.4486,
    "cacheWrite": 2.172906
   },
-  "glm-5.2-nitro": {
-   "input": 0.8,
-   "output": 2.4,
-   "cacheRead": 0.08,
-   "cacheWrite": 1.0
-  },
   "glm-5.2-ponytail": {
    "input": 1.738325,
    "output": 5.1589,
@@ -951,10 +890,16 @@
    "cacheWrite": 0
   },
   "glm-5.3-abliterated": {
-   "input": 1,
-   "output": 2,
+   "input": 0.39,
+   "output": 1.32,
    "cacheRead": 0.15,
-   "cacheWrite": 1.25
+   "cacheWrite": 0.39
+  },
+  "glm-5.3-cyber-abliterated": {
+   "input": 0.9,
+   "output": 1.8,
+   "cacheRead": 0.135,
+   "cacheWrite": 1.125
   },
   "glm-5.3-fast": {
    "input": 1.89,
@@ -969,10 +914,10 @@
    "cacheWrite": 0
   },
   "glm-5.3-flash-abliterated": {
-   "input": 0.0977,
-   "output": 0.3421,
-   "cacheRead": 0.0098,
-   "cacheWrite": 0.122125
+   "input": 0.22,
+   "output": 0.8,
+   "cacheRead": 0.08,
+   "cacheWrite": 0.22
   },
   "glm-5.3-flash-flex": {
    "input": 0.0975,
@@ -1010,11 +955,11 @@
    "cacheRead": 0.56,
    "cacheWrite": 3.5
   },
-  "glm-5.x-menthol": {
-   "input": 0.4,
-   "output": 1.75,
-   "cacheRead": 0.04,
-   "cacheWrite": 0.5
+  "glm-5.4": {
+   "input": 1.4,
+   "output": 4.4,
+   "cacheRead": 0.26,
+   "cacheWrite": 0
   },
   "glm-5v-turbo": {
    "input": 0.74698,
@@ -1084,10 +1029,10 @@
    "cacheWrite": 3.75
   },
   "grok-4-0709": {
-   "input": 3,
-   "output": 15,
-   "cacheRead": 0.3,
-   "cacheWrite": 3.75
+   "input": 2.85,
+   "output": 14.25,
+   "cacheRead": 0.285,
+   "cacheWrite": 3.5625
   },
   "grok-4-1-fast-non-reasoning": {
    "input": 0.2,
@@ -1154,16 +1099,16 @@
    }
   },
   "grok-4-20-non-reasoning": {
-   "input": 2,
-   "output": 6,
-   "cacheRead": 0.2,
-   "cacheWrite": 2.5
+   "input": 1.25,
+   "output": 2.5,
+   "cacheRead": 0.125,
+   "cacheWrite": 1.5625
   },
   "grok-4-20-reasoning": {
-   "input": 2,
-   "output": 6,
-   "cacheRead": 0.2,
-   "cacheWrite": 2.5
+   "input": 1.25,
+   "output": 2.5,
+   "cacheRead": 0.125,
+   "cacheWrite": 1.5625
   },
   "grok-4-fast-non-reasoning": {
    "input": 0.2,
@@ -1173,7 +1118,7 @@
    "longContext": {
     "input": 0.4,
     "output": 1,
-    "cacheRead": 0.05,
+    "cacheRead": 0.04,
     "cacheWrite": 0.5,
     "threshold": 128000
    }
@@ -1294,7 +1239,7 @@
     "threshold": 200000
    }
   },
-  "grok-build-0.1": {
+  "grok-build-0-1": {
    "input": 1,
    "output": 2,
    "cacheRead": 0.2,
@@ -1314,10 +1259,10 @@
    "cacheWrite": 0.25
   },
   "hy4": {
-   "input": 0.417,
-   "output": 1.2505,
-   "cacheRead": 0.021,
-   "cacheWrite": 0.52125
+   "input": 0.834,
+   "output": 2.501,
+   "cacheRead": 0.042,
+   "cacheWrite": 0.834
   },
   "hy4-flash": {
    "input": 0.07,
@@ -1355,22 +1300,22 @@
    "cacheRead": 0.062854,
    "cacheWrite": 0.785675
   },
+  "kimi-k2-instruct": {
+   "input": 0.5,
+   "output": 2,
+   "cacheRead": 0.05,
+   "cacheWrite": 0.625
+  },
   "kimi-k2-thinking": {
    "input": 0.4,
    "output": 2.5,
    "cacheRead": 0.4,
    "cacheWrite": 0.5
   },
-  "kimi-k2-turbo-preview": {
-   "input": 0.15,
-   "output": 8,
-   "cacheRead": 0.015,
-   "cacheWrite": 0.1875
-  },
   "kimi-k2.5": {
    "input": 0.6,
    "output": 3,
-   "cacheRead": 0.06,
+   "cacheRead": 0.1,
    "cacheWrite": 0.75
   },
   "kimi-k2.6": {
@@ -1385,12 +1330,6 @@
    "cacheRead": 0.1655,
    "cacheWrite": 2.06875
   },
-  "kimi-k2.6-nitro": {
-   "input": 0.275,
-   "output": 1.1,
-   "cacheRead": 0.0275,
-   "cacheWrite": 0.34375
-  },
   "kimi-k2.7-code": {
    "input": 0.95,
    "output": 4,
@@ -1402,12 +1341,6 @@
    "output": 8,
    "cacheRead": 0.38,
    "cacheWrite": 2.375
-  },
-  "kimi-k2.7-code-nitro": {
-   "input": 0.275,
-   "output": 1.1,
-   "cacheRead": 0.0275,
-   "cacheWrite": 0.34375
   },
   "kimi-k2.8-preview": {
    "input": 1,
@@ -1463,12 +1396,6 @@
    "cacheRead": 0.2,
    "cacheWrite": 5.0
   },
-  "kimi-latest": {
-   "input": 1.791,
-   "output": 8.9436,
-   "cacheRead": 0.1733,
-   "cacheWrite": 2.23875
-  },
   "minimax-m-3-0": {
    "input": 0.315275,
    "output": 1.261099,
@@ -1482,29 +1409,11 @@
     "threshold": 512000
    }
   },
-  "minimax-m2-1-highspeed": {
-   "input": 0.6,
-   "output": 2.4,
-   "cacheRead": 0.03,
-   "cacheWrite": 0.375
-  },
   "minimax-m2.1-lightning": {
    "input": 0.12,
    "output": 0.48,
    "cacheRead": 0.012,
    "cacheWrite": 0.15
-  },
-  "minimax-m25": {
-   "input": 0.27,
-   "output": 0.95,
-   "cacheRead": 0.03,
-   "cacheWrite": 0.3375
-  },
-  "minimax-m27": {
-   "input": 0.375,
-   "output": 1.5,
-   "cacheRead": 0.06875,
-   "cacheWrite": 0.46875
   },
   "minimax-m3-preview": {
    "input": 0.3,
@@ -1536,12 +1445,6 @@
    "cacheRead": 0.03,
    "cacheWrite": 0.375
   },
-  "moonshot-kimi-k2-instruct": {
-   "input": 0.574,
-   "output": 2.294,
-   "cacheRead": 0.0574,
-   "cacheWrite": 0.7175
-  },
   "moonshot.kimi-k2-thinking": {
    "input": 0.6,
    "output": 2.5,
@@ -1553,12 +1456,6 @@
    "output": 3,
    "cacheRead": 0.06,
    "cacheWrite": 0.75
-  },
-  "qwen-2.5-coder-32b": {
-   "input": 0.79,
-   "output": 0.79,
-   "cacheRead": 0.079,
-   "cacheWrite": 0.9875
   },
   "qwen-3-6-plus": {
    "input": 0.625,
@@ -1653,17 +1550,17 @@
     "threshold": 256000
    }
   },
+  "qwen-flash-character": {
+   "input": 0.05,
+   "output": 0.4,
+   "cacheRead": 0.01,
+   "cacheWrite": 0.0625
+  },
   "qwen-long": {
    "input": 0.072,
    "output": 0.287,
    "cacheRead": 0.0072,
    "cacheWrite": 0.09
-  },
-  "qwen-math-turbo": {
-   "input": 0.287,
-   "output": 0.861,
-   "cacheRead": 0.0287,
-   "cacheWrite": 0.35875
   },
   "qwen-max": {
    "input": 1.6,
@@ -1676,6 +1573,18 @@
    "output": 1.391304,
    "cacheRead": 0.034783,
    "cacheWrite": 0.434783
+  },
+  "qwen-mt-flash": {
+   "input": 0.16,
+   "output": 0.49,
+   "cacheRead": 0.016,
+   "cacheWrite": 0.2
+  },
+  "qwen-mt-lite": {
+   "input": 0.12,
+   "output": 0.36,
+   "cacheRead": 0.012,
+   "cacheWrite": 0.15
   },
   "qwen-mt-plus": {
    "input": 2.46,
@@ -1697,10 +1606,10 @@
    }
   },
   "qwen-plus-character": {
-   "input": 0.115,
-   "output": 0.287,
-   "cacheRead": 0.0115,
-   "cacheWrite": 0.14375
+   "input": 0.5,
+   "output": 1.4,
+   "cacheRead": 0.1,
+   "cacheWrite": 0.625
   },
   "qwen-plus-character-ja": {
    "input": 0.5,
@@ -1750,6 +1659,24 @@
    "cacheRead": 0.053,
    "cacheWrite": 0.6625
   },
+  "qwen2.5-72b-instruct": {
+   "input": 0.36,
+   "output": 0.4,
+   "cacheRead": 0.036,
+   "cacheWrite": 0.45
+  },
+  "qwen2.5-7b-instruct": {
+   "input": 0.04,
+   "output": 0.1,
+   "cacheRead": 0.004,
+   "cacheWrite": 0.05
+  },
+  "qwen2.5-coder-32b-instruct": {
+   "input": 0.66,
+   "output": 1,
+   "cacheRead": 0.066,
+   "cacheWrite": 0.825
+  },
   "qwen2.5-coder-7b-fast": {
    "input": 0.03,
    "output": 0.09,
@@ -1763,10 +1690,10 @@
    "cacheWrite": 1.2675
   },
   "qwen3-14b": {
-   "input": 0.0608,
-   "output": 0.1824,
-   "cacheRead": 0.00608,
-   "cacheWrite": 0.076
+   "input": 0.12,
+   "output": 0.24,
+   "cacheRead": 0.012,
+   "cacheWrite": 0.15
   },
   "qwen3-235b-a22b": {
    "input": 0.29,
@@ -1781,10 +1708,10 @@
    "cacheWrite": 0.1125
   },
   "qwen3-235b-a22b-instruct-2507": {
-   "input": 0.199,
-   "output": 0.598,
+   "input": 0.836,
+   "output": 2.507,
    "cacheRead": 0.018,
-   "cacheWrite": 0.24875
+   "cacheWrite": 1.045
   },
   "qwen3-235b-a22b-thinking": {
    "input": 0.3,
@@ -1793,10 +1720,10 @@
    "cacheWrite": 0.375
   },
   "qwen3-235b-a22b-thinking-2507": {
-   "input": 0.289855,
-   "output": 2.898551,
-   "cacheRead": 0.028986,
-   "cacheWrite": 0.362319
+   "input": 0.23,
+   "output": 2.3,
+   "cacheRead": 0.2,
+   "cacheWrite": 0.2875
   },
   "qwen3-30b": {
    "input": 0.12,
@@ -1823,10 +1750,10 @@
    "cacheWrite": 0.125
   },
   "qwen3-30b-a3b-instruct-2507": {
-   "input": 0.099,
-   "output": 0.299,
-   "cacheRead": 0.0099,
-   "cacheWrite": 0.12375
+   "input": 0.1,
+   "output": 0.3,
+   "cacheRead": 0.1,
+   "cacheWrite": 0.125
   },
   "qwen3-30b-a3b-thinking-2507": {
    "input": 0.108696,
@@ -1851,12 +1778,6 @@
    "output": 0.13,
    "cacheRead": 0.045,
    "cacheWrite": 0.1125
-  },
-  "qwen3-8-max-0902": {
-   "input": 2,
-   "output": 6,
-   "cacheRead": 2,
-   "cacheWrite": 2.5
   },
   "qwen3-80b": {
    "input": 0.2,
@@ -1952,15 +1873,15 @@
    "cacheWrite": 0.125
   },
   "qwen3-max": {
-   "input": 0.4508,
-   "output": 2.7048,
-   "cacheRead": 0.09016,
-   "cacheWrite": 0.5635,
+   "input": 1.2,
+   "output": 6,
+   "cacheRead": 0.24,
+   "cacheWrite": 1.5,
    "longContext": {
-    "input": 0.902,
-    "output": 5.412,
-    "cacheRead": 0.1804,
-    "cacheWrite": 1.1275,
+    "input": 2.4,
+    "output": 12,
+    "cacheRead": 0.48,
+    "cacheWrite": 3.0,
     "threshold": 32000
    }
   },
@@ -2003,10 +1924,10 @@
    "cacheWrite": 0.175
   },
   "qwen3-next-80b-a3b-instruct": {
-   "input": 0.14,
-   "output": 1.4,
-   "cacheRead": 0.014,
-   "cacheWrite": 0.175
+   "input": 0.09,
+   "output": 1.1,
+   "cacheRead": 0.009,
+   "cacheWrite": 0.1125
   },
   "qwen3-reranker-4b": {
    "input": 0.12,
@@ -2179,19 +2100,6 @@
     "threshold": 256000
    }
   },
-  "qwen3.6-max-preview": {
-   "input": 1.27,
-   "output": 7.61,
-   "cacheRead": 0.1268,
-   "cacheWrite": 1.585,
-   "longContext": {
-    "input": 2.11,
-    "output": 12.67,
-    "cacheRead": 0.2112,
-    "cacheWrite": 2.64,
-    "threshold": 128000
-   }
-  },
   "qwen3.6-plus": {
    "input": 0.5,
    "output": 3,
@@ -2279,11 +2187,11 @@
    "cacheRead": 0.25,
    "cacheWrite": 2.5
   },
-  "qwen3.8-max-preview": {
-   "input": 0.338,
-   "output": 1.014,
-   "cacheRead": 0.0676,
-   "cacheWrite": 0.4225
+  "qwen3.8-max-0902": {
+   "input": 2,
+   "output": 6,
+   "cacheRead": 0.25,
+   "cacheWrite": 2.5
   },
   "qwen3.8-omni-flash": {
    "input": 0.15,
