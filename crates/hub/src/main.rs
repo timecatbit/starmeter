@@ -7,23 +7,27 @@
 //! - Users open the embedded midnight Web dashboard (`GET /`) directly without an API key by default (Komari style);
 //!   operators who want a web password can optionally set `STARMETER_HUB_VIEW_TOKEN` / `--view-token`.
 
+mod live;
 mod store;
 mod assets {
     include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 }
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use live::{HeartbeatPacket, LiveState, TodaySummary};
 use starmeter_core::devices::is_safe_device_id;
 use starmeter_core::files;
 use starmeter_core::json::Json;
 use starmeter_core::object;
 use starmeter_core::runtime::{self, now};
+use starmeter_core::webdav::stable_payload_digest;
 use store::{HeartbeatInput, HubStore, UsageInput};
 
 const FALLBACK_HTML: &str = "<!doctype html><meta charset=\"utf-8\"><title>Starmeter Hub</title>\
@@ -41,6 +45,7 @@ const TOTAL_WRITE_DEADLINE: Duration = Duration::from_secs(10);
 
 struct ServerState {
     store: HubStore,
+    live: Mutex<LiveState>,
     agent_token: String,
     view_token: Option<String>,
 }
@@ -89,6 +94,20 @@ struct Config {
     agent_source: TokenSource,
     view_token: Option<String>,
     view_source: Option<TokenSource>,
+    heartbeat_secs: u64,
+    live_interval_secs: u64,
+}
+
+fn parse_u64_env(name: &str, default: u64) -> u64 {
+    std::env::var(name).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(default)
+}
+
+fn clamp_heartbeat(v: u64) -> u64 {
+    v.clamp(5, 60)
+}
+
+fn clamp_live_interval(v: u64) -> u64 {
+    if v == 0 { 0 } else { v.clamp(1, 30) }
 }
 
 fn parse_args() -> Result<Option<Config>, String> {
@@ -97,6 +116,8 @@ fn parse_args() -> Result<Option<Config>, String> {
         PathBuf::from(std::env::var("STARMETER_HUB_DATA").unwrap_or_else(|_| "./starmeter-hub-data".into()));
     let mut agent_token = std::env::var("STARMETER_HUB_AGENT_TOKEN").unwrap_or_default();
     let mut view_token = std::env::var("STARMETER_HUB_VIEW_TOKEN").ok().filter(|s| !s.trim().is_empty());
+    let mut heartbeat_secs = parse_u64_env("STARMETER_HUB_HEARTBEAT", 10);
+    let mut live_interval_secs = parse_u64_env("STARMETER_HUB_LIVE_INTERVAL", 2);
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -109,6 +130,8 @@ fn parse_args() -> Result<Option<Config>, String> {
                        --data <DIR>               SQLite data directory (default: ./starmeter-hub-data, env: STARMETER_HUB_DATA)\n  \
                        --agent-token <TOKEN>      Token devices use to upload (auto-generated if unset, env: STARMETER_HUB_AGENT_TOKEN)\n  \
                        --view-token <TOKEN>       Optional password for web dashboard (open by default, env: STARMETER_HUB_VIEW_TOKEN)\n  \
+                       --heartbeat <SECS>         Default device heartbeat interval 5-60s (default: 10, env: STARMETER_HUB_HEARTBEAT)\n  \
+                       --live-interval <SECS>     Live mode heartbeat interval, 0 disables live (default: 2, env: STARMETER_HUB_LIVE_INTERVAL)\n  \
                        -V, --version              Print version",
                     starmeter_core::VERSION
                 );
@@ -124,6 +147,14 @@ fn parse_args() -> Result<Option<Config>, String> {
             "--view-token" => {
                 let tok = args.next().ok_or("--view-token needs a value")?;
                 view_token = if tok.trim().is_empty() { None } else { Some(tok) };
+            }
+            "--heartbeat" => {
+                let raw = args.next().ok_or("--heartbeat needs a value")?;
+                heartbeat_secs = raw.trim().parse().map_err(|_| format!("invalid --heartbeat: {raw}"))?;
+            }
+            "--live-interval" => {
+                let raw = args.next().ok_or("--live-interval needs a value")?;
+                live_interval_secs = raw.trim().parse().map_err(|_| format!("invalid --live-interval: {raw}"))?;
             }
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -142,7 +173,16 @@ fn parse_args() -> Result<Option<Config>, String> {
     } else {
         None
     };
-    Ok(Some(Config { listen, data_dir, agent_token, agent_source, view_token, view_source }))
+    Ok(Some(Config {
+        listen,
+        data_dir,
+        agent_token,
+        agent_source,
+        view_token,
+        view_source,
+        heartbeat_secs: clamp_heartbeat(heartbeat_secs),
+        live_interval_secs: clamp_live_interval(live_interval_secs),
+    }))
 }
 
 struct RequestHead {
@@ -150,6 +190,7 @@ struct RequestHead {
     path: String,
     query: String,
     auth_token: Option<String>,
+    if_none_match: Option<String>,
     content_len: usize,
     buffered_body: Vec<u8>,
 }
@@ -241,6 +282,7 @@ fn read_request_head(stream: &mut TcpStream, deadline: Instant) -> Result<Reques
 
     let mut content_len = 0usize;
     let mut auth_token = None;
+    let mut if_none_match = None;
     let mut header_count = 0usize;
     for line in lines {
         if line.is_empty() {
@@ -261,12 +303,14 @@ fn read_request_head(stream: &mut TcpStream, deadline: Instant) -> Result<Reques
                 auth_token = Some(tok.trim().to_string());
             } else if kl == "x-starmeter-token" && auth_token.is_none() {
                 auth_token = Some(percent_decode(val.trim()));
+            } else if kl == "if-none-match" {
+                if_none_match = Some(val.to_string());
             }
         }
     }
 
     let buffered_body = buf[body_start..].to_vec();
-    Ok(RequestHead { method, path, query, auth_token, content_len, buffered_body })
+    Ok(RequestHead { method, path, query, auth_token, if_none_match, content_len, buffered_body })
 }
 
 /// Reads the remainder of an already-authenticated request body within the overall deadline (`HUB-1`, `HUB-2`, `HUB-9`).
@@ -364,6 +408,37 @@ fn serve_index(stream: &mut TcpStream) {
 fn write_json(stream: &mut TcpStream, status: u16, reason: &str, value: &Json) {
     let text = value.serialized();
     write_response(stream, status, reason, "application/json; charset=utf-8", text.as_bytes());
+}
+
+fn write_json_etag(stream: &mut TcpStream, etag: &str, value: &Json) {
+    let text = value.serialized();
+    let body = text.as_bytes();
+    let deadline = Instant::now() + TOTAL_WRITE_DEADLINE;
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nETag: {etag}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    if write_all_with_deadline(stream, header.as_bytes(), deadline) {
+        let _ = write_all_with_deadline(stream, body, deadline);
+    }
+    let _ = stream.flush();
+}
+
+fn write_not_modified(stream: &mut TcpStream, etag: &str) {
+    let deadline = Instant::now() + TOTAL_WRITE_DEADLINE;
+    let header = format!(
+        "HTTP/1.1 304 Not Modified\r\nETag: {etag}\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+    );
+    let _ = write_all_with_deadline(stream, header.as_bytes(), deadline);
+    let _ = stream.flush();
+}
+
+fn etag_matches(header: Option<&str>, etag: &str) -> bool {
+    let Some(raw) = header else { return false };
+    raw.split(',').any(|part| {
+        let candidate = part.trim().trim_start_matches("W/");
+        candidate == etag || candidate == "*"
+    })
 }
 
 fn has_agent_auth(state: &ServerState, head: &RequestHead) -> bool {
@@ -472,26 +547,89 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 return;
             }
             let rate = obj.get("outputRate").and_then(Json::number).unwrap_or(0.0);
-            let input = HeartbeatInput {
-                device_id: device_id.clone(),
-                name: obj.get("name").and_then(Json::as_str).unwrap_or(&device_id).chars().take(64).collect(),
-                os: obj.get("os").and_then(Json::as_str).unwrap_or("").chars().take(32).collect(),
-                arch: obj.get("arch").and_then(Json::as_str).unwrap_or("").chars().take(32).collect(),
-                version: obj.get("version").and_then(Json::as_str).unwrap_or("").chars().take(32).collect(),
-                running_sessions: obj.get("runningSessions").and_then(Json::integer).unwrap_or(0),
-                output_rate: if rate.is_finite() { rate.max(0.0) } else { 0.0 },
-                active_tools: obj
-                    .get("activeTools")
-                    .and_then(Json::as_array)
-                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).take(16).collect())
-                    .unwrap_or_default(),
-            };
-            match state.store.upsert_heartbeat(&input, now()) {
-                Ok(()) => write_json(&mut stream, 200, "OK", &Json::Object(object! { "ok" => true })),
-                Err(err) => {
-                    write_json(&mut stream, 500, "Internal Server Error", &Json::Object(object! { "error" => err }))
+            let name: String = obj.get("name").and_then(Json::as_str).unwrap_or(&device_id).chars().take(64).collect();
+            let os: String = obj.get("os").and_then(Json::as_str).unwrap_or("").chars().take(32).collect();
+            let arch: String = obj.get("arch").and_then(Json::as_str).unwrap_or("").chars().take(32).collect();
+            let version: String = obj.get("version").and_then(Json::as_str).unwrap_or("").chars().take(32).collect();
+            let running_sessions = obj.get("runningSessions").and_then(Json::integer).unwrap_or(0);
+            let output_rate = if rate.is_finite() { rate.max(0.0) } else { 0.0 };
+            let active_tools: Vec<String> = obj
+                .get("activeTools")
+                .and_then(Json::as_array)
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).take(16).collect())
+                .unwrap_or_default();
+            let mut tool_rates = BTreeMap::new();
+            if let Some(tr) = obj.get("toolRates").and_then(Json::as_object) {
+                for (k, v) in tr.iter().take(16) {
+                    if let Some(r) = v.number()
+                        && r.is_finite()
+                        && r > 0.0
+                    {
+                        tool_rates.insert(k.clone(), r);
+                    }
                 }
             }
+            let today = obj.get("today").and_then(Json::as_object).map(|t| TodaySummary {
+                day: t.get("day").and_then(Json::as_str).unwrap_or("").chars().take(16).collect(),
+                tokens: t.get("tokens").and_then(Json::integer).unwrap_or(0).max(0),
+                output_tokens: t.get("outputTokens").and_then(Json::integer).unwrap_or(0).max(0),
+                cost_usd: t.get("costUsd").and_then(Json::number).filter(|c| c.is_finite() && *c >= 0.0),
+                requests: t.get("requests").and_then(Json::integer).unwrap_or(0).max(0),
+            });
+            let usage_rev = obj
+                .get("usageRev")
+                .and_then(Json::as_str)
+                .map(|s| s.trim().chars().take(80).collect::<String>())
+                .filter(|s| !s.is_empty());
+            let live_flag = obj.get("live").and_then(Json::as_bool);
+            let live_reason = obj
+                .get("liveReason")
+                .and_then(Json::as_str)
+                .map(|s| s.trim().chars().take(32).collect::<String>())
+                .filter(|s| !s.is_empty());
+            let state_str = obj
+                .get("state")
+                .and_then(Json::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| s == "working" || s == "idle");
+
+            let ts = now();
+            let pkt = HeartbeatPacket {
+                device_id: device_id.clone(),
+                name: name.clone(),
+                os: os.clone(),
+                arch: arch.clone(),
+                version: version.clone(),
+                state: state_str,
+                running_sessions,
+                active_tools: active_tools.clone(),
+                output_rate,
+                tool_rates,
+                today,
+                usage_rev,
+                live: live_flag,
+                live_reason,
+            };
+            let reply = state.live.lock().expect("the live lock").on_heartbeat(pkt, ts);
+            if reply.persist_db {
+                let input =
+                    HeartbeatInput { device_id, name, os, arch, version, running_sessions, output_rate, active_tools };
+                if let Err(err) = state.store.upsert_heartbeat(&input, ts) {
+                    write_json(&mut stream, 500, "Internal Server Error", &Json::Object(object! { "error" => err }));
+                    return;
+                }
+            }
+            write_json(
+                &mut stream,
+                200,
+                "OK",
+                &Json::Object(object! {
+                    "ok" => true,
+                    "next" => reply.next as i64,
+                    "mode" => reply.mode,
+                    "sendUsage" => reply.send_usage,
+                }),
+            );
         }
         ("POST", "/api/v1/usage") => {
             if !has_agent_auth(state, &head) {
@@ -548,7 +686,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 );
                 return;
             }
-            let name = payload
+            let name: String = payload
                 .get("name")
                 .or_else(|| obj.get("name"))
                 .and_then(Json::as_str)
@@ -556,25 +694,45 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 .chars()
                 .take(64)
                 .collect();
+            let usage_rev = obj
+                .get("usageRev")
+                .and_then(Json::as_str)
+                .map(|s| s.trim().chars().take(80).collect::<String>())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    let raw = Json::Object(payload.clone()).serialized();
+                    Some(stable_payload_digest(raw.as_bytes()))
+                });
+            let os: String = obj.get("os").and_then(Json::as_str).unwrap_or("").chars().take(32).collect();
+            let arch: String = obj.get("arch").and_then(Json::as_str).unwrap_or("").chars().take(32).collect();
+            let version: String = payload
+                .get("version")
+                .or_else(|| obj.get("version"))
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .chars()
+                .take(32)
+                .collect();
             let input = UsageInput {
-                device_id,
-                name,
-                os: obj.get("os").and_then(Json::as_str).unwrap_or("").chars().take(32).collect(),
-                arch: obj.get("arch").and_then(Json::as_str).unwrap_or("").chars().take(32).collect(),
-                version: payload
-                    .get("version")
-                    .or_else(|| obj.get("version"))
-                    .and_then(Json::as_str)
-                    .unwrap_or("")
-                    .chars()
-                    .take(32)
-                    .collect(),
+                device_id: device_id.clone(),
+                name: name.clone(),
+                os: os.clone(),
+                arch: arch.clone(),
+                version: version.clone(),
                 usage_payload: payload,
                 balances: obj.get("balances").and_then(Json::as_array).cloned(),
                 subscriptions: obj.get("subscriptions").and_then(Json::as_array).cloned(),
             };
-            match state.store.upsert_usage(&input, now()) {
-                Ok(()) => write_json(&mut stream, 200, "OK", &Json::Object(object! { "ok" => true })),
+            let ts = now();
+            match state.store.upsert_usage(&input, ts) {
+                Ok(()) => {
+                    state
+                        .live
+                        .lock()
+                        .expect("the live lock")
+                        .on_usage(&device_id, &name, &os, &arch, &version, usage_rev, ts);
+                    write_json(&mut stream, 200, "OK", &Json::Object(object! { "ok" => true }));
+                }
                 Err(err) => {
                     write_json(&mut stream, 500, "Internal Server Error", &Json::Object(object! { "error" => err }))
                 }
@@ -607,7 +765,10 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 return;
             }
             match state.store.delete_device(id) {
-                Ok(deleted) => write_json(&mut stream, 200, "OK", &Json::Object(object! { "deleted" => deleted })),
+                Ok(deleted) => {
+                    state.live.lock().expect("the live lock").on_delete(id);
+                    write_json(&mut stream, 200, "OK", &Json::Object(object! { "deleted" => deleted }));
+                }
                 Err(err) => {
                     write_json(&mut stream, 500, "Internal Server Error", &Json::Object(object! { "error" => err }))
                 }
@@ -620,7 +781,9 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             }
             let range = query_param(&head.query, "range").unwrap_or("today");
             let device = query_param(&head.query, "device");
-            match state.store.overview(range, device, now()) {
+            let ts = now();
+            let overlay = state.live.lock().expect("the live lock").online_overlay(ts);
+            match state.store.overview(range, device, ts, Some(&overlay)) {
                 Ok(ov) => write_json(&mut stream, 200, "OK", &Json::Object(ov)),
                 Err(err) => {
                     write_json(&mut stream, 500, "Internal Server Error", &Json::Object(object! { "error" => err }))
@@ -636,31 +799,52 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             let group = query_param(&head.query, "group").unwrap_or("tool");
             let device = query_param(&head.query, "device");
             let can_delete = has_agent_auth(state, &head);
-            match state.store.snapshot(range, group, device, now(), assets::logo_svg) {
+            let ts = now();
+            let (usage_ver, overlay) = {
+                let live = state.live.lock().expect("the live lock");
+                (live.usage_version(), live.online_overlay(ts))
+            };
+            let hour = (ts as i64) / 3600;
+            let dev_tag = device.unwrap_or("all");
+            let etag = format!("\"v{usage_ver}-{range}-{group}-{dev_tag}-h{hour}-{}\"", if can_delete { 1 } else { 0 });
+            if etag_matches(head.if_none_match.as_deref(), &etag) {
+                write_not_modified(&mut stream, &etag);
+                return;
+            }
+            match state.store.snapshot(range, group, device, ts, Some(&overlay), assets::logo_svg) {
                 Ok(mut snap) => {
                     if let Some(dash) = snap.get_mut("dashboard").and_then(Json::as_object_mut) {
                         dash.insert("hubCanDelete", can_delete);
                         dash.insert("hubAuthProtected", state.view_token.is_some());
+                        dash.insert("usageVersion", usage_ver as i64);
                     }
-                    write_json(&mut stream, 200, "OK", &Json::Object(snap));
+                    write_json_etag(&mut stream, &etag, &Json::Object(snap));
                 }
                 Err(err) => {
                     write_json(&mut stream, 500, "Internal Server Error", &Json::Object(object! { "error" => err }))
                 }
             }
         }
-        ("GET", "/api/v1/live") => {
+        ("GET", "/api/v1/status") => {
             if !has_view_auth(state, &head) {
                 write_json(&mut stream, 401, "Unauthorized", &Json::Object(object! { "error" => "unauthorized" }));
                 return;
             }
+            let watch = query_param(&head.query, "watch") == Some("1");
+            let fresh = query_param(&head.query, "fresh") == Some("1");
+            let since = query_param(&head.query, "since").and_then(|s| s.parse::<u64>().ok());
             let device = query_param(&head.query, "device");
-            match state.store.live(device, now(), assets::logo_svg) {
-                Ok(live) => write_json(&mut stream, 200, "OK", &Json::Object(live)),
-                Err(err) => {
-                    write_json(&mut stream, 500, "Internal Server Error", &Json::Object(object! { "error" => err }))
-                }
-            }
+            let can_delete = has_agent_auth(state, &head);
+            let status = state.live.lock().expect("the live lock").status(
+                watch,
+                fresh,
+                since,
+                device,
+                can_delete,
+                state.view_token.is_some(),
+                now(),
+            );
+            write_json(&mut stream, 200, "OK", &Json::Object(status));
         }
         ("GET", "/api/v1/widget") => {
             if !has_view_auth(state, &head) {
@@ -760,7 +944,9 @@ fn main() {
             );
         }
     }
-    let state = Arc::new(ServerState { store, agent_token: cfg.agent_token, view_token: cfg.view_token });
+    let seeds = store.seed_devices().unwrap_or_default();
+    let live = Mutex::new(LiveState::new(cfg.heartbeat_secs, cfg.live_interval_secs, seeds));
+    let state = Arc::new(ServerState { store, live, agent_token: cfg.agent_token, view_token: cfg.view_token });
     let active = Arc::new(AtomicUsize::new(0));
     for mut incoming in listener.incoming().flatten() {
         if active.load(Ordering::Relaxed) >= MAX_CONCURRENT_CONNS {
@@ -802,6 +988,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let state = Arc::new(ServerState {
             store,
+            live: Mutex::new(LiveState::new(10, 2, Vec::new())),
             agent_token: "secret-agent-tok".into(),
             view_token: Some("secret-view-tok".into()),
         });
@@ -996,11 +1183,31 @@ mod tests {
         let wid = Json::parse(&wid_resp.body).unwrap();
         assert_eq!(wid.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer), Some(8000));
 
-        // 8. Unified Web UI snapshot & live endpoints enforce auth and return PhoneStage-compatible payloads.
+        // 8. Unified Web UI snapshot & status endpoints enforce auth; old /api/v1/live is removed (404).
         assert_eq!(get("/api/v1/snapshot", None).status, 401);
-        assert_eq!(get("/api/v1/live", None).status, 401);
+        assert_eq!(get("/api/v1/status", None).status, 401);
+        assert_eq!(get("/api/v1/live", Some("secret-view-tok")).status, 404);
         let snap_resp = get("/api/v1/snapshot?range=today&group=tool", Some("secret-view-tok"));
         assert_eq!(snap_resp.status, 200);
+        // ETag & 304 Not Modified support (`DESIGN.md` §5.4).
+        let etag = snap_resp
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("etag"))
+            .map(|(_, v)| v.clone())
+            .expect("snapshot response must carry ETag");
+        let not_mod = http::send(
+            &format!("{base}/api/v1/snapshot?range=today&group=tool"),
+            Request {
+                method: "GET",
+                headers: vec![("Authorization", "Bearer secret-view-tok".into()), ("If-None-Match", etag.clone())],
+                timeout: 5.0,
+                direct: true,
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(not_mod.status, 304);
         let snap = Json::parse(&snap_resp.body).unwrap();
         let providers = snap.get("dashboard").and_then(|d| d.get("providers")).and_then(Json::as_array).unwrap();
         assert_eq!(providers.len(), 2);
@@ -1075,7 +1282,31 @@ mod tests {
         assert_eq!(src_a2, TokenSource::SavedFile);
         assert_eq!(tok_a1, tok_a2);
 
-        assert_eq!(get("/api/v1/live", Some("secret-view-tok")).status, 200);
+        // /api/v1/status works with watch=0 and watch=1 (returning samples & events only when watch=1).
+        let st0_resp = get("/api/v1/status?watch=0", Some("secret-view-tok"));
+        assert_eq!(st0_resp.status, 200);
+        let st0 = Json::parse(&st0_resp.body).unwrap();
+        assert!(st0.get("samples").is_none());
+        let st1_resp = get("/api/v1/status?watch=1&since=0", Some("secret-view-tok"));
+        assert_eq!(st1_resp.status, 200);
+        let st1 = Json::parse(&st1_resp.body).unwrap();
+        assert!(st1.get("samples").and_then(|s| s.get("points")).and_then(Json::as_array).is_some());
+        assert!(st1.get("events").and_then(Json::as_array).is_some());
+
+        // Uploading usage bumps usageVersion so the old ETag returns 200 again.
+        let snap_after = http::send(
+            &format!("{base}/api/v1/snapshot?range=today&group=tool"),
+            Request {
+                method: "GET",
+                headers: vec![("Authorization", "Bearer secret-view-tok".into()), ("If-None-Match", etag)],
+                timeout: 5.0,
+                direct: true,
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(snap_after.status, 200);
+
         let index_resp = get("/", None);
         assert_eq!(index_resp.status, 200);
         assert!(String::from_utf8_lossy(&index_resp.body).contains("Starmeter"));
@@ -1091,7 +1322,12 @@ mod tests {
         let store = HubStore::open(&data_dir).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let state = Arc::new(ServerState { store, agent_token: "secret-agent-only".into(), view_token: None });
+        let state = Arc::new(ServerState {
+            store,
+            live: Mutex::new(LiveState::new(10, 2, Vec::new())),
+            agent_token: "secret-agent-only".into(),
+            view_token: None,
+        });
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_bg = stop.clone();
         let state_bg = state.clone();
@@ -1128,7 +1364,8 @@ mod tests {
         assert_eq!(snap.get("dashboard").and_then(|d| d.get("hubAuthProtected")).and_then(Json::as_bool), Some(false));
         assert_eq!(snap.get("dashboard").and_then(|d| d.get("hubCanDelete")).and_then(Json::as_bool), Some(false));
         assert_eq!(get("/api/v1/overview?range=today", None).status, 200);
-        assert_eq!(get("/api/v1/live", None).status, 200);
+        assert_eq!(get("/api/v1/status?watch=0", None).status, 200);
+        assert_eq!(get("/api/v1/live", None).status, 404);
         assert_eq!(get("/api/v1/widget", None).status, 200);
 
         // Agent / device management endpoints still strictly require agent_token.
@@ -1144,5 +1381,113 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         let _ = server.join();
         let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn live_state_pacing_watchers_send_usage_db_throttle_and_timeouts() {
+        let mut live = LiveState::new(10, 2, Vec::new());
+        let mk = |id: &str, name: &str, rev: Option<&str>, live_flag: Option<bool>| HeartbeatPacket {
+            device_id: id.into(),
+            name: name.into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            version: "6.0.37".into(),
+            state: Some("working".into()),
+            running_sessions: 1,
+            active_tools: vec!["claude".into()],
+            output_rate: 42.0,
+            tool_rates: BTreeMap::from([("claude".into(), 42.0)]),
+            today: Some(TodaySummary {
+                day: "2026-12-03".into(),
+                tokens: 1000,
+                output_tokens: 200,
+                cost_usd: Some(0.12),
+                requests: 3,
+            }),
+            usage_rev: rev.map(String::from),
+            live: live_flag,
+            live_reason: None,
+        };
+
+        // 1. No watcher -> normal 10s; rev mismatch triggers sendUsage once, then 30s cooldown suppresses repeats.
+        let r1 = live.on_heartbeat(mk("dev-a", "Node A", Some("rev1"), Some(true)), 100.0);
+        assert_eq!(r1.mode, "normal");
+        assert_eq!(r1.next, 10);
+        assert!(r1.send_usage);
+        assert!(r1.persist_db);
+
+        let r2 = live.on_heartbeat(mk("dev-a", "Node A", Some("rev1"), Some(true)), 110.0);
+        assert!(!r2.send_usage, "within 30s cooldown");
+        assert!(!r2.persist_db, "SQLite write throttled to 60s");
+
+        // Register uploaded usage with rev1.
+        live.on_usage("dev-a", "Node A", "linux", "x86_64", "6.0.37", Some("rev1".into()), 111.0);
+        let r3 = live.on_heartbeat(mk("dev-a", "Node A", Some("rev1"), Some(true)), 150.0);
+        assert!(!r3.send_usage, "rev matches stored usageRev");
+
+        // 2. Device B refuses live (`live: false`); Legacy C omits `live` (`None`).
+        let rb = live.on_heartbeat(mk("dev-b", "Node B", Some("revb"), Some(false)), 150.0);
+        assert_eq!(rb.mode, "normal");
+        let rc = live.on_heartbeat(mk("dev-c", "Legacy C", None, None), 150.0);
+        assert_eq!(rc.mode, "normal");
+
+        // 3. Per-device watch=1 for dev-a only accelerates dev-a, NOT dev-b or dev-c.
+        let st_watch_a = live.status(true, false, None, Some("dev-a"), false, false, 155.0);
+        let devs = st_watch_a.get("devices").and_then(Json::as_array).unwrap();
+        let dev_a_status = devs.iter().find(|d| d.get("id").and_then(Json::as_str) == Some("dev-a")).unwrap();
+        assert_eq!(dev_a_status.get("live").and_then(Json::as_str), Some("starting"));
+        let dev_b_status = devs.iter().find(|d| d.get("id").and_then(Json::as_str) == Some("dev-b")).unwrap();
+        assert_eq!(dev_b_status.get("live").and_then(Json::as_str), Some("off"));
+        let dev_c_status = devs.iter().find(|d| d.get("id").and_then(Json::as_str) == Some("dev-c")).unwrap();
+        assert_eq!(dev_c_status.get("live").and_then(Json::as_str), Some("unsupported"));
+
+        let ra_live1 = live.on_heartbeat(mk("dev-a", "Node A", Some("rev1"), Some(true)), 160.0);
+        assert_eq!(ra_live1.mode, "live");
+        assert_eq!(ra_live1.next, 2);
+        let ra_live2 = live.on_heartbeat(mk("dev-a", "Node A", Some("rev1"), Some(true)), 162.0);
+        assert_eq!(ra_live2.mode, "live");
+        assert_eq!(ra_live2.next, 2);
+        let st_live_on = live.status(true, false, None, Some("dev-a"), false, false, 163.0);
+        let dev_a_on = st_live_on
+            .get("devices")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .find(|d| d.get("id").and_then(Json::as_str) == Some("dev-a"))
+            .unwrap();
+        assert_eq!(dev_a_on.get("live").and_then(Json::as_str), Some("on"));
+
+        // Watching dev-a must not accelerate another live-capable device dev-d.
+        let rd = live.on_heartbeat(mk("dev-d", "Node D", None, Some(true)), 163.0);
+        assert_eq!(rd.mode, "normal");
+        assert_eq!(rd.next, 10);
+
+        // 4. Watcher expires after 20s (163 + 21 = 184) -> back to normal 10s.
+        let ra_back = live.on_heartbeat(mk("dev-a", "Node A", Some("rev1"), Some(true)), 184.0);
+        assert_eq!(ra_back.mode, "normal");
+        assert_eq!(ra_back.next, 10);
+
+        // 5. fresh=1 triggers sendUsage when usage is > 60s old (last_usage=111, now=185 -> 74s > 60s).
+        let _ = live.status(false, true, None, None, false, false, 185.0);
+        let ra_fresh = live.on_heartbeat(mk("dev-a", "Node A", Some("rev1"), Some(true)), 186.0);
+        assert!(ra_fresh.send_usage, "fresh=1 with >60s stale usage must request sendUsage");
+
+        // 6. 100 consecutive heartbeats over 50 seconds -> SQLite writes <= 2!
+        let mut db_writes = 0;
+        for i in 0..100 {
+            let r = live.on_heartbeat(mk("dev-burst", "Burst", Some("r"), Some(true)), 200.0 + i as f64 * 0.5);
+            if r.persist_db {
+                db_writes += 1;
+            }
+        }
+        assert!(db_writes <= 2, "expected <= 2 DB writes for 100 heartbeats in 50s, got {db_writes}");
+
+        // 7. Online timeouts: new-protocol dev-d (last_seen=163, next=10 -> timeout 35s) offline at 200s,
+        //    while legacy dev-c (last_seen=150 -> timeout 300s) is still online at 200s and offline at 460s.
+        let ov_200 = live.online_overlay(200.0);
+        assert_eq!(ov_200.get("dev-d").map(|x| x.0), Some(false), "new protocol times out at ~35s");
+        assert_eq!(ov_200.get("dev-c").map(|x| x.0), Some(true), "legacy device stays online up to 300s");
+        let ov_460 = live.online_overlay(460.0);
+        assert_eq!(ov_460.get("dev-c").map(|x| x.0), Some(false), "legacy device offline past 300s");
     }
 }

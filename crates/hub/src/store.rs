@@ -13,9 +13,10 @@ use starmeter_core::object;
 use starmeter_core::preferences::{MODULES, USAGE};
 use starmeter_core::runtime::{RANGES, SHORT_RANGES};
 
-/// A machine is considered online while its latest heartbeat is within 5 minutes (comfortably covering desktop
-/// closed-panel ~220s sync cadence without flapping offline; `HUB-7`).
+/// Default fallback online timeout for legacy devices that do not send the new heartbeat protocol.
 pub const ONLINE_TIMEOUT_SECS: f64 = 300.0;
+
+pub type OnlineOverlay = HashMap<String, (bool, f64, i64, f64)>;
 
 pub struct HubStore {
     path: PathBuf,
@@ -154,6 +155,44 @@ impl HubStore {
         Ok(db.changes() > 0)
     }
 
+    /// Loads persisted device metadata on Hub startup to seed the in-memory `LiveState`.
+    pub fn seed_devices(&self) -> Result<Vec<crate::live::DeviceSeed>, String> {
+        let db = self.db()?;
+        let rows = db
+            .rows(
+                "SELECT device_id, name, os, arch, version, last_heartbeat, last_usage_at,
+                        running_sessions, output_rate, active_tools
+                 FROM devices ORDER BY LOWER(name) ASC, device_id ASC",
+                &[],
+            )
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let device_id = database::text(&row[0]).unwrap_or("").to_string();
+            if device_id.is_empty() {
+                continue;
+            }
+            let active_tools = database::text(&row[9])
+                .and_then(|s| Json::parse_str(s).ok())
+                .and_then(|v| v.as_array().cloned())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            out.push(crate::live::DeviceSeed {
+                name: database::text(&row[1]).unwrap_or(&device_id).to_string(),
+                device_id,
+                os: database::text(&row[2]).unwrap_or("").to_string(),
+                arch: database::text(&row[3]).unwrap_or("").to_string(),
+                version: database::text(&row[4]).unwrap_or("").to_string(),
+                last_heartbeat: database::double(&row[5]).unwrap_or(0.0),
+                last_usage_at: database::double(&row[6]).unwrap_or(0.0),
+                running_sessions: database::int(&row[7]).unwrap_or(0),
+                output_rate: database::double(&row[8]).unwrap_or(0.0),
+                active_tools,
+            });
+        }
+        Ok(out)
+    }
+
     /// Returns raw `devices.rs` `schema: 1` payloads for all stored devices (excluding `exclude_id` if given),
     /// consumed by desktop Starmeter clients pulling from the Hub.
     pub fn device_payloads(&self, exclude_id: Option<&str>) -> Result<Vec<Json>, String> {
@@ -178,8 +217,14 @@ impl HubStore {
         Ok(out)
     }
 
-    /// Full multi-machine overview for the Komari-style Hub Web dashboard.
-    pub fn overview(&self, range_key: &str, device_filter: Option<&str>, now: f64) -> Result<Object, String> {
+    /// Full multi-machine overview for scripting / overview API consumers.
+    pub fn overview(
+        &self,
+        range_key: &str,
+        device_filter: Option<&str>,
+        now: f64,
+        overlay: Option<&OnlineOverlay>,
+    ) -> Result<Object, String> {
         let range = if RANGES.iter().any(|(k, _)| *k == range_key) { range_key } else { "today" };
         let db = self.db()?;
         let rows = db
@@ -246,7 +291,17 @@ impl HubStore {
                 latest_subs_at = last_usage_at;
             }
 
-            let online = last_heartbeat > 0.0 && (now - last_heartbeat) <= ONLINE_TIMEOUT_SECS;
+            let (online, last_heartbeat, running_sessions, output_rate) =
+                if let Some(&(on, seen, run, rate)) = overlay.and_then(|m| m.get(&device_id)) {
+                    (on, last_heartbeat.max(seen), run, rate)
+                } else {
+                    (
+                        last_heartbeat > 0.0 && (now - last_heartbeat) <= ONLINE_TIMEOUT_SECS,
+                        last_heartbeat,
+                        running_sessions,
+                        output_rate,
+                    )
+                };
             if include_in_agg {
                 total_devices_in_scope += 1;
                 if online {
@@ -398,7 +453,7 @@ impl HubStore {
 
     /// Lightweight read-only widget JSON (for Scriptable / third-party widgets / macOS companion consumers).
     pub fn widget_snapshot(&self, now: f64) -> Result<Object, String> {
-        let ov = self.overview("today", None, now)?;
+        let ov = self.overview("today", None, now, None)?;
         Ok(object! {
             "updatedAt" => now,
             "version" => starmeter_core::VERSION,
@@ -417,6 +472,7 @@ impl HubStore {
         group_key: &str,
         device_filter: Option<&str>,
         now: f64,
+        overlay: Option<&OnlineOverlay>,
         logo_bytes: impl Fn(&str) -> Option<&'static [u8]>,
     ) -> Result<Object, String> {
         let range = if RANGES.iter().any(|(k, _)| *k == range_key) { range_key } else { "today" };
@@ -473,7 +529,17 @@ impl HubStore {
 
             let include =
                 filter.is_none_or(|f| if filter_matches_id { f == device_id } else { f.eq_ignore_ascii_case(&name) });
-            let online = last_heartbeat > 0.0 && (now - last_heartbeat) <= ONLINE_TIMEOUT_SECS;
+            let (online, last_heartbeat, running_sessions, output_rate) =
+                if let Some(&(on, seen, run, rate)) = overlay.and_then(|m| m.get(&device_id)) {
+                    (on, last_heartbeat.max(seen), run, rate)
+                } else {
+                    (
+                        last_heartbeat > 0.0 && (now - last_heartbeat) <= ONLINE_TIMEOUT_SECS,
+                        last_heartbeat,
+                        running_sessions,
+                        output_rate,
+                    )
+                };
             total_all += 1;
             if online {
                 online_all += 1;
@@ -546,6 +612,8 @@ impl HubStore {
                 }
             }
 
+            let today_hours = device_today_hours(&usage_obj, last_usage_at, now);
+
             device_list.push(
                 object! {
                     "id" => device_id,
@@ -556,10 +624,12 @@ impl HubStore {
                     "online" => online,
                     "fresh" => online || fresh_usage,
                     "updatedAt" => last_usage_at.max(last_heartbeat),
+                    "lastUsage" => last_usage_at,
                     "runningSessions" => if online { running_sessions } else { 0 },
                     "outputRate" => if online { output_rate } else { 0.0 },
                     "tokens" => dev_tokens.round() as i64,
                     "costUsd" => if has_cost { Json::from(dev_cost) } else { Json::Null },
+                    "todayHours" => Json::Array(today_hours.into_iter().map(Json::from).collect()),
                 }
                 .into(),
             );
@@ -834,25 +904,48 @@ impl HubStore {
             "rangeOptions" => Json::Array(range_options),
         })
     }
+}
 
-    /// Live answer for `PhoneStage.svelte` in Hub mode: today's figures + aggregate online/rate status.
-    pub fn live(
-        &self,
-        device_filter: Option<&str>,
-        now: f64,
-        logo_bytes: impl Fn(&str) -> Option<&'static [u8]>,
-    ) -> Result<Object, String> {
-        let snap = self.snapshot("today", "tool", device_filter, now, logo_bytes)?;
-        let dash = snap.get("dashboard").cloned().unwrap_or(Json::Null);
-        Ok(object! {
-            "at" => now,
-            "interval" => 15,
-            "dashboard" => dash,
-            "sessions" => Json::Null,
-            "turns" => object! {},
-            "slow" => true,
-        })
+/// Builds a compact hourly token sparkline for a single device's `today` range (`DESIGN.md` §3.1).
+fn device_today_hours(usage_obj: &Object, last_usage_at: f64, now: f64) -> Vec<i64> {
+    let Some(today_obj) = usage_obj.get("ranges").and_then(|r| r.get("today")).and_then(Json::as_object) else {
+        return Vec::new();
+    };
+    if !range_is_fresh(today_obj, "today", last_usage_at, now) {
+        return Vec::new();
     }
+    let Some(sources) = today_obj.get("sources").and_then(Json::as_object) else {
+        return Vec::new();
+    };
+    let mut buckets: BTreeMap<i64, f64> = BTreeMap::new();
+    let mut min_ts = i64::MAX;
+    let mut max_ts = i64::MIN;
+    for (source, usage) in sources.iter() {
+        if !USAGE.contains(&source.as_str()) {
+            continue;
+        }
+        let Some(hours) = usage.get("hours").and_then(Json::as_array) else { continue };
+        for h in hours.iter().filter_map(Json::as_object) {
+            let Some(ts) = h.get("timestamp").and_then(Json::integer) else { continue };
+            let tok = h.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
+            *buckets.entry(ts).or_default() += tok;
+            min_ts = min_ts.min(ts);
+            max_ts = max_ts.max(ts);
+        }
+    }
+    if min_ts > max_ts || buckets.is_empty() {
+        return Vec::new();
+    }
+    let start =
+        today_obj.get("start").and_then(Json::number).map(|s| ((s as i64) / 3600) * 3600).unwrap_or(min_ts).min(min_ts);
+    let end = max_ts.min(start + 23 * 3600);
+    let mut series = Vec::new();
+    let mut cur = start;
+    while cur <= end && series.len() < 24 {
+        series.push(buckets.get(&cur).copied().unwrap_or(0.0).round() as i64);
+        cur += 3600;
+    }
+    series
 }
 
 #[derive(Default)]
