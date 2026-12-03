@@ -1,31 +1,67 @@
 <script lang="ts">
-  import { money,tokens } from '../lib/format';
-  import { t } from '../lib/i18n.svelte';
+  import { money, tokens } from '../lib/format';
+  import { monotoneCurve, svgPath } from '../lib/chart';
+  import { language, t } from '../lib/i18n.svelte';
   import { toolName, type Device } from '../lib/hubStatus.svelte';
   import type { Dashboard } from '../lib/types';
-  import Icon from './Icon.svelte';
-  let {devices, data, range, now, choose}: {devices: Device[]; data?: Dashboard|null; range:string; now:number; choose:(id:string)=>void}=$props();
-  const byId=$derived(new Map(data?.deviceList?.map(row => [row.id,row])));
-  const stamp=(time:number)=>new Date(time*1000).toLocaleString(undefined,{...(now-time>86400?{month:'short' as const,day:'numeric' as const}:{}),hour:'2-digit',minute:'2-digit'});
+
+  let {devices, data, range, now, choose}: {
+    devices: Device[]; data?: Dashboard|null; range: string; now: number; choose: (id:string) => void;
+  } = $props();
+  const byId = $derived(new Map(data?.deviceList?.map(row => [row.id,row])));
+  function seen(device: Device) {
+    const elapsed = now - device.lastSeen;
+    if (device.online) return elapsed < 60 ? t('刚刚') : t('{n} 分钟前',{n:Math.floor(elapsed/60)});
+    return new Date(device.lastSeen*1000).toLocaleString(language.current,
+      {...(elapsed > 86400 ? {month:'short',day:'numeric'} as const : {}), hour:'2-digit',minute:'2-digit'});
+  }
+  function spark(hours:number[]) {
+    const peak = Math.max(1,...hours);
+    return svgPath(monotoneCurve(hours.map((n,i) => [i*120/(hours.length-1), 21-n/peak*18])));
+  }
 </script>
 <div class="machines">
   {#each devices as d (d.id)}
-    {@const stats=byId.get(d.id)}
-    {@const today=range==='today' && d.online ? d.today : undefined}
-    {@const hours=stats?.todayHours ?? []}
-    <button type="button" class="machine glass" class:offline={!d.online} onclick={()=>choose(d.id)}>
-      <span class="top"><Icon name="desktopcomputer" size={20}/><span class="light" class:on={d.online}></span>
-      {d.online ? (now-d.lastSeen<60?t('刚刚'):t('{n} 分钟前',{n:Math.floor((now-d.lastSeen)/60)})) : t('离线')+' · '+stamp(d.lastSeen)}</span>
-      <strong>{d.name}</strong><small>{[d.os,d.arch].filter(Boolean).join(' · ')}</small>
-      <span class="activity">{!d.online?t('离线'):d.state==='working'?t('正在用 {tools} · {n} 个会话',{tools:d.activeTools.map(toolName).join(' · ')||'AI',n:d.runningSessions}):t('空闲')}</span>
-      <span class="amount">{today || stats ? tokens(today?.tokens ?? stats?.tokens ?? 0) : '—'} <small>Token</small><span>{money(today ? today.costUsd : stats?.costUsd)}</span></span>
-      {#if hours.length>1}<svg viewBox="0 0 200 24" preserveAspectRatio="none" aria-label={t('今天')}><polyline points={hours.map((n,i)=>[200*i/(hours.length-1),22-20*n/Math.max(1,...hours)].join(',')).join(' ')} /></svg>{/if}
+    {@const stats = byId.get(d.id)}
+    {@const usage = range === 'today' && d.online && d.today ? d.today : stats}
+    {@const hours = stats?.todayHours ?? []}
+    <button type="button" class="machine" class:offline={!d.online} onclick={() => choose(d.id)}>
+      <span class="identity"><span class="name"><i class:on={d.online}></i><strong>{d.name}</strong></span>
+        <span class="meta">{[d.os === 'macos' ? 'macOS' : d.os, d.arch].filter(Boolean).join(' / ')}</span></span>
+      <span class="state"><span class="activity">{d.online ? d.state === 'working' ? t('正在用 {tools} · {n} 个会话',{tools:d.activeTools.map(toolName).join(' · ') || 'AI',n:d.runningSessions}) : t('空闲') : t('离线')}</span>
+        <span class="meta">{seen(d)}</span></span>
+      <span class="amount"><b>{usage?.tokens == null ? '—' : tokens(usage.tokens)}</b> Token</span>
+      <span class="cost">{money(usage?.costUsd)}</span>
+      <span class="spark">{#if hours.length > 1}
+        <svg viewBox="0 0 120 24" preserveAspectRatio="none" role="img" aria-label={t('今天')}><title>{t('今天')}</title><path d={spark(hours)}/></svg>
+      {/if}</span>
+      <span class="go" aria-hidden="true">›</span>
     </button>
   {:else}
-    <p>{t('还没有设备连上这个 Hub')}<br/>{t('在桌面端的“设置 → Hub → 自建 Hub”填入地址与上报 Key，或在 Linux 服务器运行 starmeter agent init 接入。')}</p>
+    <div class="empty"><b>{t('还没有设备连上这个 Hub')}</b><p>{t('在桌面端的“设置 → Hub → 自建 Hub”填入地址与上报 Key，或在 Linux 服务器运行 starmeter agent init 接入。')}</p></div>
   {/each}
 </div>
 <style>
-.machines{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
-.machine{display:flex;min-width:0;gap:5px;align-items:stretch;flex-direction:column;text-align:left;padding:17px 18px;cursor:pointer}.machine:hover{border-color:var(--star)}.machine strong{font-size:18px;overflow-wrap:anywhere}.machine small,.top{color:var(--ink-2);font-size:12px}.top,.amount{display:flex;align-items:center;gap:7px}.top{margin-bottom:8px}.light{margin-left:auto;width:7px;height:7px;border-radius:50%;background:var(--ink-3)}.light.on{background:var(--good)}.activity{margin:6px 0;overflow-wrap:anywhere;font-size:13px}.amount{font-size:19px;font-weight:600}.amount span{margin-left:auto;font-size:14px;color:var(--ink-2)}.offline{opacity:.68}svg{width:100%;height:24px;margin-top:4px}polyline{fill:none;stroke:var(--star);stroke-width:1.6;vector-effect:non-scaling-stroke}
+  .machines {display:grid;grid-template-columns:minmax(0,1fr);padding:3px 12px;background:var(--glass);border-radius:20px;box-shadow:inset 0 0 0 .5px var(--glass-edge),var(--lift)}
+  .machine {display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1.16fr) minmax(82px,.54fr) minmax(64px,.4fr) minmax(72px,.6fr) 12px;
+    grid-template-areas:"name state usage cost spark go";align-items:center;column-gap:clamp(10px,2vw,26px);
+    min-width:0;padding:12px 8px;color:var(--ink);text-align:left;cursor:pointer}
+  .machine + .machine {border-top:1px solid var(--line-faint)}
+  .machine:hover {background:var(--glass-strong);border-radius:10px}
+  .identity {grid-area:name}.state {grid-area:state}.identity,.state {display:grid;gap:3px;min-width:0}
+  .name {display:flex;align-items:center;gap:8px}.name strong {font-size:14px;overflow-wrap:anywhere}
+  .name i {width:7px;height:7px;flex:none;border-radius:50%;background:var(--ink-3)}.name i.on {background:var(--good);box-shadow:0 0 6px color-mix(in srgb,var(--good) 55%,transparent)}
+  .meta {font-size:11px;color:var(--ink-2)}.identity .meta {padding-left:15px}
+  .activity {font-size:13px;overflow-wrap:anywhere}.offline .activity {color:var(--ink-2)}
+  .amount {grid-area:usage;font-size:11px;color:var(--ink-2);text-align:right;white-space:nowrap}
+  .amount b,.cost {font:600 16px var(--rounded);color:var(--ink)}.cost {grid-area:cost;text-align:right;font-size:14px}
+  .spark {grid-area:spark}.go {grid-area:go;color:var(--ink-3);font-size:21px;text-align:right;line-height:1}
+  svg {display:block;width:100%;height:22px;overflow:visible}
+  path {fill:none;stroke:var(--star);stroke-width:1.4;vector-effect:non-scaling-stroke;stroke-linecap:round}
+  .empty {padding:16px;font-size:13px}.empty p {color:var(--ink-2);line-height:1.5;margin:5px 0 0}
+  @media (max-width:680px) {
+    .machines {padding:2px 9px}.machine {grid-template-columns:minmax(0,1fr) auto auto minmax(34px,65px) 8px;grid-template-areas:"name name usage cost go" "state state state spark go";gap:6px 8px;padding:11px 5px}
+    .state {display:flex;align-items:baseline;gap:5px;flex-wrap:wrap}.state .meta {font-size:10px}.activity {font-size:12px}
+    .amount b,.cost {font-size:14px}svg {height:16px}
+  }
 </style>

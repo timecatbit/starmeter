@@ -6,20 +6,22 @@
   import { money,tokens } from '../lib/format';
   import { paintEdges } from '../lib/edges';
   import { panel } from '../lib/ui.svelte';
+  import PhoneStage from './PhoneStage.svelte';
+  import mark from '../../../../assets/starmeter-mark.svg?url';
+  import StagePills from './StagePills.svelte';
+  import StageNumber from './StageNumber.svelte';
+  import type { Dashboard } from '../lib/types';
   import HubDevices from './HubDevices.svelte';
   import HubDevice from './HubDevice.svelte';
   import HubLive from './HubLive.svelte';
   import StageChart from './StageChart.svelte';
-  import StageCard from './StageCard.svelte';
-  import StagePlans from './StagePlans.svelte';
   import SharePage from './SharePage.svelte';
-  import GroupTabs from './GroupTabs.svelte';
   import Icon from './Icon.svelte';
 
   const reader=new HubReader();
   let visible=$state(false), resume=$state(0), seenResume=-1;
   let live=$state(false), device=$state(''), range=$state('today'), group=$state('tool');
-  let password=$state(''), sharing=$state(false), problem=$state(''), open=$state<string[]>([]);
+  let password=$state(''), sharing=$state(false), problem=$state('');
   const snap=$derived(reader.snapshot ? localize(reader.snapshot):null);
   const data=$derived(snap?.dashboard);
   const rangeOptions=$derived(reader.rangeOptions.map(o=>({...o,label:shown(o.label)})));
@@ -27,13 +29,17 @@
   const machines=$derived(status?.devices ?? []);
   const selected=$derived(machines.find(d=>d.id===device));
   const scope=$derived(device?machines.filter(d=>d.id===device):machines);
-  const cards=$derived(data?.cards ?? data?.providers ?? []);
-  const total=$derived(cards.reduce((v,p)=>v+p.tokens,0));
+  const working = $derived(scope.filter(d => d.online && d.state === 'working').length);
+  const waiting: Dashboard = {date:'',dates:[],providers:[],rangeKey:'',rangeLabel:'',chartUnit:'',chartSpan:'',chartStatus:''};
+  let width = $state(390);
+  const chartHeight = $derived(width >= 1000 ? 170 : width >= 600 ? 154 : 138);
+  const displayedRange = $derived(data?.rangeKey ?? range);
+  const rangeName = $derived(data?.rangeLabel || rangeOptions.find(o => o.action?.[1] === displayedRange)?.label || t('今天'));
   const totals=$derived.by(()=>{
     const selectedStats=data?.deviceList ?? [];
     const amounts=scope.map(d=>{
       const stat=selectedStats.find(row=>row.id===d.id);
-      return range==='today' && d.online && d.today ? d.today : stat ? {tokens:stat.tokens,costUsd:stat.costUsd,requests:stat.requests}:null;
+      return displayedRange==='today' && d.online && d.today ? d.today : stat ? {tokens:stat.tokens,costUsd:stat.costUsd,requests:stat.requests}:null;
     }).filter(x=>x!==null);
     const sum=(key:'tokens'|'costUsd'|'requests')=> amounts.some(row=>row[key]!=null)
       ? amounts.reduce((v,row)=>v+(row[key]??0),0):null;
@@ -65,9 +71,12 @@
     try {await deleteHubDevice(selected.id); navigate(false); resume++;}
     catch {problem=t('删除设备失败，请确认使用的是上报 Key');}
   }
+  $effect(() => {
+    document.documentElement.dataset.theme = panel.dark ? 'dark' : 'light';
+    if (panel.dark) paintEdges('#1F3A7A', '#050A24', '#0E1D4C');
+    else paintEdges('#DCE3FF', '#F7F6FF', '#EEF0FF');
+  });
   onMount(()=>{
-    panel.dark=true; document.documentElement.dataset.theme='dark';
-    paintEdges('#111d3a','#0b1021','#10192e');
     fromHash();
     const visibility=()=>{visible=!document.hidden;if(visible)resume++;};
     const route=()=>{fromHash();resume++;};
@@ -84,69 +93,143 @@
   $effect(()=>{if(live && status?.liveInterval===0)navigate(false,device,true);});
 </script>
 
-<main class="hub">
- <div class="frame">
-  <header><div class="brand"><span class="star" aria-hidden="true">✦</span> Starmeter <span>Hub</span></div>
-   <div class="actions">
-    {#if status && reader.auth===null}
-      {#if !live && rangeOptions.length}<select aria-label={t('统计范围')} bind:value={range}>{#each rangeOptions as o}<option value={o.action?.[1]}>{o.label}</option>{/each}</select>{/if}
-      {#if !live && data}<button aria-label={t('分享用量图')} title={t('分享用量图')} onclick={()=>sharing=!sharing}><Icon name="square.and.arrow.up" size={17}/></button>{/if}
-    {/if}
-    <select aria-label={t('切换语言')} value={language.current} onchange={e=>lang(e.currentTarget.value)}>{#each Object.entries(NAMES) as [k,name]}<option value={k}>{name}</option>{/each}</select>
-    {#if status && hasHubToken()}<button onclick={()=>resetAuth('')}>{t('退出登录')}</button>{/if}
-   </div>
-  </header>
-  {#if reader.auth!==null}
-   <form class="glass login" onsubmit={e=>{e.preventDefault();if(password.trim())resetAuth(password.trim());}}>
-    <h1>{t('输入访问密码')}</h1><p>{t('此 Hub 开启了访问密码，请输入密码查看看板。')}</p>
-    <input aria-label={t('输入访问密码')} type="password" bind:value={password} autocomplete="current-password" required/><button>{t('登录')}</button>
-    {#if reader.auth}<p role="alert">{t(reader.auth)}</p>{/if}
-   </form>
-  {:else}
-   <div class="toolbar">
-    <nav><button aria-pressed={!live} onclick={()=>navigate(false)}>{t('设备')}</button>
-    {#if status && status.liveInterval>0}<button aria-pressed={live} onclick={()=>navigate(true,device)}>{t('实时')}</button>{/if}</nav>
-    <span class="health" class:bad={reader.trouble||reader.statsTrouble} role="status">
-     {#if reader.trouble||reader.statsTrouble}{t('连不上 Hub · 正在重试')}{:else if status}
-      {machines.filter(d=>d.online).length}/{machines.length} {t('在线')} · {reader.fetching?t('正在获取最新数据…'):new Date(status.now*1000).toLocaleTimeString(language.current, {hour:'2-digit', minute:'2-digit', second:'2-digit'})}
-     {:else}{t('正在获取最新数据…')}{/if}
-    </span>
-   </div>
-   {#if problem}<p role="alert">{problem}</p>{/if}
-   <div class="body" class:stale={reader.trouble}>
-   {#if sharing && data && snap}
-    <div class="share-box"><SharePage dashboard={data} project={snap.project??{name:'Starmeter',url:'https://github.com/timecatbit/starmeter'}} onback={()=>sharing=false} onheight={()=>{}}/></div>
-   {:else if live && status}
-    {#if device}<button class="back" onclick={()=>navigate(true)}>← {t('全部设备')} · {selected?.name??device}</button>{/if}
-    <HubLive {status} {device} points={reader.points} events={reader.events}/>
-   {:else if status}
-    {#if device}<button class="back" onclick={()=>navigate(false)}>← {t('全部设备')}</button>
-      {#if selected}<HubDevice device={selected} live={status.liveInterval>0} admin={status.hubCanDelete} now={status.now} onlive={()=>navigate(true,device)} onremove={remove}/>{:else}<p>{t('找不到这台设备')}</p>{/if}
-    {/if}
-    <section class="overview glass"><div><small>{rangeOptions.find(o=>o.action?.[1]===range)?.label??t('当天')} · Token</small><strong>{totals.tokens===null?'—':tokens(totals.tokens)}</strong></div>
-     <div><small>{t('API 等值估算')}</small><b>{money(totals.cost)}</b></div><div><small>{t('请求')}</small><b>{totals.requests?.toLocaleString()??'—'}</b></div>
-     <p>{t('{n} 台设备正在用 AI',{n:scope.filter(d=>d.online && d.state==='working').length})}</p>
-    </section>
-    {#if !device}<HubDevices devices={machines} {data} {range} now={status.now} choose={id=>navigate(false,id)}/>{/if}
-    {#if data}
-     <section class="glass stats"><h2>{t('用量趋势')}</h2><StageChart {data} height={155} draw={false}/></section>
-     <div class="columns"><section class="glass stats">
-      <GroupTabs options={data.groupings??[]} chosen={group} onchoose={v=>group=v}/>
-      {#each cards as p (p.id)}<StageCard {p} part={total?p.tokens/total:0} open={open.includes(p.id)} enter={false} ontoggle={()=>open=open.includes(p.id)?open.filter(k=>k!==p.id):[...open,p.id]}/>{:else}<p>{t('此时段暂无模型调用')}</p>{/each}
-     </section>
-     {#if snap?.entries.length}<section class="glass stats"><h2>{t('订阅与服务')}</h2><StagePlans entries={snap.entries} enter={false}/></section>{/if}</div>
-    {/if}
-   {/if}
-   </div>
+{#snippet toolbar()}
+  <nav aria-label="Starmeter Hub">
+    <button aria-pressed={!live} onclick={() => navigate(false)}>{t('设备')}</button>
+    {#if status && status.liveInterval > 0}<button aria-pressed={live} onclick={() => navigate(true,device)}>{t('实时')}</button>{/if}
+  </nav>
+  <span class="health" class:bad={reader.trouble || reader.statsTrouble} role="status">
+    <i></i>{#if reader.trouble || reader.statsTrouble}{t('连不上 Hub · 正在重试')}
+    {:else if status}Hub · {machines.filter(d => d.online).length}/{machines.length} {t('在线')}
+    {:else}{t('正在获取最新数据…')}{/if}
+  </span>
+  <label class="language" title={t('切换语言')}>
+    {language.current === 'en' ? 'EN' : language.current === 'zh-Hant' ? '繁' : '中'}
+    <select aria-label={t('切换语言')} value={language.current} onchange={e => lang(e.currentTarget.value)}>
+      {#each Object.entries(NAMES) as [key,name]}<option value={key}>{name}</option>{/each}
+    </select>
+  </label>
+  {#if !live && data}<button class="icon" onclick={() => sharing=true} aria-label={t('分享用量图')}><Icon name="square.and.arrow.up" size={18}/></button>{/if}
+{/snippet}
+
+{#snippet headline()}
+  {#if device}
+    <button class="back" onclick={() => navigate(live)}><Icon name="chevron.left" size={13}/>{t('全部设备')}</button>
   {/if}
- </div>
+  {#if live && status}
+    <HubLive {status} {device} points={reader.points} events={reader.events} part="plot"/>
+  {:else}
+    <div class="readout">
+      <div class="kicker"><i class:on={working > 0}></i>{device && selected ? selected.name + ' · ' : ''}{t('{n} 台设备正在用 AI',{n:working})}</div>
+      <div class="hero-pane">
+        {#if rangeOptions.length}
+          <div class="ranges"><StagePills options={rangeOptions.map(o=>({value:o.action?.[1] ?? '',label:o.label}))}
+            chosen={range} label={t('统计范围')} onpick={key=>range=key} busy={displayedRange !== range} scroll bare/></div>
+        {/if}
+        <div class="numbers"><div class="primary">
+          <div class="unit">{t('{range} · API 估算',{range:rangeName})}</div>
+          <div class="figure"><StageNumber value={money(totals.cost)}/></div>
+        </div>
+        <div class="ticker"><span><b>{totals.tokens === null ? '—' : tokens(totals.tokens)}</b> Token</span>
+          <span><b>{totals.requests?.toLocaleString(language.current) ?? '—'}</b> {t('请求')}</span></div>
+        </div>
+        {#if data}<div class="chart-label"><span>{t('用量趋势')}</span><span>{data.chartSpan}</span></div><div class="curve"><StageChart {data} height={chartHeight} draw={false}/></div>{/if}
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet activity()}
+  {#if live && status}
+    <HubLive {status} {device} points={reader.points} events={reader.events} part="list"/>
+  {:else if status && device}
+    {#if selected}<HubDevice device={selected} live={status.liveInterval>0} admin={status.hubCanDelete} now={status.now} onlive={() => navigate(true,device)} onremove={remove}/>
+    {:else}<p>{t('找不到这台设备')}</p>{/if}
+  {:else if status}
+    <section class="fleet"><div class="fleet-head"><h2>{t('设备列表')}</h2><span>{t('全部 {n} 台',{n:machines.length})}</span></div>
+      <HubDevices devices={machines} {data} range={displayedRange} now={status.now} choose={id => navigate(false,id)}/>
+    </section>
+  {/if}
+  {#if problem}<p role="alert">{problem}</p>{/if}
+{/snippet}
+
+{#snippet footer()}
+  <span>{#if reader.fetching}{t('正在获取最新数据…')}{:else if status}{t('更新时间')} · {new Date(status.now*1000).toLocaleTimeString(language.current)}{/if}</span>
+  {#if status && hasHubToken()}<button onclick={() => resetAuth('')}>{t('退出登录')}</button>{/if}
+{/snippet}
+
+<svelte:window bind:innerWidth={width}/>
+<main class="hub" class:night={panel.dark}>
+  {#if reader.auth !== null}
+    <form class="login" onsubmit={e=>{e.preventDefault();if(password.trim())resetAuth(password.trim());}}>
+      <div class="login-brand"><span><i style:--mark={'url('+mark+')'}></i>Starmeter Hub</span>
+        <select aria-label={t('切换语言')} value={language.current} onchange={e=>lang(e.currentTarget.value)}>
+          {#each Object.entries(NAMES) as [key,name]}<option value={key}>{name}</option>{/each}
+        </select>
+      </div>
+      <h1>{t('输入访问密码')}</h1><p>{t('此 Hub 开启了访问密码，请输入密码查看看板。')}</p>
+      <input aria-label={t('输入访问密码')} type="password" bind:value={password} autocomplete="current-password" required/>
+      <button>{t('登录')}</button>{#if reader.auth}<p role="alert">{t(reader.auth)}</p>{/if}
+    </form>
+  {:else if sharing && data && snap}
+    <div class="share-box"><SharePage dashboard={data} project={snap.project??{name:'Starmeter',url:'https://github.com/timecatbit/starmeter'}} {rangeOptions} onrange={action=>{range=action[1];}} onback={() => sharing=false} onheight={() => {}}/></div>
+  {:else}
+    <PhoneStage data={data ?? waiting} {rangeOptions} entries={snap?.entries ?? []} grouping={group} reading={!!data && displayedRange !== range} regrouping={!!data?.grouping && data.grouping !== group}
+      sections={{toolbar,headline,activity,footer,working:working>0,statistics:!!data && !live}}
+      onrange={action=>{range=action[1];}} ongroup={key=>{group=key;}} onview={()=>{}} onshare={()=>sharing=true}/>
+  {/if}
 </main>
 <style>
-.hub{position:fixed;inset:0;overflow:auto;overscroll-behavior:contain;color-scheme:dark;color:var(--ink);font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums;--ink:#eef4ff;--ink-2:#b4c2de;--ink-3:#96a8c7;--line:#43506d;--line-faint:#303d58;--glass:rgb(30 44 70/.72);--glass-strong:#273751;--glass-edge:#344461;--star:#a5c0ff;--good:#73dcaf;--warn:#ffb278;--pill:#334766;--bubble:#192a44;--halo:#3b506e;--rounded:system-ui,sans-serif;--text-face:inherit;background:radial-gradient(ellipse at 82% 0,#253a61aa,transparent 52%),linear-gradient(150deg,#15213b,#0b1021 80%);user-select:text}
-.frame{max-width:1160px;margin:auto;padding:max(22px,env(safe-area-inset-top)) max(18px,env(safe-area-inset-right)) max(42px,env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left))}
-header,.toolbar,.actions,nav{display:flex;align-items:center;flex-wrap:wrap;gap:9px}header,.toolbar{justify-content:space-between}.brand{font-size:22px;font-weight:700;letter-spacing:-.04em}.brand span,.star{color:var(--star)}.actions button,.actions select,.login button,.login input,nav button{border:1px solid var(--glass-edge);border-radius:9px;background:#202e48;padding:7px 11px;color:var(--ink);font:inherit;font-size:13px;cursor:pointer}.actions button{display:flex;align-items:center}
-.toolbar{margin:22px 0 16px}.health,.back,.stats p{font-size:13px;color:var(--ink-2)}.health.bad,.login [role=alert]{color:#ffad99}.stale{opacity:.65}.back{justify-self:start;cursor:pointer}
-nav{gap:2px;border-radius:12px;background:#0e182b;padding:3px}nav button{background:transparent;border-color:transparent}nav button[aria-pressed=true]{background:var(--pill);color:white}.body{display:grid;gap:14px}.hub :global(.glass){background:var(--glass);border:1px solid var(--glass-edge);border-radius:17px;backdrop-filter:blur(14px)}
-.overview{display:grid;grid-template-columns:2fr 1fr 1fr;gap:12px;align-items:center;padding:clamp(16px,3vw,28px)}.overview div{min-width:0;display:grid}.overview small,.overview p{color:var(--ink-2)}.overview strong{font-size:clamp(32px,5vw,62px);letter-spacing:-.05em}.overview b{font-size:clamp(18px,3vw,34px);letter-spacing:-.03em}.overview p{margin:0;font-size:13px;grid-column:1/-1}.stats{padding:18px;min-width:0}.stats h2{font-size:16px;margin:0 0 12px}.columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:14px;align-items:start}.login{max-width:390px;margin:15vh auto;padding:24px}.login h1{font-size:23px}.login input{width:100%;box-sizing:border-box;margin-bottom:12px}.share-box{position:relative;min-height:440px}
-@media(max-width:540px){header{align-items:flex-start}.brand{width:100%}.overview{grid-template-columns:1fr 1fr}.overview>div:first-child{grid-column:1/-1}.toolbar{align-items:flex-start}.health{font-size:12px}.stats{padding:14px}}
+  .hub {position:fixed;inset:0;color-scheme:light;background:radial-gradient(ellipse at 86% 25%,#d7ebf2,transparent 62%),linear-gradient(#dce3ff,#f7f6ff);color:#17264e}
+  .hub.night {color-scheme:dark;background:linear-gradient(var(--night-top),var(--night-low));color:#eff4ff}
+  nav {display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:100px;background:var(--glass);box-shadow:inset 0 0 0 .5px var(--glass-edge)}
+  nav button,.language,.back,.icon {color:var(--ink-2);font:inherit;cursor:pointer}
+  nav button {border-radius:100px;padding:5px 12px;font-size:12px}
+  nav button[aria-pressed=true]{background:var(--pill);box-shadow:0 1px 6px var(--pill-glow);color:var(--ink);font-weight:600}
+  .health,.kicker,.fleet-head,.ticker,.back,.icon {display:flex;align-items:center}
+  .health {gap:6px;color:var(--ink-2);font-size:12px}
+  .health i,.kicker i {width:7px;height:7px;border-radius:50%;background:var(--ink-3);flex:none}
+  .health.bad {color:var(--warn)} .health.bad i {background:var(--warn)}
+  .kicker i.on {background:var(--good);box-shadow:0 0 8px color-mix(in srgb,var(--good) 45%,transparent)}
+  .language {position:relative;padding:1px 8px;background:var(--glass);border-radius:99px;font-weight:600;font-size:12px}
+  .language select {position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
+  .icon {justify-content:center;width:28px;height:28px;border-radius:50%}
+  .icon:hover,.back:hover {background:var(--glass)}
+  .hub :global(:focus-visible),.language:focus-within {outline:2px solid var(--star);outline-offset:2px}
+  .readout {display:flex;flex-direction:column;min-width:0;flex:1}
+  .kicker,.fleet-head {min-height:24px;gap:8px;margin:0 2px 10px;color:var(--ink-2);font-size:13px;font-weight:600}
+  .fleet-head {justify-content:space-between}.fleet-head h2 {font:inherit;margin:0}
+  .fleet-head span {padding:3px 10px;border-radius:99px;background:var(--glass);box-shadow:inset 0 0 0 .5px var(--glass-edge);font-size:12px;color:var(--ink)}
+  .hero-pane {min-width:0;flex:1}
+  :global(.desk) .hero-pane {padding:22px 26px 16px;border-radius:28px;background:var(--glass);box-shadow:inset 0 0 0 .5px var(--glass-edge),var(--lift)}
+  .ranges {display:flex;justify-content:flex-end;min-width:0;margin:0 0 8px}.ranges :global(.pills) {max-width:100%}
+  .numbers {display:flex;align-items:end;flex-wrap:wrap;justify-content:space-between;gap:4px 22px}
+  .chart-label {display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:14px 0 0;color:var(--ink-2);font-size:12px}
+  .figure {font:600 clamp(46px,5.8vw,70px)/1.1 var(--rounded);letter-spacing:-.02em;color:var(--ink);filter:drop-shadow(0 0 14px var(--halo))}
+  .unit,.ticker {font-size:12px;color:var(--ink-2)}
+  .ticker {flex-wrap:wrap;gap:6px 20px;margin:4px 0}.ticker b {font:600 clamp(16px,2vw,23px) var(--rounded);color:var(--ink)}
+  .back {gap:4px;padding:3px 7px 3px 0;margin-bottom:5px;border-radius:6px;font-size:13px}
+  .share-box {position:absolute;inset:clamp(12px,3vw,32px) max(16px,calc((100% - 980px) / 2));overflow:hidden;
+    background:light-dark(#f9faff,#182b52);border-radius:22px;box-shadow:0 12px 40px #111a3819}
+  @media (max-width:580px) {.share-box {inset:0;border-radius:0}.numbers {align-items:start;flex-direction:column}.chart-label {margin-top:12px}}
+  .login {margin:clamp(60px,14vh,140px) auto;padding:24px;width:min(360px,calc(100% - 40px));box-sizing:border-box;background:light-dark(#ffffffa8,#233552);border-radius:22px}
+  .share-box :global(.sheet) {min-height:clamp(320px,calc(100dvh - 150px),790px);grid-template-columns:minmax(0,1fr) clamp(168px,20vw,232px);align-items:start}
+  .share-box :global(.sheet > .stage) {align-self:stretch}
+  @media(max-width:580px) {
+    .share-box :global(.sheet) {grid-template-columns:minmax(0,1fr);min-height:0}
+    .share-box :global(.sheet > .stage) {height:clamp(220px,43dvh,370px)}
+    .ranges {justify-content:flex-start}
+  }
+  .login-brand i {display:block;width:24px;height:24px;mask:var(--mark) center/contain no-repeat;background:currentColor}
+  .login-brand span {display:flex;gap:8px;align-items:center}
+  .login-brand {display:flex;align-items:center;justify-content:space-between;font:650 18px var(--rounded)}.login h1 {font-size:20px}.login p {font-size:14px}
+  .login input {width:100%;box-sizing:border-box;border:1px solid #8995aa;border-radius:8px;padding:8px;color:inherit;background:transparent}
+  .login button {display:block;width:100%;margin-top:16px;padding:9px 14px;background:#4452ad;border-radius:9px;color:white}
+  :global(.foot) span,:global(.foot) button {font-size:12px;color:var(--ink-2)}
+  :global(.foot) button {margin-left:12px;text-decoration:underline;cursor:pointer}
+  @media(max-width:580px) {
+    .hub :global(.bar) {flex-wrap:wrap;gap:5px 8px;height:auto;min-height:55px;padding-bottom:6px}
+    .hub :global(.bar .brand) {min-width:115px}
+    nav button {padding:5px 9px}.health {order:5;width:100%;padding-left:2px;font-size:11px}
+  }
 </style>

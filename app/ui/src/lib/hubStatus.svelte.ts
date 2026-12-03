@@ -46,8 +46,9 @@ export class HubReader {
       this.cursor = 0; this.points = []; this.events = []; this.viewKey = key;
     }
     const statsRoute = [range, group, device].join('/');
-    if (this.snapshot?.dashboard && (this.snapshot.dashboard.rangeKey !== range
-      || (this.snapshot.dashboard.deviceScope ?? 'all') !== (device || 'all'))) this.snapshot = null;
+    // Keep the labelled statistics and their picker in place while switching time ranges.
+    // A different device has a different owner, so its previous figures must disappear immediately.
+    if (this.snapshot?.dashboard && (this.snapshot.dashboard.deviceScope ?? 'all') !== (device || 'all')) this.snapshot = null;
     const denied = (e: unknown) => {
       if (!(e instanceof HubAuthError)) return false;
       this.auth = e.message; this.snapshot = null; this.status = null; this.snapshotKey = ''; this.events=[]; this.points=[]; return true;

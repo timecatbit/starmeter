@@ -28,7 +28,7 @@
   // sweeps the shares round (a whole). Working, the curve flows and each request lands on it; a turn done is said at the
   // top with a tick; waking, a light runs down the page and the headline turns from the estimate to the speed. The sky
   // drifts, and stops while the page is hidden. Reduced motion: everything simply shows.
-  import { onMount, untrack } from 'svelte';
+  import { onMount, untrack, type Snippet } from 'svelte';
   import { byUsage } from '../lib/order';
   import { currency, grouped, summaryPart, tokens } from '../lib/format';
   import { summaryProviders } from '../lib/chart';
@@ -55,8 +55,11 @@
   import StageSession from './StageSession.svelte';
 
   let { data, today = null, rangeOptions, reading = false, grouping = null, regrouping = false, sessions = null, view = 'cards', entries, problem = null,
-    material = 'solid', onrange, ongroup, onview, onshare }: {
+    material = 'solid', sections, onrange, ongroup, onview, onshare }: {
     data: Dashboard;
+    /** A remote dashboard supplies its own monitor, activity and transport. The original sky,
+     * responsive frame, range picker, cards and subscriptions still render here. */
+    sections?: { toolbar: Snippet; headline: Snippet; activity: Snippet; footer: Snippet; statistics: boolean; working: boolean };
     /** The computer's background (实色, 磨砂, 玻璃): the panes' material here, over the sky. */
     material?: string;
     /** Today's figures from the homepage, for the monitor until the live view has its own. */
@@ -73,6 +76,7 @@
   const intro = !played;
   onMount(() => {
     played = true;
+    if (sections) return;
     live.start();
     return () => live.stop();
   });
@@ -82,7 +86,7 @@
   let screenW = $state(typeof window === 'undefined' ? 390 : window.innerWidth);
   let screenH = $state(typeof window === 'undefined' ? 844 : window.innerHeight);
   /** A computer's or tablet's window; a phone on its side; a phone upright (or a narrow window). */
-  const layout = $derived<'desk' | 'side' | 'narrow'>(screenW >= 1000 && screenH >= 600 ? 'desk' : screenW >= 600 && screenW > screenH * 1.15 ? 'side' : 'narrow');
+  const layout = $derived<'desk' | 'side' | 'narrow'>(screenW >= 1000 && (sections || screenH >= 600) ? 'desk' : !sections && screenW >= 600 && screenW > screenH * 1.15 ? 'side' : 'narrow');
   const wide = $derived(layout === 'side');
   const desk = $derived(layout === 'desk');
   /** Summary on the homepage (主页模块): the estimate, its figures, the trend and the shares; without it, as on the
@@ -180,7 +184,7 @@
 
   // MARK: Live
 
-  const working = $derived(live.state === 'working');
+  const working = $derived(sections?.working ?? (live.state === 'working'));
   /** Waking: for a moment after the page turned from resting to working. */
   const waking = $derived(live.woke > 0 && now - live.woke < 1600 && !panel.reduceMotion);
   /** The bar's headline once the monitor's has scrolled away: the speed while working, else today's estimate. */
@@ -286,7 +290,7 @@
   const showingSessions = $derived(!showingHistory && !!sessions && (view === 'sessions' || !data.providers.length));
   const tabs = $derived([...(data.providers.length ? data.groupings ?? [] : []).map((g) => ({ value: g.key, label: g.label })),
     ...(sessions ? [{ value: 'sessions', label: t('会话') }] : []),
-    { value: 'history', label: t('历史') }]);
+    ...(!sections ? [{ value: 'history', label: t('历史') }] : [])]);
   function pickTab(key: string) {
     if (key === 'sessions' || key === 'history') { onview(key); return; }
     onview('cards');
@@ -442,8 +446,8 @@
     return () => { observer.disconnect(); cancelAnimationFrame(settling); };
   });
   $effect(() => {
-    void shape;
-    if (!desk) { place = { ...HOME }; placed = true; return; }
+    void shape; void statsBox;
+    if (sections || !desk) { place = { ...HOME }; placed = true; return; }
     const frame = requestAnimationFrame(() => untrack(() => {
       const box = statsBox;
       if (!box) return;
@@ -540,7 +544,7 @@
 
 <svelte:window bind:innerWidth={screenW} bind:innerHeight={screenH} />
 
-<div class="stage {layout} {pane}" class:light={!panel.dark} class:sketch class:wide class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
+<div class="stage {layout} {pane}" class:stacked={!!sections} class:light={!panel.dark} class:sketch class:wide class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
   style:--visible-h={visible ? `${visible}px` : null}
   style:--vp-top={effectiveTopInset ? `${effectiveTopInset}px` : null}>
   <div class="sky" aria-hidden="true">
@@ -580,8 +584,8 @@
             {/each}
           </svg>
           <span class="titles">
-            <span class="word" class:away={headlineAway && !!compact}>Starmeter</span>
-            <span class="compact num" class:shown={headlineAway && !!compact} aria-hidden={!headlineAway}>{compact}<span class="compact-range">{working ? t('正在工作') : compactRange}</span></span>
+            <span class="word" class:away={!sections && headlineAway && !!compact}>Starmeter</span>
+            <span class="compact num" class:shown={!sections && headlineAway && !!compact} aria-hidden={!headlineAway}>{compact}<span class="compact-range">{working ? t('正在工作') : compactRange}</span></span>
           </span>
         </span>
         <button class="awake" class:on={awake} class:unoffered={!lockable} aria-pressed={awake} aria-label={t('保持亮屏')}
@@ -590,22 +594,27 @@
           <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4" /><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" /></svg>
         </button>
         {#if notice}{#key notice.at}<p class="notice" class:long={notice.long} role="status">{notice.text}</p>{/key}{/if}
+        {#if sections}{@render sections.toolbar()}{:else}
         <span class="live" class:trouble={live.trouble || !!problem} title={problem ?? ''}>
           {#key live.version}<span class="live-dot" aria-hidden="true"></span>{/key}
           <span class="num">{live.trouble ? t('连不上电脑') : working ? t('实时') : lastRead}</span>
         </span>
         <button class="share" onclick={onshare} aria-label={t('分享用量图')}><Icon name="square.and.arrow.up" size={18} /></button>
+        {/if}
       </header>
 
       <section class="lead" style:--big="{big}px">
         <div class="monitor-box" bind:this={headline}>
+          {#if sections}{@render sections.headline()}{:else}
           <StageMonitor {live} today={today ?? (data.rangeKey === 'today' ? data : null)} {now} {chartHeight} least={desk ? 280 : 64} {intro} />
+          {/if}
         </div>
       </section>
 
       <section class="rest">
-        <div class="activity-box"><StageActivity {live} {now} carded={desk} /></div>
+        <div class="activity-box">{#if sections}{@render sections.activity()}{:else}<StageActivity {live} {now} carded={desk} />{/if}</div>
 
+        {#if !sections || sections.statistics}
         <div class="stats" class:history-full={desk && showingHistory} bind:this={statsBox}>
           {#if desk && showingHistory}
             <div class="history-full-pane">
@@ -619,10 +628,10 @@
           <div class="stats-a" class:placing={!placed}>
             <div class="part figures-part" bind:this={boxes.a}>
             <div class="stats-head">{t('统计')}</div>
-            {#if rangeChoices.length > 1}
+            {#if !sections && rangeChoices.length > 1}
               <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
             {/if}
-            {#if summary}
+            {#if summary && !sections}
               <div class="hero" class:reading>
                 <div class="hero-words">
                 <div class="hero-label">
@@ -630,7 +639,7 @@
                   <span class="range">{data.rangeLabel}</span>
                   <span class="sep">·</span>
                   <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
-                  {#if data.devices}<span class="devices">{t('含 {n} 台电脑', { n: data.devices + 1 })}</span>{/if}
+                  {#if data.devices}<span class="devices">{t(sections ? '含 {n} 台设备' : '含 {n} 台电脑', { n: data.devices + 1 })}</span>{/if}
                 </div>
                 <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
                 </div>
@@ -649,6 +658,8 @@
                   <StageChart {data} height={desk ? Math.max(190, trendRoom) : 156} draw={intro} />
                 </div>
               </div>
+            {:else if sections && cache !== '—'}
+              <div class="cache-summary">{t('缓存命中')} <strong>{cache}</strong></div>
             {/if}
             </div>
             {@render blocks('left')}
@@ -698,6 +709,7 @@
           </div>
           {/if}
         </div>
+        {/if}
         {#snippet blocks(side: Side)}
           <!-- A column's blocks, in one order in either: the shares, the plans, the tiles. -->
           {#if summary && place.shares === side && counted.some((p) => p.available && p.tokens > 0)}
@@ -721,9 +733,11 @@
         {/snippet}
 
         <footer class="foot">
+          {#if sections}{@render sections.footer()}{:else}
           <p class="read-only">{live.interval >= 3
               ? t('只读：实时数字每 {n} 秒从电脑上的 Starmeter 读一次', { n: live.interval })
               : t('只读：实时数字每 {n} 秒从电脑上的 Starmeter 读一次，休息时每 2.5 秒', { n: live.interval })}</p>
+          {/if}
         </footer>
       </section>
     </div>
@@ -998,6 +1012,13 @@
   /* The two columns as tall as each other: the shorter one's blocks grow into what is left (the trend's chart most, then
      the plans and the tiles, the shares' ring, the cards), so both end on one line. */
   .desk .stats { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: var(--columns); column-gap: 28px; align-items: stretch; margin-top: 22px; }
+  .desk.stacked .lead, .desk.stacked .activity-box { grid-column: 1 / -1; max-height: none; }
+  .desk.stacked .activity-box { margin-top: 20px; }
+  .stacked.narrow .frame { max-width: 900px; }
+  .desk.stacked .part.figures-part { flex: 0 1 auto; }
+  .desk.stacked .stats-b .tabs { height:30px; margin-top:0; }
+  .cache-summary { font-size: var(--type-caption); color:var(--ink-2) }
+  .cache-summary strong { color:var(--ink); font-family:var(--rounded) }
   .desk .stats.history-full { display: block; }
   .history-full-pane { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .history-full-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }

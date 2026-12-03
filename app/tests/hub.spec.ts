@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import demo from '../ui/fixtures/default.json' with {type:'json'};
 
 async function hub(page: Page) {
-  const state={version:1,interval:2,live:false,working:false,down:false,password:false,
+  const state={version:1,interval:2,live:false,working:false,down:false,password:false,deviceCount:3,
     calls:[] as URLSearchParams[],snapshots:[] as (string|null)[],legacyCalls:0};
   // WebKit's request interceptor rejects all 3xx fulfill calls. Restore the empty 304 at the fetch boundary.
   await page.addInitScript(() => {
@@ -19,7 +19,7 @@ async function hub(page: Page) {
       state.calls.push(url.searchParams);
       if(state.down)return route.fulfill({status:503,body:'{}'});
       const now=Date.now()/1000;
-      const devices=['Desktop','Legacy','Server'].map((name,i)=>({id:name,name,os:'linux',arch:'arm64',version:'6',online:true,lastSeen:now,lastUsage:now,
+      const devices=Array.from({length:state.deviceCount},(_,i)=>['Desktop','Legacy','Server'][i] ?? 'Device '+(i+1)).map((name,i)=>({id:name,name,os:'linux',arch:'arm64',version:'6',online:true,lastSeen:now,lastUsage:now,
         state:state.working?'working':'idle',runningSessions:state.working?1:0,activeTools:state.working?['claude']:[],outputRate:42,next:2,
         today:{day:'2026-12-03',tokens:123,costUsd:1,requests:4},live:i===1?'unsupported':state.live?'on':'starting'}));
       return route.fulfill({json:{now,devices,heartbeat:10,liveInterval:state.interval,usageVersion:state.version,
@@ -85,8 +85,35 @@ for(const lang of ['zh','zh-Hant','en']) for(const width of [360,1200]){
    const grid = page.locator('.machines');
    await expect(grid).toHaveCSS('display','grid');
    const columns = await grid.locator('.machine').evaluateAll(cards => new Set(cards.map(card => card.getBoundingClientRect().left)).size);
-   expect(columns).toBe(width < 540 ? 1 : 3);
+   const lead = await page.locator('section.lead').boundingBox();
+   const fleet = await grid.boundingBox();
+   expect(columns).toBe(1);
+   expect(fleet!.y).toBeGreaterThan(lead!.y + lead!.height);
+   expect(Math.abs(fleet!.width - lead!.width)).toBeLessThan(3);
+   await page.emulateMedia({colorScheme:'dark'});
+   await expect(page.locator('.stage')).not.toHaveClass(/\blight\b/);
+   await page.emulateMedia({colorScheme:'light'});
+   await expect(page.locator('.stage')).toHaveClass(/\blight\b/);
+   await expect(page.locator('.stats .card').first()).toBeVisible();
    expect(await page.locator('main').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
    await expect(page).not.toHaveURL(/view=live/);
+ });
+}
+
+for (const count of [0,1,2,9]) {
+ test('full-width chart and one row per device, fleet size '+count, async ({page}) => {
+   const state=await hub(page);
+   state.deviceCount=count;
+   await page.setViewportSize({width:1140,height:800});
+   await page.goto('/#l=en');
+   await expect(page.locator('.fleet')).toBeVisible();
+   await expect(page.locator('.machine')).toHaveCount(count);
+   const plot=await page.locator('section.lead').boundingBox();
+   const list=await page.locator('.machines').boundingBox();
+   expect(list!.y).toBeGreaterThan(plot!.y+plot!.height);
+   expect(Math.abs(list!.x-plot!.x)).toBeLessThan(2);
+   expect(Math.abs(list!.width-plot!.width)).toBeLessThan(2);
+   const rows=await page.locator('.machine').evaluateAll(els=>els.map(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom})));
+   rows.forEach((r,i)=>{if(i)expect(r.top).toBeGreaterThanOrEqual(rows[i-1].bottom-.5);});
  });
 }

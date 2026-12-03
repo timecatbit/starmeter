@@ -1,9 +1,12 @@
 <script lang="ts">
- import { t } from '../lib/i18n.svelte';
+ import { language, t } from '../lib/i18n.svelte';
  import { monotoneCurve, svgPath } from '../lib/chart';
+ import { panel } from '../lib/ui.svelte';
+ import { toolColour } from '../lib/colors';
+ import StageNumber from './StageNumber.svelte';
  import { tokens } from '../lib/format';
  import { toolName, type HubStatus, type Point, type Activity } from '../lib/hubStatus.svelte';
- let {status,device,points,events}:{status:HubStatus;device:string;points:Point[];events:Activity[]}=$props();
+ let {status,device,points,events,part}:{part:'plot'|'list';status:HubStatus;device:string;points:Point[];events:Activity[]}=$props();
  const devices=$derived(status.devices.filter(d=>!device || d.id===device));
  const current=$derived(devices.filter(d=>d.online && d.live==='on' && status.now-d.lastSeen<=3*d.next));
  const rate=$derived(current.reduce((sum,d)=>sum+d.outputRate,0));
@@ -31,22 +34,58 @@
    return lines;
  });
  const max=$derived(Math.max(1,...series.map(s=>Math.max(...s.values))));
- function colour(id:string){let hash=0;for(const ch of id)hash=(hash*31+ch.charCodeAt(0))>>>0;return 'hsl('+hash%360+' 72% 73%)';}
+ function colour(id:string){let hash=0;for(const ch of id)hash=(hash*31+ch.charCodeAt(0))>>>0;return device ? toolColour(id,panel.dark) : 'hsl('+((Math.imul(hash,137)>>>0)%360)+(panel.dark?' 69% 74%)':' 56% 40%)');}
 </script>
-<section class="glass plot">
+{#if part === 'plot'}
+<section class="plot">
  <p>{current.length?t('实时 · 每 {n} 秒',{n:status.liveInterval}):eligible.length?t('正在连线 {n} 台设备…',{n:eligible.length}):t('暂无可实时查看的设备')}</p>
- <strong>{current.length ? tokens(rate):'—'}</strong> <span>Token/s</span>
+ <div class="plot-body"><div class="metric-label">{device ? (devices[0]?.name ?? device)+' · ' : ''}{t('近 5 分钟输出速度')}</div><strong><StageNumber value={current.length ? tokens(rate):'—'}/></strong> <span>Token/s</span>
  <svg viewBox="0 0 600 112" preserveAspectRatio="none" role="img" aria-label={t('近 5 分钟输出速度')}>
    {#each [1,55,111] as y}<line x1="0" x2="600" y1={y} y2={y}/>{/each}
    {#each series as s (s.key)}<path stroke={colour(s.key)} d={svgPath(monotoneCurve(s.values.map((v,i)=>[i*4,110-v/max*107])))}/>{/each}
  </svg>
- <div class="legend"><span>−5 min</span>{#each series as s}<span style:color={colour(s.key)}>{s.name}</span>{/each}<span>{t('现在')}</span></div>
+ <div class="axis"><span>−5 min</span><span>{t('现在')}</span></div>
+ <div class="legend">{#each series as s}<span><i style:background={colour(s.key)}></i>{s.name}</span>{/each}</div></div>
 </section>
-<div class="list glass">{#each devices as d (d.id)}
- <div><b>{d.name}</b><span>{!d.online?t('离线'):d.live==='unsupported'?t(d.liveReason==='swiftbar'?'SwiftBar 版不支持实时':'版本较旧，不支持实时'):d.live==='off'?t('这台设备关闭了实时'):d.live==='starting'?t('正在连线…'):t('{n} 个会话',{n:d.runningSessions})}</span></div>
- {#if d.live==='on' && d.online}<small>{d.activeTools.map(toolName).join(' · ')} · {tokens(d.outputRate)} Token/s · {t('今天')} {d.today ? tokens(d.today.tokens):'—'} Token</small>{/if}
-{/each}</div>
-{#if events.length}<section class="glass list"><h2>{t('动态')}</h2>{#each events.slice().reverse() as e (e.seq)}
- <div><span>{e.name} · {t(({online:'上线',offline:'离线',working:'开始工作',idle:'空闲'})[e.kind])} {e.tools.map(toolName).join(' · ')}</span><time>{new Date(e.t*1000).toLocaleTimeString()}</time></div>
-{/each}</section>{/if}
-<style>.plot,.list{padding:20px}.plot p,.plot span,.list small,time{color:var(--ink-2);font-size:13px}.plot strong{font-size:clamp(42px,7vw,70px);font-variant-numeric:tabular-nums}.plot svg{width:100%;height:158px;margin-top:15px}line{stroke:var(--line-faint)}path{stroke-width:2;vector-effect:non-scaling-stroke;fill:none}.legend,.list div{display:flex;gap:12px;justify-content:space-between;flex-wrap:wrap}.list div{padding:9px 0;overflow-wrap:anywhere}.legend{margin-top:6px}.list h2{font-size:16px;margin:0 0 7px}</style>
+{:else}
+<div class="details">
+  <section class="list"><h2>{t('设备列表')}</h2><div class="rows">
+    {#each devices as d (d.id)}
+      <div class="row"><b>{d.name}</b><span>{!d.online ? t('离线') : d.live==='unsupported' ? t(d.liveReason==='swiftbar'?'SwiftBar 版不支持实时':'版本较旧，不支持实时') : d.live==='off' ? t('这台设备关闭了实时') : d.live==='starting' ? t('正在连线…') : t('{n} 个会话',{n:d.runningSessions})}</span>
+        {#if d.live==='on' && d.online}
+          <small>{d.activeTools.map(toolName).join(' · ')}</small><span>{tokens(d.outputRate)} Token/s</span>
+          <small>{t('今天')} {d.today ? tokens(d.today.tokens) : '—'} Token</small>
+        {/if}
+      </div>
+    {:else}<div class="row">{t('暂无可实时查看的设备')}</div>{/each}
+  </div></section>
+  {#if events.length}
+    <section class="events"><h2>{t('动态')}</h2><div class="rows">
+      {#each events.slice().reverse() as e (e.seq)}
+        <div class="event"><span>{e.name} · {t(({online:'上线',offline:'离线',working:'开始工作',idle:'空闲'})[e.kind])} {e.tools.map(toolName).join(' · ')}</span><time>{new Date(e.t*1000).toLocaleTimeString(language.current)}</time></div>
+      {/each}
+    </div></section>
+  {/if}
+</div>
+{/if}
+<style>
+  .plot p,.details h2 {display:flex;align-items:center;min-height:24px;margin:0 2px 10px;font-size:13px;font-weight:600;color:var(--ink-2)}
+  .plot-body,.rows {background:var(--glass);border-radius:18px;box-shadow:inset 0 0 0 .5px var(--glass-edge)}
+  .plot-body {padding:20px 24px 16px;border-radius:28px;box-shadow:inset 0 0 0 .5px var(--glass-edge),var(--lift)}
+  .plot strong {font:600 clamp(46px,5.8vw,70px)/1.1 var(--rounded);letter-spacing:-.02em}
+  .plot span,.metric-label,.list small,time {color:var(--ink-2);font-size:12px}
+  .plot svg {display:block;width:100%;height:clamp(130px,20vh,180px);margin-top:16px}
+  line {stroke:var(--line-faint);stroke-dasharray:2 4}
+  path {stroke-width:2;vector-effect:non-scaling-stroke;fill:none}
+  .axis,.legend,.list .row {display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
+  .axis,.list .row {justify-content:space-between}
+  .legend {margin-top:12px}.legend span{display:flex;align-items:center;gap:5px}
+  .legend i {width:10px;height:3px;border-radius:2px}
+  .rows {padding:2px 15px}.details {display:grid;gap:20px;min-width:0}
+  .row,.event {padding:11px 2px;font-size:13px;overflow-wrap:anywhere}
+  .row+.row,.event+.event {border-top:1px solid var(--line-faint)}
+  .event {display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+  .events .rows {max-height:250px;overflow:auto}
+  .list b {min-width:0}.metric-label {margin-bottom:4px}
+  @media(min-width:760px) {.details:has(.events) {grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)}}
+</style>
