@@ -1,5 +1,10 @@
 # 更新记录
 
+## 6.0.36
+
+- 自建 Starmeter Hub 网页看板改为默认免密码直开：打开 Hub 地址直接进入 Starmeter 网页版看板，无需输入 API Key；仅桌面端与服务器连接、上报、同步和删除设备需要自动生成的上报 Key（`agent-token`）；如需给网页加访问密码，可自行设置 `STARMETER_HUB_VIEW_TOKEN` / `--view-token`。
+- 修复 Hub 可选密码页与异常页的布局错误：移除覆盖全屏定位的样式，改为铺满视口的午夜星点背景、居中磨砂玻璃卡片与高对比度语言切换按钮。
+
 ## 6.0.35
 
 - 自建 Starmeter Hub 统一到同一套网页版并支持零配置自动生成两把 Key：构建时直接内嵌与「在手机上看」一致的前端界面（多出一栏按名称固定排序的设备列表、离线标记与管理态删设备按钮）；首次启动自动生成并保存只读看板 Key（`view-token`）与读写上报 Key（`agent-token`）；Docker 镜像与 Compose 改用命名卷修复非 root 权限报错；修复跨时区「今天」统计丢失、时钟偏快设备被丢弃、15 秒轮询误判休息中（改由心跳直接驱动工作状态与速度）、英文浏览器默认中文且无切换、写出超时防护，以及 Linux `starmeter agent install-service --system` 与 Linuxbrew 路径问题，新增 `starmeter agent leave`。
