@@ -116,7 +116,7 @@ Prebuilt image (`linux/amd64`, `linux/arm64`):
 ghcr.io/timecatbit/starmeter-hub:latest
 ```
 
-No need to clone the repo or invent keys. On first start Hub generates two keys and saves them in the volume (persisted across restarts): a read-only **view key** (`/data/view-token`, for opening the web dashboard in a browser) and a read/write **agent key** (`/data/agent-token`, for computers and servers uploading usage). HTTP on port `9870` by default:
+No need to clone the repo or invent keys. On first start Hub generates one **agent key** (`/data/agent-token`, persisted across restarts) for computers and servers connecting to upload usage. Open the Hub URL in a browser to view the web dashboard directly without a key (set `STARMETER_HUB_VIEW_TOKEN` if you want a view password). HTTP on port `9870` by default:
 
 ```sh
 # Behind a local reverse proxy (Caddy, Nginx, or Cloudflare Tunnel):
@@ -126,8 +126,7 @@ docker run -d --name starmeter-hub --restart unless-stopped \
   -v starmeter-hub-data:/data \
   ghcr.io/timecatbit/starmeter-hub:latest
 
-# Read the view key (browser) and agent key (devices) any time, even after recreating the container:
-docker exec starmeter-hub cat /data/view-token
+# Read the device agent key any time, even after recreating the container:
 docker exec starmeter-hub cat /data/agent-token
 ```
 

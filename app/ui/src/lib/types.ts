@@ -183,6 +183,8 @@ export interface Dashboard {
   hubOutputRate?: number;
   /** True when the current Hub session authenticated with write/agent key (allows removing retired devices). */
   hubCanDelete?: boolean;
+  /** True when the Hub operator configured an optional view password (`STARMETER_HUB_VIEW_TOKEN`). */
+  hubAuthProtected?: boolean;
   /** Raw Unix timestamps (seconds) for hourly chart buckets so Hub browsers format labels in viewer timezone (`HUB-12`). */
   bucketTimestamps?: number[];
 }

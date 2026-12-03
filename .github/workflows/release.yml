@@ -190,18 +190,15 @@ jobs:
             sleep 0.5
           done
           curl -fsS http://127.0.0.1:19870/healthz | grep -q '"ok"'
-          # Verify auto-generated tokens are readable inside the named volume (`HUB-10`, `HUB-14`).
+          # Verify auto-generated agent token is readable inside the named volume (`HUB-10`, `HUB-14`).
           agent_tok=$(docker exec "$cid" cat /data/agent-token | tr -d '\r\n')
-          view_tok=$(docker exec "$cid" cat /data/view-token | tr -d '\r\n')
           test -n "$agent_tok"
-          test -n "$view_tok"
-          test "$agent_tok" != "$view_tok"
-          # Anonymous reads must be rejected (HUB-3); view token reads snapshot but fails write check; agent token passes auth check (HUB-5).
+          # Default Komari-style open web dashboard: anonymous snapshot returns 200; agent endpoints still require agent_tok.
+          curl -fsS http://127.0.0.1:19870/api/v1/snapshot | grep -q '"dashboard"'
           status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19870/api/v1/devices)
           test "$status" = "401"
-          view_write=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $view_tok" http://127.0.0.1:19870/api/v1/auth/check)
-          test "$view_write" = "401"
-          curl -fsS -H "Authorization: Bearer $view_tok" http://127.0.0.1:19870/api/v1/snapshot | grep -q '"dashboard"'
+          anon_write=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:19870/api/v1/auth/check)
+          test "$anon_write" = "401"
           curl -fsS -X POST -H "Authorization: Bearer $agent_tok" \
             http://127.0.0.1:19870/api/v1/auth/check | grep -q '"ok"'
 

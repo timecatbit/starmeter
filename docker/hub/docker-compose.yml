@@ -16,8 +16,9 @@ services:
       STARMETER_HUB_DATA: "/data"
       # 建议改成你的常用时区（如 Asia/Shanghai），默认 UTC
       TZ: "${TZ:-UTC}"
-      # 留空时首次启动自动生成并保存到 /data/agent-token（上报 Key）和 /data/view-token（只读看板 Key）
+      # 上报 Key：留空时首次启动自动生成并保存到 /data/agent-token（重启不变，连接设备用）
       STARMETER_HUB_AGENT_TOKEN: "${STARMETER_HUB_AGENT_TOKEN:-}"
+      # 可选：网页看板访问密码（默认留空，浏览器可直接打开；设值后访问网页需输入密码）
       STARMETER_HUB_VIEW_TOKEN: "${STARMETER_HUB_VIEW_TOKEN:-}"
     volumes:
       # 使用 Docker 命名卷，自动继承镜像内 uid 10001 目录权限；查看密钥：docker exec starmeter-hub cat /data/agent-token

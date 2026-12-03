@@ -2,10 +2,10 @@
 //!
 //! Runs as a single dependency-free binary backed by SQLite (`hub.sqlite3`):
 //! - Agents (macOS/Windows/Linux desktop Starmeter or headless Linux `starmeter agent`) push periodic heartbeats
-//!   (`POST /api/v1/heartbeat`) and sanitized range usage (`POST /api/v1/usage`) with `Authorization: Bearer <AGENT_TOKEN>`.
-//! - Users open the embedded midnight Web dashboard (`GET /`) or pull `/api/v1/overview`, `/api/v1/devices`,
-//!   and `/api/v1/widget` authenticated by `STARMETER_HUB_VIEW_TOKEN` (or `STARMETER_HUB_AGENT_TOKEN` when no separate
-//!   view token is set — read endpoints are NEVER anonymous, `HUB-3`).
+//!   (`POST /api/v1/heartbeat`) and sanitized range usage (`POST /api/v1/usage`) with `Authorization: Bearer <AGENT_TOKEN>`,
+//!   and desktop clients sync raw device payloads via `GET /api/v1/devices` using the same agent key.
+//! - Users open the embedded midnight Web dashboard (`GET /`) directly without an API key by default (Komari style);
+//!   operators who want a web password can optionally set `STARMETER_HUB_VIEW_TOKEN` / `--view-token`.
 
 mod store;
 mod assets {
@@ -107,8 +107,8 @@ fn parse_args() -> Result<Option<Config>, String> {
                      Options:\n  \
                        --listen <HOST:PORT>       Listen address (default: 0.0.0.0:9870, env: STARMETER_HUB_LISTEN)\n  \
                        --data <DIR>               SQLite data directory (default: ./starmeter-hub-data, env: STARMETER_HUB_DATA)\n  \
-                       --agent-token <TOKEN>      Token devices use to upload (env: STARMETER_HUB_AGENT_TOKEN)\n  \
-                       --view-token <TOKEN>       Read-only token for web dashboard (env: STARMETER_HUB_VIEW_TOKEN)\n  \
+                       --agent-token <TOKEN>      Token devices use to upload (auto-generated if unset, env: STARMETER_HUB_AGENT_TOKEN)\n  \
+                       --view-token <TOKEN>       Optional password for web dashboard (open by default, env: STARMETER_HUB_VIEW_TOKEN)\n  \
                        -V, --version              Print version",
                     starmeter_core::VERSION
                 );
@@ -139,12 +139,6 @@ fn parse_args() -> Result<Option<Config>, String> {
     let view_source = if let Some(tok) = &mut view_token {
         *tok = tok.trim().to_string();
         Some(TokenSource::EnvOrFlag)
-    } else if agent_source != TokenSource::EnvOrFlag {
-        // Zero-config mode: also generate & persist a separate read-only view key so browsers don't store the
-        // write/delete agent key (`HUB-3`, `HUB-21`, `DOC-4`).
-        let (tok, src) = load_or_create_token_file(&data_dir, "view-token")?;
-        view_token = Some(tok);
-        Some(src)
     } else {
         None
     };
@@ -376,15 +370,16 @@ fn has_agent_auth(state: &ServerState, head: &RequestHead) -> bool {
     head.auth_token.as_deref().is_some_and(|tok| constant_time_eq(tok, &state.agent_token))
 }
 
-/// Read-only endpoints always require authentication: `STARMETER_HUB_VIEW_TOKEN` if set, otherwise `agent_token` (`HUB-3`).
+/// Web dashboard viewing is open by default (like Komari) so opening the Hub URL shows the dashboard directly;
+/// if the operator explicitly sets `STARMETER_HUB_VIEW_TOKEN` / `--view-token`, viewing requires that password (or `agent_token`).
 fn has_view_auth(state: &ServerState, head: &RequestHead) -> bool {
+    let Some(expected) = state.view_token.as_deref() else {
+        return true;
+    };
     if has_agent_auth(state, head) {
         return true;
     }
-    state
-        .view_token
-        .as_deref()
-        .is_some_and(|expected| head.auth_token.as_deref().is_some_and(|tok| constant_time_eq(tok, expected)))
+    head.auth_token.as_deref().is_some_and(|tok| constant_time_eq(tok, expected))
 }
 
 fn handle(state: &ServerState, mut stream: TcpStream) {
@@ -586,7 +581,8 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             }
         }
         ("GET", "/api/v1/devices") => {
-            if !has_view_auth(state, &head) {
+            // Raw device payloads synced back to desktop Starmeter always require the agent key.
+            if !has_agent_auth(state, &head) {
                 write_json(&mut stream, 401, "Unauthorized", &Json::Object(object! { "error" => "unauthorized" }));
                 return;
             }
@@ -644,6 +640,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 Ok(mut snap) => {
                     if let Some(dash) = snap.get_mut("dashboard").and_then(Json::as_object_mut) {
                         dash.insert("hubCanDelete", can_delete);
+                        dash.insert("hubAuthProtected", state.view_token.is_some());
                     }
                     write_json(&mut stream, 200, "OK", &Json::Object(snap));
                 }
@@ -736,19 +733,14 @@ fn main() {
             format!("http://{}", cfg.listen)
         };
     let agent_path = cfg.data_dir.join("agent-token");
-    let view_path = cfg.data_dir.join("view-token");
-    let newly_generated = cfg.agent_source == TokenSource::Generated || cfg.view_source == Some(TokenSource::Generated);
-    if newly_generated {
+    if cfg.agent_source == TokenSource::Generated {
         eprintln!("================================================================");
-        eprintln!("  Starmeter Hub 首次启动，已自动生成并保存两把 Key（重启不变）:");
-        if let Some(vt) = &cfg.view_token {
-            eprintln!("  看板 Key (只读，浏览器打开看板用): {vt}");
-            eprintln!("    文件: {}", view_path.display());
-        }
-        eprintln!("  上报 Key (读写，各设备上报用)    : {}", cfg.agent_token);
+        eprintln!("  Starmeter Hub 首次启动，已自动生成并保存上报 Key（重启不变）:");
+        eprintln!("  上报 Key (各设备连接 Hub 用): {}", cfg.agent_token);
         eprintln!("    文件: {}", agent_path.display());
-        eprintln!("  打开看板: {display_url}");
+        eprintln!("  打开看板: {display_url}（浏览器直接打开，无需 Key）");
         eprintln!("  Linux 上报: starmeter agent init --hub <你的Hub地址> --token {}", cfg.agent_token);
+        eprintln!("  如需给网页看板加访问密码，可设置 STARMETER_HUB_VIEW_TOKEN");
         eprintln!("================================================================");
     } else {
         match cfg.agent_source {
@@ -760,14 +752,12 @@ fn main() {
             }
             TokenSource::Generated => {}
         }
-        match cfg.view_source {
-            Some(TokenSource::EnvOrFlag) => {
-                eprintln!("starmeter-hub: view key loaded from env/flag (STARMETER_HUB_VIEW_TOKEN / --view-token)");
-            }
-            Some(TokenSource::SavedFile) => {
-                eprintln!("starmeter-hub: view key loaded from {}", view_path.display());
-            }
-            _ => {}
+        if cfg.view_source.is_some() {
+            eprintln!("starmeter-hub: web view password enabled (STARMETER_HUB_VIEW_TOKEN / --view-token)");
+        } else {
+            eprintln!(
+                "starmeter-hub: web dashboard open at {display_url} (set STARMETER_HUB_VIEW_TOKEN to require a password)"
+            );
         }
     }
     let state = Arc::new(ServerState { store, agent_token: cfg.agent_token, view_token: cfg.view_token });
@@ -861,9 +851,11 @@ mod tests {
             .unwrap()
         };
 
-        // 1. HUB-3 & HUB-5: auth checks reject missing/wrong/view tokens on write endpoints.
+        // 1. Auth checks: password-protected view endpoints reject anonymous, write & /devices strictly require agent key.
         assert_eq!(get("/api/v1/overview", None).status, 401);
         assert_eq!(get("/api/v1/devices", None).status, 401);
+        assert_eq!(get("/api/v1/devices", Some("secret-view-tok")).status, 401);
+        assert_eq!(get("/api/v1/devices", Some("secret-agent-tok")).status, 200);
         assert_eq!(post("/api/v1/auth/check", "wrong", Json::Object(object! {})).status, 401);
         assert_eq!(post("/api/v1/auth/check", "secret-view-tok", Json::Object(object! {})).status, 401);
         assert_eq!(post("/api/v1/auth/check", "secret-agent-tok", Json::Object(object! {})).status, 200);
@@ -1026,8 +1018,9 @@ mod tests {
             snap_dev.get("dashboard").and_then(|d| d.get("providers")).and_then(Json::as_array).unwrap().len(),
             1
         );
-        // HUB-21: view token sees hubCanDelete=false, agent token sees hubCanDelete=true.
+        // HUB-21: view token sees hubCanDelete=false & hubAuthProtected=true; agent token sees hubCanDelete=true.
         assert_eq!(snap.get("dashboard").and_then(|d| d.get("hubCanDelete")).and_then(Json::as_bool), Some(false));
+        assert_eq!(snap.get("dashboard").and_then(|d| d.get("hubAuthProtected")).and_then(Json::as_bool), Some(true));
         let snap_admin =
             Json::parse(&get("/api/v1/snapshot?range=today&group=tool", Some("secret-agent-tok")).body).unwrap();
         assert_eq!(snap_admin.get("dashboard").and_then(|d| d.get("hubCanDelete")).and_then(Json::as_bool), Some(true));
@@ -1075,20 +1068,78 @@ mod tests {
         let ov_after_fast = Json::parse(&get("/api/v1/overview?range=today", Some("secret-view-tok")).body).unwrap();
         assert_eq!(ov_after_fast.get("summary").and_then(|s| s.get("tokens")).and_then(Json::integer), Some(8700));
 
-        // HUB-14 / HUB-21: auto-generated token files persist across restarts and separate agent vs view keys.
+        // HUB-14: auto-generated agent-token file persists across restarts.
         let (tok_a1, src_a1) = load_or_create_token_file(&data_dir, "agent-token").unwrap();
         assert_eq!(src_a1, TokenSource::Generated);
         let (tok_a2, src_a2) = load_or_create_token_file(&data_dir, "agent-token").unwrap();
         assert_eq!(src_a2, TokenSource::SavedFile);
         assert_eq!(tok_a1, tok_a2);
-        let (tok_v1, src_v1) = load_or_create_token_file(&data_dir, "view-token").unwrap();
-        assert_eq!(src_v1, TokenSource::Generated);
-        assert_ne!(tok_a1, tok_v1);
 
         assert_eq!(get("/api/v1/live", Some("secret-view-tok")).status, 200);
         let index_resp = get("/", None);
         assert_eq!(index_resp.status, 200);
         assert!(String::from_utf8_lossy(&index_resp.body).contains("Starmeter"));
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn hub_default_open_dashboard_allows_anonymous_view_while_protecting_agent_endpoints() {
+        let data_dir = std::env::temp_dir().join(format!("starmeter-hub-open-test-{}", runtime::random_hex(8)));
+        let store = HubStore::open(&data_dir).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = Arc::new(ServerState { store, agent_token: "secret-agent-only".into(), view_token: None });
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let state_bg = state.clone();
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        handle(&state_bg, stream);
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        });
+
+        let base = format!("http://127.0.0.1:{port}");
+        let get = |path: &str, token: Option<&str>| {
+            let mut headers = Vec::new();
+            if let Some(t) = token {
+                headers.push(("Authorization", format!("Bearer {t}")));
+            }
+            http::send(
+                &format!("{base}{path}"),
+                Request { method: "GET", headers, timeout: 5.0, direct: true, ..Request::default() },
+            )
+            .unwrap()
+        };
+
+        // Public dashboard endpoints work without any API key (Komari style).
+        let snap_resp = get("/api/v1/snapshot?range=today&group=tool", None);
+        assert_eq!(snap_resp.status, 200);
+        let snap = Json::parse(&snap_resp.body).unwrap();
+        assert_eq!(snap.get("dashboard").and_then(|d| d.get("hubAuthProtected")).and_then(Json::as_bool), Some(false));
+        assert_eq!(snap.get("dashboard").and_then(|d| d.get("hubCanDelete")).and_then(Json::as_bool), Some(false));
+        assert_eq!(get("/api/v1/overview?range=today", None).status, 200);
+        assert_eq!(get("/api/v1/live", None).status, 200);
+        assert_eq!(get("/api/v1/widget", None).status, 200);
+
+        // Agent / device management endpoints still strictly require agent_token.
+        assert_eq!(get("/api/v1/devices", None).status, 401);
+        assert_eq!(get("/api/v1/devices", Some("secret-agent-only")).status, 200);
+        let auth_anon = http::send(
+            &format!("{base}/api/v1/auth/check"),
+            Request { method: "POST", body: Some(b"{}".to_vec()), timeout: 5.0, direct: true, ..Request::default() },
+        )
+        .unwrap();
+        assert_eq!(auth_anon.status, 401);
 
         stop.store(true, Ordering::Relaxed);
         let _ = server.join();

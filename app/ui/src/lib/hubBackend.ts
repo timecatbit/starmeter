@@ -98,12 +98,13 @@ function localizeHubDashboard(d: Dashboard | null | undefined): Dashboard | null
 }
 
 async function request<T>(method: string, path: string): Promise<T> {
-  if (!token) throw new HubAuthError('', false);
+  const headers: Record<string, string> = {};
+  if (token) headers['X-Starmeter-Token'] = encodeURIComponent(token);
   let answer: Response;
   try {
     answer = await fetch(path, {
       method,
-      headers: { 'X-Starmeter-Token': encodeURIComponent(token) },
+      headers,
       cache: 'no-store',
       signal: AbortSignal.timeout(12_000),
     });
@@ -111,7 +112,7 @@ async function request<T>(method: string, path: string): Promise<T> {
     throw new HubProblem('连不上自建 Hub，稍后会自动重试');
   }
   if (answer.status === 401 || answer.status === 403) {
-    throw new HubAuthError('密钥无效或已过期，请重新输入', true);
+    throw new HubAuthError(token ? '访问密码无效或已过期，请重新输入' : '', Boolean(token));
   }
   if (!answer.ok) {
     throw new HubProblem(`Hub 暂时没有返回数据（HTTP ${answer.status}），稍后会自动重试`);
@@ -188,5 +189,5 @@ export const onChange = (changed: () => void) => {
   return () => listeners.delete(changed);
 };
 
-setInterval(() => { if (token && document.visibilityState === 'visible') tell(); }, 15_000);
-document.addEventListener('visibilitychange', () => { if (token && document.visibilityState === 'visible') tell(); });
+setInterval(() => { if (document.visibilityState === 'visible') tell(); }, 15_000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tell(); });

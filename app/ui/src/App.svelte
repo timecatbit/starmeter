@@ -137,11 +137,8 @@
   async function hubLogout() {
     const mod = await import('./lib/hubBackend');
     mod.clearHubToken();
-    interaction.source = null;
-    shown = null;
-    hubAuthNeeded = true;
     hubAuthError = null;
-    version++;
+    await reload();
   }
   // A phone sees 网页版 only. It once could choose the computer's homepage instead (电脑版), kept in the address
   // (…&v=panel), a cookie and the page's storage: that choice is let go of, nobody kept on a page with no way back.
@@ -1031,27 +1028,33 @@
   onpointermove={() => { if (pinned) showChrome(); }} onpointerleave={() => { if (pinned && !cornerFrom) showChrome(700); }}
   style:width={inTauri ? '100vw' : onPhone || keyless ? null : `${panelWidth}px`} style:height={inTauri ? '100vh' : onPhone || keyless ? null : `${panelHeight}px`}>
   {#if hubAuthNeeded}
-    <!-- Self-hosted Starmeter Hub login gate: same midnight sky aesthetic, asks for the Hub key once. -->
+    <!-- Optional password gate when the Hub operator explicitly set STARMETER_HUB_VIEW_TOKEN. -->
     <div class="phone-gate hub-gate" role="dialog" aria-label="Starmeter Hub">
+      <div class="hub-gate-dots" aria-hidden="true"></div>
       <button class="hub-lang-toggle" type="button" onclick={() => chooseLanguage(language.current === 'zh' ? 'zh-Hant' : language.current === 'zh-Hant' ? 'en' : 'zh')}>
         {language.current === 'en' ? 'EN' : language.current === 'zh-Hant' ? '繁' : '中'}
       </button>
-      <span class="gate-glyph"><Icon name="server.rack" size={30} /></span>
-      <h1 class="gate-title">Starmeter Hub</h1>
-      <p class="gate-detail">{t('请输入看板 Key 查看多台设备的聚合用量与在线状态（只读更安全，也可用上报 Key 管理设备）。')}</p>
-      <form class="hub-form" onsubmit={submitHubToken}>
-        <input class="hub-input" type="password" bind:value={hubTokenInput} placeholder={t('输入看板 Key 或上报 Key')} autocomplete="current-password" />
-        <button class="hub-btn" type="submit" disabled={hubSubmitting || !hubTokenInput.trim()}>{t('登录')}</button>
-      </form>
-      {#if hubAuthError}<p class="hub-err" role="alert">{t(hubAuthError)}</p>{/if}
-      <p class="hub-tip">{t('查看密钥：docker exec starmeter-hub cat /data/view-token（源码运行见数据目录 view-token）')}</p>
+      <div class="hub-gate-card">
+        <span class="gate-glyph"><Icon name="server.rack" size={28} /></span>
+        <h1 class="gate-title">Starmeter Hub</h1>
+        <p class="gate-detail">{t('此 Hub 开启了访问密码，请输入密码查看看板。')}</p>
+        <form class="hub-form" onsubmit={submitHubToken}>
+          <input class="hub-input" type="password" bind:value={hubTokenInput} placeholder={t('输入访问密码')} autocomplete="current-password" />
+          <button class="hub-btn" type="submit" disabled={hubSubmitting || !hubTokenInput.trim()}>{t('登录')}</button>
+        </form>
+        {#if hubAuthError}<p class="hub-err" role="alert">{t(hubAuthError)}</p>{/if}
+        <p class="hub-tip">{t('未设访问密码时浏览器可直接打开；密码由服务端 STARMETER_HUB_VIEW_TOKEN 设置')}</p>
+      </div>
     </div>
   {:else if phoneGate}
     <!-- A phone/Hub link that can't open the panel: why, and where the right one comes from, in the panel's place. -->
-    <div class="phone-gate" role="status">
-      <span class="gate-glyph"><Icon name={onHub ? 'server.rack' : 'iphone'} size={30} /></span>
-      <h1 class="gate-title">{t(onHub ? '连不上自建 Hub' : keyless ? '链接不完整' : '链接打不开')}</h1>
-      <p class="gate-detail">{t(onHub ? (phoneProblem ?? '请检查 Hub 服务状态后重试。') : keyless ? '手机查看的链接要带上 # 后面的口令。请在电脑的“在手机上看”里扫码，或点二维码下的链接复制。' : phoneProblem ?? '')}</p>
+    <div class="phone-gate" class:hub-gate={onHub} role="status">
+      {#if onHub}<div class="hub-gate-dots" aria-hidden="true"></div>{/if}
+      <div class:hub-gate-card={onHub}>
+        <span class="gate-glyph"><Icon name={onHub ? 'server.rack' : 'iphone'} size={30} /></span>
+        <h1 class="gate-title">{t(onHub ? '连不上自建 Hub' : keyless ? '链接不完整' : '链接打不开')}</h1>
+        <p class="gate-detail">{t(onHub ? (phoneProblem ?? '请检查 Hub 服务状态后重试。') : keyless ? '手机查看的链接要带上 # 后面的口令。请在电脑的“在手机上看”里扫码，或点二维码下的链接复制。' : phoneProblem ?? '')}</p>
+      </div>
     </div>
   {:else}
   {#key viewKey}
@@ -1076,7 +1079,7 @@
         <PhoneStage data={(waiting || groupHeld ? shown : snapshot.dashboard)!} {rangeOptions} reading={waiting} grouping={pickedGroup} {regrouping} {sessions} view={view === 'live' ? 'cards' : view}
           entries={without(snapshot.entries, sessions)} problem={phoneProblem} material={snapshot.appearance} onrange={perform} ongroup={(key) => perform(['set-group', key])}
           ondevice={(scope) => perform(['set-device-scope', scope])} deviceScope={pickedDevice ?? (waiting || groupHeld ? shown : snapshot.dashboard)?.deviceScope ?? 'all'}
-          onhublogout={onHub ? hubLogout : undefined} onview={chooseView} onshare={openShare} />
+          onhublogout={onHub && (snapshot?.dashboard?.hubAuthProtected || snapshot?.dashboard?.hubCanDelete) ? hubLogout : undefined} onview={chooseView} onshare={openShare} />
       {:else if snapshot && onPhone}
         <StageWaiting />
       {:else if snapshot}
@@ -1177,22 +1180,70 @@
   }
   .gate-title { margin: 6px 0 0; font-size: 18px; font-weight: 600; color: var(--label); }
   .gate-detail { margin: 0; max-width: 320px; font-size: 14px; line-height: 1.55; }
-  .hub-gate { background: linear-gradient(180deg, var(--night-top) 0%, var(--night-mid) 52%, var(--night-low) 100%); color: rgba(214, 222, 255, 0.72); }
-  .hub-gate .gate-glyph, .hub-gate .gate-title { color: rgba(240, 244, 255, 0.96); }
-  .hub-form { display: flex; gap: 8px; width: min(320px, 100%); margin-top: 10px; }
-  .hub-input {
-    flex: 1; min-width: 0; height: 38px; padding: 0 12px; border-radius: 10px;
-    border: 1px solid rgba(214, 222, 255, 0.22); background: rgba(10, 18, 54, 0.65);
-    color: rgba(240, 244, 255, 0.96); font: inherit; font-size: 14px; outline: none;
+  .hub-gate {
+    overflow: hidden;
+    background:
+      radial-gradient(900px 520px at 50% -10%, rgba(112, 146, 255, 0.24), transparent 64%),
+      linear-gradient(180deg, var(--night-top, #1c3272) 0%, var(--night-mid, #101f56) 52%, var(--night-low, #08102e) 100%);
+    color: rgba(214, 222, 255, 0.78);
   }
+  .hub-gate-dots {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0.45;
+    background-image: radial-gradient(rgba(214, 226, 255, 0.26) 1px, transparent 1px);
+    background-size: 22px 22px;
+    mask-image: radial-gradient(ellipse 70% 65% at 50% 45%, #000 10%, transparent 100%);
+    -webkit-mask-image: radial-gradient(ellipse 70% 65% at 50% 45%, #000 10%, transparent 100%);
+  }
+  .hub-gate-card {
+    position: relative;
+    z-index: 1;
+    width: min(400px, 100%);
+    padding: 32px 28px 28px;
+    border-radius: 22px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    background: rgba(12, 22, 62, 0.56);
+    border: 1px solid rgba(214, 226, 255, 0.14);
+    backdrop-filter: blur(22px) saturate(1.4);
+    -webkit-backdrop-filter: blur(22px) saturate(1.4);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  .hub-gate .gate-glyph {
+    width: 52px;
+    height: 52px;
+    border-radius: 15px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(129, 140, 248, 0.16);
+    border: 1px solid rgba(165, 180, 252, 0.28);
+    color: rgba(240, 244, 255, 0.96);
+  }
+  .hub-gate .gate-title { margin-top: 4px; color: rgba(244, 247, 255, 0.98); letter-spacing: -0.01em; }
+  .hub-gate .gate-detail { color: rgba(214, 222, 255, 0.74); }
+  .hub-form { display: flex; gap: 8px; width: 100%; margin-top: 8px; }
+  .hub-input {
+    flex: 1; min-width: 0; height: 40px; padding: 0 13px; border-radius: 11px;
+    border: 1px solid rgba(214, 222, 255, 0.2); background: rgba(7, 13, 38, 0.68);
+    color: rgba(244, 247, 255, 0.96); font: inherit; font-size: 14px; outline: none;
+  }
+  .hub-input::placeholder { color: rgba(196, 208, 248, 0.45); }
   .hub-input:focus { border-color: rgb(165, 180, 252); box-shadow: 0 0 0 3px rgba(140, 170, 255, 0.22); }
   .hub-btn {
-    height: 38px; padding: 0 18px; border-radius: 10px; border: 0; cursor: pointer;
-    background: rgb(129, 140, 248); color: #0c163c; font: inherit; font-size: 14px; font-weight: 650;
+    height: 40px; padding: 0 18px; border-radius: 11px; border: 0; cursor: pointer;
+    background: linear-gradient(180deg, #919dff 0%, #7584f7 100%);
+    color: #091133; font: inherit; font-size: 14px; font-weight: 650;
+    transition: filter 0.15s, opacity 0.15s;
   }
+  .hub-btn:hover:not(:disabled) { filter: brightness(1.08); }
   .hub-btn:disabled { opacity: 0.45; cursor: default; }
-  .hub-err { margin: 4px 0 0; font-size: 13px; color: rgb(255, 165, 130); }
-  .hub-tip { margin: 10px 0 0; max-width: 360px; font-size: 12px; color: rgba(214, 222, 255, 0.48); font-family: var(--mono, ui-monospace, monospace); }
+  .hub-err { margin: 4px 0 0; font-size: 13px; color: rgb(255, 168, 136); }
+  .hub-tip { margin: 8px 0 0; max-width: 340px; font-size: 11.5px; line-height: 1.5; color: rgba(206, 218, 255, 0.52); }
   .window.phone::after { display: none; }
   .window.staged { background: transparent; }
   .view.centred { left: 50%; right: auto; width: var(--page-width); margin-left: calc(var(--page-width) / -2); }
@@ -1283,14 +1334,15 @@
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
   }
   /* Over 网页版: a pane of its glass, tinted by the warning, within the notch's safe area. */
-  .hub-gate { position: relative; }
   .hub-lang-toggle {
-    position: absolute; top: 18px; right: 18px;
-    padding: 4px 10px; border-radius: 999px; font: inherit; font-size: 12px; font-weight: 600;
-    color: var(--secondary); background: color-mix(in srgb, var(--fill) 70%, transparent);
-    border: 1px solid var(--separator); cursor: pointer;
+    position: absolute; top: 18px; right: 18px; z-index: 2;
+    padding: 5px 12px; border-radius: 999px; font: inherit; font-size: 12px; font-weight: 600;
+    color: rgba(240, 244, 255, 0.88); background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.18); backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px); cursor: pointer;
+    transition: background 0.15s, color 0.15s;
   }
-  .hub-lang-toggle:hover { color: var(--label); }
+  .hub-lang-toggle:hover { color: #fff; background: rgba(255, 255, 255, 0.16); }
   .phone-problem.staged {
     left: max(16px, env(safe-area-inset-left));
     right: max(16px, env(safe-area-inset-right));

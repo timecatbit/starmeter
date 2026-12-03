@@ -9,10 +9,9 @@
   - **局域网或 Tailscale / WireGuard 直连**：改为 `-p 9870:9870`（Compose 里设 `STARMETER_HUB_BIND=0.0.0.0`），否则其他设备连不上 `http://<服务器IP>:9870`。
   - 直接运行二进制默认监听 `0.0.0.0:9870`，可用 `--listen <主机:端口>` 或 `STARMETER_HUB_LISTEN` 修改。
 - **时区**：容器默认 UTC，建议加上 `-e TZ=Asia/Shanghai`（或你常用的时区）。浏览器里的时间与小时图会自动按查看者本地时区显示。
-- **两把 Key（自动生成、重启不变）**：
-  - **看板 Key**（`view-token`，只读）：浏览器打开网页看板时使用，不能修改或删除设备。
-  - **上报 Key**（`agent-token`，读写）：桌面端和 Linux 服务器上报用量时使用（也能在网页看板里移除退役设备）。
-  - 首次启动会自动生成并保存到数据目录（权限 `0600`），日志里打印一次；以后随时用 `docker exec` 查看。
+- **上报 Key（自动生成、重启不变）**：
+  - 首次启动会自动生成一把 **上报 Key**（`agent-token`，权限 `0600`）存在数据目录，用于桌面端和 Linux 服务器连接并上报数据；重启或重建容器后保持不变，随时可用 `docker exec` 查看。
+  - **网页看板默认直接打开**：浏览器访问 Hub 地址即可查看看板，无需输入 Key（如需加访问密码，可自行设置环境变量 `STARMETER_HUB_VIEW_TOKEN`）。
 
 ---
 
@@ -66,16 +65,16 @@ volumes:
 docker compose up -d
 ```
 
-### 查看、找回或更换 Key
+### 查看、找回或更换上报 Key
 
-首次启动日志会打印两把 Key；容器重建或升级后，随时通过容器直接读取：
+首次启动日志会打印上报 Key；容器重建或升级后，随时通过容器直接读取：
 
 ```sh
-docker exec starmeter-hub cat /data/view-token    # 浏览器看板 Key（只读）
-docker exec starmeter-hub cat /data/agent-token   # 设备上报 Key（读写）
+docker exec starmeter-hub cat /data/agent-token   # 设备连接与上报 Key
 ```
 
-- **更换 Key**：删除对应文件并重启容器即可重新生成（`docker exec starmeter-hub rm /data/view-token && docker restart starmeter-hub`），或在环境变量里显式指定 `STARMETER_HUB_AGENT_TOKEN` / `STARMETER_HUB_VIEW_TOKEN`（环境变量优先于文件）。
+- **更换 Key**：删除文件并重启容器即可重新生成（`docker exec starmeter-hub rm /data/agent-token && docker restart starmeter-hub`），或在环境变量里显式指定 `STARMETER_HUB_AGENT_TOKEN`（环境变量优先于文件）。
+- **给网页看板加密码（可选）**：默认浏览器可直接打开看板；如需密码保护，在环境变量里设 `STARMETER_HUB_VIEW_TOKEN=<你的密码>` 即可。
 - **仓库内本地构建镜像**：`docker compose -f docker/hub/docker-compose.yml up -d --build`（同目录 `.env` 可设 `STARMETER_HUB_PORT`、`STARMETER_HUB_BIND=0.0.0.0`、`TZ=Asia/Shanghai`）。
 
 ---
@@ -88,7 +87,7 @@ docker exec starmeter-hub cat /data/agent-token   # 设备上报 Key（读写）
 sudo apt update && sudo apt install -y pkg-config libssl-dev
 ```
 
-在仓库根目录一条命令构建前端、编译并运行（自动生成两把 Key 并保存在 `./starmeter-hub-data/`）：
+在仓库根目录一条命令构建前端、编译并运行（首次启动自动生成上报 Key 并保存在 `./starmeter-hub-data/agent-token`）：
 
 ```sh
 npm --prefix app ci && npm --prefix app run build && cargo build --release --locked -p starmeter-hub && ./target/release/starmeter-hub
@@ -101,7 +100,7 @@ npm --prefix app ci && npm --prefix app run build && cargo build --release --loc
 | `--listen <HOST:PORT>` | `STARMETER_HUB_LISTEN` | `0.0.0.0:9870` | 监听地址与端口 |
 | `--data <DIR>` | `STARMETER_HUB_DATA` | `./starmeter-hub-data` | SQLite 数据库与 Key 保存目录 |
 | `--agent-token <TOKEN>` | `STARMETER_HUB_AGENT_TOKEN` | 首次启动自动生成 | 设备上报 Key（优先于文件） |
-| `--view-token <TOKEN>` | `STARMETER_HUB_VIEW_TOKEN` | 首次启动自动生成 | 只读看板 Key（优先于文件） |
+| `--view-token <TOKEN>` | `STARMETER_HUB_VIEW_TOKEN` | 留空（无需密码） | 可选的网页看板访问密码 |
 
 ---
 
@@ -143,7 +142,7 @@ server {
 
 ## 接入设备与打开看板
 
-1. **打开网页看板**：浏览器访问 `https://hub.example.com`（或 `http://<服务器IP>:9870`），输入 **看板 Key**（`view-token`）即可查看所有设备的在线状态、实时速度、用量统计、API 余额和订阅额度；用上报 Key 登录可在页面上移除退役设备。
+1. **打开网页看板**：浏览器直接访问 `https://hub.example.com`（或 `http://<服务器IP>:9870`），即可查看所有设备的在线状态、实时速度、用量统计、API 余额和订阅额度（未设 `STARMETER_HUB_VIEW_TOKEN` 时无需密码）。
 2. **Mac / Windows / Linux 桌面端**：打开 **设置 → Hub → 自建 Hub → 连接自建 Hub…**，填 Hub 地址和 **上报 Key**（`agent-token`）。桌面端会上报本机数据，并把其他设备拉回面板合并或按单机查看。
 3. **Linux / macOS 服务器命令行上报**：安装 `starmeter` 命令行后执行：
 

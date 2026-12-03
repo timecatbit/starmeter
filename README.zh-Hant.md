@@ -116,7 +116,7 @@ python3 install.py
 ghcr.io/timecatbit/starmeter-hub:latest
 ```
 
-不用克隆倉庫，也不用自己編 Key。首次啟動會自動生成兩把 Key 並存進數據卷（重啟不變）：只讀的 **看板 Key**（`/data/view-token`，給瀏覽器打開看板）和讀寫的 **上報 Key**（`/data/agent-token`，給電腦和服務器上傳數據）。默認 HTTP 端口 `9870`：
+不用克隆倉庫，也不用自己編 Key。首次啟動會自動生成一把 **上報 Key**（`/data/agent-token`，重啟不變），給桌面端和服務器連接上報用；瀏覽器直接打開 Hub 地址就能看網頁看板，無需輸入 Key（如需加密碼，設 `STARMETER_HUB_VIEW_TOKEN` 即可）。默認 HTTP 端口 `9870`：
 
 ```sh
 # 放在本機反代（Caddy / Nginx / Cloudflare Tunnel）後用：
@@ -126,8 +126,7 @@ docker run -d --name starmeter-hub --restart unless-stopped \
   -v starmeter-hub-data:/data \
   ghcr.io/timecatbit/starmeter-hub:latest
 
-# 查看看板 Key（瀏覽器登錄）和上報 Key（設備接入），容器重建後也能查：
-docker exec starmeter-hub cat /data/view-token
+# 查看設備上報 Key（容器重建後也能查）：
 docker exec starmeter-hub cat /data/agent-token
 ```
 
