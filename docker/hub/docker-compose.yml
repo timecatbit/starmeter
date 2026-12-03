@@ -16,6 +16,8 @@ services:
       STARMETER_HUB_DATA: "/data"
       # 建议改成你的常用时区（如 Asia/Shanghai），默认 UTC
       TZ: "${TZ:-UTC}"
+      # STARMETER_HUB_HEARTBEAT: "10"      # 平时的状态上报间隔（秒）
+      # STARMETER_HUB_LIVE_INTERVAL: "2"   # 有人看实时页时的间隔，0 关闭
       # 上报 Key：留空时首次启动自动生成并保存到 /data/agent-token（重启不变，连接设备用）
       STARMETER_HUB_AGENT_TOKEN: "${STARMETER_HUB_AGENT_TOKEN:-}"
       # 可选：网页看板访问密码（默认留空，浏览器可直接打开；设值后访问网页需输入密码）

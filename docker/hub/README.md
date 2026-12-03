@@ -1,6 +1,6 @@
 # Starmeter Hub 部署说明
 
-`starmeter-hub` 是 Starmeter 的自建多设备汇总服务（单个程序，内置 SQLite 与同一套 Starmeter 网页版）：接收 Mac / Windows / Linux 桌面端和服务器 `starmeter agent` 的心跳与用量，也把其他设备的用量同步回桌面端合并。浏览器打开 Hub 地址就是 Starmeter 网页版，多出一栏各设备的在线状态与切换。
+`starmeter-hub` 是 Starmeter 的自建多设备汇总服务（单个程序，内置 SQLite 与同一套 Starmeter 网页版）：接收 Mac / Windows / Linux 桌面端和服务器 `starmeter agent` 的心跳与用量，也把其他设备的用量同步回桌面端合并。浏览器打开 Hub 先看各台电脑的在线状态与用量，点一台可看明细。平时每 10 秒报告状态，用量变化时上传。进入「实时」后，支持的电脑每 2 秒报告速度；离开页面约 20 秒恢复。单台电脑可以在 Hub 设置里关闭实时，命令行使用 `starmeter agent run --no-live`。
 
 ## 端口、时区与 Key
 
@@ -99,6 +99,8 @@ npm --prefix app ci && npm --prefix app run build && cargo build --release --loc
 | --- | --- | --- | --- |
 | `--listen <HOST:PORT>` | `STARMETER_HUB_LISTEN` | `0.0.0.0:9870` | 监听地址与端口 |
 | `--data <DIR>` | `STARMETER_HUB_DATA` | `./starmeter-hub-data` | SQLite 数据库与 Key 保存目录 |
+| `--heartbeat <SECS>` | `STARMETER_HUB_HEARTBEAT` | 10 秒 | 普通上报间隔，5–60 秒 |
+| `--live-interval <SECS>` | `STARMETER_HUB_LIVE_INTERVAL` | 2 秒 | 实时上报间隔，0 关闭实时页 |
 | `--agent-token <TOKEN>` | `STARMETER_HUB_AGENT_TOKEN` | 首次启动自动生成 | 设备上报 Key（优先于文件） |
 | `--view-token <TOKEN>` | `STARMETER_HUB_VIEW_TOKEN` | 留空（无需密码） | 可选的网页看板访问密码 |
 

@@ -213,7 +213,7 @@ starmeter agent run            # 向自建 Hub 上报这台机器的用量（先
 - 设置、连接和缓存与这台电脑上的 Starmeter 共用，统计时区、货币和汇率、主页勾选的模块都跟面板一致；主页没有勾选的工具不出现。
 - 只装命令行时，第一次运行会像 App 第一次打开一样自动检测本机的工具。之后装了新工具，运行 `starmeter detect` 看看找到了什么，加 `--yes` 把新找到的加到主页；已有的勾选不会改动。
 - 多台电脑合并后，`--device all`、`--device local` 或 `--device <电脑名称>` 分别看全部合并、只看本机或其中某一台。
-- 没有图形界面的服务器：先用 `starmeter agent init --hub <Hub 地址> --token <上报口令>`（可加 `--name <名称>`）接入自建 Hub（例如 `https://hub.example.com` 或 `http://<服务器IP>:9870`），再运行 `starmeter agent install-service` 自动安装并启动 systemd / launchd 后台服务（也可前台运行 `starmeter agent run` 交给 tmux 托管），每 30 秒报一次心跳、每 2 分钟报一次用量。`starmeter agent status` 查看接入情况。
+- 没有图形界面的服务器：先用 `starmeter agent init --hub <Hub 地址> --token <上报口令>`（可加 `--name <名称>`）接入自建 Hub（例如 `https://hub.example.com` 或 `http://<服务器IP>:9870`），再运行 `starmeter agent install-service` 生成 systemd / launchd 配置，再按终端提示启用服务（也可前台运行 `starmeter agent run` 交给 tmux 托管），平时每 10 秒报告状态，用量变化时上传。网页默认看各台电脑和用量；进入「实时」后，支持的电脑每 2 秒报告一次。离开后约 20 秒恢复普通频率。电脑可在 Hub 设置里关闭实时，命令行可加 `--no-live`。管理员可设置 `STARMETER_HUB_HEARTBEAT` 和 `STARMETER_HUB_LIVE_INTERVAL`，后者设为 0 会隐藏实时页。`starmeter agent status` 查看接入情况。
 - 订阅额度、API 余额像打开面板时一样，到期才联网刷新；加 `--no-refresh` 直接用上次的结果。
 - 语言跟随系统（系统是繁体中文时用繁體中文），可用 `--lang zh|zh-Hant|en` 或环境变量 `STARMETER_LANG` 指定。输出到管道或文件时不上色，`--color always|never` 可以改；终端变窄时依次收起占比条、缓存和请求列。
 - `--json` 的键名固定为英文：`summary`（费用、Token、请求、缓存命中率）、`trend`、`tools`、`groups`（按模型或项目分组时）、`quotas`（订阅与 API）。费用同时给出面板所用货币的 `cost` 和美元的 `costUsd`。
