@@ -26,6 +26,7 @@ pub mod harness;
 pub mod history;
 pub mod host;
 pub mod http;
+pub mod hub_reporter;
 pub mod hub_sync;
 pub mod json;
 pub mod keys;

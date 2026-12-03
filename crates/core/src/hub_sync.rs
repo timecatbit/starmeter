@@ -14,7 +14,7 @@ use crate::json::{Json, Object};
 use crate::object;
 use crate::runtime::{Runtime, now};
 
-const SYNC_INTERVAL_SECS: f64 = 120.0;
+const SYNC_INTERVAL_SECS: f64 = 60.0;
 const HTTP_TIMEOUT_SECS: f64 = 8.0;
 const MAX_RESPONSE_BYTES: usize = 8 << 20;
 
@@ -23,6 +23,7 @@ pub struct HubConfig {
     pub url: String,
     pub token: String,
     pub pull: bool,
+    pub live: bool,
 }
 
 impl HubConfig {
@@ -57,7 +58,7 @@ pub fn load_config(state_dir: &Path) -> Option<HubConfig> {
         return None;
     }
     let pull = obj.get("pull").and_then(Json::as_bool).unwrap_or(true);
-    Some(HubConfig { url, token, pull })
+    Some(HubConfig { url, token, pull, live: obj.get("live").and_then(Json::as_bool).unwrap_or(true) })
 }
 
 pub fn save_config(state_dir: &Path, cfg: &HubConfig) -> Result<(), String> {
@@ -75,6 +76,7 @@ pub fn save_config(state_dir: &Path, cfg: &HubConfig) -> Result<(), String> {
         "url" => url.trim_end_matches('/'),
         "token" => cfg.token.trim(),
         "pull" => cfg.pull,
+        "live" => cfg.live,
     };
     files::replace_atomically(
         &config_path(state_dir),
@@ -89,6 +91,7 @@ pub fn clear_config(state_dir: &Path, cache_root: &Path) {
     let _ = std::fs::remove_file(config_path(state_dir));
     let _ = std::fs::remove_dir_all(cache_dir(cache_root));
     let _ = std::fs::remove_file(state_cache_path(cache_root));
+    let _ = std::fs::remove_file(cache_root.join("hub-pacing.json"));
 }
 
 pub fn load_sync_state(cache_root: &Path) -> Object {
@@ -244,31 +247,25 @@ fn parse_percent(text: &str) -> Option<f64> {
     digits.parse::<f64>().ok()
 }
 
-/// Sends a lightweight probe heartbeat (live status + running sessions + output Token/s) to Starmeter Hub.
-pub fn send_heartbeat(
-    runtime: &Runtime,
-    running_sessions: i64,
-    output_rate: f64,
-    active_tools: &[String],
-) -> Result<(), String> {
-    let Some(cfg) = load_config(Path::new(&runtime.state_dir)) else { return Ok(()) };
-    let body = object! {
-        "device" => runtime.device_id(),
-        "name" => runtime.device_name(),
-        "os" => std::env::consts::OS,
-        "arch" => std::env::consts::ARCH,
-        "version" => crate::VERSION,
-        "runningSessions" => running_sessions.max(0),
-        "outputRate" => output_rate.max(0.0),
-        "activeTools" => Json::Array(active_tools.iter().map(|s| Json::from(s.as_str())).collect()),
-    };
-    let resp = send_hub(&cfg, "POST", "/api/v1/heartbeat", Some(Json::Object(body).serialized().into_bytes()))?;
-    if resp.status == 200 { Ok(()) } else { Err(format!("心跳上报失败（HTTP {}）", resp.status)) }
+fn service_readings(runtime: &Runtime) -> Object {
+    let (balances, subscriptions) = collect_balances_and_subscriptions(runtime);
+    let mut readings = Object::new();
+    if !balances.is_empty() {
+        readings.insert("balances", Json::Array(balances));
+    }
+    if !subscriptions.is_empty() {
+        readings.insert("subscriptions", Json::Array(subscriptions));
+    }
+    readings
 }
 
 /// Uploads this machine's usage snapshot (plus redacted API balances & subscriptions) to Hub and pulls other nodes'
 /// payloads into `<cache_dir>/hub-devices/`. Serialized with `clear-hub` via `hub-sync.lock` (`DEV-6`).
 pub fn sync_now(runtime: &Runtime, payload_obj: &Object, force: bool) -> Result<usize, String> {
+    sync_with_readings(runtime, payload_obj, service_readings(runtime), force)
+}
+
+fn sync_with_readings(runtime: &Runtime, payload_obj: &Object, readings: Object, force: bool) -> Result<usize, String> {
     let state_dir = Path::new(&runtime.state_dir);
     let cache_root = Path::new(&runtime.cache_dir);
     let Some(res) = runtime.with_lock("hub-sync.lock", force, || {
@@ -285,73 +282,27 @@ pub fn sync_now(runtime: &Runtime, payload_obj: &Object, force: bool) -> Result<
         }
 
         let result = (|| -> Result<usize, String> {
-            let (balances, subscriptions) = collect_balances_and_subscriptions(runtime);
-            let mut envelope = object! {
-                "os" => std::env::consts::OS,
-                "arch" => std::env::consts::ARCH,
-                "payload" => payload_obj.clone(),
-            };
-            if !balances.is_empty() {
-                envelope.insert("balances", Json::Array(balances));
-            }
-            if !subscriptions.is_empty() {
-                envelope.insert("subscriptions", Json::Array(subscriptions));
-            }
-            let resp = send_hub(&cfg, "POST", "/api/v1/usage", Some(Json::Object(envelope).serialized().into_bytes()))?;
-            if resp.status != 200 {
-                return Err(format!("上传用量到 Hub 失败（HTTP {}）", resp.status));
-            }
-            // Keep desktop node online with running sessions, active tools, and average output rate (`HUB-7`).
-            let mut active_tools: Vec<String> = Vec::new();
-            let mut running = 0i64;
-            if let Some(list) =
-                runtime.read_cache("sessions").get("payload").and_then(|p| p.get("sessions")).and_then(Json::as_array)
+            let mut envelope = readings;
+            envelope.insert("os", std::env::consts::OS);
+            envelope.insert("arch", std::env::consts::ARCH);
+            envelope.insert("payload", Json::Object(payload_obj.clone()));
+            let digest = usage_digest(payload_obj, &envelope);
+            // A failed upload must still advertise the revision we actually measured for the next retry.
+            sync_state.insert("observedRev", digest.as_str());
+            let last_upload = sync_state.get("lastUploadAt").and_then(Json::number).unwrap_or(0.0);
+            if force
+                || sync_state.get("usageRev").and_then(Json::as_str) != Some(&digest)
+                || !(0.0..1800.0).contains(&(current_now - last_upload))
             {
-                for s in list.iter().filter_map(Json::as_object) {
-                    if s.get("state").and_then(Json::as_str) == Some("running") {
-                        running += 1;
-                        if let Some(tool) = s.get("client").and_then(Json::as_str)
-                            && !tool.is_empty()
-                            && !active_tools.iter().any(|t| t == tool)
-                        {
-                            active_tools.push(tool.to_string());
-                        }
-                    }
+                envelope.insert("usageRev", digest.as_str());
+                let resp =
+                    send_hub(&cfg, "POST", "/api/v1/usage", Some(Json::Object(envelope).serialized().into_bytes()))?;
+                if resp.status != 200 {
+                    return Err(format!("上传用量到 Hub 失败（HTTP {}）", resp.status));
                 }
+                sync_state.insert("lastUploadAt", current_now);
+                sync_state.insert("usageRev", digest);
             }
-            let mut today_out = 0.0_f64;
-            if let Some(sources) = payload_obj
-                .get("ranges")
-                .and_then(|r| r.get("today"))
-                .and_then(|t| t.get("sources"))
-                .and_then(Json::as_object)
-            {
-                for (tool, usage) in sources.iter() {
-                    let out =
-                        usage.get("summary").and_then(|s| s.get("outputTokens")).and_then(Json::number).unwrap_or(0.0);
-                    if out > 0.0 {
-                        today_out += out;
-                        if !active_tools.iter().any(|t| t == tool) {
-                            active_tools.push(tool.clone());
-                        }
-                    }
-                }
-            }
-            let output_rate = match (
-                sync_state.get("lastOutAt").and_then(Json::number),
-                sync_state.get("lastOutTokens").and_then(Json::number),
-            ) {
-                (Some(prev_at), Some(prev_out))
-                    if current_now > prev_at && current_now - prev_at <= 600.0 && today_out > prev_out =>
-                {
-                    (today_out - prev_out) / (current_now - prev_at).max(1.0)
-                }
-                _ => 0.0,
-            };
-            sync_state.insert("lastOutAt", current_now);
-            sync_state.insert("lastOutTokens", today_out);
-            let _ = send_heartbeat(runtime, running, output_rate, &active_tools);
-
             let mut count = 0usize;
             if cfg.pull {
                 let my_id = runtime.device_id();
@@ -419,4 +370,61 @@ pub fn delete_remote_device(state_dir: &Path, device_id: &str) -> Result<(), Str
     } else {
         Err(format!("从 Hub 删除本机记录失败（HTTP {}）", resp.status))
     }
+}
+
+// Include the redacted service readings too: they may change while token totals stay still.
+fn usage_digest(payload: &Object, envelope: &Object) -> String {
+    let nums = object! {
+        "usage" => crate::webdav::stable_payload_digest(Json::Object(payload.clone()).serialized().as_bytes()),
+        "balances" => envelope.get("balances").cloned(),
+        "subscriptions" => envelope.get("subscriptions").cloned(),
+    };
+    crate::py::sha256_hex(Json::Object(nums).serialized().as_bytes())
+}
+
+pub(crate) fn heartbeat(cfg: &HubConfig, body: Object) -> Result<Object, String> {
+    let resp = send_hub(cfg, "POST", "/api/v1/heartbeat", Some(Json::Object(body).serialized().into_bytes()))?;
+    if resp.status != 200 {
+        return Err(format!("心跳上报失败（HTTP {}）", resp.status));
+    }
+    Json::parse(&resp.body)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .ok_or_else(|| "Invalid Hub heartbeat reply".into())
+}
+
+/// Prepare other ranges only when a changed cached payload, a requested refresh, or a keepalive warrants uploading.
+pub fn sync_report(runtime: &Runtime, force: bool) -> Result<usize, String> {
+    let cache = Path::new(&runtime.cache_dir);
+    if !force && !is_due(cache, false) {
+        return Ok(0);
+    }
+    let state = load_sync_state(cache);
+    let mut payload = runtime.build_device_payload();
+    let readings = service_readings(runtime);
+    let digest = usage_digest(&payload, &readings);
+    let age = now() - state.get("lastUploadAt").and_then(Json::number).unwrap_or(0.0);
+    if force || state.get("usageRev").and_then(Json::as_str) != Some(&digest) || !(0.0..1800.0).contains(&age) {
+        for (range, _) in crate::runtime::RANGES {
+            runtime.with_lock("range-refresh.lock", true, || runtime.range_usage(Some(range), Some(60.0)));
+        }
+        payload = runtime.build_device_payload();
+    }
+    sync_with_readings(runtime, &payload, readings, force)
+}
+
+/// Wait for both lanes before removing this device. An older heartbeat must not re-create it after DELETE.
+pub fn disconnect(runtime: &Runtime) -> Result<(), String> {
+    let state = Path::new(&runtime.state_dir);
+    runtime
+        .with_lock("hub-beat.lock", true, || {
+            runtime
+                .with_lock("hub-sync.lock", true, || {
+                    let removed = delete_remote_device(state, &runtime.device_id());
+                    clear_config(state, Path::new(&runtime.cache_dir));
+                    removed
+                })
+                .ok_or_else(|| String::from("Hub sync lock unavailable"))?
+        })
+        .ok_or_else(|| String::from("Hub heartbeat lock unavailable"))?
 }

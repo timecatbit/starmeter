@@ -464,8 +464,7 @@ impl HubStore {
         })
     }
 
-    /// Full `Snapshot` JSON matching `app/ui/src/lib/types.ts` so `starmeter-hub` serves the exact same unified
-    /// Starmeter Web UI (`PhoneStage.svelte` + `SharePage.svelte`) as "在手机上看", plus a multi-machine switcher.
+    /// Full statistics for the selected Hub route.
     pub fn snapshot(
         &self,
         range_key: &str,
@@ -592,6 +591,7 @@ impl HubStore {
             let mut dev_tokens = 0.0_f64;
             let mut dev_cost = 0.0_f64;
             let mut has_cost = false;
+            let mut dev_requests = 0.0;
             if fresh_usage && let Some(sources) = range_obj.and_then(|r| r.get("sources")).and_then(Json::as_object) {
                 for (source, usage) in sources.iter() {
                     if !USAGE.contains(&source.as_str()) {
@@ -599,6 +599,7 @@ impl HubStore {
                     }
                     let Some(usage_map) = usage.as_object() else { continue };
                     if let Some(summary) = usage_map.get("summary").and_then(Json::as_object) {
+                        dev_requests += summary.get("requests").and_then(Json::number).unwrap_or(0.0);
                         dev_tokens += summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
                         if let Some(c) = dashboard::summary_cost_value(summary).and_then(Json::number) {
                             dev_cost += c;
@@ -627,7 +628,7 @@ impl HubStore {
                     "lastUsage" => last_usage_at,
                     "runningSessions" => if online { running_sessions } else { 0 },
                     "outputRate" => if online { output_rate } else { 0.0 },
-                    "tokens" => dev_tokens.round() as i64,
+                    "tokens" => dev_tokens.round() as i64, "requests" => dev_requests as i64,
                     "costUsd" => if has_cost { Json::from(dev_cost) } else { Json::Null },
                     "todayHours" => Json::Array(today_hours.into_iter().map(Json::from).collect()),
                 }
@@ -806,7 +807,7 @@ impl HubStore {
             let percent = sub.get("percent").and_then(Json::number);
             let mut row = object! {
                 "label" => label,
-                "module" => id,
+                "module" => id, "asOf" => latest_subs_at,
                 "value" => value,
                 "usageLevel" => level,
                 "children" => Json::Array(vec![]),
@@ -828,7 +829,7 @@ impl HubStore {
             };
             let mut row = object! {
                 "label" => label,
-                "module" => id,
+                "module" => id, "asOf" => latest_balances_at,
                 "value" => value,
                 "children" => Json::Array(vec![]),
             };

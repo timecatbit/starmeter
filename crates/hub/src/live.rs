@@ -120,7 +120,6 @@ pub struct LiveState {
     live_interval_secs: u64,
     usage_version: u64,
     sample_seq: u64,
-    event_seq: u64,
     watch_all_until: f64,
     watch_device_until: HashMap<String, f64>,
     fresh_until: f64,
@@ -173,7 +172,6 @@ impl LiveState {
             live_interval_secs,
             usage_version: 1,
             sample_seq: 0,
-            event_seq: 0,
             watch_all_until: 0.0,
             watch_device_until: HashMap::new(),
             fresh_until: 0.0,
@@ -207,9 +205,9 @@ impl LiveState {
     }
 
     fn push_event(&mut self, t: f64, device: &str, name: &str, kind: &'static str, tools: Vec<String>) {
-        self.event_seq += 1;
+        self.sample_seq += 1;
         self.events.push_back(LiveEvent {
-            seq: self.event_seq,
+            seq: self.sample_seq,
             t,
             device: device.to_string(),
             name: name.to_string(),
@@ -315,9 +313,7 @@ impl LiveState {
             dev.output_rate = if pkt.output_rate.is_finite() { pkt.output_rate.max(0.0) } else { 0.0 };
             dev.active_tools = pkt.active_tools;
             dev.tool_rates = pkt.tool_rates;
-            if let Some(today) = pkt.today {
-                dev.today = Some(today);
-            }
+            dev.today = pkt.today;
             dev.state = derived_state.clone();
 
             // Generate activity events on transitions.
@@ -342,7 +338,7 @@ impl LiveState {
             } else {
                 dev.live_commanded = false;
                 dev.live_confirmed = false;
-                ("normal", default_next)
+                ("normal", if dev.live_reason.as_deref() == Some("swiftbar") { 60 } else { default_next })
             };
             dev.last_next = next;
 
@@ -609,7 +605,7 @@ impl LiveState {
             let events_json: Vec<Json> = self
                 .events
                 .iter()
-                .filter(|e| filter.is_none_or(|f| f == e.device))
+                .filter(|e| e.seq > min_seq && filter.is_none_or(|f| f == e.device))
                 .map(|e| {
                     object! {
                         "seq" => e.seq as i64,

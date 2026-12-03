@@ -1,0 +1,144 @@
+//! Local measurements and negotiated pacing shared by the app and the headless reporter.
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use crate::{
+    dashboard, hub_sync,
+    json::{Json, Object},
+    live_rate::RateWindow,
+    object, preferences,
+    runtime::{Runtime, now},
+};
+
+#[derive(Default)]
+pub struct Reporter {
+    window: RateWindow,
+    last_read: Option<f64>,
+    today: Option<Object>,
+    live_mode: bool,
+    failures: usize,
+}
+
+pub struct Instruction {
+    pub next: u64,
+    pub send_usage: bool,
+}
+
+impl Reporter {
+    pub fn retry_delay(&mut self) -> u64 {
+        self.live_mode = false;
+        let delay = [10, 20, 30, 60][self.failures.min(3)];
+        self.failures = self.failures.saturating_add(1);
+        delay
+    }
+
+    pub fn beat(
+        &mut self,
+        runtime: &Runtime,
+        fallback: u64,
+        no_live: bool,
+        swiftbar: bool,
+    ) -> Result<Instruction, String> {
+        let state = Path::new(&runtime.state_dir);
+        let cfg = hub_sync::load_config(state).ok_or("Hub is not configured")?;
+        let live = cfg.live && !no_live && !swiftbar;
+        let moment = now();
+        let interval = if live && self.live_mode {
+            0.0
+        } else if runtime.mac_app && runtime.on_battery() {
+            60.0
+        } else {
+            30.0
+        };
+        let zone = runtime.local_zone();
+        let day = crate::tally::local_day(moment, &zone);
+        if self.last_read.is_none_or(|at| !(0.0..interval).contains(&(moment - at))) {
+            let (bundle, _) = runtime
+                .with_lock("range-refresh.lock", false, || runtime.range_usage_local(Some("today"), Some(0.0)))
+                .unwrap_or_default();
+            let bundle_was_read = bundle.is_some();
+            if let Some(bundle) = bundle.filter(|b| crate::devices::range_day(b, &zone).as_deref() == Some(&day)) {
+                let selected = preferences::USAGE
+                    .iter()
+                    .filter(|key| runtime.module_enabled(key))
+                    .filter_map(|&key| Some((key.to_owned(), key.to_owned(), bundle.get(key)?.as_object()?.clone())))
+                    .collect::<Vec<_>>();
+                let mut outputs = BTreeMap::new();
+                let (mut tokens, mut requests, mut cost) = (0i64, 0i64, None);
+                for (tool, part) in dashboard::summary_usage(&selected) {
+                    let Some(summary) = part.get("usage").and_then(|u| u.get("summary")).and_then(Json::as_object)
+                    else {
+                        continue;
+                    };
+                    let count = |key| summary.get(key).and_then(Json::number).unwrap_or(0.0).max(0.0) as i64;
+                    outputs.insert(tool, count("outputTokens"));
+                    tokens += count("totalTokens");
+                    requests += count("requests");
+                    if let Some(c) = dashboard::summary_cost_value(summary).and_then(Json::number) {
+                        cost = Some(cost.unwrap_or(0.0) + c);
+                    }
+                }
+                self.today = Some(
+                    object! {"day"=>day.as_str(), "tokens"=>tokens, "requests"=>requests, "costUsd"=>cost, "outputTokens"=>outputs.values().sum::<i64>()},
+                );
+                self.window.record(moment, &day, outputs);
+            }
+            runtime.sessions_cached(Some(if swiftbar { 30.0 } else { interval }));
+            if bundle_was_read {
+                self.last_read = Some(moment);
+            }
+        }
+        let rates = self.window.snapshot(moment);
+        let mut active: BTreeSet<String> = rates.recent_tools.into_iter().collect();
+        let mut running = 0;
+        let sessions = runtime.read_cache("sessions");
+        if let Some(list) = sessions.get("payload").and_then(|p| p.get("sessions")).and_then(Json::as_array) {
+            for session in list.iter().filter(|s| s.get("state").and_then(Json::as_str) == Some("running")) {
+                running += 1;
+                let tool = session.get("module").or_else(|| session.get("tool")).and_then(Json::as_str).unwrap_or("");
+                let id = match tool {
+                    "ChatGPT" => "codex".into(),
+                    other => other.to_ascii_lowercase(),
+                };
+                if preferences::USAGE.contains(&id.as_str()) {
+                    active.insert(id);
+                }
+            }
+        }
+        let sync = hub_sync::load_sync_state(Path::new(&runtime.cache_dir));
+        let mut packet = object! {
+            "device"=>runtime.device_id(), "name"=>runtime.device_name(), "version"=>crate::VERSION,
+            "os"=>std::env::consts::OS, "arch"=>std::env::consts::ARCH,
+            "state"=>if running > 0 || !active.is_empty() {"working"} else {"idle"},
+            "runningSessions"=>running, "activeTools"=>active.into_iter().collect::<Vec<_>>(),
+            "outputRate"=>rates.output_rate, "toolRates"=>rates.tool_rates.into_iter().map(|(k,v)|(k,Json::from(v))).collect::<Object>(),
+            "today"=>self.today.as_ref().filter(|v| v.get("day").and_then(Json::as_str)==Some(day.as_str())).cloned(),
+            "usageRev"=>sync.get("observedRev").or_else(|| sync.get("usageRev")).cloned(), "live"=>live,
+        };
+        if swiftbar {
+            packet.insert("liveReason", "swiftbar");
+        }
+        let reply = runtime
+            .with_lock("hub-beat.lock", true, || {
+                if hub_sync::load_config(state).as_ref() != Some(&cfg) {
+                    return Err("Hub configuration changed".into());
+                }
+                hub_sync::heartbeat(&cfg, packet)
+            })
+            .ok_or("Hub heartbeat lock unavailable")??;
+        self.live_mode = live && reply.get("mode").and_then(Json::as_str) == Some("live");
+        self.failures = 0;
+        let next = reply.get("next").and_then(Json::integer).map(|v| v.clamp(1, 60) as u64).unwrap_or(fallback);
+        let mode = if self.live_mode { "live" } else { "normal" };
+        let previous = runtime.read_cache("hub-pacing");
+        if previous.get("mode").and_then(Json::as_str) != Some(mode)
+            || previous.get("next").and_then(Json::integer) != Some(next as i64)
+        {
+            runtime.write_json_cache(
+                &runtime.cache_path("hub-pacing"),
+                &Json::Object(object! { "schema" => 1, "mode" => mode, "next" => next as i64 }),
+            );
+        }
+        Ok(Instruction { next, send_usage: reply.get("sendUsage").and_then(Json::as_bool).unwrap_or(false) })
+    }
+}

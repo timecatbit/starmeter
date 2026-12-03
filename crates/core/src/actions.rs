@@ -1273,7 +1273,7 @@ impl Runtime {
                 {
                     return Ok(0);
                 }
-                let cfg = crate::hub_sync::HubConfig { url, token, pull: true };
+                let cfg = crate::hub_sync::HubConfig { url, token, pull: true, live: prev.is_none_or(|c| c.live) };
                 if let Err(err) = crate::hub_sync::test_connection(&cfg) {
                     self.host.error("连接 Starmeter Hub 失败", &err);
                     return Ok(0);
@@ -1285,6 +1285,14 @@ impl Runtime {
                 self.publish_device(true);
                 self.schedule_background_refresh();
             }
+            "set-hub-live" => {
+                let state = Path::new(&self.state_dir);
+                let enabled = extra.first().is_some_and(|v| v == "true");
+                if let Some(mut cfg) = crate::hub_sync::load_config(state) {
+                    cfg.live = enabled;
+                    crate::hub_sync::save_config(state, &cfg).map_err(ActionError)?;
+                }
+            }
             "sync-hub-now" => {
                 let payload = self.build_device_payload();
                 if let Err(err) = crate::hub_sync::sync_now(self, &payload, true) {
@@ -1294,14 +1302,7 @@ impl Runtime {
             "clear-hub" => {
                 if self.confirm("断开自建 Hub？", "将尝试从 Hub 移除本机记录，并删除本机保存的上报 Key。", "断开 Hub")
                 {
-                    let state = Path::new(&self.state_dir);
-                    let cache = Path::new(&self.cache_dir);
-                    let remote_err = self.with_lock("hub-sync.lock", true, || {
-                        let res = crate::hub_sync::delete_remote_device(state, &self.device_id());
-                        crate::hub_sync::clear_config(state, cache);
-                        res
-                    });
-                    if let Some(Err(err)) = remote_err {
+                    if let Err(err) = crate::hub_sync::disconnect(self) {
                         self.host.error("已断开自建 Hub，但删除远端记录失败", &err);
                     }
                     if !self.devices_sync_enabled() {

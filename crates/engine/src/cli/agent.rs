@@ -2,6 +2,7 @@
 //! into a low-overhead Komari-style node reporting local AI tool usage, active sessions, and live Token/s to a
 //! self-hosted Starmeter Hub (`crates/hub`).
 
+use starmeter_core::hub_reporter::Reporter;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -9,7 +10,7 @@ use starmeter_core::discovery;
 use starmeter_core::hub_sync::{self, HubConfig};
 use starmeter_core::json::Json;
 use starmeter_core::preferences;
-use starmeter_core::runtime::{RANGES, Runtime};
+use starmeter_core::runtime::Runtime;
 
 pub fn run_agent_command(runtime: &Runtime, args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
@@ -34,7 +35,7 @@ fn print_help() {
         "starmeter agent {} — background reporter for self-hosted Starmeter Hub\n\n\
          Usage:\n  \
            starmeter agent init --hub <URL> --token <TOKEN> [--name <NAME>] [--pull | --push-only]\n  \
-           starmeter agent run [--interval <SECS>] [--usage-interval <SECS>] [--once]\n  \
+           starmeter agent run [--interval <SECS>] [--usage-interval <SECS>] [--no-live] [--once]\n  \
            starmeter agent status\n  \
            starmeter agent leave\n  \
            starmeter agent install-service [--system]\n\n\
@@ -105,7 +106,8 @@ fn cmd_init(runtime: &Runtime, args: &[String]) -> i32 {
     // Preserve `pull: true` when re-running `agent init` on a desktop machine that already pulls from Hub (`DEV-6`).
     let existing_pull = hub_sync::load_config(Path::new(&runtime.state_dir)).map(|c| c.pull).unwrap_or(false);
     let pull = pull_flag.unwrap_or(existing_pull);
-    let cfg = HubConfig { url, token, pull };
+    let live = hub_sync::load_config(Path::new(&runtime.state_dir)).is_none_or(|c| c.live);
+    let cfg = HubConfig { url, token, pull, live };
     if let Err(err) = hub_sync::test_connection(&cfg) {
         eprintln!("starmeter agent init: failed to reach Hub: {err}");
         return 1;
@@ -128,18 +130,12 @@ fn cmd_init(runtime: &Runtime, args: &[String]) -> i32 {
 
 fn cmd_leave(runtime: &Runtime) -> i32 {
     let state = Path::new(&runtime.state_dir);
-    let cache = Path::new(&runtime.cache_dir);
     if hub_sync::load_config(state).is_none() {
         println!("Starmeter agent is not configured.");
         return 0;
     }
-    let res = runtime.with_lock("hub-sync.lock", true, || {
-        let del = hub_sync::delete_remote_device(state, &runtime.device_id());
-        hub_sync::clear_config(state, cache);
-        del
-    });
-    match res {
-        Some(Ok(())) | None => {
+    match hub_sync::disconnect(runtime) {
+        Ok(()) => {
             println!(
                 "Removed '{}' ({}) from Hub and cleared local agent config.",
                 runtime.device_name(),
@@ -147,7 +143,7 @@ fn cmd_leave(runtime: &Runtime) -> i32 {
             );
             0
         }
-        Some(Err(err)) => {
+        Err(err) => {
             eprintln!("Cleared local agent config, but failed to delete record from Hub: {err}");
             1
         }
@@ -162,6 +158,12 @@ fn cmd_status(runtime: &Runtime) -> i32 {
         return 1;
     };
     let sync = hub_sync::load_sync_state(cache);
+    let pacing = runtime.read_cache("hub-pacing");
+    if let (Some(mode), Some(next)) =
+        (pacing.get("mode").and_then(Json::as_str), pacing.get("next").and_then(Json::integer))
+    {
+        println!("Mode   : {mode} ({next}s)");
+    }
     println!("Device : {} ({})", runtime.device_name(), runtime.device_id());
     println!("Hub    : {}", cfg.base_url());
     println!("Pull   : {}", if cfg.pull { "enabled" } else { "push-only" });
@@ -177,20 +179,22 @@ fn cmd_status(runtime: &Runtime) -> i32 {
 }
 
 fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
-    let mut heartbeat_secs = 30u64;
-    let mut usage_secs = 120u64;
+    let mut heartbeat_secs = 10u64;
+    let mut usage_secs = 60u64;
     let mut once = false;
+    let mut no_live = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--interval" => {
                 i += 1;
-                heartbeat_secs = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(30).max(5);
+                heartbeat_secs = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(10).clamp(5, 60);
             }
             "--usage-interval" => {
                 i += 1;
-                usage_secs = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(120).max(30);
+                usage_secs = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(60).clamp(60, 1800);
             }
+            "--no-live" => no_live = true,
             "--once" => once = true,
             other => {
                 eprintln!("starmeter agent run: unknown option '{other}'");
@@ -207,87 +211,53 @@ fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
         return 1;
     }
 
-    let mut last_usage = Instant::now() - Duration::from_secs(usage_secs);
-    let mut prev_output: Option<(Instant, f64)> = None;
-
-    loop {
-        // Refresh today's usage on every beat for accurate live output rate & active tools; refresh all ranges on usage cycle.
-        let need_full_usage = once || last_usage.elapsed() >= Duration::from_secs(usage_secs);
-        let (today_bundle, _) = runtime.range_usage(Some("today"), None);
-        if need_full_usage {
-            for (range_key, _) in RANGES {
-                if range_key != "today" {
-                    let _ = runtime.range_usage(Some(range_key), None);
-                }
+    let mut reporter = Reporter::default();
+    if once {
+        return match reporter
+            .beat(runtime, heartbeat_secs, no_live, false)
+            .and_then(|_| hub_sync::sync_report(runtime, true))
+        {
+            Ok(_) => {
+                println!("Synced device '{}' usage to Starmeter Hub.", runtime.device_name());
+                0
             }
-        }
-
-        let mut total_out = 0.0_f64;
-        let mut active_tools = Vec::new();
-        if let Some(bundle) = &today_bundle {
-            for (key, val) in bundle.iter() {
-                if let Some(sum) = val.get("summary").and_then(Json::as_object) {
-                    let out = sum.get("outputTokens").and_then(Json::number).unwrap_or(0.0);
-                    if out > 0.0 {
-                        total_out += out;
-                        active_tools.push(key.clone());
-                    }
-                }
+            Err(err) => {
+                eprintln!("starmeter agent: {err}");
+                1
             }
-        }
-        let now_inst = Instant::now();
-        let output_rate = match prev_output {
-            Some((prev_t, prev_o)) if total_out > prev_o => {
-                let dt = now_inst.duration_since(prev_t).as_secs_f64().max(1.0);
-                (total_out - prev_o) / dt
-            }
-            _ => 0.0,
         };
-        prev_output = Some((now_inst, total_out));
-
-        // Count running sessions from local session reader when available.
-        let running_sessions = count_running_sessions(runtime);
-        if let Err(err) = hub_sync::send_heartbeat(runtime, running_sessions, output_rate, &active_tools) {
-            eprintln!("starmeter agent: heartbeat error: {err}");
-        }
-
-        if need_full_usage {
-            let payload = runtime.build_device_payload();
-            match hub_sync::sync_now(runtime, &payload, true) {
-                Ok(_) => {
-                    last_usage = Instant::now();
-                    if once {
-                        println!("Synced device '{}' usage to Starmeter Hub.", runtime.device_name());
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+    std::thread::scope(move |scope| {
+        scope.spawn(move || {
+            while let Ok(force) = rx.recv() {
+                if let Err(err) = hub_sync::sync_report(runtime, force) {
+                    eprintln!("starmeter agent: {err}");
+                }
+            }
+        });
+        let mut last_check = None;
+        while runtime.hub_configured() {
+            let tick = Instant::now();
+            let next = match reporter.beat(runtime, heartbeat_secs, no_live, false) {
+                Ok(reply) => {
+                    if (reply.send_usage
+                        || last_check.is_none_or(|last: Instant| last.elapsed().as_secs() >= usage_secs))
+                        && tx.try_send(reply.send_usage).is_ok()
+                    {
+                        last_check = Some(tick);
                     }
+                    reply.next
                 }
                 Err(err) => {
-                    eprintln!("starmeter agent: usage sync error: {err}");
-                    if once {
-                        return 1;
-                    }
+                    eprintln!("starmeter agent: {err}");
+                    reporter.retry_delay()
                 }
-            }
+            };
+            std::thread::sleep(Duration::from_secs(next).saturating_sub(tick.elapsed()));
         }
-
-        if once {
-            return 0;
-        }
-        std::thread::sleep(Duration::from_secs(heartbeat_secs));
-    }
-}
-
-fn count_running_sessions(runtime: &Runtime) -> i64 {
-    // Actively refresh local session transcripts so headless Linux servers report real running sessions (HUB-7).
-    let (payload, _) = runtime.sessions_cached(Some(0.0));
-    payload
-        .and_then(|p| p.get("sessions").and_then(Json::as_array).cloned())
-        .map(|list| {
-            list.iter()
-                .filter_map(Json::as_object)
-                .filter(|s| s.get("state").and_then(Json::as_str) == Some("running"))
-                .count() as i64
-        })
-        .unwrap_or(0)
+    });
+    0
 }
 
 /// Resolves a stable `starmeter` command + prefix arguments for systemd/launchd (`HUB-8`, `HUB-20`):

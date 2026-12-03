@@ -33,7 +33,7 @@ const KEPT: [&str; 5] = ["summary", "models", "days", "hours", "firstActivityAt"
 /// The calendar day a range starts on, in the zone the ranges are counted in (the computer's, or OCX_TIMEZONE): today's
 /// or yesterday's date, the first day of 7 or 30 days, of the week or of the month. Two computers' ranges are the same
 /// when their days are, whatever their time zones.
-fn range_day(bundle: &Object, zone: &jiff::tz::TimeZone) -> Option<String> {
+pub(crate) fn range_day(bundle: &Object, zone: &jiff::tz::TimeZone) -> Option<String> {
     let start = bundle.get("start").and_then(Json::number)?;
     Some(crate::tally::local_day(start, zone))
 }
@@ -384,13 +384,12 @@ impl Runtime {
             }
         }
 
-        if self.hub_configured() && crate::hub_sync::is_due(cache_root, force) {
-            let obj = payload_cache.get_or_insert_with(|| self.build_device_payload());
-            if crate::hub_sync::sync_now(self, obj, force).is_ok() {
-                published = true;
+        if self.hub_configured() && !self.mac_app && !self.is_desktop() {
+            let mut reporter = crate::hub_reporter::Reporter::default();
+            if let Ok(reply) = reporter.beat(self, 60, true, true) {
+                published |= crate::hub_sync::sync_report(self, force || reply.send_usage).is_ok();
             }
         }
-
         published
     }
 

@@ -125,6 +125,9 @@ pub struct Engine {
     rendering: Mutex<()>,
     jobs: Mutex<Jobs>,
     wake: Condvar,
+    hub_generation: Mutex<u64>,
+    hub_wake: Condvar,
+    hub_started: std::sync::atomic::AtomicBool,
 }
 
 fn to_value(json: Json) -> Value {
@@ -168,6 +171,9 @@ impl Engine {
             rendering: Mutex::new(()),
             jobs: Mutex::new(Jobs::default()),
             wake: Condvar::new(),
+            hub_generation: Mutex::new(0),
+            hub_wake: Condvar::new(),
+            hub_started: Default::default(),
         });
         engine.rebuild();
         let quick = engine.clone();
@@ -200,6 +206,65 @@ impl Engine {
             Arc::new(AppHost { app: self.app.clone(), state: runtime.state_dir.clone(), engine: Arc::downgrade(self) });
         runtime.host_cadence = Some(Box::new(|| (watched(), false)));
         *self.runtime.write().expect("the runtime lock") = Arc::new(runtime);
+        if self.runtime().hub_configured() && !self.hub_started.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            let engine = self.clone();
+            std::thread::spawn(move || engine.hub_loop());
+        }
+        self.wake_hub();
+    }
+
+    fn wake_hub(&self) {
+        *self.hub_generation.lock().expect("Hub clock") += 1;
+        self.hub_wake.notify_all();
+    }
+
+    fn hub_loop(self: Arc<Self>) {
+        use starmeter_core::{hub_reporter::Reporter, hub_sync};
+        use std::time::{Duration, Instant};
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(Arc<Runtime>, bool)>(1);
+        std::thread::spawn(move || {
+            while let Ok((runtime, force)) = rx.recv() {
+                let _ = hub_sync::sync_report(&runtime, force);
+            }
+        });
+        let mut reporter = Reporter::default();
+        let mut previous = std::sync::Weak::new();
+        let mut last_check = None;
+        loop {
+            let generation = *self.hub_generation.lock().expect("Hub clock");
+            let runtime = self.runtime();
+            let started = Instant::now();
+            let next = if runtime.hub_configured() {
+                if !previous.ptr_eq(&Arc::downgrade(&runtime)) {
+                    reporter = Reporter::default();
+                    previous = Arc::downgrade(&runtime);
+                    last_check = None;
+                }
+                Some(match reporter.beat(&runtime, 10, false, false) {
+                    Ok(reply) => {
+                        if (reply.send_usage || last_check.is_none_or(|t: Instant| t.elapsed().as_secs() >= 60))
+                            && tx.try_send((runtime, reply.send_usage)).is_ok()
+                        {
+                            last_check = Some(started);
+                        }
+                        reply.next
+                    }
+                    Err(_) => reporter.retry_delay(),
+                })
+            } else {
+                None
+            };
+            let clock = self.hub_generation.lock().expect("Hub clock");
+            if let Some(next) = next {
+                drop(self.hub_wake.wait_timeout_while(
+                    clock,
+                    Duration::from_secs(next).saturating_sub(started.elapsed()),
+                    |n| *n == generation,
+                ));
+            } else {
+                drop(self.hub_wake.wait_while(clock, |n| *n == generation));
+            }
+        }
     }
 
     pub fn runtime(&self) -> Arc<Runtime> {
@@ -392,6 +457,7 @@ impl Engine {
 
     /// The refresh after a sleep, once the network is back.
     pub fn refresh_after_wake(&self) {
+        self.wake_hub();
         self.queue(|jobs| {
             jobs.after_wake = true;
             jobs.refresh = true;
@@ -461,7 +527,10 @@ const PREFERENCE_ACTIONS: [&str; 9] = [
 ];
 
 /// Actions that change the connection settings the runtime read at its start.
-const CONNECTION_ACTIONS: [&str; 12] = [
+const CONNECTION_ACTIONS: [&str; 15] = [
+    "configure-hub",
+    "clear-hub",
+    "set-hub-live",
     "configure-connection",
     "clear-connection",
     "choose-source",

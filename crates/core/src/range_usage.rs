@@ -485,7 +485,7 @@ impl Runtime {
         if visible { base } else { base.max(if battery { 300.0 } else { 180.0 }) }
     }
 
-    fn on_battery(&self) -> bool {
+    pub fn on_battery(&self) -> bool {
         if !cfg!(target_os = "macos") {
             return false;
         }

@@ -1226,6 +1226,8 @@ impl Runtime {
                     "children" => Json::Array(vec![
                         object! { "label" => cfg.display_url(), "verbatim" => true, "children" => Json::Array(vec![]) }.into(),
                         hub_status_leaf,
+                        with("允许在 Hub 上实时查看", object! { "checked" => cfg.live,
+                            "action" => action(&["set-hub-live", if cfg.live { "false" } else { "true" }]) }),
                         leaf(hub_guide_agent),
                         separator(),
                         with("修改 Hub 连接…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
