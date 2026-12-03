@@ -407,11 +407,15 @@ impl Files {
             });
             return;
         }
+        if question.get("kind").and_then(Value::as_str) != Some("notice") {
+            crate::ask::set_swiftbar_asking(app, true);
+        }
         let _ = tauri::Emitter::emit(app, "panel-ask", question);
     }
 
     /// The panel's answer to the plugin's question.
-    pub fn answer(&self, id: &str, answer: Value) {
+    pub fn answer(&self, app: &AppHandle, id: &str, answer: Value) {
+        crate::ask::set_swiftbar_asking(app, false);
         write_private(&self.folder.join("panel-answer.json"), &json!({"id": id, "answer": answer}));
     }
 

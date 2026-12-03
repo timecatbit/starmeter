@@ -27,10 +27,40 @@ impl std::fmt::Display for HostFailure {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct FormField {
+    pub key: String,
+    pub label: String,
+    pub value: String,
+    pub placeholder: String,
+    pub hidden: bool,
+}
+
 pub trait Host: Send + Sync {
     fn confirm(&self, message: &str, detail: &str, accept: &str) -> bool;
     /// The text typed, or None when the user cancelled.
     fn text_dialog(&self, message: &str, value: &str, hidden: bool, title: &str) -> Option<String>;
+    /// Multiple fields answered together in one inline form; falls back to sequential `text_dialog` calls on hosts
+    /// without multi-field UI (e.g. AppleScript dialogs when the panel is closed).
+    fn form_dialog(
+        &self,
+        _title: &str,
+        _detail: &str,
+        fields: &[FormField],
+        _accept: &str,
+    ) -> Option<HashMap<String, String>> {
+        let mut out = HashMap::with_capacity(fields.len());
+        for field in fields {
+            let prompt = if field.placeholder.is_empty() {
+                field.label.clone()
+            } else {
+                format!("{}（{}）", field.label, field.placeholder)
+            };
+            let val = self.text_dialog(&prompt, &field.value, field.hidden, &field.label)?;
+            out.insert(field.key.clone(), val);
+        }
+        Some(out)
+    }
     /// The value of the option chosen, or None.
     fn choose(&self, title: &str, prompt: &str, first: (&str, &str), second: (&str, &str)) -> Option<String>;
     fn choose_path(&self, message: &str, folder: bool) -> Option<String>;
@@ -153,6 +183,47 @@ impl Host for PanelAskHost {
         match self.ask(question) {
             Some(answer) => answer.as_str().map(String::from),
             None => self.dialogs.text_dialog(message, value, hidden, title),
+        }
+    }
+
+    fn form_dialog(
+        &self,
+        title: &str,
+        detail: &str,
+        fields: &[FormField],
+        accept: &str,
+    ) -> Option<HashMap<String, String>> {
+        let field_list: Vec<Json> = fields
+            .iter()
+            .map(|f| {
+                object! {
+                    "key" => f.key.as_str(),
+                    "label" => f.label.as_str(),
+                    "value" => f.value.as_str(),
+                    "placeholder" => f.placeholder.as_str(),
+                    "hidden" => f.hidden,
+                }
+                .into()
+            })
+            .collect();
+        let question = object! {
+            "kind" => "form",
+            "title" => title,
+            "detail" => detail,
+            "accept" => accept,
+            "fields" => Json::Array(field_list),
+        };
+        match self.ask(question) {
+            Some(answer) => {
+                let obj = answer.as_object()?;
+                Some(
+                    fields
+                        .iter()
+                        .map(|f| (f.key.clone(), obj.get(&f.key).and_then(Json::as_str).unwrap_or("").to_string()))
+                        .collect(),
+                )
+            }
+            None => self.dialogs.form_dialog(title, detail, fields, accept),
         }
     }
 

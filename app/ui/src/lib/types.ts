@@ -338,16 +338,26 @@ export interface ShellInfo {
   visible?: boolean;
 }
 
+export interface FormField {
+  key: string;
+  label: string;
+  value?: string;
+  placeholder?: string;
+  hidden?: boolean;
+}
+
 /** A question the core asks while an action runs, answered in the panel: confirm (true/false), text (the line typed),
- *  choice (one option's value); a notice only tells (what went wrong) and waits for nothing. */
+ *  form (all fields submitted together as a key→value map), choice (one option's value); a notice only tells (what
+ *  went wrong) and waits for nothing. */
 export interface Question {
   /** A number for the app's own core, a string for the SwiftBar plugin's (answered through a file). */
   id: number | string;
-  kind: 'confirm' | 'text' | 'choice' | 'notice';
+  kind: 'confirm' | 'text' | 'form' | 'choice' | 'notice';
   title: string;
   detail?: string;
   accept?: string;
   value?: string;
   hidden?: boolean;
   options?: [string, string][];
+  fields?: FormField[];
 }

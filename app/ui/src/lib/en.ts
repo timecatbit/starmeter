@@ -319,6 +319,16 @@ export const phrases: Record<string, string> = {
   '支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub 合并多台电脑用量，也可按单台查看；只同步工具、模型与用量数字':
     'Combine usage across machines via a synced folder, WebDAV (Nutstore/Alist/NAS), or self-hosted Starmeter Hub, or inspect any single computer. Only tools, models and counts are synced.',
   // WebDAV & Hub dialogs and errors (`DEV-6`)
+  '配置 WebDAV 同步': 'Set up WebDAV sync', '修改 WebDAV 配置': 'Edit WebDAV settings', 'WebDAV 地址': 'WebDAV URL',
+  '账号（可选）': 'Username (optional)', '应用密码（可选）': 'App password (optional)', '如无需认证可留空': 'Leave blank if no auth',
+  '留空沿用当前密码（更换服务器时需重填）': 'Leave blank to keep current password (re-enter if changing server)',
+  '将自动创建 starmeter-devices/，凭据仅存于本机 0600 文件；切去复制时面板不会关闭': 'Creates starmeter-devices/ automatically. Saved locally (0600); switching apps to copy keeps the panel open.',
+  '连接自建 Hub': 'Connect Starmeter Hub', '修改 Hub 连接': 'Edit Hub connection', 'Hub 地址': 'Hub URL', '上报 Key': 'Agent key',
+  'https://hub.example.com 或 http://IP:9870': 'https://hub.example.com or http://IP:9870',
+  '查看 /data/agent-token': 'Read from /data/agent-token',
+  '留空沿用当前 Key（更换地址时需重填）': 'Leave blank to keep current key (re-enter if changing URL)',
+  '仅存于本机 0600 文件；切去其他窗口复制时面板不会关闭': 'Stored locally (0600); switching to another window to copy keeps the panel open.',
+  连接: 'Connect',
   '输入 WebDAV 目录地址（推荐 https://，如坚果云、Alist、NAS 或 Nextcloud；将自动在其下创建 starmeter-devices/）':
     'Enter WebDAV folder URL (https:// recommended — e.g. Nutstore, Alist, NAS, or Nextcloud; starmeter-devices/ will be created inside)',
   'WebDAV 同步地址': 'WebDAV URL', 'WebDAV 地址无效': 'Invalid WebDAV URL', '请输入以 http:// 或 https:// 开头的 WebDAV 目录地址。': 'Enter a WebDAV folder URL starting with http:// or https://.',

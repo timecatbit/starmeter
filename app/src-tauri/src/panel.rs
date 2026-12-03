@@ -417,7 +417,10 @@ pub fn close(app: &AppHandle, return_focus: bool) {
     #[cfg(target_os = "macos")]
     {
         let window = panel.clone();
-        let _ = app.run_on_main_thread(move || macos::set_typing(&window, false));
+        let _ = app.run_on_main_thread(move || {
+            macos::set_typing(&window, false);
+            macos::set_asking(&window, false);
+        });
     }
     let _ = panel.hide();
     if was_visible {
@@ -464,13 +467,24 @@ pub fn toggle(app: &AppHandle, anchor: (f64, f64), modules: bool) {
     }
 }
 
-/// The panel lost the focus: a click elsewhere closes it, unless it is pinned or a menu or the share sheet is up.
+/// Keeps the panel floating while an inline prompt/form is open so switching to another app to copy never closes it.
+pub fn sync_asking(app: &AppHandle, asking: bool) {
+    #[cfg(target_os = "macos")]
+    if let Some(window) = window(app) {
+        let _ = app.run_on_main_thread(move || macos::set_asking(&window, asking));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, asking);
+}
+
+/// The panel lost the focus: a click elsewhere closes it, unless it is pinned, asking a question, or a menu/share sheet is up.
 pub fn blurred(app: &AppHandle) {
     let state = app.state::<Panel>();
     if !visible(app)
         || state.pinned.load(Ordering::SeqCst)
         || state.held.load(Ordering::SeqCst)
         || state.sharing.load(Ordering::SeqCst)
+        || crate::ask::active()
     {
         return;
     }

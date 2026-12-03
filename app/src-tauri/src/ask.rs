@@ -4,7 +4,7 @@
 //! cancels whatever is still waiting.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -19,6 +19,18 @@ fn waiting() -> &'static Mutex<HashMap<u64, Sender<Value>>> {
     WAITING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 static NEXT: AtomicU64 = AtomicU64::new(1);
+static SWIFTBAR_ASKING: AtomicBool = AtomicBool::new(false);
+
+/// True while the user has an inline question/form open in the panel (standalone or SwiftBar mode).
+/// While true, switching to another app to copy a URL, token, or password does not auto-close the panel.
+pub fn active() -> bool {
+    SWIFTBAR_ASKING.load(Ordering::SeqCst) || !waiting().lock().expect("the question lock").is_empty()
+}
+
+pub fn set_swiftbar_asking(app: &AppHandle, asking: bool) {
+    SWIFTBAR_ASKING.store(asking, Ordering::SeqCst);
+    panel::sync_asking(app, active());
+}
 
 /// Asks the panel and waits for the answer: Some(answer) (null when cancelled), or None when the panel can't ask
 /// (closed), so the caller shows its own dialog. Waits at most a quarter of an hour.
@@ -29,14 +41,17 @@ pub fn ask(app: &AppHandle, question: Value) -> Option<Value> {
     let id = NEXT.fetch_add(1, Ordering::SeqCst);
     let (send, receive) = channel();
     waiting().lock().expect("the question lock").insert(id, send);
+    panel::sync_asking(app, true);
     let mut payload = question;
     payload["id"] = json!(id);
     if app.emit("panel-ask", payload).is_err() {
         waiting().lock().expect("the question lock").remove(&id);
+        panel::sync_asking(app, active());
         return None;
     }
     let answer = receive.recv_timeout(Duration::from_secs(900)).unwrap_or(Value::Null);
     waiting().lock().expect("the question lock").remove(&id);
+    panel::sync_asking(app, active());
     Some(answer)
 }
 
@@ -48,6 +63,7 @@ pub fn tell(app: &AppHandle, title: &str, detail: &str) -> bool {
 
 /// Every question still open is answered as cancelled (the panel closed under it).
 pub fn cancel_all() {
+    SWIFTBAR_ASKING.store(false, Ordering::SeqCst);
     for (_, waiting) in waiting().lock().expect("the question lock").drain() {
         let _ = waiting.send(Value::Null);
     }
@@ -63,6 +79,6 @@ pub fn answer_question(app: AppHandle, id: Value, answer: Value) {
     } else if let (Some(id), Some(data)) = (id.as_str(), tauri::Manager::try_state::<crate::data::Data>(&app))
         && let crate::data::Data::SwiftBar(files) = &*data
     {
-        files.answer(id, answer);
+        files.answer(&app, id, answer);
     }
 }

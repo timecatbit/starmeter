@@ -516,6 +516,55 @@ impl Host for AppHost {
         }
     }
 
+    fn form_dialog(
+        &self,
+        title: &str,
+        detail: &str,
+        fields: &[starmeter_core::host::FormField],
+        accept: &str,
+    ) -> Option<std::collections::HashMap<String, String>> {
+        let field_list: Vec<Value> = fields
+            .iter()
+            .map(|f| {
+                serde_json::json!({
+                    "key": f.key,
+                    "label": f.label,
+                    "value": f.value,
+                    "placeholder": f.placeholder,
+                    "hidden": f.hidden,
+                })
+            })
+            .collect();
+        let question = serde_json::json!({
+            "kind": "form",
+            "title": title,
+            "detail": detail,
+            "accept": accept,
+            "fields": field_list,
+        });
+        if let Some(answer) = crate::ask::ask(&self.app, question) {
+            let obj = answer.as_object()?;
+            return Some(
+                fields
+                    .iter()
+                    .map(|f| (f.key.clone(), obj.get(&f.key).and_then(Value::as_str).unwrap_or("").to_string()))
+                    .collect(),
+            );
+        }
+        // Fallback when panel is closed: sequential native text dialogs.
+        let mut out = std::collections::HashMap::with_capacity(fields.len());
+        for field in fields {
+            let prompt = if field.placeholder.is_empty() {
+                field.label.clone()
+            } else {
+                format!("{}（{}）", field.label, field.placeholder)
+            };
+            let val = self.text_dialog(&prompt, &field.value, field.hidden, &field.label)?;
+            out.insert(field.key.clone(), val);
+        }
+        Some(out)
+    }
+
     fn choose(&self, title: &str, prompt: &str, first: (&str, &str), second: (&str, &str)) -> Option<String> {
         let question = serde_json::json!({"kind": "choice", "title": title, "detail": prompt,
             "options": [[first.0, first.1], [second.0, second.1]]});

@@ -137,13 +137,16 @@ static ASIDE: AtomicBool = AtomicBool::new(false);
 /// below the pop-up level and showed under the panel as it was typed into: the panel floats instead until the field
 /// lets the focus go.
 static TYPING: AtomicBool = AtomicBool::new(false);
+/// An inline prompt/form is open: keep the panel at floating level even while the user switches to another app
+/// (Terminal, browser) to copy a URL or key, so the panel never vanishes or jumps z-order levels.
+static ASKING: AtomicBool = AtomicBool::new(false);
 
-/// Where the panel stands: under a save dialog while one is up; floating while pinned or typed into; the pop-up level
-/// otherwise.
+/// Where the panel stands: under a save dialog while one is up; floating while pinned, asking, or typed into; the
+/// pop-up level otherwise.
 fn panel_level() -> isize {
     if ASIDE.load(Ordering::SeqCst) {
         0
-    } else if PINNED.load(Ordering::SeqCst) || TYPING.load(Ordering::SeqCst) {
+    } else if PINNED.load(Ordering::SeqCst) || TYPING.load(Ordering::SeqCst) || ASKING.load(Ordering::SeqCst) {
         FLOATING_LEVEL
     } else {
         POPUP_MENU_LEVEL
@@ -171,6 +174,12 @@ pub fn set_pinned(panel: &WebviewWindow, pinned: bool) {
 /// A field on the page took the focus or let it go (the panel closing lets it go too).
 pub fn set_typing(panel: &WebviewWindow, typing: bool) {
     if TYPING.swap(typing, Ordering::SeqCst) != typing {
+        apply_level(panel);
+    }
+}
+
+pub fn set_asking(panel: &WebviewWindow, asking: bool) {
+    if ASKING.swap(asking, Ordering::SeqCst) != asking {
         apply_level(panel);
     }
 }
