@@ -219,8 +219,8 @@ export const phrases: Record<string, string> = {
   '带箭头的行点开是详情：每个额度窗口用了多少、何时重置，账户余额，以及这一项的设置。':
     'A row with an arrow opens its details: how much of each window is used and when it resets, balances, and the settings for that item.',
   四个按钮: 'Four buttons',
-  '图钉：钉住后面板浮在最上层并实时刷新，可以拖动、调大小。齿轮：选择主页显示哪些模块，设置目录、Key、语言和外观。手机：扫码在手机浏览器里看实时用量。分享：把用量做成一张图。':
-    'Pin: keep the panel on top, refreshing live; drag it and resize it. Gear: choose what the homepage shows, and set folders, keys, language and look. Phone: scan a code to watch your usage live in a phone\'s browser. Share: turn your usage into a picture.',
+  '图钉：钉住后面板浮在最上层并实时刷新，可以拖动、调大小。齿轮：选择主页显示哪些模块，设置目录、Key、语言和外观。网络访问：扫码查看单台设备，或连接 Hub 查看多台设备。分享：把用量做成一张图。':
+    'Pin: keep the panel on top, refreshing live; drag it and resize it. Gear: choose what the homepage shows, and set folders, keys, language and look. Network access: scan a code to view one device, or connect to Hub to view several. Share: turn your usage into a picture.',
   '以后可以在 齿轮 → 通用 → 新手指引 再看一遍。': 'You can take this tour again from the gear → General → Quick tour.',
   '最上面是这段时间的 API 等值估算、Token 和请求数，下面是趋势和热力图。第一次读取要一点时间，读到以后数字会自己出现。':
     'At the top: the API-equivalent estimate, tokens and requests for the range; below, the trend and the heatmap. The first reading takes a moment; the figures appear by themselves.',
@@ -236,11 +236,14 @@ export const phrases: Record<string, string> = {
   // 多台电脑合并
   // 在手机上看
   // Short enough for its cell in the module grid.
-  在手机上看: 'Phone view', 扫码在手机浏览器里看: 'Scan with your phone',
+  网络访问: 'Network access', 设备范围: 'Device scope', 单设备: 'Single device', 多设备: 'Multiple devices',
+  '将设备连接到同一个 Hub，即可在网页看板查看各设备的用量。': 'Connect your devices to the same Hub to see their usage on one dashboard.',
+  '请更新 Starmeter 以连接多设备看板。': 'Update Starmeter to connect to a multi-device dashboard.',
+  扫码在手机浏览器里看: 'Scan with your phone',
   外网链接断开了: 'The public link dropped', 没能生成外网链接: "Couldn't make the link", 可以重新生成一个新链接: 'You can make a new one',
   改用同一个网络: 'Use the same network', 重新生成: 'Make a new one',
   链接不完整: 'This link is incomplete', 链接打不开: "This link can't open",
-  '手机查看的链接要带上 # 后面的口令。请在电脑的“在手机上看”里扫码，或点二维码下的链接复制。': 'A phone view link carries its key after the #. Scan the code in Phone view on the computer, or click the link under the code to copy it.',
+  '手机查看的链接要带上 # 后面的口令。请在电脑的“网络访问 → 单设备”里扫码，或点二维码下的链接复制。': 'A phone view link carries its key after the #. Scan the code under Network access → Single device on the computer, or click the link under the code to copy it.',
   // The two kinds (同一网络 / 反代, 任何网络) and their pages; 任何网络 › Tailscale 等 VPN: a phone on the same tailnet
   // or WireGuard network, from anywhere, with a key of its own.
   '同一网络 / 反代': 'Same network / Proxy', 反代: 'Reverse proxy', 'Tailscale 等 VPN': 'Tailscale & VPNs',
@@ -301,7 +304,7 @@ export const phrases: Record<string, string> = {
   '连不上电脑：电脑可能睡着了、换了网络，或者已经停止手机查看': 'Can\'t reach the computer: it may be asleep, on another network, or no longer sharing with the phone',
   '没能复制，下面是完整链接，选中后手动复制': 'Couldn\'t copy: here is the whole link to copy by hand', 完整链接: 'Whole link',
   '外网链接连不上电脑：电脑可能睡着了、断了网，或者外网链接已关闭': 'The public link can\'t reach the computer: it may be asleep or offline, or the link was closed',
-  '链接已失效：在电脑上重新打开“在手机上看”，再扫一次码': 'This link no longer works: open Phone view on the computer again and scan the new code',
+  '链接已失效：在电脑上重新打开“网络访问 → 单设备”，再扫一次码': 'This link no longer works: reopen Network access → Single device on the computer and scan the new code',
   开着: 'On', 手机在哪: 'Where the phone is', 同一个网络: 'Same network', 任何网络: 'Any network',
   生成链接: 'Make the link', '正在向 Cloudflare 要链接…': 'Asking Cloudflare for a link…',
   '确认手机能打开后再显示，通常十几秒': 'Shown once a phone can open it, usually within 20 seconds',
@@ -332,7 +335,7 @@ export const phrases: Record<string, string> = {
   '连不上 Hub': 'Hub unreachable', '连不上自建 Hub': 'Cannot reach Hub', '请检查 Hub 服务状态后重试。': 'Check that Starmeter Hub is running and try again.',
   '自建 Starmeter Hub · 每 15 秒同步一次': 'Self-hosted Starmeter Hub · syncs every 15s',
   '还没有设备连上这个 Hub': 'No devices connected to this Hub yet',
-  '在桌面端的“设置 → Hub → 自建 Hub”填入地址与上报 Key，或在 Linux 服务器运行 starmeter agent init 接入。': 'Connect from Settings → Hub → Self-hosted Hub on desktop, or run starmeter agent init on a Linux server.',
+  '在桌面端的“网络访问 → 多设备”填入地址与上报 Key，或在 Linux 服务器运行 starmeter agent init 接入。': 'Connect from Network access → Multiple devices on desktop, or run starmeter agent init on a Linux server.',
   '密钥无效或已过期，请重新输入': 'Invalid or expired key — please try again', '连不上自建 Hub，稍后会自动重试': 'Cannot reach Starmeter Hub — retrying automatically',
   'Hub 暂无统计数据': 'No usage data on Hub yet',
   '保持亮屏需要 https:// 访问（可通过反代启用 HTTPS）': 'Keeping the screen on requires https:// (put Hub behind an HTTPS reverse proxy)',

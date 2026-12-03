@@ -13,7 +13,7 @@ try { localStorage.removeItem('starmeter.phone-stopped'); } catch { /* nothing k
  *  `localStopped`, `publicStopped`: that way's 停止 pressed since the app started, so its page says 已停止 rather than
  *  未开始. `reach`: the page shown last, shown again when 在手机上看 is opened again. */
 export const phone = $state({ view: null as PhoneView | null, at: 0, localStopped: false, publicStopped: false, vpnStopped: false,
-  reach: 'local' as 'local' | 'public', via: keptVia() ?? ('cloudflare' as Via), viaChosen: keptVia() !== null });
+  scope: 'single' as 'single' | 'multi', reach: 'local' as 'local' | 'public', via: keptVia() ?? ('cloudflare' as Via), viaChosen: keptVia() !== null });
 
 /** The two kinds (用户：同一网络|反代，任何网络，就这两个分类。tailscale,等vpn, cloudflare放到任意网络里). 同一网络 / 反代:
  *  one page, the same network's code and, with a domain set in its row, the domain's beside it (用户：去掉开关，改成域名

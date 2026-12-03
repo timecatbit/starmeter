@@ -24,10 +24,24 @@
   import { composing, grabWindow, panel } from '../lib/ui.svelte';
   import HintButton from './HintButton.svelte';
   import Icon from './Icon.svelte';
+  import DetailList from './DetailList.svelte';
+  import type { Entry } from '../lib/types';
   import QrCode from './QrCode.svelte';
   import Scroller from './Scroller.svelte';
 
-  let { onback, onheight }: { onback: () => void; onheight: (height: number) => void } = $props();
+  let { hub, busy: hubBusy, onentry, onleave, onback, onheight }: {
+    hub?: Entry; busy: string[] | null; onentry: (entry: Entry) => void; onleave: () => void; onback: () => void; onheight: (height: number) => void;
+  } = $props();
+  const scopes = ['single', 'multi'] as const;
+  function chooseScope(next: typeof scopes[number]) {
+    if (next === phone.scope) return;
+    onleave();
+    phone.scope = next;
+  }
+  let hubOpen = $state(new Set<string>());
+  const hubActions = $derived(hub?.children.filter((row) => row.action || row.href) ?? []);
+  const address = $derived(hub?.children.find((row) => row.verbatim));
+  const syncStatus = $derived(address && hub?.children.find((row) => !row.verbatim && !row.action && !row.href && !row.separator)?.label);
 
   /** 同一个网络 being started. */
   let starting = $state(false);
@@ -678,12 +692,36 @@
   <div class="grip" class:movable={panel.pinned} aria-hidden="true"
     onmousedown={grabWindow}></div>
   <span class="back"><HintButton icon="chevron.left" size={17} hint={t('返回')} label={t('返回')} onclick={onback} /></span>
-  <span class="page-glyph"><Icon name="iphone" size={17} /></span>
-  <h2 class="title">{t('在手机上看')}</h2>
+  <span class="page-glyph"><Icon name="network" size={17} /></span>
+  <h2 class="title">{t('网络访问')}</h2>
   <span class="rule"></span>
   <div class="scroll">
     <Scroller onswipeback={onback}>
       <div class="content" bind:this={body}>
+        <div class="scopes" role="radiogroup" tabindex="-1" aria-label={t('设备范围')}
+          onkeydown={(event) => arrows(event, scopes, phone.scope, chooseScope)}>
+          {#each scopes as scope (scope)}
+            <button class="scope" role="radio" aria-checked={phone.scope === scope} tabindex={phone.scope === scope ? 0 : -1}
+              onclick={() => chooseScope(scope)}>{t(scope === 'single' ? '单设备' : '多设备')}</button>
+          {/each}
+        </div>
+        {#if phone.scope === 'multi'}
+          <section class="hub" aria-label="Starmeter Hub">
+            <div class="hub-heading">
+              <Icon name="server.rack" size={18} /><h3>Starmeter Hub</h3>
+              {#if hub?.value}<span class="hub-state" class:connected={hub.statusLight === 'ok'} class:issue={!!hub.statusLight && hub.statusLight !== 'ok'}>{hub.value}</span>{/if}
+            </div>
+            {#if address}
+              <p class="hub-address">{address.label}</p>
+              {#if syncStatus}<p>{syncStatus}</p>{/if}
+            {:else}
+              <p>{t(hub ? '将设备连接到同一个 Hub，即可在网页看板查看各设备的用量。' : '请更新 Starmeter 以连接多设备看板。')}</p>
+            {/if}
+            {#if hubActions.length}
+              <DetailList entries={hubActions} open={hubOpen} busy={hubBusy} rowWidth={panel.width - 32} onopen={onentry} onchoose={onentry} ontoggled={(next) => { hubOpen = next; }} />
+            {/if}
+          </section>
+        {:else}
         <!-- The two pages: looking starts nothing and stops nothing; a green dot after each way that is on. -->
         <div class="reach" role="radiogroup" tabindex="-1" aria-label={t('手机在哪')} onkeydown={(event) => arrows(event, choices, reach, choose)}>
           <span class="pill" style:transform="translateX({reach === 'public' ? 100 : 0}%)"></span>
@@ -841,6 +879,7 @@
             <div class="actions"><button class="action primary pressable" onclick={openPublic}>{t(download ? '下载并开始' : '开始')}</button></div>
           {/if}
         {/if}
+        {/if}
       </div>
     </Scroller>
   </div>
@@ -857,6 +896,18 @@
   .scroll { position: absolute; left: 0; right: 0; top: 58px; bottom: 0; display: flex; }
   /* Symmetrical 16px inset on left, right, and bottom edges. */
   .content { padding: 0 16px 16px; display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
+  .scopes { display: flex; gap: 16px; border-bottom: 1px solid var(--separator); }
+  .scope { padding: 3px 3px 8px; font-size: 12px; color: var(--secondary); border-bottom: 2px solid transparent; }
+  .scope[aria-checked="true"] { color: var(--accent); font-weight: 600; border-bottom-color: currentColor; }
+  .hub { min-width: 0; }
+  .hub-heading { display: flex; align-items: center; gap: 7px; }
+  .hub-heading h3 { margin: 0; font-size: 14px; }
+  .hub-state { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; font-size: 11px; color: var(--secondary); }
+  .hub-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .hub-state.connected::before { background: var(--green); }
+  .hub-state.issue::before { background: var(--orange); }
+  .hub p { margin: 8px 0; color: var(--secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+  .hub-address { user-select: text; }
   .reach {
     position: relative; display: flex; height: 28px; padding: 2px; box-sizing: border-box; border-radius: 8px;
     background: color-mix(in srgb, var(--label) 6%, transparent);

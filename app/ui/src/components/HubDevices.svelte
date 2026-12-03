@@ -42,7 +42,7 @@
       <span class="go" aria-hidden="true">›</span>
     </button>
   {:else}
-    <div class="empty"><b>{t('还没有设备连上这个 Hub')}</b><p>{t('在桌面端的“设置 → Hub → 自建 Hub”填入地址与上报 Key，或在 Linux 服务器运行 starmeter agent init 接入。')}</p></div>
+    <div class="empty"><b>{t('还没有设备连上这个 Hub')}</b><p>{t('在桌面端的“网络访问 → 多设备”填入地址与上报 Key，或在 Linux 服务器运行 starmeter agent init 接入。')}</p></div>
   {/each}
 </div>
 <style>

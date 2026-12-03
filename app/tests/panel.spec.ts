@@ -1314,11 +1314,11 @@ test('settings: theme segments, switches and the module grid answer at once', as
   await button(page, '主页模块与设置').click();
   await expect(page.locator('.modules .heading')).toHaveText('主页模块');
   // The settings are pages by what they are for, a group titled 设置 like the modules' below: 外观, 通用, 提醒, 数据
-  // (在手机上看 is the homepage's, beside 分享用量图); each cell an icon and a name, as tall as the others.
+  // (网络访问 is the homepage's, beside 分享用量图); each cell an icon and a name, as tall as the others.
   await expect(page.locator('.modules .section').first()).toHaveText('设置');
   expect(await page.locator('.modules .cell').evaluateAll((cells) => cells.slice(0, 4).map((c) => c.getAttribute('aria-label'))))
     .toEqual(['外观', '通用', '提醒', '数据']);
-  await expect(page.locator('.modules').getByRole('button', { name: '在手机上看' })).toHaveCount(0);
+  await expect(page.locator('.modules').getByRole('button', { name: '网络访问' })).toHaveCount(0);
   expect(new Set(await page.locator('.modules .cell').evaluateAll((cells) => cells.slice(0, 4).map((c) => c.getBoundingClientRect().height)))).toEqual(new Set([32]));
   await page.getByText('外观', { exact: true }).click();
   await page.getByRole('radio', { name: '深色' }).click();
@@ -1464,7 +1464,7 @@ test('the card picture by night lies on the panel\'s night sky, lighter at the t
   await expect.poll(async () => Math.min(...(await ground()).middle)).toBeGreaterThan(200);
 });
 
-test('the header has the pin, settings, 在手机上看 and share in a row, Starmeter whole beside them in every range, Chinese and English', async ({ page }) => {
+test('the header has the pin, settings, 网络访问 and share in a row, Starmeter whole beside them in every range, Chinese and English', async ({ page }) => {
   for (const english of [false, true]) {
     await open(page);
     if (english) {
@@ -1472,7 +1472,7 @@ test('the header has the pin, settings, 在手机上看 and share in a row, Star
       await page.reload();
       await settled(page);
     }
-    const names = english ? ['Pin the panel', 'Modules and settings', 'Phone view', 'Share usage picture'] : ['钉住面板', '主页模块与设置', '在手机上看', '分享用量图'];
+    const names = english ? ['Pin the panel', 'Modules and settings', 'Network access', 'Share usage picture'] : ['钉住面板', '主页模块与设置', '网络访问', '分享用量图'];
     const slots = page.locator('.summary .buttons .slot');
     await expect(slots).toHaveCount(4);
     const labels = await slots.locator('button.hint-button').evaluateAll((buttons) => buttons.map((b) => b.getAttribute('aria-label')));
@@ -1494,14 +1494,69 @@ test('the header has the pin, settings, 在手机上看 and share in a row, Star
   }
 });
 
-/** The green dot on the homepage's 在手机上看 button while a way of it is on. */
-const phoneDot = (page: Page) => page.locator('.summary .slot').filter({ has: button(page, '在手机上看') }).locator('.phone-on');
+/** The green dot on the homepage's 网络访问 button while a way of it is on. */
+const phoneDot = (page: Page) => page.locator('.summary .slot').filter({ has: button(page, '网络访问') }).locator('.phone-on');
 
-test('在手机上看: both ways off until their own 开始, a code for the same network, a public link through Cloudflare, and 停止 turns each off', async ({ page }) => {
+test('网络访问: single-device sharing survives a visit to Hub and the Hub rows follow connection changes', async ({ page }) => {
+  await open(page);
+  await page.evaluate(async () => {
+    const { backend, shell } = await import('/src/lib/backend.ts');
+    const snapshot = backend.snapshot, action = backend.action;
+    let connected = false;
+    backend.snapshot = async () => {
+      const shot = await snapshot();
+      const row = shot.moduleOptions?.find((e) => e.label === 'Hub')?.children[0];
+      if (connected && row) {
+        row.value = '已连接';
+        row.statusLight = 'ok';
+        row.children = [
+          { label: 'hub.example', verbatim: true, children: [] }, { label: '刚刚同步', children: [] },
+          { label: '修改 Hub 连接…', action: ['configure-hub'], children: [] },
+          { label: '打开网页看板', href: 'https://hub.example/', children: [] },
+          { label: '断开自建 Hub', action: ['clear-hub'], children: [] },
+        ];
+      }
+      return shot;
+    };
+    backend.action = async (args) => {
+      if (['configure-hub', 'clear-hub'].includes(args[0])) {
+        connected = args[0] === 'configure-hub';
+        return { status: 'done' };
+      }
+      return action(args);
+    };
+    shell.openLink = async (href) => { document.body.dataset.testLink = href; };
+  });
+  await button(page, '网络访问').click();
+  const single = page.getByRole('radio', { name: '单设备', exact: true });
+  const multi = page.getByRole('radio', { name: '多设备', exact: true });
+  await expect(single).toBeChecked();
+  await button(page, '开始').click();
+  await expect(page.locator('.phone-page .address')).toBeVisible();
+  await single.press('ArrowRight');
+  await expect(multi).toBeChecked();
+  await expect(page.getByRole('radio', { name: '同一网络 / 反代' })).toHaveCount(0);
+  const hub = page.getByRole('region', { name: 'Starmeter Hub' });
+  await expect(hub).toContainText('未连接');
+  await hub.getByText('查看部署说明').click();
+  await expect(page.locator('body')).toHaveAttribute('data-test-link', /docker\/hub$/);
+  await hub.getByText('连接自建 Hub…').click();
+  await expect(hub).toContainText('已连接');
+  await expect(hub).toContainText('刚刚同步');
+  await hub.getByText('打开网页看板').click();
+  await expect(page.locator('body')).toHaveAttribute('data-test-link', 'https://hub.example/');
+  await hub.getByText('断开自建 Hub').click();
+  await expect(hub).toContainText('未连接');
+  await multi.press('ArrowLeft');
+  await expect(page.locator('.phone-page .address')).toBeVisible();
+  await button(page, '停止').click();
+});
+
+test('网络访问: both ways off until their own 开始, a code for the same network, a public link through Cloudflare, and 停止 turns each off', async ({ page }) => {
   await open(page);
   // A button of its own on the homepage, beside 分享用量图; off, no dot on it.
   await expect(phoneDot(page)).toHaveCount(0);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   // Off as it opens (用户：默认，同一网络，任何网络都是停止状态，用户点击开始才开始): what 开始 gives, and no code.
   await expect(phone.getByRole('status')).toContainText('未开始');
@@ -1538,7 +1593,7 @@ test('在手机上看: both ways off until their own 开始, a code for the same
   await page.keyboard.press('Escape');
   await expect(page.locator('.phone-page')).toHaveCount(0);
   await expect(phoneDot(page)).toBeVisible();
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   // The code in the logo's look: dots, the three rounded eyes and the app icon in the middle.
   const code = phone.locator('svg.qr');
   await expect(code.locator('image')).toHaveCount(1);
@@ -1569,7 +1624,7 @@ const panelShell = `(async () => {
   return (await import(/* @vite-ignore */ loaded.at(-1) ?? '/src/lib/backend.ts')).shell;
 })()`;
 
-test('在手机上看: nothing starts by opening the page or looking at a page, only by 开始; 停止 stays on its page; the app started again, each way as it was left', async ({ page }) => {
+test('网络访问: nothing starts by opening the page or looking at a page, only by 开始; 停止 stays on its page; the app started again, each way as it was left', async ({ page }) => {
   // 用户：默认，同一网络，任何网络都是停止状态，用户点击开始才开始。……你要记住用户的状态。就算重新安装新版本，也要记住之前用户开没开。
   const counted = () => page.evaluate(async (source) => {
     const shell = await eval(source);
@@ -1583,7 +1638,7 @@ test('在手机上看: nothing starts by opening the page or looking at a page, 
   const starts = () => page.evaluate(() => (window as unknown as { starts: string[] }).starts);
   await open(page, '?tailnet');
   await counted();
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   await expect(phone.locator('.reach').getByRole('radio')).toHaveText(['同一网络 / 反代', '任何网络']);
   await expect(phone.getByRole('status')).toContainText('未开始');
@@ -1603,7 +1658,7 @@ test('在手机上看: nothing starts by opening the page or looking at a page, 
   await expect(phone.locator('svg.qr')).toHaveCount(0);
   // Left and opened again: still stopped, nothing started.
   await page.keyboard.press('Escape');
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   await expect(phone.getByRole('status')).toContainText('已停止');
   expect(await starts()).toEqual(['phoneStart']);
   // Stopped, then the app started again (the page loaded afresh, the server with it): still off.
@@ -1611,7 +1666,7 @@ test('在手机上看: nothing starts by opening the page or looking at a page, 
   await settled(page);
   await counted();
   await expect(phoneDot(page)).toHaveCount(0);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   await expect(phone.getByRole('status')).toContainText('未开始');
   await expect(phone.locator('svg.qr')).toHaveCount(0);
   // On (and the public link), then the app started again: both on again by themselves, the dot on the button, nothing
@@ -1625,7 +1680,7 @@ test('在手机上看: nothing starts by opening the page or looking at a page, 
   await settled(page);
   await counted();
   await expect(phoneDot(page)).toBeVisible();
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   await expect(phone.locator('svg.qr')).toHaveCount(1);
   await expect(phone.locator('.address')).toHaveText('http://192.168.1.20:51234/');
   await page.getByRole('radio', { name: '任何网络' }).click();
@@ -1633,14 +1688,14 @@ test('在手机上看: nothing starts by opening the page or looking at a page, 
   expect(await starts()).toEqual([]);
   // Opened again after leaving it: as it was left.
   await page.keyboard.press('Escape');
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   await expect(phone.locator('svg.qr')).toBeVisible();
 });
 
-test('在手机上看: a page\'s link is the same from one 开始 to the next and with the app started again; 换链接 asks once more, then the codes are new, each page its own', async ({ page }) => {
+test('网络访问: a page\'s link is the same from one 开始 to the next and with the app started again; 换链接 asks once more, then the codes are new, each page its own', async ({ page }) => {
   // 用户：每次的内网链接都不同？那个key可不可以固定啊？用户可以手动刷新，刷新之前就不要改变，谢谢。
   await open(page, '?tailnet');
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   const near = page.getByRole('radio', { name: '同一网络 / 反代' }), anywhere = page.getByRole('radio', { name: '任何网络' });
   const link = () => phone.locator('.copy-link').first().getAttribute('title');
@@ -1660,7 +1715,7 @@ test('在手机上看: a page\'s link is the same from one 开始 to the next an
   // The app started again (the page loaded afresh): the same link still.
   await page.reload();
   await settled(page);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   await expect(phone.locator('svg.qr')).toHaveCount(1);
   expect(await link()).toBe(first);
   // 换链接 under the code, one quiet line; 停止 stays the page's one button, in the middle.
@@ -1710,7 +1765,7 @@ test('在手机上看: a page\'s link is the same from one 开始 to the next an
   await page.addInitScript(() => localStorage.setItem('starmeter.language', 'en'));
   await page.reload();
   await settled(page);
-  await page.getByRole('button', { name: 'Phone view', exact: true }).click();
+  await page.getByRole('button', { name: 'Network access', exact: true }).click();
   await page.getByRole('button', { name: 'Start', exact: true }).click();
   await expect(phone.locator('svg.qr')).toHaveCount(1);
   await line.getByRole('button', { name: 'New link' }).click();
@@ -1726,13 +1781,13 @@ test('在手机上看: a page\'s link is the same from one 开始 to the next an
   await page.evaluate(() => localStorage.removeItem('starmeter.test-phone'));
 });
 
-test('在手机上看: under a code the whole link is written out, key and all: the address on a line, the key under it, inside the panel; side by side the key on two lines in each card; copied, nothing under it moves', async ({ page }) => {
+test('网络访问: under a code the whole link is written out, key and all: the address on a line, the key under it, inside the panel; side by side the key on two lines in each card; copied, nothing under it moves', async ({ page }) => {
   // 用户：二维码下方你直接显示长链接吧，这样用户就知道我们帮他拼了一个key一样的东西。否则现在没概念。
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.resolve() } });
   });
   await open(page, '?tailnet&wireguard');
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   await button(page, '开始').click();
   const link = phone.locator('.copy-link');
@@ -1804,7 +1859,7 @@ test('在手机上看: under a code the whole link is written out, key and all: 
   await page.addInitScript(() => { localStorage.setItem('starmeter.language', 'zh-Hant'); localStorage.setItem('starmeter.style', 'sketch'); });
   await page.reload();
   await settled(page);
-  await page.getByRole('button', { name: '在手機上看', exact: true }).click();
+  await page.getByRole('button', { name: '網絡訪問', exact: true }).click();
   await page.getByRole('button', { name: '開始', exact: true }).click();
   await expect(link).toHaveText(/^http:\/\/192\.168\.1\.20:51234\/#k=[0-9a-f]{32}&l=zh-Hant&s=sketch$/);
   const [long] = await laid();
@@ -1812,7 +1867,7 @@ test('在手机上看: under a code the whole link is written out, key and all: 
   await page.evaluate(() => localStorage.removeItem('starmeter.test-phone'));
 });
 
-test('在手机上看: each way stops on its own, the other\'s code staying as it was', async ({ page }) => {
+test('网络访问: each way stops on its own, the other\'s code staying as it was', async ({ page }) => {
   // 用户：为什么一按停止所有都停止了？同一网络和任何网络为什么是一切开始和结束？互不影响啊。
   const calls = () => page.evaluate(() => (window as unknown as { calls: string[] }).calls);
   await open(page, '?tailnet');
@@ -1825,7 +1880,7 @@ test('在手机上看: each way stops on its own, the other\'s code staying as i
       shell[name] = () => { w.calls.push(name); return real(); };
     }
   }, panelShell);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   await button(page, '开始').click();
   const local = page.getByRole('radio', { name: '同一网络 / 反代' }), anywhere = page.getByRole('radio', { name: '任何网络' });
@@ -1872,15 +1927,15 @@ test('在手机上看: each way stops on its own, the other\'s code staying as i
   await button(page, '停止').click();
   await page.keyboard.press('Escape');
   await expect(phoneDot(page)).toBeVisible();
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   await expect(phone.getByRole('status')).toContainText('已停止');
   await anywhere.click();
   await expect(phone.locator('.address')).toHaveText('https://quiet-river-1234.trycloudflare.com/');
 });
 
-test('在手机上看: the 停止 button sits symmetrically clear of the panel\'s bottom edge, centered at half width', async ({ page }) => {
+test('网络访问: the 停止 button sits symmetrically clear of the panel\'s bottom edge, centered at half width', async ({ page }) => {
   await open(page, '?tailnet');
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   await button(page, '开始').click();
   const metrics = async () => {
@@ -1904,9 +1959,9 @@ test('在手机上看: the 停止 button sits symmetrically clear of the panel\'
   await expect.poll(async () => (await metrics()).bottom).toBeLessThanOrEqual(18);
 });
 
-test('在手机上看: a public link still being made when 停止 is pressed leaves the next start alone (PHONE-3)', async ({ page }) => {
+test('网络访问: a public link still being made when 停止 is pressed leaves the next start alone (PHONE-3)', async ({ page }) => {
   await open(page);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   await button(page, '开始').click();
   await expect(phone.locator('svg.qr')).toBeVisible();
@@ -1937,9 +1992,9 @@ test('在手机上看: a public link still being made when 停止 is pressed lea
   await expect(phone.locator('.failed')).toHaveCount(0);
 });
 
-test('在手机上看: 任何网络 chosen again while its link is made waits for that link, asking once (TUNNEL-1)', async ({ page }) => {
+test('网络访问: 任何网络 chosen again while its link is made waits for that link, asking once (TUNNEL-1)', async ({ page }) => {
   await open(page);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   await button(page, '开始').click();
   await expect(phone.locator('svg.qr')).toBeVisible();
@@ -1973,9 +2028,9 @@ test('在手机上看: 任何网络 chosen again while its link is made waits fo
   expect(await asked()).toBe(1);
 });
 
-test('在手机上看: a start that fails once says why and offers 重试, which starts it (PHONE-4)', async ({ page }) => {
+test('网络访问: a start that fails once says why and offers 重试, which starts it (PHONE-4)', async ({ page }) => {
   await open(page);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   await button(page, '开始').click();
   await expect(phone.locator('svg.qr')).toBeVisible();
@@ -1996,7 +2051,7 @@ test('在手机上看: a start that fails once says why and offers 重试, which
   await expect(button(page, '停止')).toBeVisible();
 });
 
-test('在手机上看: a public link that fails stays on 任何网络, says why in the code\'s place, with 重试 and 改用同一个网络', async ({ page }) => {
+test('网络访问: a public link that fails stays on 任何网络, says why in the code\'s place, with 重试 and 改用同一个网络', async ({ page }) => {
   await open(page);
   // Cloudflare not answering: twice (the first is asked again on its own), then the link as it comes.
   await page.evaluate(async (source) => {
@@ -2007,7 +2062,7 @@ test('在手机上看: a public link that fails stays on 任何网络, says why 
     shell.phonePublic = () => (++w.asked <= 2 ? Promise.reject('Cloudflare 这次没有连上，稍后再试') : real());
   }, panelShell);
   const asked = () => page.evaluate(() => (window as unknown as { asked: number }).asked);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   await page.getByRole('radio', { name: '任何网络' }).click();
   await button(page, '开始').click();
@@ -2028,9 +2083,9 @@ test('在手机上看: a public link that fails stays on 任何网络, says why 
   await expect(page.getByRole('radio', { name: '任何网络' })).toHaveAttribute('aria-checked', 'true');
 });
 
-test('在手机上看: 改用同一个网络 from a failed public link shows the same network\'s code at once', async ({ page }) => {
+test('网络访问: 改用同一个网络 from a failed public link shows the same network\'s code at once', async ({ page }) => {
   await open(page, '?tunnel-fails');
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   await button(page, '开始').click();
   await page.getByRole('radio', { name: '任何网络' }).click();
@@ -2047,7 +2102,7 @@ test('在手机上看: 改用同一个网络 from a failed public link shows the
   await expect(phone.locator('.failed')).toHaveCount(0);
 });
 
-test('在手机上看: a public link that drops stays on 任何网络, with 重新生成 in the code\'s place', async ({ page }) => {
+test('网络访问: a public link that drops stays on 任何网络, with 重新生成 in the code\'s place', async ({ page }) => {
   await open(page);
   await page.evaluate(async (source) => {
     const shell = await eval(source);
@@ -2061,7 +2116,7 @@ test('在手机上看: a public link that drops stays on 任何网络, with 重�
     };
   }, panelShell);
   await page.clock.install();
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   await page.getByRole('radio', { name: '任何网络' }).click();
   await button(page, '开始').click();
@@ -2075,10 +2130,10 @@ test('在手机上看: a public link that drops stays on 任何网络, with 重�
   await expect(button(page, '改用同一个网络')).toBeVisible();
 });
 
-test('在手机上看: a public link that fails after 同一个网络 was chosen leaves that code alone (PHONE-12)', async ({ page }) => {
+test('网络访问: a public link that fails after 同一个网络 was chosen leaves that code alone (PHONE-12)', async ({ page }) => {
   for (const away of ['同一网络 / 反代']) {
     await open(page);
-    await button(page, '在手机上看').click();
+    await button(page, '网络访问').click();
     const phone = page.locator('.phone-page');
     await button(page, '开始').click();
     await expect(phone.locator('svg.qr')).toBeVisible();
@@ -2110,10 +2165,10 @@ test('在手机上看: a public link that fails after 同一个网络 was chosen
   }
 });
 
-test('在手机上看: the public link shows once a phone can open it, its wait saying so, and a wait run out says to give it a minute (PHONE-11)', async ({ page }) => {
+test('网络访问: the public link shows once a phone can open it, its wait saying so, and a wait run out says to give it a minute (PHONE-11)', async ({ page }) => {
   for (const query of ['', '?unchecked']) {
     await open(page, query);
-    await button(page, '在手机上看').click();
+    await button(page, '网络访问').click();
     const phone = page.locator('.phone-page');
     await button(page, '开始').click();
     await expect(phone.locator('svg.qr')).toBeVisible();
@@ -2140,11 +2195,11 @@ test('在手机上看: the public link shows once a phone can open it, its wait 
   }
 });
 
-test('在手机上看: Tailscale and WireGuard are 任何网络\'s VPN page, beside Cloudflare\'s link, on and off by itself with a key of its own', async ({ page }) => {
+test('网络访问: Tailscale and WireGuard are 任何网络\'s VPN page, beside Cloudflare\'s link, on and off by itself with a key of its own', async ({ page }) => {
   // 用户：同一网络|反代，任何网络，就这两个分类。tailscale,等vpn, cloudflare放到任意网络里. A phone on the tailnet or the
   // WireGuard network opens it from anywhere; the same network's page keeps the network's code only.
   await open(page, '?tailnet&wireguard');
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   const near = page.getByRole('radio', { name: '同一网络 / 反代' }), anywhere = page.getByRole('radio', { name: '任何网络' });
   const vpn = page.getByRole('radio', { name: 'Tailscale 等 VPN' });
@@ -2199,7 +2254,7 @@ test('在手机上看: Tailscale and WireGuard are 任何网络\'s VPN page, bes
 
   // One VPN only: its code alone, large. None: said before 开始.
   await open(page, '?wireguard');
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   await anywhere.click();
   await vpn.click();
   await button(page, '开始').click();
@@ -2209,13 +2264,13 @@ test('在手机上看: Tailscale and WireGuard are 任何网络\'s VPN page, bes
   await button(page, '停止').click();
   await page.evaluate(() => localStorage.removeItem('starmeter.test-phone'));
   await open(page);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   await anywhere.click();
   await vpn.click();
   await expect(phone.locator('.note.caution')).toHaveText('这台电脑还没连上 Tailscale 或 WireGuard。');
 });
 
-test('在手机上看: the VPN page\'s codes come and go with the VPNs while it is on', async ({ page }) => {
+test('网络访问: the VPN page\'s codes come and go with the VPNs while it is on', async ({ page }) => {
   await open(page);
   // Off a tailnet at first; then on it, then off it again: the status asked every ten seconds says which.
   await page.evaluate(async (source) => {
@@ -2228,7 +2283,7 @@ test('在手机上看: the VPN page\'s codes come and go with the VPNs while it 
   }, panelShell);
   // The page's ten seconds on a clock the test moves (installed now: the module lookup above reads real timings).
   await page.clock.install();
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   await page.getByRole('radio', { name: '任何网络' }).click();
   await page.getByRole('radio', { name: 'Tailscale 等 VPN' }).click();
@@ -2270,7 +2325,7 @@ test('on the phone: a key no longer the server\'s, at the first reading, says so
   errors.splice(0, errors.length, ...errors.filter((line) => !/Failed to load resource/.test(line)));
 });
 
-test('在手机上看: 已复制链接 only once the clipboard took it; refused, the whole link to copy by hand', async ({ page }) => {
+test('网络访问: 已复制链接 only once the clipboard took it; refused, the whole link to copy by hand', async ({ page }) => {
   await open(page);
   // The clipboard as the test says: refusing first, then taking it.
   await page.evaluate(() => {
@@ -2278,7 +2333,7 @@ test('在手机上看: 已复制链接 only once the clipboard took it; refused,
     Object.assign(window, { clipboardState: state });
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text: string) => (state.refuse ? Promise.reject(new Error('denied')) : Promise.resolve(void (state.text = text))) } });
   });
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page'), address = phone.locator('.address');
   await button(page, '开始').click();
   await expect(address).toHaveText('http://192.168.1.20:51234/');
@@ -2295,9 +2350,9 @@ test('在手机上看: 已复制链接 only once the clipboard took it; refused,
   expect(await page.evaluate(() => (window as unknown as { clipboardState: { text: string } }).clipboardState.text)).toMatch(/#k=/);
 });
 
-test('在手机上看 the first time says cloudflared is downloaded first', async ({ page }) => {
+test('网络访问 the first time says cloudflared is downloaded first', async ({ page }) => {
   await open(page, '?no-cloudflared');
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   await page.getByRole('radio', { name: '任何网络' }).click();
   await expect(page.locator('.phone-page .note', { hasText: 'cloudflared' })).toBeVisible();
   await expect(button(page, '下载并开始')).toBeVisible();
@@ -3239,7 +3294,7 @@ test('pinned, a press on the grabber or just around it moves the window on every
   expect(await drags()).toBe(count);
 });
 
-test('在手机上看: a status answer from before 停止 and 重新开始 leaves the new address alone (PHONE-5)', async ({ page }) => {
+test('网络访问: a status answer from before 停止 and 重新开始 leaves the new address alone (PHONE-5)', async ({ page }) => {
   await open(page);
   // Each start a new port; the status asked every ten seconds is held back, and answers with the first address.
   await page.evaluate(async (source) => {
@@ -3252,7 +3307,7 @@ test('在手机上看: a status answer from before 停止 and 重新开始 leave
   }, panelShell);
   // The page's ten seconds on a clock the test moves (installed now: the module lookup above reads real timings).
   await page.clock.install();
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   await button(page, '开始').click();
   await expect(phone.locator('.address')).toHaveText('http://192.168.1.20:49001/');
@@ -3544,10 +3599,10 @@ test('a running tool keeps its live line continuous along 0 to 现在 instead of
   expect(result.runningAlpha).toBeGreaterThan(result.stoppedAlpha * 4);
 });
 
-test('在手机上看: 自有域名 is a row of the same network\'s settings, no switch: set, its code beside the network\'s with the same key, checked; cleared, gone; kept', async ({ page }) => {
+test('网络访问: 自有域名 is a row of the same network\'s settings, no switch: set, its code beside the network\'s with the same key, checked; cleared, gone; kept', async ({ page }) => {
   // 用户：去掉开关，改成域名一行。
   await open(page);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   const domain = phone.getByRole('textbox', { name: '域名/IP' });
   const apply = phone.locator('.setup').getByRole('button', { name: '应用' });
@@ -3611,15 +3666,15 @@ test('在手机上看: 自有域名 is a row of the same network\'s settings, no
   await expect(domain).toHaveValue('https://meter.example.com');
   await page.keyboard.press('Escape');
   await expect(phone).toHaveCount(0);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   await expect(domain).toHaveValue('https://meter.example.com');
   await page.evaluate(() => localStorage.removeItem('starmeter.test-phone'));
 });
 
-test('在手机上看: your own domain says why it didn\'t start or doesn\'t open, and checks again', async ({ page }) => {
+test('网络访问: your own domain says why it didn\'t start or doesn\'t open, and checks again', async ({ page }) => {
   const start = async (query: string, typed: string) => {
     await open(page, query);
-    await button(page, '在手机上看').click();
+    await button(page, '网络访问').click();
     await page.getByRole('textbox', { name: '域名/IP' }).fill(typed);
     await button(page, '开始').click();
   };
@@ -3665,10 +3720,10 @@ test('在手机上看: your own domain says why it didn\'t start or doesn\'t ope
   await page.evaluate(() => localStorage.removeItem('starmeter.test-phone'));
 });
 
-test('在手机上看: 同一网络 takes a port of its own under 换端口, held from then on; a port taken or not one to give is said under its field; emptied, the app picks again', async ({ page }) => {
+test('网络访问: 同一网络 takes a port of its own under 换端口, held from then on; a port taken or not one to give is said under its field; emptied, the app picks again', async ({ page }) => {
   // 用户：同一网络也支持指定端口号吧。
   await open(page);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   const now = phone.locator('.setup .row').first().locator('.row-value');
   // Off: the port as it is, and 换端口.
@@ -3701,7 +3756,7 @@ test('在手机上看: 同一网络 takes a port of its own under 换端口, hel
   await button(page, '停止').click();
   await expect(now).toHaveText('8080');
   await open(page);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   await expect(now).toHaveText('8080');
   // Emptied: the app's own pick again, the port as it stands; started with it.
   await phone.getByRole('button', { name: '换端口' }).click();
@@ -3712,7 +3767,7 @@ test('在手机上看: 同一网络 takes a port of its own under 换端口, hel
   await button(page, '停止').click();
   // Another app's port: said under the field, open to pick another, 开始 still there (not a start that failed).
   await open(page, '?port-taken');
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   await phone.getByRole('button', { name: '换端口' }).click();
   await port.fill('9090');
   await button(page, '开始').click();
@@ -3723,9 +3778,9 @@ test('在手机上看: 同一网络 takes a port of its own under 换端口, hel
   await expect(phone.locator('svg.qr')).toHaveCount(0);
 });
 
-test('在手机上看: 同一网络\'s port changed while Cloudflare\'s link is up says the link will close, and closes it without calling it a failure', async ({ page }) => {
+test('网络访问: 同一网络\'s port changed while Cloudflare\'s link is up says the link will close, and closes it without calling it a failure', async ({ page }) => {
   await open(page);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   const near = page.getByRole('radio', { name: '同一网络 / 反代' }), anywhere = page.getByRole('radio', { name: '任何网络' });
   await anywhere.click();
@@ -3759,7 +3814,7 @@ test('typing into a field lets the input method\'s candidate window show above t
   const imeKey = (field: ReturnType<Page['locator']>, key: string) => field.evaluate((element, key) => element.dispatchEvent(
     new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, keyCode: 229, isComposing: key === 'Escape' })), key);
 
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   await phone.getByRole('button', { name: '换端口' }).click();
   const domain = phone.getByRole('textbox', { name: '域名/IP' }), port = phone.getByRole('textbox', { name: '端口' });
@@ -3812,9 +3867,9 @@ test('typing into a field lets the input method\'s candidate window show above t
   expect(await told()).toEqual([true, false, true, false]);
 });
 
-test('在手机上看: rapid double Enter with two different domains persists the second domain (PHONE-FORM-1)', async ({ page }) => {
+test('网络访问: rapid double Enter with two different domains persists the second domain (PHONE-FORM-1)', async ({ page }) => {
   await open(page, '?mac');
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   const domain = phone.getByRole('textbox', { name: '域名/IP' });
   await expect(domain).toBeVisible();
@@ -3846,13 +3901,13 @@ test('在手机上看: rapid double Enter with two different domains persists th
   // Leaving and re-entering the page keeps the second domain.
   await page.getByRole('button', { name: '返回' }).click();
   await expect(phone).toHaveCount(0);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   await expect(page.locator('.phone-page').getByRole('textbox', { name: '域名/IP' })).toHaveValue('https://second.example.com');
 });
 
-test('在手机上看: clearing or reverting to empty while first submit is in flight still submits and persists empty (PHONE-FORM-1)', async ({ page }) => {
+test('网络访问: clearing or reverting to empty while first submit is in flight still submits and persists empty (PHONE-FORM-1)', async ({ page }) => {
   await open(page, '?mac');
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   const phone = page.locator('.phone-page');
   const domain = phone.getByRole('textbox', { name: '域名/IP' });
   await expect(domain).toHaveValue('');
@@ -3885,7 +3940,7 @@ test('在手机上看: clearing or reverting to empty while first submit is in f
   await expect(domain).toHaveValue('');
   await page.getByRole('button', { name: '返回' }).click();
   await expect(phone).toHaveCount(0);
-  await button(page, '在手机上看').click();
+  await button(page, '网络访问').click();
   await expect(page.locator('.phone-page').getByRole('textbox', { name: '域名/IP' })).toHaveValue('');
 });
 

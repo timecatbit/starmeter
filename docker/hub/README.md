@@ -145,7 +145,7 @@ server {
 ## 接入设备与打开看板
 
 1. **打开网页看板**：浏览器直接访问 `https://hub.example.com`（或 `http://<服务器IP>:9870`），即可查看所有设备的在线状态、实时速度、用量统计、API 余额和订阅额度（未设 `STARMETER_HUB_VIEW_TOKEN` 时无需密码）。
-2. **Mac / Windows / Linux 桌面端**：打开 **设置 → Hub → 自建 Hub → 连接自建 Hub…**，填 Hub 地址和 **上报 Key**（`agent-token`）。桌面端会上报本机数据，并把其他设备拉回面板合并或按单机查看。
+2. **Mac / Windows / Linux 桌面端**：打开 **网络访问 → 多设备 → 连接自建 Hub…**，填 Hub 地址和 **上报 Key**（`agent-token`）。桌面端会上报本机数据，并把其他设备拉回面板合并或按单机查看。
 3. **Linux / macOS 服务器命令行上报**：安装 `starmeter` 命令行后执行：
 
 ```sh

@@ -43,6 +43,9 @@
   const rawSnapshot: Snapshot | null = $derived.by(() => { void version; return interaction.displayed(); });
   // As the panel shows it: in the language chosen, with the 语言 row in 通用.
   const snapshot: Snapshot | null = $derived(rawSnapshot && localize(rawSnapshot));
+  // The same localized rows that Settings and both desktop hosts use. Links and actions come from the engine.
+  const hub = $derived(snapshot?.moduleOptions?.find((row) => source(row).label === 'Hub')
+    ?.children.find((row) => row.children.some((item) => item.action?.[0] === 'configure-hub')));
   let info = $state<ShellInfo>({ platform: 'browser', mode: 'browser', version: '', maxHeight: 900, modules: false });
 
   // MARK: Where the panel is
@@ -1001,7 +1004,7 @@
       <div>
         <span class="gate-glyph"><Icon name={'iphone'} size={30} /></span>
         <h1 class="gate-title">{t(keyless ? '链接不完整' : '链接打不开')}</h1>
-        <p class="gate-detail">{t(keyless ? '手机查看的链接要带上 # 后面的口令。请在电脑的“在手机上看”里扫码，或点二维码下的链接复制。' : phoneProblem ?? '')}</p>
+        <p class="gate-detail">{t(keyless ? '手机查看的链接要带上 # 后面的口令。请在电脑的“网络访问 → 单设备”里扫码，或点二维码下的链接复制。' : phoneProblem ?? '')}</p>
       </div>
     </div>
   {:else}
@@ -1009,7 +1012,7 @@
     <!-- On a phone the pages keep the panel's width in the middle of the screen; 网页版 has all of it. -->
     <div class="view" class:centred={onPhone && !stageShown} style:--page-width={onPhone ? `${panelWidth}px` : null} in:pageIn={{ dir }} out:pageOut={{ dir }}>
       {#if phoneOpen}
-        <PhonePage onback={back} onheight={(h) => (wanted.phone = h)} />
+        <PhonePage {hub} busy={busyNow} onentry={open} onleave={leavePage} onback={back} onheight={(h) => (wanted.phone = h)} />
       {:else if sharing && snapshot?.dashboard}
         <SharePage dashboard={snapshot.dashboard} project={snapshot.project ?? { name: 'Starmeter', url: 'https://github.com/timecatbit/starmeter' }}
           {rangeOptions} onrange={perform} onback={back} onheight={(h) => (wanted.share = h)} />
@@ -1067,7 +1070,7 @@
 {#snippet dashboardView()}
   {#if shown && snapshot}
     <Dashboard data={shown} {rangeOptions} reading={waiting} onprefetch={prefetchRanges} {updateMark} {updateSaid} onupdates={openUpdates} {reveal} {glows} {summaryGlow} live={pinned || leaving !== null ? feed : null} {leaving} onleft={() => { if (pinned) return; leaving = null; feed = null; }} {liveStamp} {pinned}
-      {pinInterval} onrange={perform} ondevice={(scope) => perform(['set-device-scope', scope])} deviceScope={pickedDevice ?? shown.deviceScope ?? null} onshare={openShare} onphone={openPhone} phoneOn={!!phone.view}
+      {pinInterval} onrange={perform} ondevice={(scope) => perform(['set-device-scope', scope])} deviceScope={pickedDevice ?? shown.deviceScope ?? null} onshare={openShare} onphone={openPhone} phoneOn={!!phone.view || hub?.statusLight === 'ok'}
       onpin={() => { panel.hint = null; setPinned(!pinned); if (pinned) perform(['refresh-live']); }} onsettings={openSettings}
       onopentool={openTool} grouping={pickedGroup} {regrouping} ongroup={(key) => perform(['set-group', key])} {sessions} {view} onview={chooseView} busy={busyNow}
       onsize={(h) => (dashboardHeight = h)} onfloor={(h) => (floorHeight = h)} ontoggle={(id, expanded) => perform(['set-expanded', id, expanded ? 'true' : 'false'])}

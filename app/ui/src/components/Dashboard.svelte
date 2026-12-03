@@ -312,7 +312,7 @@
       </span>
       <span class="slot" style:left="{firstButton - 2 * SLOT}px"><HintButton icon="gearshape" system width={SLOT} hint={t('主页模块与设置')} label={t('主页模块与设置')} onclick={onsettings} /></span>
       <span class="slot" style:left="{firstButton - SLOT}px">
-        <HintButton icon="iphone" system width={SLOT} hint={t('在手机上看')} label={t('在手机上看')} onclick={() => onphone?.()} />
+        <HintButton icon="network" system width={SLOT} hint={t('网络访问')} label={t('网络访问')} onclick={() => onphone?.()} />
         <!-- On (同一个网络 or the public link): a green dot at its corner, as a module set up has after its name. -->
         {#if phoneOn}<span class="phone-on" aria-hidden="true"></span>{/if}
       </span>

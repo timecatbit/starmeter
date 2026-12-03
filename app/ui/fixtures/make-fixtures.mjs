@@ -762,7 +762,13 @@ function settingsPages(prefs) {
       [entry('选择同步文件夹…', { symbol: 'folder', action: ['choose-sync-folder'] })]),
   ];
   return [entry('外观', { symbol: 'circle.lefthalf.filled' }, appearance), entry('通用', { symbol: 'slider.horizontal.3' }, general),
-    entry('提醒', { symbol: 'bell' }, alerts), entry('数据', { symbol: 'externaldrive' }, data)];
+    entry('提醒', { symbol: 'bell' }, alerts), entry('数据', { symbol: 'externaldrive' }, data),
+    entry('Hub', { symbol: 'arrow.left.arrow.right' }, [
+      entry('自建 Hub', { symbol: 'server.rack', value: '未连接' }, [
+        entry('连接自建 Hub…', { symbol: 'server.rack', action: ['configure-hub'] }),
+        entry('查看部署说明', { symbol: 'arrow.up.right', href: 'https://github.com/timecatbit/starmeter/tree/main/docker/hub' }),
+      ]),
+    ])];
 }
 
 function moduleOptions(prefs, home) {

@@ -21,7 +21,7 @@ async function get<T>(path: string): Promise<T> {
   } catch {
     throw new PhoneProblem('连不上电脑：电脑可能睡着了、换了网络，或者已经停止手机查看');
   }
-  if (answer.status === 403) throw new PhoneProblem('链接已失效：在电脑上重新打开“在手机上看”，再扫一次码');
+  if (answer.status === 403) throw new PhoneProblem('链接已失效：在电脑上重新打开“网络访问 → 单设备”，再扫一次码');
   // Cloudflare's own answers when the public link has no computer behind it (530: the tunnel is down; 502–504 and
   // 52x: nothing answered through it). The computer's own server never sends these.
   if (answer.status === 530 || (answer.status >= 502 && answer.status <= 504) || (answer.status >= 520 && answer.status <= 527)) {

@@ -175,7 +175,7 @@ for (const [name, query] of [['with usage', '?guide'], ['while reading', '?fixtu
 test('English: the phone view and its public link', async ({ page }) => {
   const left = new Leftovers();
   await english(page, '?no-cloudflared');
-  await page.getByRole('button', { name: 'Phone view', exact: true }).click();
+  await page.getByRole('button', { name: 'Network access', exact: true }).click();
   await left.take(page, 'phone, not started');
   await page.getByRole('button', { name: 'Start', exact: true }).click();
   await expect(page.locator('.phone-page svg[role="img"]')).toBeVisible();
