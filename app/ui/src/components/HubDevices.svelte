@@ -22,7 +22,7 @@
       {#if hours.length>1}<svg viewBox="0 0 200 24" preserveAspectRatio="none" aria-label={t('今天')}><polyline points={hours.map((n,i)=>[200*i/(hours.length-1),22-20*n/Math.max(1,...hours)].join(',')).join(' ')} /></svg>{/if}
     </button>
   {:else}
-    <p>{t('还没有设备连上这个 Hub')}<br/>{t('在电脑的“设置 → Hub → 自建 Hub”填入地址与上报 Key，或在 Linux 服务器运行 starmeter agent init 接入。')}</p>
+    <p>{t('还没有设备连上这个 Hub')}<br/>{t('在桌面端的“设置 → Hub → 自建 Hub”填入地址与上报 Key，或在 Linux 服务器运行 starmeter agent init 接入。')}</p>
   {/each}
 </div>
 <style>

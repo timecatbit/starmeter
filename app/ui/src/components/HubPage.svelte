@@ -104,7 +104,7 @@
    </form>
   {:else}
    <div class="toolbar">
-    <nav><button aria-pressed={!live} onclick={()=>navigate(false)}>{t('电脑')}</button>
+    <nav><button aria-pressed={!live} onclick={()=>navigate(false)}>{t('设备')}</button>
     {#if status && status.liveInterval>0}<button aria-pressed={live} onclick={()=>navigate(true,device)}>{t('实时')}</button>{/if}</nav>
     <span class="health" class:bad={reader.trouble||reader.statsTrouble} role="status">
      {#if reader.trouble||reader.statsTrouble}{t('连不上 Hub · 正在重试')}{:else if status}
@@ -117,15 +117,15 @@
    {#if sharing && data && snap}
     <div class="share-box"><SharePage dashboard={data} project={snap.project??{name:'Starmeter',url:'https://github.com/timecatbit/starmeter'}} onback={()=>sharing=false} onheight={()=>{}}/></div>
    {:else if live && status}
-    {#if device}<button class="back" onclick={()=>navigate(true)}>← {t('全部电脑')} · {selected?.name??device}</button>{/if}
+    {#if device}<button class="back" onclick={()=>navigate(true)}>← {t('全部设备')} · {selected?.name??device}</button>{/if}
     <HubLive {status} {device} points={reader.points} events={reader.events}/>
    {:else if status}
-    {#if device}<button class="back" onclick={()=>navigate(false)}>← {t('全部电脑')}</button>
-      {#if selected}<HubDevice device={selected} live={status.liveInterval>0} admin={status.hubCanDelete} now={status.now} onlive={()=>navigate(true,device)} onremove={remove}/>{:else}<p>{t('找不到这台电脑')}</p>{/if}
+    {#if device}<button class="back" onclick={()=>navigate(false)}>← {t('全部设备')}</button>
+      {#if selected}<HubDevice device={selected} live={status.liveInterval>0} admin={status.hubCanDelete} now={status.now} onlive={()=>navigate(true,device)} onremove={remove}/>{:else}<p>{t('找不到这台设备')}</p>{/if}
     {/if}
     <section class="overview glass"><div><small>{rangeOptions.find(o=>o.action?.[1]===range)?.label??t('当天')} · Token</small><strong>{totals.tokens===null?'—':tokens(totals.tokens)}</strong></div>
      <div><small>{t('API 等值估算')}</small><b>{money(totals.cost)}</b></div><div><small>{t('请求')}</small><b>{totals.requests?.toLocaleString()??'—'}</b></div>
-     <p>{t('{n} 台电脑正在用 AI',{n:scope.filter(d=>d.online && d.state==='working').length})}</p>
+     <p>{t('{n} 台设备正在用 AI',{n:scope.filter(d=>d.online && d.state==='working').length})}</p>
     </section>
     {#if !device}<HubDevices devices={machines} {data} {range} now={status.now} choose={id=>navigate(false,id)}/>{/if}
     {#if data}

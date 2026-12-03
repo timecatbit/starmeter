@@ -39,7 +39,7 @@ async function hub(page: Page) {
   return state;
 }
 
-test('Computers, status polling, conditional snapshots, scoped live and background pause',async({page})=>{
+test('Devices, status polling, conditional snapshots, scoped live and background pause',async({page})=>{
   const h=await hub(page);
   await page.clock.install();
   await page.goto('/#l=en'); await expect(page.locator('.machine strong')).toHaveText(['Desktop','Legacy','Server']);
@@ -50,11 +50,11 @@ test('Computers, status polling, conditional snapshots, scoped live and backgrou
   await expect(page.locator('.machine .activity').first()).toContainText('Claude');expect(h.snapshots).toHaveLength(1);
   h.version++;await page.clock.runFor(5100);await expect.poll(()=>h.snapshots.length).toBe(2);
   await page.locator('.machine').first().click();await expect(page).toHaveURL(/device=Desktop/);
-  await page.getByRole('button',{name:'View this computer live'}).click();
+  await page.getByRole('button',{name:'View this device live'}).click();
   await expect(page).toHaveURL(/view=live/);await expect.poll(()=>h.calls.at(-1)?.get('watch')).toBe('1');expect(h.calls.at(-1)?.get('device')).toBe('Desktop');
   h.live=true;await page.clock.runFor(2100);await expect(page.locator('.plot p')).toContainText('2s');
   await page.reload();await expect(page.locator('.plot')).toBeVisible();
-  await page.getByRole('button',{name:'Computers',exact:true}).click();
+  await page.getByRole('button',{name:'Devices',exact:true}).click();
   await expect.poll(()=>h.calls.at(-1)?.get('watch')).toBe('0');
   await page.getByRole('button',{name:'Live',exact:true}).click();
   await expect(page.getByText('Older version · live view unavailable')).toBeVisible();
@@ -80,6 +80,8 @@ for(const lang of ['zh','zh-Hant','en']) for(const width of [360,1200]){
    await page.goto('/#view=live&l='+lang);
    await page.locator('input[type=password]').fill('test-password');await page.locator('form button').click();
    await expect(page.locator('.machine')).toHaveCount(3);await expect(page.locator('nav button')).toHaveCount(1);
+   const tabName = lang === 'en' ? 'Devices' : lang === 'zh-Hant' ? '設備' : '设备';
+   await expect(page.getByRole('button', {name: tabName, exact: true})).toHaveAttribute('aria-pressed', 'true');
    const grid = page.locator('.machines');
    await expect(grid).toHaveCSS('display','grid');
    const columns = await grid.locator('.machine').evaluateAll(cards => new Set(cards.map(card => card.getBoundingClientRect().left)).size);

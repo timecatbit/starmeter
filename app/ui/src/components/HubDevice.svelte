@@ -6,7 +6,7 @@
 <section class="glass detail">
  <div><h2>{device.name}</h2><small>{[device.os,device.arch,device.version && 'v'+device.version, t(device.online?'在线':'离线')].filter(Boolean).join(' · ')}</small>
  <p>{t('最后上传')} · {device.lastUsage ? new Date(device.lastUsage*1000).toLocaleString():'—'}</p></div>
- <div>{#if live}<button onclick={onlive}>{t('看这台的实时')}</button>{/if}
+ <div>{#if live}<button onclick={onlive}>{t('查看设备实时状态')}</button>{/if}
  {#if admin}<button onclick={onremove}>{t('移除设备')}</button>
  {#if now-device.lastSeen>30*86400}<small>{t('已离线超过 30 天')}</small>{/if}{/if}</div>
 </section>

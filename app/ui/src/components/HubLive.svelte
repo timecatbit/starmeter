@@ -34,7 +34,7 @@
  function colour(id:string){let hash=0;for(const ch of id)hash=(hash*31+ch.charCodeAt(0))>>>0;return 'hsl('+hash%360+' 72% 73%)';}
 </script>
 <section class="glass plot">
- <p>{current.length?t('实时 · 每 {n} 秒',{n:status.liveInterval}):eligible.length?t('正在连线 {n} 台电脑…',{n:eligible.length}):t('暂无可实时查看的电脑')}</p>
+ <p>{current.length?t('实时 · 每 {n} 秒',{n:status.liveInterval}):eligible.length?t('正在连线 {n} 台设备…',{n:eligible.length}):t('暂无可实时查看的设备')}</p>
  <strong>{current.length ? tokens(rate):'—'}</strong> <span>Token/s</span>
  <svg viewBox="0 0 600 112" preserveAspectRatio="none" role="img" aria-label={t('近 5 分钟输出速度')}>
    {#each [1,55,111] as y}<line x1="0" x2="600" y1={y} y2={y}/>{/each}
@@ -43,7 +43,7 @@
  <div class="legend"><span>−5 min</span>{#each series as s}<span style:color={colour(s.key)}>{s.name}</span>{/each}<span>{t('现在')}</span></div>
 </section>
 <div class="list glass">{#each devices as d (d.id)}
- <div><b>{d.name}</b><span>{!d.online?t('离线'):d.live==='unsupported'?t(d.liveReason==='swiftbar'?'SwiftBar 版不支持实时':'版本较旧，不支持实时'):d.live==='off'?t('这台电脑关闭了实时'):d.live==='starting'?t('正在连线…'):t('{n} 个会话',{n:d.runningSessions})}</span></div>
+ <div><b>{d.name}</b><span>{!d.online?t('离线'):d.live==='unsupported'?t(d.liveReason==='swiftbar'?'SwiftBar 版不支持实时':'版本较旧，不支持实时'):d.live==='off'?t('这台设备关闭了实时'):d.live==='starting'?t('正在连线…'):t('{n} 个会话',{n:d.runningSessions})}</span></div>
  {#if d.live==='on' && d.online}<small>{d.activeTools.map(toolName).join(' · ')} · {tokens(d.outputRate)} Token/s · {t('今天')} {d.today ? tokens(d.today.tokens):'—'} Token</small>{/if}
 {/each}</div>
 {#if events.length}<section class="glass list"><h2>{t('动态')}</h2>{#each events.slice().reverse() as e (e.seq)}
