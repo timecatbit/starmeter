@@ -290,7 +290,7 @@ fn percent_encode_segment(input: &str) -> String {
 
 /// Content hash of a device payload EXCLUDING volatile `updatedAt` and per-range `start`/`end` timestamps,
 /// so unchanged usage truly skips PUT and lets peers hit HTTP 304 Not Modified (`DAV-3`).
-fn stable_payload_digest(payload_bytes: &[u8]) -> String {
+pub fn stable_payload_digest(payload_bytes: &[u8]) -> String {
     if let Ok(Json::Object(mut obj)) = Json::parse(payload_bytes) {
         obj.remove("updatedAt");
         if let Some(ranges) = obj.get("ranges").and_then(Json::as_object) {

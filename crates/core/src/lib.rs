@@ -30,6 +30,7 @@ pub mod hub_sync;
 pub mod json;
 pub mod keys;
 pub mod lines;
+pub mod live_rate;
 pub mod menu_icons;
 pub mod module_rows;
 pub mod more_rows;
