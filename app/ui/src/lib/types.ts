@@ -3,6 +3,7 @@
 
 /** One row: a homepage row, a page's row, a module in the grid or a setting. Rows nest through `children`. */
 export interface Entry {
+  asOf?: number;
   label: string;
   children: Entry[];
   separator?: boolean;
@@ -171,7 +172,7 @@ export interface Dashboard {
   /** Per-device range summaries when >= 2 computers participate in sync, or all machines on Starmeter Hub. */
   deviceList?: {
     id: string; name: string; local?: boolean; fresh?: boolean; updatedAt?: number; tokens?: number; costUsd?: number | null;
-    online?: boolean; os?: string; arch?: string; version?: string; runningSessions?: number; outputRate?: number;
+    requests?: number; todayHours?: number[]; online?: boolean; os?: string; arch?: string; version?: string; runningSessions?: number; outputRate?: number;
   }[];
   /** Self-hosted Starmeter Hub live probe totals for the active device scope. */
   hubOnline?: number;
@@ -179,8 +180,6 @@ export interface Dashboard {
   /** Total online/known machines across the whole Hub regardless of active device filter (`HUB-21`). */
   hubOnlineAll?: number;
   hubTotalAll?: number;
-  hubRunning?: number;
-  hubOutputRate?: number;
   /** True when the current Hub session authenticated with write/agent key (allows removing retired devices). */
   hubCanDelete?: boolean;
   /** True when the Hub operator configured an optional view password (`STARMETER_HUB_VIEW_TOKEN`). */

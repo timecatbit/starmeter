@@ -92,7 +92,7 @@
               </div>
             {/each}
           {:else if e.detail}
-            <div class="plan-detail">{e.detail}</div>
+            <div class="plan-detail">{e.asOf?t('截至 {time}',{time:e.detail}):e.detail}</div>
           {/if}
         </div>
       </div>
@@ -106,6 +106,7 @@
       <div class="tile" class:enter={enter && !panel.reduceMotion} class:attention={e.attention} style:--order={plans.length + i}>
         <span class="tile-head"><Glyph image={e.image} template={e.template} symbol={e.symbol} size={15} {tint} /><span class="tile-name">{e.label}</span></span>
         <span class="tile-value num" class:pill={e.attention}>{state === null ? e.value ?? '' : t(state ? '已配置' : '未配置')}</span>
+        {#if e.asOf && e.detail}<small class="plan-detail">{t('截至 {time}',{time:e.detail})}</small>{/if}
       </div>
     {/each}
   </div>

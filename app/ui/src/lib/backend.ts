@@ -16,7 +16,7 @@ import type { ActionReceipt, Dashboard, HistoryPage, HistoryQuery, LiveAnswer, L
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 /** Served by a self-hosted Starmeter Hub (`starmeter-hub` injects `<meta name="starmeter-hub" content="1">` into index.html). */
 export const onHub = !inTauri && typeof document !== 'undefined' && !!document.querySelector('meta[name="starmeter-hub"]');
-/** On a phone (在手机上看) or self-hosted Hub: uses the unified PhoneStage web UI. */
+/** Remote web context used by shared controls such as SharePage. */
 export const onPhone = !inTauri && (onHub || (typeof location !== 'undefined' && /(^#|&)k=[0-9a-f]{32}/.test(location.hash)));
 /** Served by the phone server (outside the app, not the dev server, not Hub) without a key that opens it: a link cut
  *  short, or typed in by hand (a Tailscale address with the port alone). The page says so instead of an empty panel;
@@ -28,8 +28,7 @@ type Fixtures = typeof import('./fixtureBackend');
 let fixtures: Promise<Fixtures> | null = null;
 // A Hub or phone reads remote figures; only the dev server (and the tests on it) carries the fixtures; a release
 // build opened anywhere else has nothing to show.
-const browser = () => (fixtures ??= onHub ? import('./hubBackend')
-  : onPhone ? import('./phoneBackend')
+const browser = () => (fixtures ??= onPhone ? import('./phoneBackend')
   : import.meta.env.DEV ? import('./fixtureBackend') : Promise.reject(new Error('no backend outside the app')));
 
 /** A window event standing in for one of the app's (in a browser, where there is no app): its detail to `then`. */
