@@ -60,6 +60,10 @@ fn main() {
     }
 
     let mut logo_files = Vec::new();
+    let deepseek_logo = manifest_dir.join("../../assets/deepseek-logo.svg");
+    if deepseek_logo.is_file() {
+        logo_files.push(("deepseek.svg".to_string(), deepseek_logo));
+    }
     if let Ok(entries) = fs::read_dir(&logos_dir) {
         let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         paths.sort();
