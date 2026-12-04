@@ -2435,3 +2435,52 @@ test('STAGE-LOOK-LEGACY-1: legacy snapshot omitting style preserves #s=sketch an
   await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
   await expect(page.locator('.stage')).not.toHaveClass(/\blight\b/);
 });
+
+test('desktop live monitor and activity column stay aligned with no empty void when 7 sessions are running', async ({ page }) => {
+  const base = liveWork({ length: 1000, claudeEnds: 500, codexEnds: 500 });
+  await phone(page, { width: 1440, height: 900 }, '', {
+    live: (data: unknown) => {
+      const answer = base(data) as { at: number; turns: Record<string, number>; sessions?: { children: Array<Record<string, unknown>> } };
+      const template = answer.sessions?.children.find((s) => s.statusLight === 'new');
+      if (answer.sessions && template) {
+        const extra = Array.from({ length: 5 }, (_, i) => ({
+          ...structuredClone(template),
+          key: `extra-running-${i + 1}`,
+          label: `Active worker #${i + 1}`,
+        }));
+        answer.sessions.children = [
+          ...answer.sessions.children.filter((s) => s.statusLight === 'new'),
+          ...extra,
+          ...answer.sessions.children.filter((s) => s.statusLight !== 'new'),
+        ];
+        for (const s of extra) answer.turns[s.key as string] = answer.at - 120;
+      }
+      return answer;
+    },
+  });
+  await expect(page.locator('.stage .activity .session')).toHaveCount(7, { timeout: 6000 });
+  const seen = await page.evaluate(() => {
+    const rect = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
+    const lead = rect('.stage .lead');
+    const activity = rect('.stage .activity-box');
+    const feed = rect('.stage .activity > :last-child');
+    const sessions = document.querySelector<HTMLElement>('.stage .activity .sessions')!;
+    const cards = [...sessions.querySelectorAll<HTMLElement>('.session')].map((c) => c.getBoundingClientRect().height);
+    return {
+      leadBottom: lead.bottom,
+      activityBottom: activity.bottom,
+      feedBottom: feed.bottom,
+      activityHeight: activity.height,
+      sessionsScrollable: sessions.scrollHeight > sessions.clientHeight,
+      minCardHeight: Math.min(...cards),
+      feedHeight: feed.height,
+    };
+  });
+  // Both columns must end on the exact same line (no empty void under the live chart card).
+  expect(Math.abs(seen.leadBottom - seen.activityBottom)).toBeLessThanOrEqual(1);
+  expect(Math.abs(seen.feedBottom - seen.leadBottom)).toBeLessThanOrEqual(1);
+  expect(seen.activityHeight).toBeLessThanOrEqual(820);
+  expect(seen.sessionsScrollable).toBe(true);
+  expect(seen.minCardHeight).toBeGreaterThanOrEqual(70);
+  expect(seen.feedHeight).toBeGreaterThanOrEqual(110);
+});

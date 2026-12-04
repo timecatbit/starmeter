@@ -1148,13 +1148,21 @@
   .desk .monitor-box > :global(.monitor),
   .desk .monitor-box > :global(.plot) { flex: 1; display: flex; flex-direction: column; }
   .desk .rest { display: contents; }
-  .desk .activity-box { grid-column: 2; align-self: stretch; display: flex; flex-direction: column; margin-top: 6px; }
+  .desk .activity-box {
+    grid-column: 2;
+    align-self: stretch;
+    max-height: calc(var(--visible-h, 100dvh) - 72px - var(--safe-top) - 30px);
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    margin-top: 6px;
+  }
   .desk .activity-box > :global(.activity),
-  .desk .activity-box > :global(.details) { flex: 1; }
+  .desk .activity-box > :global(.details) { flex: 1; min-height: 0; }
   .desk .activity-box :global(.feed) { flex: 1; }
   /* Hub Live view: chart, device list (multi-device) and activity each occupy a full-width row cleanly stacked vertically. */
   .hub-stack.desk .lead { grid-column: 1 / -1; max-height: none; align-self: auto; }
-  .hub-stack.desk .activity-box { grid-column: 1 / -1; align-self: auto; margin-top: 18px; }
+  .hub-stack.desk .activity-box { grid-column: 1 / -1; max-height: none; align-self: auto; margin-top: 18px; }
   .hub-stack.side .scroll { overflow-y: auto; bottom: 0; height: auto; }
   .hub-stack.side .frame {
     display: flex;

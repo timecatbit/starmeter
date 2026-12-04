@@ -36,7 +36,7 @@
 <div class="activity">
   <div class="head"><span>{t(view.heading)}</span>{#if running.length}<span class="count num">{running.length}</span>{/if}</div>
   {#if shown.length && live.answered}
-    <div class="sessions">
+    <div class="sessions" class:many={shown.length > 3}>
       {#each shown as s (s.key)}
         {@const spent = liveTurnText(s)}
         <div class="session" class:ended={!s.running} in:fly={{ y: 10, duration: motion(400) }} data-tap={s.running ? 'turn' : null}>
@@ -106,6 +106,22 @@
   /* A computer's screen: the first heading's row as tall as the monitor's state line beside it, the first card under
      it on a line with the monitor's card. */
   :global(.stage.desk) .activity > .head:first-child { height: 24px; margin: 0 2px; }
+  :global(.stage.desk:not(.hub-stack)) .activity { min-height: 0; }
+  :global(.stage.desk:not(.hub-stack)) .sessions { flex: none; }
+  :global(.stage.desk:not(.hub-stack)) .sessions.many {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  :global(.stage.desk:not(.hub-stack)) .sessions.many > .session { flex: none; }
+  :global(.stage.desk:not(.hub-stack)) .feed {
+    flex: 1 1 110px;
+    min-height: 110px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  :global(.stage.desk:not(.hub-stack)) .feed.empty { min-height: 64px; flex: 1 0 64px; }
   .count { min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box; border-radius: 9px; font-size: 11px; line-height: 18px; text-align: center; color: #06281A; background: var(--good); }
   .sessions { display: flex; flex-direction: column; gap: 10px; }
   .session {

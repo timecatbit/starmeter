@@ -582,11 +582,22 @@ fn session_of(
     if events.is_empty() && now - record.changed > RUNNING {
         return None;
     }
+    let latest = events.last();
+    let prompts: Vec<f64> = record.prompts.unwrap_or_default().into_iter().filter(|&at| at <= now).collect();
+    let last_activity =
+        latest.map(|event| number(event, "timestamp")).into_iter().chain(prompts.last().copied()).reduce(f64::max);
+    // When a tool has no explicit running status (e.g., an orphaned Antigravity .db not in conversation_summaries.db),
+    // touching/checkpointing its WAL file on restart updates `record.changed` without any real new turn or event:
+    // require actual recent activity (within STALLED) so days-old dead conversations never pop up as running for 100+h.
     let running = match record.running {
         Some(said) => said && now - record.changed <= STALLED,
-        None => now - record.changed <= RUNNING,
+        None => now - record.changed <= RUNNING && last_activity.is_none_or(|at| now - at <= STALLED),
     };
-    let latest = events.last();
+    let effective_at = if !running && record.running.is_none() {
+        last_activity.filter(|&at| record.changed - at > STALLED).unwrap_or(record.changed)
+    } else {
+        record.changed
+    };
     let project = record
         .project
         .or_else(|| events.iter().rev().find_map(|event| text_of(event.get("project"))))
@@ -602,7 +613,6 @@ fn session_of(
     // Before the first prompt known (WorkBuddy's and Qoder's are read from the transcript's last half megabyte only),
     // and with none known, requests further apart than TURN_GAP are two turns, as before: a long history read without
     // its prompts would otherwise be one turn.
-    let prompts: Vec<f64> = record.prompts.unwrap_or_default().into_iter().filter(|&at| at <= now).collect();
     let mut prompt_index = 0usize;
     for event in &events {
         let at = number(event, "timestamp");
@@ -653,7 +663,7 @@ fn session_of(
         "title" => record.title.map_or(Json::Null, Json::from), "project" => project,
         "model" => latest.and_then(|event| text_of(event.get("model"))).map_or(Json::Null, Json::from),
         "effort" => effort, "context" => Json::Null,
-        "state" => if running { "running" } else { "waiting" }, "started" => started, "at" => record.changed,
+        "state" => if running { "running" } else { "waiting" }, "started" => started, "at" => effective_at,
         "turns" => Json::Array(last_turns(turns)),
         "spent" => object! {
             "requests" => requests, "cost" => cost, "unpriced" => unpriced,
@@ -881,7 +891,10 @@ impl Runtime {
             for record in records {
                 let changed = record.changed;
                 if let Some(session) = session_of(tool, module, record, now, price, ranges, zone) {
-                    found.push((changed, session));
+                    let effective = session.get("at").and_then(Json::number).unwrap_or(changed);
+                    if effective >= since || session.get("state") == Some(&Json::from("running")) {
+                        found.push((effective, session));
+                    }
                 }
             }
         }
@@ -1523,5 +1536,39 @@ mod reading {
         assert_eq!(done.running, Some(false), "cleared `IDLE` + `not_fully_idle=0` is idle");
         assert_eq!(dead.running, Some(false), "killed session is not running");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stale_wal_touch_on_orphaned_conversation_does_not_mark_it_running() {
+        use super::{Record, session_of};
+        use jiff::tz::TimeZone;
+        let now = 1_800_000_000.0;
+        let four_days_ago = now - 4.0 * 86_400.0;
+        let ranges = vec![("today".to_string(), now - 3600.0, now)];
+        let price = |_: &crate::json::Object| -> Option<f64> { None };
+        let ev = object! {
+            "timestamp" => four_days_ago, "model" => "gemini-4-carbon", "input" => 1000, "output" => 20,
+            "cached" => 0, "writes" => 0, "cost" => 0.05, "project" => "repo",
+        };
+        let touched = Record {
+            key: "antigravity:orphan-11-26".into(),
+            changed: now - 5.0,
+            events: vec![ev],
+            title: None,
+            project: None,
+            running: None,
+            prompts: Some(vec![four_days_ago - 10.0]),
+        };
+        let session = session_of("Gemini", "gemini", touched, now, &price, &ranges, &TimeZone::UTC).expect("session");
+        assert_eq!(
+            session.get("state"),
+            Some(&Json::from("waiting")),
+            "WAL/file mtime touch on a days-old conversation with no recent events must not mark it running"
+        );
+        assert_eq!(
+            session.get("at").and_then(Json::number),
+            Some(four_days_ago),
+            "at must fall back to the real last activity timestamp rather than the spurious WAL touch"
+        );
     }
 }
