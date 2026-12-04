@@ -58,9 +58,19 @@
   let { data, today = null, rangeOptions, reading = false, grouping = null, regrouping = false, sessions = null, view = 'cards', entries, problem = null,
     material = 'solid', sections, onrange, ongroup, onview, onshare }: {
     data: Dashboard;
-    /** A remote dashboard supplies its own monitor, activity and transport. The original sky,
-     * responsive frame, range picker, cards and subscriptions still render here. */
-    sections?: { toolbar: Snippet; headline: Snippet; activity: Snippet; footer: Snippet; rangePicker: Snippet; route: string; statistics: boolean; working: boolean };
+    /** A remote dashboard (Starmeter Hub) supplies its own toolbar, fleet/live panels and footer while sharing the
+     *  exact same starry sky, responsive two-column frame, aligned range/group pills, trend, cards and plans. */
+    sections?: {
+      toolbar: Snippet;
+      fleet?: Snippet;
+      headline?: Snippet;
+      activity?: Snippet;
+      footer: Snippet;
+      route: string;
+      statistics: boolean;
+      working: boolean;
+      scopeLabel?: string;
+    };
     /** The computer's background (实色, 磨砂, 玻璃): the panes' material here, over the sky. */
     material?: string;
     /** Today's figures from the homepage, for the monitor until the live view has its own. */
@@ -101,7 +111,7 @@
     kept = scroller.scrollTop = 0;
   });
   let raised = $state(false);
-  let headline: HTMLDivElement | undefined = $state();
+  let headline: HTMLElement | undefined = $state();
   let headlineAway = $state(false);
   $effect(() => {
     if (!headline || !scroller || wide) { headlineAway = false; return; }
@@ -394,7 +404,7 @@
       return { top: from, bottom: from + element.offsetHeight, height: element.offsetHeight };
     };
     const rect = (selector: string) => { const element = box.querySelector<HTMLElement>(selector); return element ? metric(element) : null; };
-    const words = rect('.stats-a .hero-words');
+    const alignRow = rect('.stats-a .ranges') ?? rect('.stats-a .hero-words');
     const rows = [...box.querySelectorAll<HTMLElement>('.stats-b .list > :is(.card, .session)')];
     const opened = rows.some((row) => row.classList.contains('open'));
     const boxes = rows.map(metric);
@@ -402,15 +412,16 @@
     const figures = rect('.stats-a .figures'), trend = rect('.stats-a .trend'), chart = rect('.stats-a .trend-chart'), list = rect('.stats-b .list');
     const after = first ? [...box.querySelectorAll<HTMLElement>('.stats-b :is(.card, .session, .panel, .plan, .tile)')]
       .map(metric).filter((r) => r.top >= first.bottom - 0.5) : [];
-    const gap = parseFloat(getComputedStyle(box.querySelector('.stats-a .hero') ?? box).rowGap) || 16;
+    const gap = parseFloat(getComputedStyle(box.querySelector('.stats-a .figures-part') ?? box).rowGap) || 16;
     const under = !!box.querySelector('.stats-a > :is(.shares, .part.fills)');
     // The columns as tall as what is in them.
     const left = box.querySelector<HTMLElement>('.stats-a')?.offsetHeight ?? 0, right = box.querySelector<HTMLElement>('.stats-b')?.offsetHeight ?? 0;
     if (!measuring) box.classList.remove('measuring');
 
-    // The tabs beside the range's words.
-    put('--words-top', words ? words.top - top : null);
-    put('--words-height', words ? words.height : null);
+    // Align the right grouping pills on the exact horizontal row of the left range pills (falling back to the estimate
+    // row in SwiftBar single-range mode where no range pills exist).
+    put('--words-top', alignRow ? alignRow.top - top : null);
+    put('--words-height', alignRow ? alignRow.height : null);
     // With a card opened, the cards' closed heights aren't there to read: the rest as it was.
     if (opened) return changed;
     put('--row', first ? first.height : null);
@@ -449,12 +460,12 @@
     settle();
     // Again whenever what is measured changes size (a card's note coming, the window, a list longer).
     const observer = new ResizeObserver(() => settle());
-    for (const element of box.querySelectorAll('.stats-a, .stats-b, .hero-words, .list, .list > *')) observer.observe(element);
+    for (const element of box.querySelectorAll('.stats-a, .stats-b, .hero-words, .ranges, .list, .list > *')) observer.observe(element);
     return () => { observer.disconnect(); cancelAnimationFrame(settling); };
   });
   $effect(() => {
     void shape; void statsBox;
-    if (sections || !desk) { place = { ...HOME }; placed = true; return; }
+    if (!desk) { place = { ...HOME }; placed = true; return; }
     const frame = requestAnimationFrame(() => untrack(() => {
       const box = statsBox;
       if (!box) return;
@@ -551,7 +562,7 @@
 
 <svelte:window bind:innerWidth={screenW} bind:innerHeight={screenH} />
 
-<div class="stage {layout} {pane}" class:stacked={!!sections} class:light={!panel.dark} class:sketch class:wide class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
+<div class="stage {layout} {pane}" class:light={!panel.dark} class:sketch class:wide class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
   style:--visible-h={visible ? `${visible}px` : null}
   style:--vp-top={effectiveTopInset ? `${effectiveTopInset}px` : null}>
   <div class="sky" aria-hidden="true">
@@ -610,47 +621,24 @@
         {/if}
       </header>
 
-      <section class="lead" style:--big="{big}px">
-        <div class="monitor-box" bind:this={headline}>
-          {#if sections}{@render sections.headline()}{:else}
-          <StageMonitor {live} today={today ?? (data.rangeKey === 'today' ? data : null)} {now} {chartHeight} least={desk ? 280 : 64} {intro} />
-          {/if}
-        </div>
-      </section>
+      {#if sections?.fleet}
+        <section class="hub-fleet" bind:this={headline}>{@render sections.fleet()}</section>
+      {:else}
+        <section class="lead" style:--big="{big}px">
+          <div class="monitor-box" bind:this={headline}>
+            {#if sections?.headline}{@render sections.headline()}{:else}
+            <StageMonitor {live} today={today ?? (data.rangeKey === 'today' ? data : null)} {now} {chartHeight} least={desk ? 280 : 64} {intro} />
+            {/if}
+          </div>
+        </section>
+      {/if}
 
       <section class="rest">
-        <div class="activity-box">{#if sections}{@render sections.activity()}{:else}<StageActivity {live} {now} carded={desk} />{/if}</div>
+        {#if !sections?.fleet}
+          <div class="activity-box">{#if sections?.activity}{@render sections.activity()}{:else}<StageActivity {live} {now} carded={desk} />{/if}</div>
+        {/if}
 
-        {#if sections}
-          {#if sections.statistics}
-            <section class="stats hub-stats">
-              <header class="hub-section-head">
-                <h2>{t('统计')}</h2>
-                {@render sections.rangePicker()}
-                {#if cache !== '—'}<span class="cache-summary">{t('缓存命中')} <strong>{cache}</strong></span>{/if}
-              </header>
-              {#if summary && valid.some((p) => p.tokens > 0)}
-                <div class="panel shares hub-shares" class:reading>
-                  <div class="panel-head"><span>{t('工具占比')}</span><span class="quiet">{t('按 Token')}</span></div>
-                  <StageRing {data} draw={intro} size={88} compact />
-                </div>
-              {/if}
-              <div class="hub-details">
-                {#if tabs.length > 1}
-                  <StagePills options={tabs} chosen={wantedGrouping} label={t('卡片分组')} onpick={pickTab} small />
-                {/if}
-                {@render providerList()}
-                {#if !cardList.length && !data.providers.length}<p class="note center">{t('此时段暂无调用')}</p>{/if}
-              </div>
-              {#if shownRows.length}
-                <section class="hub-services">
-                  <h2>{t('订阅与服务')}</h2>
-                  <div class="hub-service-list"><StagePlans {entries} enter={intro} /></div>
-                </section>
-              {/if}
-            </section>
-          {/if}
-        {:else}
+        {#if !sections || sections.statistics}
         <div class="stats" class:history-full={desk && showingHistory} bind:this={statsBox}>
           {#if desk && showingHistory}
             <div class="history-full-pane">
@@ -664,29 +652,30 @@
           <div class="stats-a" class:placing={!placed}>
             <div class="part figures-part" bind:this={boxes.a}>
             <div class="stats-head">{t('统计')}</div>
-            {#if rangeChoices.length > 1}
-              <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
-            {/if}
             {#if summary}
-              <div class="hero" class:reading>
-                <div class="hero-words">
+              <div class="hero hero-words" class:reading>
                 <div class="hero-label">
                   <!-- The range these figures are of: while another range picked is read, still this one. -->
                   <span class="range">{data.rangeLabel}</span>
                   <span class="sep">·</span>
                   <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
-                  {#if data.devices}<span class="devices">{t('含 {n} 台电脑', { n: data.devices + 1 })}</span>{/if}
+                  {#if sections?.scopeLabel}<span class="devices">{sections.scopeLabel}</span>
+                  {:else if data.devices}<span class="devices">{t('含 {n} 台电脑', { n: data.devices + 1 })}</span>{/if}
                 </div>
                 <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
-                </div>
-                <div class="figures">
-                  {#each figures as figure, i (i)}
-                    <div class="figure" style:--order={i}>
-                      <span class="figure-label">{figure.label}</span>
-                      <span class="figure-value"><StageNumber value={figure.value} count={intro} delay={120 + i * 80} /></span>
-                    </div>
-                  {/each}
-                </div>
+              </div>
+            {/if}
+            {#if rangeChoices.length > 1}
+              <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
+            {/if}
+            {#if summary}
+              <div class="figures" class:reading>
+                {#each figures as figure, i (i)}
+                  <div class="figure" style:--order={i}>
+                    <span class="figure-label">{figure.label}</span>
+                    <span class="figure-value"><StageNumber value={figure.value} count={intro} delay={120 + i * 80} /></span>
+                  </div>
+                {/each}
               </div>
               <div class="trend" class:reading>
                 <div class="trend-head"><span>{t('{unit} Token', { unit: data.chartUnit })}</span><span class="span num">{data.chartSpan}</span></div>
@@ -736,8 +725,8 @@
         </div>
         {/if}
         {#snippet providerList()}
-          <div class="list" data-tail={sections ? listed.length % 3 : undefined} class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
-            {#if !cardList.length && data.providers.length}<p class="note center">{t('此时段暂无调用')}</p>{/if}
+          <div class="list" class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
+            {#if !cardList.length}<p class="note center">{t('此时段暂无调用')}</p>{/if}
             {#each listed as p, i (p.id)}
               <StageCard {p} part={parts.get(p.id) ?? 0} order={i} enter={entering} open={opened.has(p.id)} glow={glowing.has(p.id)} ontoggle={() => toggleCard(p.id)} />
             {/each}
@@ -1041,51 +1030,18 @@
     margin-top: 6px;
   }
   .desk .monitor-box { flex: 1; display: flex; flex-direction: column; }
-  .desk .monitor-box > :global(.monitor) { flex: 1; }
+  .desk .monitor-box > :global(.monitor),
+  .desk .monitor-box > :global(.plot) { flex: 1; display: flex; flex-direction: column; }
   .desk .rest { display: contents; }
   .desk .activity-box { grid-column: 2; align-self: stretch; display: flex; flex-direction: column; margin-top: 6px; }
-  .desk .activity-box > :global(.activity) { flex: 1; }
+  .desk .activity-box > :global(.activity),
+  .desk .activity-box > :global(.details) { flex: 1; }
   .desk .activity-box :global(.feed) { flex: 1; }
   /* The two columns as tall as each other: the shorter one's blocks grow into what is left (the trend's chart most, then
      the plans and the tiles, the shares' ring, the cards), so both end on one line. */
   .desk .stats { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: var(--columns); column-gap: 28px; align-items: stretch; margin-top: 22px; }
-  .desk.stacked .lead, .desk.stacked .activity-box { grid-column: 1 / -1; max-height: none; }
-  .desk.stacked .activity-box { margin-top: 20px; }
-  .stacked.narrow .frame { max-width: 900px; }
-  .stacked .stats.hub-stats {
-    grid-column: 1 / -1;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 14px;
-    align-content: start;
-  }
-  .hub-section-head { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
-  .hub-section-head .cache-summary { margin-inline-start:auto; }
-  .hub-stats h2 { margin: 0; font-size: var(--fig-m); font-weight: 600; letter-spacing: -.015em; }
-  .cache-summary { font-size: var(--type-caption); color: var(--ink-2); }
-  .cache-summary strong { color: var(--ink); font-family: var(--rounded); font-variant-numeric: tabular-nums; }
-  .hub-details, .hub-services { display: grid; gap: 10px; min-width: 0; }
-  .hub-services { margin-top: 8px; }
-  .hub-details .list, .hub-service-list {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, max(280px, 30%)), 1fr));
-    gap: 10px;
-    align-items: start;
-  }
-  .hub-service-list { align-items: stretch; }
-  .hub-details { container: hub-cards / inline-size; }
-  @container hub-cards (min-width: 860px) {
-    .hub-details .list { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-    .hub-details .list > :global(.card) { grid-column: span 2; }
-    /* An odd card left after full rows: arrange the last four in pairs. Count only cards, so the model list's
-       Show more button always comes underneath. A single tool uses the whole width. */
-    .hub-details .list[data-tail="1"] > :global(.card:where(:nth-last-child(-n+4 of .card))),
-    .hub-details .list[data-tail="2"] > :global(.card:where(:nth-last-child(-n+2 of .card))) { grid-column: span 3; }
-    .hub-details .list[data-tail="1"] > :global(.card:only-of-type) { grid-column: 1 / -1; }
-  }
-  .hub-service-list :global(.plans), .hub-service-list :global(.tiles) { display: contents; }
-  .hub-details .list > :is(.more, .note) { grid-column: 1 / -1; }
-  .hub-stats :global(.card), .hub-services :global(.tile), .hub-services :global(.plan) { min-width: 0; }
+  .hub-fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin-top: 6px; }
+  .desk .hub-fleet { grid-column: 1 / -1; }
   .desk .stats.history-full { display: block; }
   .history-full-pane { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .history-full-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
@@ -1233,7 +1189,8 @@
   .ranges :global(.pills) { max-width: none; width: 100%; padding: 3px 18px; }
   .side .ranges, .desk .ranges { margin: 0; mask-image: none; -webkit-mask-image: none; }
   .side .ranges :global(.pills), .desk .ranges :global(.pills) { padding: 3px 0; }
-  .hero { position: relative; padding: 4px 0 2px; transition: opacity 0.35s; }
+  .hero-words { transition: opacity 0.35s; }
+  .hero { position: relative; padding: 0; transition: opacity 0.35s; }
   .reading { opacity: 0.45; }
   .hero-label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; color: var(--ink-2); }
   .range { color: var(--ink); font-weight: 600; }
@@ -1251,7 +1208,7 @@
     color: var(--ink);
     line-height: 1.1;
   }
-  .figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+  .figures { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 0; transition: opacity 0.35s; }
   .figure {
     padding: 10px 12px 11px;
     border-radius: 16px;
@@ -1286,11 +1243,9 @@
   .desk .ranges, .desk .tabs { display: flex; align-items: center; }
   .desk .ranges { height: 38px; }
   .desk .ranges > :global(*) { flex: 1; min-width: 0; }
-  /* The cards' tabs beside the range's words (its estimate), wherever those stand (with a row of ranges over them or
-     without, SwiftBar's panel giving its own range alone), so the cards under them start on the figures' line: the
-     three figures stand beside the first card, as tall as it (用户：我是说胶囊没对齐). The script measures both. */
-  .desk .tabs { justify-content: flex-start; margin-top: var(--words-top, 94px); height: var(--words-height, 60px); }
-  .desk .hero { display: flex; flex-direction: column; gap: 16px; padding: 0; }
+  /* Align right grouping pills horizontally with the left range pills (or with the estimate in SwiftBar single-range
+     mode) so left options & right options sit on one level bar, and the 3 KPI tiles start level with the first card. */
+  .desk .tabs { justify-content: flex-end; margin-top: var(--words-top, 118px); height: var(--words-height, 38px); }
   .desk .figures { margin-top: 0; }
   .desk .figure { box-sizing: border-box; min-height: var(--row, 0px); display: flex; flex-direction: column; justify-content: center; }
   .note { margin: -6px 0 0; font-size: 11.5px; color: var(--ink-3); text-align: center; }
@@ -1332,7 +1287,7 @@
     --lift: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 14px 32px -20px rgba(40, 60, 140, 0.35);
   }
   .stage:is(.frosted, .glass) :is(.trend, .panel, .figure, .turn-done),
-  .stage:is(.frosted, .glass) :global(:is(.card, .session, .plan, .tile, .feed)) {
+  .stage:is(.frosted, .glass) :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows)) {
     backdrop-filter: var(--pane-blur);
     -webkit-backdrop-filter: var(--pane-blur);
   }

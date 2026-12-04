@@ -58,7 +58,7 @@
 </div>
 
 <style>
-  .rate-chart { margin-top:8px; color:var(--ink-2); font-size:10px; }
-  canvas { display:block; width:100%; height:clamp(105px,16vh,168px); color:var(--ink); }
-  .axis { display:flex; justify-content:space-between; }
+  .rate-chart { flex: 1; display: flex; flex-direction: column; margin-top: 10px; color: var(--ink-2); font-size: 10px; }
+  canvas { display: block; width: 100%; flex: 1; min-height: clamp(120px, 18vh, 220px); color: var(--ink); }
+  .axis { display: flex; justify-content: space-between; margin-top: 2px; }
 </style>

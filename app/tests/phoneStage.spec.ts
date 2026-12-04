@@ -59,8 +59,8 @@ const box = async (page: Page, selector: string) => (await page.locator(selector
 
 test('网页版 is what a phone opens: portrait, balanced within the screen, its figures the computer\'s', async ({ page }) => {
   await phone(page);
-  // The order of importance, top to bottom: the bar, now (the monitor), what is happening, then the figures for a range.
-  const order = ['.stage .bar', '.stage .monitor', '.stage .activity', '.stage .ranges', '.stage .amount', '.stage .figures', '.stage .trend', '.stage .shares', '.stage .tabs', '.stage .card'];
+  // The order of importance, top to bottom: the bar, now (the monitor), what is happening, then the figures for a range (price above range pills).
+  const order = ['.stage .bar', '.stage .monitor', '.stage .activity', '.stage .amount', '.stage .ranges', '.stage .figures', '.stage .trend', '.stage .shares', '.stage .tabs', '.stage .card'];
   let last = -1;
   for (const selector of order) {
     const { y } = await box(page, selector);
@@ -1294,7 +1294,7 @@ test('网页版 on a computer\'s screen is laid on one grid, however many tools,
         state: box('.stage .monitor .state')!, body: box('.stage .monitor .body')!, head: box('.stage .activity > .head')!, first: box('.stage .activity .session')!,
         lead: box('.stage .lead')!, activity: box('.stage .activity-box')!, a: box('.stage .stats-a')!, b: box('.stage .stats-b')!,
         left: foot('.stage .stats-a > *'), right: foot('.stage .stats-b > *'),
-        words: box('.stage .hero-words')!, pills: box('.stage .tabs .pills')!, figures: box('.stage .figures')!, tile: box('.stage .figure')!, card: box('.stage .stats-b .card')!,
+        words: box('.stage .hero-words')!, ranges: box('.stage .ranges .pills')!, pills: box('.stage .tabs .pills')!, figures: box('.stage .figures')!, tile: box('.stage .figure')!, card: box('.stage .stats-b .card')!,
         trend: box('.stage .trend')!, snapped: document.querySelector<HTMLElement>('.stage .stats')!.dataset.snap !== undefined,
         // What stands in the cards' column under the first card: the capsules' tops and the cards' feet.
         tops: [...document.querySelectorAll('.stage .stats-b :is(.card, .panel, .plan, .tile)')].map((e) => e.getBoundingClientRect().top),
@@ -1314,12 +1314,13 @@ test('网页版 on a computer\'s screen is laid on one grid, however many tools,
     expect(Math.abs(seen.lead.right - seen.a.right), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.activity.left - seen.b.left), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.activity.right - seen.b.right), said).toBeLessThanOrEqual(1);
-    // The capsules' edges (用户：我是说胶囊没对齐……主要影响美观的就是一个个胶囊): the three figures beside the first
-    // card, on its line and as tall as it; the cards' tabs beside the range's estimate.
+    // The capsules' edges: the estimate stands above the range pills, left range options align horizontally with right
+    // grouping options, and the three figures stand beside the first card on its line and as tall as it.
+    expect(seen.words.bottom, said).toBeLessThanOrEqual(seen.ranges.top);
     expect(Math.abs(seen.figures.top - seen.card.top), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.figures.bottom - seen.card.bottom), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.tile.height - seen.card.height), said).toBeLessThanOrEqual(1);
-    expect(Math.abs((seen.words.top + seen.words.bottom) / 2 - (seen.pills.top + seen.pills.bottom) / 2), said).toBeLessThanOrEqual(1);
+    expect(Math.abs((seen.ranges.top + seen.ranges.bottom) / 2 - (seen.pills.top + seen.pills.bottom) / 2), said).toBeLessThanOrEqual(1);
     // The trend starts on the line of what follows the first card, and with cards enough beside it ends on a card's foot.
     const next = Math.min(...seen.tops.filter((top) => top >= seen.card.bottom - 0.5));
     if (Number.isFinite(next)) expect(Math.abs(seen.trend.top - next), said).toBeLessThanOrEqual(1);

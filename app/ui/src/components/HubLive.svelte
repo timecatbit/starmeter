@@ -111,20 +111,21 @@
 {/if}
 <style>
   .plot,.details,.identity,.readings {min-width:0}
+  .plot {display:flex;flex-direction:column}
   .plot-heading {display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-bottom:10px}
   .plot h2,.details h2 {margin:0;font-size:15px;line-height:1.4;font-weight:600;color:var(--ink)}
   .plot p {display:flex;align-items:center;gap:6px;margin:0;color:var(--ink-2);font-size:12px}
   .plot p i {width:6px;height:6px;border-radius:50%;background:var(--ink-3)}
-  .plot p.connected i {background:var(--good)}
-  .plot-body,.rows {background:var(--glass);border-radius:18px;box-shadow:inset 0 0 0 .5px var(--glass-edge)}
-  .plot-body {padding:clamp(14px,2vw,24px);border-radius:clamp(16px,2vw,26px)}
+  .plot p.connected i {background:var(--good);box-shadow:0 0 7px color-mix(in srgb,var(--good) 58%,transparent)}
+  .plot-body,.rows {background:var(--glass);border-radius:22px;box-shadow:inset 0 0 0 .5px var(--glass-edge),var(--lift)}
+  .plot-body {flex:1;display:flex;flex-direction:column;padding:clamp(16px,2.2vw,24px);border-radius:26px}
   .metric {display:flex;align-items:baseline;gap:8px}
-  .metric strong {font:600 clamp(40px,5vw,60px)/1.1 var(--rounded);letter-spacing:-.025em}
+  .metric strong {font:600 clamp(40px,5vw,60px)/1.1 var(--rounded);letter-spacing:-.025em;filter:drop-shadow(0 0 14px var(--halo))}
   .metric span,.metric-label,.row small,time {color:var(--ink-2);font-size:12px}
   .metric-label {margin-bottom:4px;overflow-wrap:anywhere}
-  .details {display:grid;grid-template-columns:minmax(0,1fr);gap:20px}
-  .details h2 {margin-bottom:8px}
-  .rows {padding:0 clamp(12px,2vw,22px)}
+  .details {display:flex;flex-direction:column;gap:18px}
+  .details h2 {margin-bottom:10px}
+  .rows {padding:4px clamp(14px,2vw,20px)}
   .row,.event {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 16px;font-size:13px;padding:11px 0;overflow-wrap:anywhere}
   .identity,.readings {display:grid;gap:3px}
   .readings {text-align:end}
