@@ -2273,3 +2273,106 @@ test('resting on a flat zero line, StageLiveChart stops idle redraws (R10-12)', 
   const after = Number(await canvas.getAttribute('data-draws') ?? '0');
   expect(after - before).toBeLessThanOrEqual(2);
 });
+
+test('STAGE-DRIFT-CLEAR-1: turning off 漂浮物 immediately clears tap-ring pixels on .taps overlay', async ({ page }) => {
+  await phone(page, { width: 1200, height: 800 }, '', { live: resting() });
+  const opaquePixels = () => page.evaluate(() => {
+    const c = document.querySelector<HTMLCanvasElement>('.stage canvas.taps');
+    if (!c || !c.width || !c.height) return 0;
+    const data = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+    let count = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] > 0) count++;
+    return count;
+  });
+  // Tap header to create a live tap ring on .taps overlay, then open appearance and disable 漂浮物 while visible.
+  await page.locator('.stage .bar .brand').click();
+  await expect.poll(opaquePixels).toBeGreaterThan(0);
+  await page.locator('.look-btn').click();
+  await page.locator('.look-menu').getByRole('switch').click();
+  await expect.poll(opaquePixels).toBe(0);
+  await expect(page.locator('.stage .sky canvas')).toHaveCount(0);
+  // Re-enable 漂浮物: tapping draws again and naturally fades back to 0.
+  await page.locator('.look-menu').getByRole('switch').click();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.stage .sky canvas')).toHaveCount(1);
+  await page.locator('.stage .bar .brand').click();
+  await expect.poll(opaquePixels).toBeGreaterThan(0);
+  await expect.poll(opaquePixels, { timeout: 3000 }).toBe(0);
+});
+
+test('STAGE-LOOK-FIRST-1 & STAGE-LOOK-AUTO-1: first-frame honors saved light/dark/sketch and 跟随设备 restores computer tracking', async ({ page }) => {
+  let computerTheme: 'dark' | 'light' = 'dark';
+  let sharedData: any = null;
+  await servePhone(page, PHONE_KEY, {
+    edit: (data) => {
+      sharedData = data;
+      data.snapshot.theme = computerTheme;
+      data.snapshot.preferences = { ...(data.snapshot.preferences ?? {}), theme: computerTheme };
+      data.snapshot.style = 'standard';
+    },
+  });
+  // Inject STARMETER_LOOK as the real phone server does.
+  await page.route((u) => u.pathname === '/', async (route) => {
+    const res = await route.fetch();
+    const html = await res.text();
+    const injected = html.replace('<script src="/first-frame.js">', `<script>window.STARMETER_LOOK=${JSON.stringify({ theme: computerTheme, style: 'standard' })};</script><script src="/first-frame.js">`);
+    await route.fulfill({ response: res, body: injected });
+  });
+
+  await page.goto('/#k=' + PHONE_KEY);
+  await expect(page.locator('.stage')).not.toHaveClass(/\blight\b/);
+
+  // 1. Manually pick 浅色, then reload with main module paused so we inspect frame 1 (first-frame.js) BEFORE Svelte mounts.
+  await page.locator('.look-btn').click();
+  await page.locator('.look-menu').getByRole('radio', { name: '浅色' }).click();
+  await expect(page.locator('.stage')).toHaveClass(/\blight\b/);
+
+  let releaseMain!: () => void;
+  const holdMain = new Promise<void>((r) => { releaseMain = r; });
+  await page.route('**/src/main.ts*', async (route) => {
+    await holdMain;
+    await route.continue();
+  });
+  const nav = page.goto('/#k=' + PHONE_KEY, { waitUntil: 'domcontentloaded' });
+  await expect.poll(() => page.evaluate(() => ({
+    theme: document.documentElement.dataset.theme ?? '',
+    meta: document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content ?? '',
+  }))).toEqual({ theme: 'light', meta: '#DCE3FF' });
+  releaseMain();
+  await nav;
+  await page.unroute('**/src/main.ts*');
+  await expect(page.locator('.stage')).toHaveClass(/\blight\b/);
+
+  // 2. Pick 手绘 and confirm frame 1 paints ivory paper before mount.
+  await page.locator('.look-btn').click();
+  await page.locator('.look-menu').getByRole('radio', { name: '手绘' }).click();
+  await expect(page.locator('.stage')).toHaveClass(/\bsketch\b/);
+  let releaseSketch!: () => void;
+  const holdSketch = new Promise<void>((r) => { releaseSketch = r; });
+  await page.route('**/src/main.ts*', async (route) => {
+    await holdSketch;
+    await route.continue();
+  });
+  const navSketch = page.goto('/#k=' + PHONE_KEY, { waitUntil: 'domcontentloaded' });
+  await expect.poll(() => page.evaluate(() => ({
+    theme: document.documentElement.dataset.theme ?? '',
+    style: document.documentElement.dataset.style ?? '',
+    meta: document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content ?? '',
+  }))).toEqual({ theme: 'light', style: 'sketch', meta: '#fdfaf4' });
+  releaseSketch();
+  await navSketch;
+  await page.unroute('**/src/main.ts*');
+  await expect(page.locator('.stage')).toHaveClass(/\bsketch\b/);
+
+  // 3. Click 跟随设备: immediately restores computer's dark standard theme, then follows computer switching to light on reload.
+  await page.locator('.look-btn').click();
+  await page.locator('.look-menu').getByRole('radio', { name: '跟随设备' }).click();
+  await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
+  await expect(page.locator('.stage')).not.toHaveClass(/\blight\b/);
+  computerTheme = 'light';
+  sharedData.snapshot.theme = 'light';
+  sharedData.snapshot.preferences = { ...(sharedData.snapshot.preferences ?? {}), theme: 'light' };
+  await page.reload();
+  await expect(page.locator('.stage')).toHaveClass(/\blight\b/);
+  await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
+});

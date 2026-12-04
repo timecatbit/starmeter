@@ -12,15 +12,32 @@
     // The page's storage on its own (STAGE-15): refused (a private window) or spoilt, the colours are still painted.
     var kept = {};
     try { kept = JSON.parse(localStorage.getItem('starmeter.edges') || 'null') || {}; } catch (e) { kept = {}; }
+    var saved = null;
+    try { saved = localStorage.getItem('starmeter.stage.theme'); } catch (e) { saved = null; }
     var look = window.STARMETER_LOOK;
     var top, mid, bottom, theme;
-    if (look) {
+    if (saved === 'light' || saved === 'dark' || saved === 'sketch') {
+      var savedSketch = saved === 'sketch';
+      theme = savedSketch ? 'light' : saved;
+      var savedDark = theme === 'dark';
+      var savedPaper = '#fdfaf4';
+      if (savedSketch) {
+        top = savedPaper; mid = savedPaper; bottom = savedPaper;
+        root.dataset.style = 'sketch';
+      } else {
+        top = savedDark ? '#1F3A7A' : '#DCE3FF';
+        mid = savedDark ? '#0E1D4C' : '#EEF0FF';
+        bottom = savedDark ? '#050A24' : '#F7F6FF';
+        delete root.dataset.style;
+      }
+      try { localStorage.setItem('starmeter.style', savedSketch ? 'sketch' : 'standard'); } catch (e) { /* this load only */ }
+    } else if (look) {
       theme = look.theme;
       var dark = theme === 'dark' || (theme !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
       var sketch = look.style === 'sketch';
       var paper = dark ? '#1f2924' : '#fdfaf4';
-      if (sketch) { top = paper; mid = paper; bottom = paper; }
-      else { top = dark ? '#1F3A7A' : '#DCE3FF'; mid = dark ? '#0E1D4C' : '#EEF0FF'; bottom = dark ? '#050A24' : '#F7F6FF'; }
+      if (sketch) { top = paper; mid = paper; bottom = paper; root.dataset.style = 'sketch'; }
+      else { top = dark ? '#1F3A7A' : '#DCE3FF'; mid = dark ? '#0E1D4C' : '#EEF0FF'; bottom = dark ? '#050A24' : '#F7F6FF'; delete root.dataset.style; }
       // The look itself too, so the page's first drawing is in it (style.svelte.ts reads this).
       try { localStorage.setItem('starmeter.style', sketch ? 'sketch' : 'standard'); } catch (e) { /* this load only */ }
     } else {

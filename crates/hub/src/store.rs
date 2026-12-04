@@ -652,14 +652,8 @@ impl HubStore {
                 continue;
             }
             let output = summary.get("outputTokens").and_then(Json::number).unwrap_or(0.0);
-            let input = summary.get("inputTokens").and_then(Json::number).unwrap_or(0.0);
-            let cached = summary
-                .get("cachedInputTokens")
-                .or_else(|| summary.get("cacheReadTokens"))
-                .and_then(Json::number)
-                .unwrap_or(0.0);
-            let cache_inputs = (input + cached).max(cached);
-            let cache = if cache_inputs > 0.0 && cached > 0.0 { Some((cached / cache_inputs).min(1.0)) } else { None };
+            let (cached, cache_inputs) = cache_counts(summary);
+            let cache = if cache_inputs > 0.0 { Some((cached / cache_inputs).min(1.0)) } else { None };
             let unpriced = summary.get("unpricedRequests").and_then(Json::number).unwrap_or(0.0).round() as i64;
             let cost = dashboard::summary_cost_value(summary).and_then(Json::number);
             let credits = summary.get("credits").and_then(Json::number);
@@ -676,12 +670,7 @@ impl HubStore {
                     let mr = m.get("requests").and_then(Json::number).unwrap_or(0.0).round() as i64;
                     let mo = m.get("outputTokens").and_then(Json::number).unwrap_or(0.0);
                     let mc = dashboard::summary_cost_value(m).and_then(Json::number);
-                    let mi = m.get("inputTokens").and_then(Json::number).unwrap_or(0.0);
-                    let mcached = m
-                        .get("cachedInputTokens")
-                        .or_else(|| m.get("cacheReadTokens"))
-                        .and_then(Json::number)
-                        .unwrap_or(0.0);
+                    let (mcached, mcache_inputs) = cache_counts(m);
                     if mt > 0.0 {
                         let share = if tokens > 0.0 { (mt / tokens).min(1.0) } else { 0.0 };
                         models.push((mt, object! { "name" => mname, "tokens" => mt, "share" => share }.into()));
@@ -695,7 +684,7 @@ impl HubStore {
                         acc.has_cost = true;
                     }
                     acc.cached += mcached;
-                    acc.cache_inputs += (mi + mcached).max(mcached);
+                    acc.cache_inputs += mcache_inputs;
                     *acc.by_tool.entry(tool_label(source)).or_default() += mt;
                 }
             }
@@ -742,11 +731,7 @@ impl HubStore {
                     })
                     .collect();
                 tools_breakdown.sort_by(|a, b| b.0.total_cmp(&a.0));
-                let cache = if acc.cache_inputs > 0.0 && acc.cached > 0.0 {
-                    Some((acc.cached / acc.cache_inputs).min(1.0))
-                } else {
-                    None
-                };
+                let cache = if acc.cache_inputs > 0.0 { Some((acc.cached / acc.cache_inputs).min(1.0)) } else { None };
                 let accent = model_accent(&mname);
                 let mut obj = object! {
                     "id" => format!("model:{mname}"),
@@ -949,6 +934,21 @@ fn device_today_hours(usage_obj: &Object, last_usage_at: f64, now: f64) -> Vec<i
         cur += 3600;
     }
     series
+}
+
+/// Extracts `(cache_read, cache_eligible_inputs)` matching `crates/core/src/dashboard.rs` (`HUB-CACHE-INPUT-1`).
+fn cache_counts(obj: &Object) -> (f64, f64) {
+    let num = |k: &str| obj.get(k).and_then(Json::number).unwrap_or(0.0).max(0.0);
+    let cached = [num("cacheReadInputTokens"), num("cachedInputTokens"), num("cacheReadTokens")]
+        .into_iter()
+        .find(|&v| v > 0.0)
+        .unwrap_or(0.0);
+    let inputs = if obj.get("cacheEligibleInputTokens").is_some_and(|v| !v.is_null()) {
+        num("cacheEligibleInputTokens")
+    } else {
+        num("inputTokens")
+    };
+    (cached, inputs)
 }
 
 #[derive(Default)]
@@ -1192,6 +1192,174 @@ mod chart_tests {
         assert_eq!(positions.last().and_then(Json::number), Some(1.0));
         assert_eq!(chart.histories["claude"], vec![Json::Int(0), Json::Int(0), Json::Int(30), Json::Int(12)]);
         assert_eq!(chart.histories["codex"], vec![Json::Int(0), Json::Int(0), Json::Int(20), Json::Int(12)]);
+    }
+
+    #[test]
+    fn cache_hit_rate_uses_cache_eligible_inputs_without_double_counting() {
+        let dir = std::env::temp_dir().join(format!("starmeter-hub-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = HubStore::open(&dir).unwrap();
+        let zone = jiff::tz::TimeZone::system();
+        let now = 1_800_050_000.0;
+        let (today_start, _) = starmeter_core::range_usage::range_bounds("today", now, &zone);
+        let today_day = starmeter_core::tally::local_day(now, &zone);
+
+        let upload = |dev_id: &str, name: &str, sources: Object| {
+            store
+                .upsert_usage(
+                    &UsageInput {
+                        device_id: dev_id.into(),
+                        name: name.into(),
+                        os: "macos".into(),
+                        arch: "arm64".into(),
+                        version: "6.0.39".into(),
+                        usage_payload: object! {
+                            "schema" => 1,
+                            "device" => dev_id,
+                            "name" => name,
+                            "updatedAt" => now,
+                            "ranges" => object! {
+                                "today" => object! {
+                                    "start" => today_start,
+                                    "end" => now,
+                                    "day" => today_day.as_str(),
+                                    "sources" => sources,
+                                }
+                            }
+                        },
+                        balances: None,
+                        subscriptions: None,
+                    },
+                    now,
+                )
+                .unwrap();
+        };
+
+        // Device A: 270/300 (90%) on claude, 0/100 (0%) on codex, missing cache inputs on qoder.
+        upload(
+            "dev-a",
+            "Mac A",
+            object! {
+                "claude" => object! {
+                    "summary" => object! {
+                        "totalTokens" => 400,
+                        "inputTokens" => 300,
+                        "cacheEligibleInputTokens" => 300,
+                        "cacheReadInputTokens" => 270,
+                        "outputTokens" => 100,
+                        "requests" => 3,
+                        "estimatedCostUsd" => 1.0,
+                    },
+                    "models" => Json::Array(vec![
+                        object! {
+                            "model" => "claude-sonnet-4-5",
+                            "totalTokens" => 400,
+                            "inputTokens" => 300,
+                            "cacheEligibleInputTokens" => 300,
+                            "cacheReadInputTokens" => 270,
+                            "outputTokens" => 100,
+                            "requests" => 3,
+                            "estimatedCostUsd" => 1.0,
+                        }.into()
+                    ])
+                },
+                "codex" => object! {
+                    "summary" => object! {
+                        "totalTokens" => 120,
+                        "inputTokens" => 100,
+                        "cacheEligibleInputTokens" => 100,
+                        "cachedInputTokens" => 0,
+                        "outputTokens" => 20,
+                        "requests" => 1,
+                        "estimatedCostUsd" => 0.2,
+                    },
+                    "models" => Json::Array(vec![
+                        object! {
+                            "model" => "gpt-5",
+                            "totalTokens" => 120,
+                            "inputTokens" => 100,
+                            "cacheEligibleInputTokens" => 100,
+                            "cachedInputTokens" => 0,
+                            "outputTokens" => 20,
+                            "requests" => 1,
+                            "estimatedCostUsd" => 0.2,
+                        }.into()
+                    ])
+                },
+                "qoder" => object! {
+                    "summary" => object! {
+                        "totalTokens" => 0,
+                        "requests" => 2,
+                        "credits" => 5.0,
+                    }
+                }
+            },
+        );
+
+        // Device B: 90/100 (90%) on claude.
+        upload(
+            "dev-b",
+            "Mac B",
+            object! {
+                "claude" => object! {
+                    "summary" => object! {
+                        "totalTokens" => 110,
+                        "inputTokens" => 100,
+                        "cacheEligibleInputTokens" => 100,
+                        "cacheReadInputTokens" => 90,
+                        "outputTokens" => 10,
+                        "requests" => 1,
+                        "estimatedCostUsd" => 0.3,
+                    },
+                    "models" => Json::Array(vec![
+                        object! {
+                            "model" => "claude-sonnet-4-5",
+                            "totalTokens" => 110,
+                            "inputTokens" => 100,
+                            "cacheEligibleInputTokens" => 100,
+                            "cacheReadInputTokens" => 90,
+                            "outputTokens" => 10,
+                            "requests" => 1,
+                            "estimatedCostUsd" => 0.3,
+                        }.into()
+                    ])
+                }
+            },
+        );
+
+        // Combined tool snapshot: claude = (270+90)/(300+100) = 0.9, codex = 0/100 = 0.0, qoder = null.
+        let snap_all = store.snapshot("today", "tool", None, now, None, |_| None).unwrap();
+        let providers = snap_all.get("dashboard").and_then(|d| d.get("providers")).and_then(Json::as_array).unwrap();
+        fn find<'a>(list: &'a [Json], id: &str) -> &'a Json {
+            list.iter().find(|p| p.get("id").and_then(Json::as_str) == Some(id)).unwrap()
+        }
+        let claude = find(providers, "claude");
+        assert!((claude.get("cache").and_then(Json::number).unwrap() - 0.9).abs() < 1e-6);
+        assert_eq!(claude.get("cacheInputs").and_then(Json::number), Some(400.0));
+        let codex = find(providers, "codex");
+        assert_eq!(codex.get("cache").and_then(Json::number), Some(0.0));
+        assert_eq!(codex.get("cacheInputs").and_then(Json::number), Some(100.0));
+        let qoder = find(providers, "qoder");
+        assert!(qoder.get("cache").is_none_or(Json::is_null));
+
+        // Combined model snapshot: claude-sonnet-4-5 = 0.9, gpt-5 = 0.0.
+        let snap_model = store.snapshot("today", "model", None, now, None, |_| None).unwrap();
+        let cards = snap_model.get("dashboard").and_then(|d| d.get("cards")).and_then(Json::as_array).unwrap();
+        let m_claude = find(cards, "model:claude-sonnet-4-5");
+        assert!((m_claude.get("cache").and_then(Json::number).unwrap() - 0.9).abs() < 1e-6);
+        assert_eq!(m_claude.get("cacheInputs").and_then(Json::number), Some(400.0));
+        let m_gpt = find(cards, "model:gpt-5");
+        assert_eq!(m_gpt.get("cache").and_then(Json::number), Some(0.0));
+        assert_eq!(m_gpt.get("cacheInputs").and_then(Json::number), Some(100.0));
+
+        // Single-device snapshot: dev-b claude = 90/100 = 0.9.
+        let snap_b = store.snapshot("today", "tool", Some("dev-b"), now, None, |_| None).unwrap();
+        let prov_b = snap_b.get("dashboard").and_then(|d| d.get("providers")).and_then(Json::as_array).unwrap();
+        let claude_b = find(prov_b, "claude");
+        assert!((claude_b.get("cache").and_then(Json::number).unwrap() - 0.9).abs() < 1e-6);
+        assert_eq!(claude_b.get("cacheInputs").and_then(Json::number), Some(100.0));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -10,13 +10,13 @@ export const toolName = (id: string) => toolNames[id] ?? id;
 export interface Device {
   id: string; name: string; os: string; arch: string; version: string; online: boolean; lastSeen: number; lastUsage: number;
   state: string; runningSessions: number; activeTools: string[]; outputRate: number; next: number;
-  live: 'on' | 'starting' | 'off' | 'unsupported'; liveReason?: string;
+  live: 'on' | 'starting' | 'standby' | 'off' | 'unsupported'; liveReason?: string;
   today?: {day: string; tokens: number; outputTokens: number; requests: number; costUsd?: number};
 }
 export interface Point {t: number; device: string; rate: number; tools: Record<string,number>}
 export interface Activity {seq: number; t: number; device: string; name: string; kind: 'online'|'offline'|'working'|'idle'; tools: string[]}
 export interface HubStatus {
-  now: number; usageVersion: number; heartbeat: number; liveInterval: number; devices: Device[];
+  now: number; today?: string; usageVersion: number; heartbeat: number; liveInterval: number; devices: Device[];
   hubCanDelete: boolean; hubAuthProtected: boolean; samples?: {seq: number; points: Point[]}; events?: Activity[];
 }
 

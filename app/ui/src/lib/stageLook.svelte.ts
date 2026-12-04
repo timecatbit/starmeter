@@ -29,11 +29,14 @@ export const stageLook = $state<{ theme: StageThemeChoice; drift: boolean }>({
   drift: readDrift(),
 });
 
-/** Choose the web view's appearance: 深色, 浅色 or 手绘. Applied immediately and persisted in this browser. */
-export function setStageTheme(next: 'dark' | 'light' | 'sketch') {
+/** Choose the web view's appearance: 跟随设备 (auto), 深色, 浅色 or 手绘. Applied immediately and persisted in this browser. */
+export function setStageTheme(next: StageThemeChoice) {
   stageLook.theme = next;
-  try { localStorage.setItem(THEME_KEY, next); } catch {}
-  applyStageTheme(next);
+  try {
+    if (next === 'auto') localStorage.removeItem(THEME_KEY);
+    else localStorage.setItem(THEME_KEY, next);
+  } catch {}
+  if (next !== 'auto') applyStageTheme(next);
 }
 
 /** Apply an explicit web theme choice to panel.theme, document dataset and sketch style. */

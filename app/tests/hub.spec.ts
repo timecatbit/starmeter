@@ -21,10 +21,12 @@ async function hub(page: Page, dashboardOverride = (): Record<string, unknown> =
       state.calls.push(url.searchParams);
       if (state.down) return route.fulfill({ status: 503, body: '{}' });
       const now = Date.now() / 1000;
+      const d = new Date(now * 1000);
+      const todayDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       const devices = Array.from({ length: state.deviceCount }, (_, i) => ['Desktop', 'Legacy', 'Server'][i] ?? 'Device ' + (i + 1)).map((name, i) => ({
         id: name, name, os: i === 0 ? 'macos' : 'linux', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now,
         state: state.working ? 'working' : 'idle', runningSessions: state.working ? 1 : 0, activeTools: state.working ? ['claude'] : [], outputRate: 42, next: 2,
-        today: { day: '2026-12-03', tokens: 123456, costUsd: 1.42, requests: 14 }, live: i === 1 ? 'unsupported' : state.live ? 'on' : 'starting',
+        today: { day: todayDay, tokens: 123456, costUsd: 1.42, requests: 14 }, live: i === 1 ? 'unsupported' : state.live ? 'on' : 'starting',
       }));
       if (state.offlineSince) {
         for (const device of devices) {
@@ -405,3 +407,109 @@ for (const width of [360, 1280]) {
     expect(await page.locator('.hub').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   });
 }
+
+test('HUB-LIVE-DAY-1, HUB-LIVE-SCOPE-1, HUB-FLEET-COUNT-1 and STAGE-LOOK-CLIP-1 regressions', async ({ page }) => {
+  const now = Date.now() / 1000;
+  const fmt = (sec: number) => {
+    const dt = new Date(sec * 1000);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  };
+  const todayDay = fmt(now);
+  const yesterdayDay = fmt(now - 86400);
+
+  let mode: 'live-day' | 'fleet-count' = 'live-day';
+  await page.route('**/api/v1/**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/status')) {
+      const scoped = url.searchParams.get('device') ?? '';
+      if (mode === 'live-day') {
+        const devices = [
+          {
+            id: 'desk', name: 'Desk', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now,
+            state: 'working', runningSessions: 1, activeTools: ['claude'], outputRate: 12, next: 2,
+            live: !scoped || scoped === 'desk' ? 'on' : 'standby',
+            today: { day: todayDay, tokens: 100, outputTokens: 20, requests: 10, costUsd: 1 },
+          },
+          {
+            id: 'notebook', name: 'Notebook', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now,
+            state: 'idle', runningSessions: 0, activeTools: [], outputRate: 4, next: 2,
+            live: !scoped || scoped === 'notebook' ? 'on' : 'standby',
+            today: { day: todayDay, tokens: 200, outputTokens: 30, requests: 20, costUsd: 2 },
+          },
+          {
+            id: 'stale', name: 'OldNode', os: 'linux', arch: 'amd64', version: '6.0.39', online: false, lastSeen: now - 86400, lastUsage: now - 86400,
+            state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10,
+            live: 'off',
+            today: { day: yesterdayDay, tokens: 9000, outputTokens: 500, requests: 900, costUsd: 90 },
+          },
+        ];
+        return route.fulfill({
+          json: {
+            now, today: todayDay, heartbeat: 10, liveInterval: 2, usageVersion: 1, hubCanDelete: false, hubAuthProtected: false,
+            devices,
+            ...(url.searchParams.get('watch') === '1' ? { samples: { seq: 1, points: [] }, events: [] } : {}),
+          },
+        });
+      }
+      const devices = [
+        { id: 'desk', name: 'Desk', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now, state: 'working', runningSessions: 1, activeTools: ['claude'], outputRate: 10, next: 10, live: 'standby', today: { day: todayDay, tokens: 100, outputTokens: 20, requests: 10, costUsd: 1 } },
+        { id: 'box', name: 'Box', os: 'linux', arch: 'amd64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now, state: 'working', runningSessions: 1, activeTools: ['claude'], outputRate: 10, next: 10, live: 'standby', today: { day: todayDay, tokens: 100, outputTokens: 20, requests: 10, costUsd: 1 } },
+        { id: 'idle-mac', name: 'IdleMac', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now, state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10, live: 'standby', today: { day: todayDay, tokens: 50, outputTokens: 10, requests: 5, costUsd: 0.5 } },
+      ];
+      return route.fulfill({ json: { now, today: todayDay, heartbeat: 10, liveInterval: 2, usageVersion: 1, hubCanDelete: false, hubAuthProtected: false, devices } });
+    }
+    if (url.pathname.endsWith('/snapshot')) {
+      return route.fulfill({
+        headers: { etag: '"1"' },
+        json: { ...demo.snapshot, theme: 'dark', appearance: 'frosted', dashboard: { ...demo.dashboards.today, rangeKey: 'today', deviceScope: url.searchParams.get('device') ?? 'all' } },
+      });
+    }
+    return route.fulfill({ status: 404 });
+  });
+  await page.route((u) => u.pathname === '/', async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, body: (await res.text()).replace('<head>', '<head><meta name="starmeter-hub" content="1">') });
+  });
+
+  // 1. HUB-LIVE-DAY-1: Combined live KPIs exclude yesterday's offline device ($3, 300 tokens, 30 requests, not $93 / 930).
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.goto('/#view=live&l=zh');
+  await expect(page.locator('.live-kpi').nth(2)).toContainText('$3.00');
+  await expect(page.locator('.live-kpi').nth(3)).toContainText('300');
+  await expect(page.locator('.live-kpi').nth(3)).toContainText('30 请求');
+  await expect(page.locator('.details .row').nth(2)).not.toContainText('今天');
+  // Scoping to the yesterday offline device shows — instead of yesterday's $90.
+  await page.locator('.details .row').nth(2).click();
+  await expect(page.locator('.live-kpi').nth(2)).toContainText('—');
+  await expect(page.locator('.live-kpi').nth(3)).toContainText('—');
+
+  // 2. HUB-LIVE-SCOPE-1: Directly opening #view=live&device=desk shows Notebook as 未选中 (not 这台设备关闭了实时).
+  await page.goto('/#view=live&device=desk&l=zh');
+  const notebookRow = page.locator('.details .row').nth(1);
+  await expect(notebookRow).toContainText('未选中');
+  await expect(notebookRow).not.toContainText('这台设备关闭了实时');
+  await notebookRow.click();
+  await expect(notebookRow).toContainText('4 Token/s');
+
+  // 3. HUB-FLEET-COUNT-1: Fleet heading working count always reflects all visible rows, even when a working or idle device is selected.
+  mode = 'fleet-count';
+  await page.goto('/#l=zh');
+  await expect(page.locator('.fleet-head')).toContainText('2 台设备正在用 AI');
+  await page.locator('.machine').first().click();
+  await expect(page.locator('.fleet-head')).toContainText('2 台设备正在用 AI');
+  await page.locator('.machine').nth(2).click();
+  await expect(page.locator('.fleet-head')).toContainText('2 台设备正在用 AI');
+
+  // 4. STAGE-LOOK-CLIP-1: Appearance popover stays strictly inside viewport on mobile (320-430px & rotated, zh & en).
+  for (const [lang, width, height] of [['zh', 320, 740], ['zh', 390, 844], ['en', 414, 896], ['en', 430, 932], ['zh', 844, 390]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto('/#l=' + lang);
+    await page.locator('.look-btn').click();
+    const menu = page.locator('.look-menu');
+    await expect(menu).toBeVisible();
+    const box = (await menu.boundingBox())!;
+    expect(box.x, `${lang} ${width}x${height} left`).toBeGreaterThanOrEqual(7);
+    expect(box.x + box.width, `${lang} ${width}x${height} right`).toBeLessThanOrEqual(width - 7);
+    await page.keyboard.press('Escape');
+  }
+});

@@ -254,6 +254,7 @@
     }
     // A phone keeps the computer's theme for its next load: until the computer answers, that one, not the phone's own.
     if (onPhone && snapshot?.theme) keepTheme(snapshot.theme);
+    if (onPhone && snapshot) followStyle(snapshot.style ?? 'standard');
     const theme = snapshot?.theme ?? (onPhone ? keptTheme() : 'system'), material = snapshot?.appearance ?? 'solid';
     panel.theme = theme;
     if (theme === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = theme;

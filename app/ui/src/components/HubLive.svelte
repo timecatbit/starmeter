@@ -28,8 +28,21 @@
   const onlineCount = $derived(devices.filter((d) => d.online).length);
   const workingCount = $derived(devices.filter((d) => d.online && d.state === 'working').length);
   const sessionCount = $derived(devices.reduce((sum, d) => sum + (d.online ? d.runningSessions : 0), 0));
+  const expectedToday = $derived.by(() => {
+    if (status.today) return status.today;
+    const d = new Date(status.now * 1000);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  });
+  /** Matches Hub stats date freshness (`HUB-LIVE-DAY-1`): exclude previous-day heartbeats while keeping today's offline usage. */
+  function freshToday(d: (typeof devices)[number]) {
+    const row = d.today;
+    if (!row || !row.day) return null;
+    if (row.day !== expectedToday) return null;
+    if (status.now - d.lastSeen > 2 * 86400) return null;
+    return row;
+  }
   const todayStats = $derived.by(() => {
-    const list = devices.map((d) => d.today).filter((row): row is NonNullable<typeof row> => !!row);
+    const list = devices.map(freshToday).filter((row): row is NonNullable<typeof row> => !!row);
     const hasCost = list.some((r) => r.costUsd != null);
     const hasTokens = list.some((r) => r.tokens != null);
     const hasReq = list.some((r) => r.requests != null);
@@ -189,6 +202,7 @@
         <h2>{t('设备列表')}</h2>
         <div class="rows">
           {#each listDevices as d (d.id)}
+            {@const dayUsage = freshToday(d)}
             <button
               type="button"
               class="row"
@@ -204,21 +218,23 @@
                     : d.live === 'unsupported'
                       ? t(d.liveReason === 'swiftbar' ? 'SwiftBar 版不支持实时' : '版本较旧，不支持实时')
                       : d.live === 'off'
-                        ? t('这台设备关闭了实时')
-                        : d.live === 'starting'
-                          ? t('正在连线…')
-                          : t('{n} 个会话', { n: d.runningSessions })}
-                  {#if d.online && d.live === 'on' && d.activeTools.length}
+                        ? t(status.liveInterval === 0 || d.liveReason === 'hub_disabled' ? 'Hub 关闭了实时' : '这台设备关闭了实时')
+                        : d.live === 'standby'
+                          ? t('未选中')
+                          : d.live === 'starting'
+                            ? t('正在连线…')
+                            : t('{n} 个会话', { n: d.runningSessions })}
+                  {#if d.online && (d.live === 'on' || d.live === 'standby') && d.activeTools.length}
                     · {d.activeTools.map(toolName).join(' · ')}
                   {/if}
                 </small>
               </div>
-              {#if d.today || (d.online && d.live === 'on')}
+              {#if dayUsage || (d.online && d.live === 'on')}
                 <div class="readings">
                   {#if d.online && d.live === 'on' && status.now - d.lastSeen <= 3 * d.next}
                     <b>{tokens(d.outputRate)} <small>Token/s</small></b>
                   {/if}
-                  {#if d.today}<small>{t('今天')} {tokens(d.today.tokens)} Token</small>{/if}
+                  {#if dayUsage}<small>{t('今天')} {tokens(dayUsage.tokens)} Token</small>{/if}
                 </div>
               {/if}
             </button>

@@ -503,7 +503,17 @@
       document.documentElement.removeEventListener('pointerleave', leave);
     };
   });
-  onDestroy(() => cancelAnimationFrame(frame));
+  onDestroy(() => {
+    cancelAnimationFrame(frame);
+    if (overlay) {
+      const top = overlay.getContext('2d');
+      if (top) {
+        top.setTransform(1, 0, 0, 1, 0, 0);
+        top.clearRect(0, 0, overlay.width, overlay.height);
+      }
+      overlayDrawn = false;
+    }
+  });
   // Started and stopped as the page shows and hides; with reduced motion, one still frame.
   $effect(() => {
     void asleep; void still; void look;

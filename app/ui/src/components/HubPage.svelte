@@ -29,6 +29,7 @@
   const showUsage = $derived(!!status && (device ? !!selected :
     machines.length > 0 || !!data?.providers.some((p) => p.available && p.tokens > 0)));
   const working = $derived(scope.filter((d) => d.online && d.state === 'working').length);
+  const fleetWorking = $derived(machines.filter((d) => d.online && d.state === 'working').length);
   const onlineCount = $derived(machines.filter((d) => d.online).length);
   const waiting: Dashboard = { date: '', dates: [], providers: [], rangeKey: '', rangeLabel: '', chartUnit: '', chartSpan: '', chartStatus: '' };
   const displayedRange = $derived(data?.rangeKey ?? range);
@@ -197,9 +198,9 @@
       <div class="fleet-head">
         <div class="fleet-title">
           <h2>{t('设备')}</h2>
-          {#if working > 0}
+          {#if fleetWorking > 0}
             <span class="fleet-pill active">
-              <i class="on"></i>{t('{n} 台设备正在用 AI', { n: working })}
+              <i class="on"></i>{t('{n} 台设备正在用 AI', { n: fleetWorking })}
             </span>
           {:else if machines.length > 0}
             <span class="fleet-pill">{t('全部 {n} 台', { n: machines.length })}</span>

@@ -1457,10 +1457,59 @@ mod tests {
             .unwrap();
         assert_eq!(dev_a_on.get("live").and_then(Json::as_str), Some("on"));
 
-        // Watching dev-a must not accelerate another live-capable device dev-d.
+        // Watching dev-a must not accelerate another live-capable device dev-d, and status must mark dev-d "standby"
+        // (distinct from "off" for dev-b, "unsupported" for legacy dev-c, and "hub_disabled" when Hub turns live off).
         let rd = live.on_heartbeat(mk("dev-d", "Node D", None, Some(true)), 163.0);
         assert_eq!(rd.mode, "normal");
         assert_eq!(rd.next, 10);
+        let st_scoped = live.status(true, false, None, Some("dev-a"), false, false, 164.0);
+        let dev_d_status = st_scoped
+            .get("devices")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .find(|d| d.get("id").and_then(Json::as_str) == Some("dev-d"))
+            .unwrap();
+        assert_eq!(dev_d_status.get("live").and_then(Json::as_str), Some("standby"));
+        let mut hub_off = LiveState::new(10, 0, Vec::new());
+        hub_off.on_heartbeat(mk("dev-e", "Node E", None, Some(true)), 164.0);
+        let st_hub_off = hub_off.status(false, false, None, None, false, false, 165.0);
+        let dev_e = st_hub_off.get("devices").and_then(Json::as_array).unwrap().first().unwrap();
+        assert_eq!(dev_e.get("live").and_then(Json::as_str), Some("off"));
+        assert_eq!(dev_e.get("liveReason").and_then(Json::as_str), Some("hub_disabled"));
+
+        // HUB-LIVE-DAY-1: status excludes yesterday's heartbeat `today` summary while retaining today's offline summary.
+        let zone = jiff::tz::TimeZone::system();
+        let now_ts = 1_800_050_000.0;
+        let today_str = starmeter_core::tally::local_day(now_ts, &zone);
+        let yesterday_str = starmeter_core::tally::local_day(now_ts - 86400.0, &zone);
+        let mut day_live = LiveState::new(10, 2, Vec::new());
+        let mut pkt_today_offline = mk("offline-today", "Offline Today", None, Some(true));
+        pkt_today_offline.today = Some(TodaySummary {
+            day: today_str.clone(),
+            tokens: 200,
+            output_tokens: 40,
+            cost_usd: Some(2.0),
+            requests: 20,
+        });
+        day_live.on_heartbeat(pkt_today_offline, now_ts - 600.0);
+        let mut pkt_yesterday = mk("offline-yesterday", "Offline Yesterday", None, Some(true));
+        pkt_yesterday.today = Some(TodaySummary {
+            day: yesterday_str,
+            tokens: 9000,
+            output_tokens: 1000,
+            cost_usd: Some(90.0),
+            requests: 900,
+        });
+        day_live.on_heartbeat(pkt_yesterday, now_ts - 86400.0);
+        let st_day = day_live.status(false, false, None, None, false, false, now_ts);
+        assert_eq!(st_day.get("today").and_then(Json::as_str), Some(today_str.as_str()));
+        let day_devs = st_day.get("devices").and_then(Json::as_array).unwrap();
+        let d_today = day_devs.iter().find(|d| d.get("id").and_then(Json::as_str) == Some("offline-today")).unwrap();
+        assert_eq!(d_today.get("online").and_then(Json::as_bool), Some(false));
+        assert_eq!(d_today.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer), Some(200));
+        let d_yest = day_devs.iter().find(|d| d.get("id").and_then(Json::as_str) == Some("offline-yesterday")).unwrap();
+        assert!(d_yest.get("today").is_none(), "yesterday heartbeat today summary must be excluded");
 
         // 4. Watcher expires after 20s (163 + 21 = 184) -> back to normal 10s.
         let ra_back = live.on_heartbeat(mk("dev-a", "Node A", Some("rev1"), Some(true)), 184.0);

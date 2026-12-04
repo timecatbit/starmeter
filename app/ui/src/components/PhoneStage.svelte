@@ -195,19 +195,49 @@
   );
   let lookOpen = $state(false);
   let lookWrap: HTMLDivElement | undefined = $state();
+  let lookBtn: HTMLButtonElement | undefined = $state();
+  let lookMenuEl: HTMLDivElement | undefined = $state();
+  let lookPos = $state<{ top: number; left: number } | null>(null);
+  function positionLookMenu() {
+    if (!lookBtn) return;
+    const btn = lookBtn.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const margin = 8;
+    const width = Math.min(lookMenuEl?.offsetWidth || 228, vw - margin * 2);
+    const left = Math.max(margin, Math.min(btn.right - width, vw - margin - width));
+    lookPos = { top: Math.round(btn.bottom + 8), left: Math.round(left) };
+  }
   $effect(() => {
-    if (!lookOpen) return;
+    if (!stageLook.drift && tapLayer) {
+      const ctx = tapLayer.getContext('2d');
+      if (ctx) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, tapLayer.width, tapLayer.height);
+      }
+    }
+  });
+  $effect(() => {
+    if (!lookOpen) { lookPos = null; return; }
+    void screenW; void screenH; void lookMenuEl;
+    positionLookMenu();
+    const frame = requestAnimationFrame(() => positionLookMenu());
     const onPointerDown = (event: PointerEvent) => {
       if (lookWrap && !lookWrap.contains(event.target as Node)) lookOpen = false;
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') lookOpen = false;
     };
+    const onMove = () => positionLookMenu();
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onMove);
+    window.addEventListener('orientationchange', onMove);
     return () => {
+      cancelAnimationFrame(frame);
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onMove);
+      window.removeEventListener('orientationchange', onMove);
     };
   });
   const driftLook = $derived(sketch ? (panel.dark ? 'sketch-dark' : 'sketch-light') : panel.dark ? 'dark' : 'light');
@@ -640,7 +670,7 @@
           <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4" /><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" /></svg>
         </button>
         <div class="look-wrap" bind:this={lookWrap}>
-          <button type="button" class="look-btn" class:open={lookOpen} aria-label={t('外观')} title={t('外观')}
+          <button type="button" class="look-btn" class:open={lookOpen} bind:this={lookBtn} aria-label={t('外观')} title={t('外观')}
             aria-expanded={lookOpen} aria-haspopup="dialog" onclick={() => (lookOpen = !lookOpen)}>
             <svg width="17" height="17" viewBox="0 0 20 20" class:light={!panel.dark && !sketch} aria-hidden="true">
               <circle cx="10" cy="10" r="6.5" />
@@ -648,12 +678,21 @@
             </svg>
           </button>
           {#if lookOpen}
-            <div class="look-menu" role="dialog" aria-label={t('外观')}>
-              <div class="look-row">
-                <span class="look-label">{t('主题')}</span>
-                <div class="look-choices" role="radiogroup" aria-label={t('主题')}>
+            <div class="look-menu" bind:this={lookMenuEl} role="dialog" aria-label={t('外观')}
+              style:top={lookPos ? `${lookPos.top}px` : undefined}
+              style:left={lookPos ? `${lookPos.left}px` : undefined}>
+              <div class="look-row" role="radiogroup" aria-label={t('主题')}>
+                <div class="look-head">
+                  <span class="look-label">{t('主题')}</span>
+                  {#if !sections}
+                    <button type="button" class="look-auto" role="radio" aria-checked={stageLook.theme === 'auto'}
+                      onclick={() => setStageTheme('auto')}>{t('跟随设备')}</button>
+                  {/if}
+                </div>
+                <div class="look-choices">
                   {#each [['dark', '深色'], ['light', '浅色'], ['sketch', '手绘']] as const as [key, label] (key)}
-                    <button type="button" class="look-choice" role="radio" aria-checked={activeTheme === key}
+                    <button type="button" class="look-choice" role="radio"
+                      aria-checked={sections ? activeTheme === key : stageLook.theme === key}
                       onclick={() => setStageTheme(key)}>{t(label)}</button>
                   {/each}
                 </div>
@@ -1246,11 +1285,11 @@
   .look-btn svg.light { transform: rotate(180deg); }
   .look-btn.open { background: var(--glass-strong); }
   .look-menu {
-    position: absolute;
-    z-index: 25;
-    right: 0;
-    top: calc(100% + 8px);
-    min-width: 214px;
+    position: fixed;
+    z-index: 40;
+    min-width: 224px;
+    max-width: calc(100vw - 16px);
+    box-sizing: border-box;
     padding: 12px 14px;
     border-radius: 18px;
     background: var(--bubble);
@@ -1263,6 +1302,29 @@
     color: var(--ink);
   }
   .look-row { display: flex; flex-direction: column; gap: 7px; }
+  .look-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .look-auto {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ink-2);
+    background: var(--glass);
+    box-shadow: inset 0 0 0 0.5px var(--line);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.2s, color 0.2s;
+  }
+  .look-auto[aria-checked='true'] {
+    background: var(--pill);
+    box-shadow: 0 1px 6px var(--pill-glow);
+    color: var(--ink);
+    font-weight: 600;
+  }
   .look-toggle-row { flex-direction: row; align-items: center; justify-content: space-between; padding-top: 8px; border-top: 1px solid var(--line-faint); }
   .look-label { font-size: 12px; font-weight: 500; color: var(--ink-2); }
   .look-choices {
@@ -1528,7 +1590,8 @@
     background-size: 100% 100%, 360px 360px;
     box-shadow: inset 0 0 0 1.3px var(--separator), inset 0 1px 0 var(--sheen-edge), var(--sheet-shadow);
   }
-  .stage.sketch .look-choice[aria-checked='true'] { box-shadow: inset 0 0 0 1.4px var(--coral); }
+  .stage.sketch .look-choice[aria-checked='true'],
+  .stage.sketch .look-auto[aria-checked='true'] { box-shadow: inset 0 0 0 1.4px var(--coral); }
   .stage.sketch .turn-done { background: var(--paper); }
   .stage.sketch .bar.raised { background: var(--paper); box-shadow: inset 0 -1px var(--separator); }
   /* The wobble filter on what stands still only (worked out again whenever what it covers is drawn): the live chart draws

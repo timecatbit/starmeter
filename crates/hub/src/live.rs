@@ -3,8 +3,10 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+use starmeter_core::devices::range_is_fresh;
 use starmeter_core::json::{Json, Object};
 use starmeter_core::object;
+use starmeter_core::tally::local_day;
 
 pub const LEGACY_ONLINE_TIMEOUT_SECS: f64 = 300.0;
 const WATCH_TTL_SECS: f64 = 20.0;
@@ -504,6 +506,9 @@ impl LiveState {
             *name_counts.entry(d.name.to_ascii_lowercase()).or_default() += 1;
         }
 
+        let zone = jiff::tz::TimeZone::system();
+        let hub_today = local_day(now, &zone);
+
         let mut devices_json: Vec<Json> = Vec::with_capacity(sorted.len());
         for d in &sorted {
             let online = Self::is_online(d, now);
@@ -515,14 +520,18 @@ impl LiveState {
                 d.name.clone()
             };
             let wants = self.wants_live_for(&d.id, now);
-            let live_status = if !d.protocol_new || d.live_reason.as_deref() == Some("swiftbar") {
-                "unsupported"
-            } else if !d.live_capable || self.live_interval_secs == 0 {
-                "off"
-            } else if wants && online {
-                if d.live_confirmed { "on" } else { "starting" }
+            let (live_status, effective_reason) = if !d.protocol_new || d.live_reason.as_deref() == Some("swiftbar") {
+                ("unsupported", d.live_reason.as_deref())
+            } else if self.live_interval_secs == 0 {
+                ("off", Some("hub_disabled"))
+            } else if !d.live_capable {
+                ("off", d.live_reason.as_deref().or(Some("disabled")))
+            } else if !online {
+                ("off", None)
+            } else if wants {
+                (if d.live_confirmed { "on" } else { "starting" }, None)
             } else {
-                "off"
+                ("standby", None)
             };
 
             let mut obj = object! {
@@ -545,10 +554,13 @@ impl LiveState {
                 "live" => live_status,
                 "next" => d.last_next as i64,
             };
-            if let Some(reason) = &d.live_reason {
-                obj.insert("liveReason", reason.as_str());
+            if let Some(reason) = effective_reason {
+                obj.insert("liveReason", reason);
             }
-            if let Some(today) = &d.today {
+            if let Some(today) = &d.today
+                && !today.day.is_empty()
+                && range_is_fresh(&object! { "day" => today.day.as_str() }, "today", d.last_seen, now)
+            {
                 let mut t = object! {
                     "day" => today.day.as_str(),
                     "tokens" => today.tokens,
@@ -565,6 +577,7 @@ impl LiveState {
 
         let mut out = object! {
             "now" => now,
+            "today" => hub_today,
             "usageVersion" => self.usage_version as i64,
             "heartbeat" => self.heartbeat_secs as i64,
             "liveInterval" => self.live_interval_secs as i64,
