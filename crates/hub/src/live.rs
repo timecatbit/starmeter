@@ -3,17 +3,18 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use starmeter_core::devices::{range_is_fresh, today_window_end};
+use starmeter_core::devices::{calendar_range_validity_in_zone, range_is_fresh, today_window_end};
 use starmeter_core::json::{Json, Object};
 use starmeter_core::object;
 use starmeter_core::tally::local_day;
+use starmeter_core::time::days_from_civil;
 
 pub const LEGACY_ONLINE_TIMEOUT_SECS: f64 = 300.0;
 const WATCH_TTL_SECS: f64 = 20.0;
 const FRESH_TTL_SECS: f64 = 20.0;
 const SEND_USAGE_COOLDOWN_SECS: f64 = 30.0;
 const FRESH_USAGE_STALE_SECS: f64 = 60.0;
-/// Persist heartbeats at most every 26s during steady state (<= 2 writes per 50s, yet < 35s online timeout).
+/// Persist normal-mode heartbeats at most every 26s during steady state (<= 2 writes per 50s, < 35s online timeout).
 const DB_WRITE_INTERVAL_SECS: f64 = 26.0;
 const SAMPLE_RETENTION_SECS: f64 = 300.0;
 const MAX_SAMPLES: usize = 20_000;
@@ -91,6 +92,21 @@ pub struct UsageTodayWindow {
     pub day_end: Option<f64>,
     pub tz: Option<String>,
     pub summary: Option<TodaySummary>,
+    /// Measurement timestamp of the usage snapshot (`ranges.today.end` or `payload.updatedAt`), for `HUB-LIVE-SAMPLE-1`.
+    pub sample_at: Option<f64>,
+}
+
+/// Compact heartbeat-owned live state persisted to SQLite (`HUB-LIVE-RESTART-1`, `HUB-LIVE-WRITE-1`).
+/// Kept strictly disjoint from usage-owned fields so concurrent heartbeat and usage writes never clobber each other.
+#[derive(Clone, Debug, Default)]
+pub struct HeartbeatPersist {
+    pub protocol_new: bool,
+    pub live_capable: bool,
+    pub live_reason: Option<String>,
+    pub last_next: u64,
+    pub today: Option<TodaySummary>,
+    pub today_at: f64,
+    pub today_sample_at: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -106,6 +122,7 @@ pub struct HeartbeatPacket {
     pub output_rate: f64,
     pub tool_rates: BTreeMap<String, f64>,
     pub today: Option<TodaySummary>,
+    pub today_sample_at: Option<f64>,
     pub usage_rev: Option<String>,
     /// `Some(true)` = supports & allows live; `Some(false)` = new protocol but live disabled or unsupported (e.g. SwiftBar);
     /// `None` = legacy client without new heartbeat protocol.
@@ -140,12 +157,14 @@ pub struct DeviceSeed {
     pub last_next: Option<u64>,
     pub today: Option<TodaySummary>,
     pub today_at: f64,
+    pub today_sample_at: f64,
     pub usage_today_day: Option<String>,
     pub usage_today_start: Option<f64>,
     pub usage_today_end: Option<f64>,
     pub usage_today_tz: Option<String>,
     pub usage_today: Option<TodaySummary>,
     pub usage_today_at: f64,
+    pub usage_sample_at: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -172,12 +191,14 @@ struct DeviceLive {
     tool_rates: BTreeMap<String, f64>,
     today: Option<TodaySummary>,
     today_at: f64,
+    today_sample_at: f64,
     usage_today_day: Option<String>,
     usage_today_start: Option<f64>,
     usage_today_end: Option<f64>,
     usage_today_tz: Option<String>,
     usage_today: Option<TodaySummary>,
     usage_today_at: f64,
+    usage_sample_at: f64,
     stored_usage_rev: Option<String>,
     last_send_usage_at: f64,
     was_online: bool,
@@ -226,6 +247,68 @@ fn resolve_day_end(start: f64, day_end: Option<f64>, tz: Option<&str>) -> f64 {
     today_window_end(&probe, start)
 }
 
+fn clamp_sample_at(sample_at: Option<f64>, fallback: f64) -> f64 {
+    match sample_at.filter(|v| v.is_finite() && *v > 0.0) {
+        Some(ts) if ts <= fallback + 600.0 => ts,
+        _ => fallback,
+    }
+}
+
+fn parse_civil_utc_midnight(day: &str) -> Option<f64> {
+    let mut parts = day.trim().split('-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    let d: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some((days_from_civil(y, m, d) * 86400) as f64)
+}
+
+/// Checks whether two today windows represent the same local calendar day (so older retransmissions don't regress counts).
+pub fn same_local_day_window(
+    day_a: Option<&str>,
+    start_a: Option<f64>,
+    day_b: Option<&str>,
+    start_b: Option<f64>,
+) -> bool {
+    if let (Some(sa), Some(sb)) = (start_a, start_b) {
+        return (sa - sb).abs() <= 60.0;
+    }
+    if let (Some(da), Some(db)) = (day_a.filter(|s| !s.is_empty()), day_b.filter(|s| !s.is_empty())) {
+        return da == db;
+    }
+    false
+}
+
+/// Resolves the device's current local calendar day and `[start, dayEnd)` bounds at `now` from its known IANA timezone
+/// or inferred fixed UTC offset from `(usage_today_day, usage_today_start)` (`HUB-LIVE-DAY-1`).
+fn known_device_today_at(d: &DeviceLive, now: f64) -> Option<(String, f64, f64)> {
+    let tz_name = d.usage_today_tz.as_deref().or_else(|| d.today.as_ref().and_then(|t| t.tz.as_deref()));
+    if let Some(name) = tz_name
+        && let Ok(zone) = jiff::tz::TimeZone::get(name.trim())
+    {
+        let day = local_day(now, &zone);
+        let (start, _) = starmeter_core::range_usage::range_bounds("today", now, &zone);
+        let (vf, vu) = calendar_range_validity_in_zone("today", start, &zone);
+        return Some((day, vf, vu));
+    }
+    if let (Some(u_day), Some(u_start)) = (d.usage_today_day.as_deref(), d.usage_today_start)
+        && let Some(utc_mid) = parse_civil_utc_midnight(u_day)
+    {
+        let offset = utc_mid - u_start;
+        if (-43_200.0..=50_400.0).contains(&offset) {
+            let local_secs = (now + offset).floor() as i64;
+            let local_days = local_secs.div_euclid(86400);
+            let (y, m, day_num) = starmeter_core::py::civil_from_days(local_days);
+            let day = format!("{y:04}-{m:02}-{day_num:02}");
+            let start = (local_days * 86400) as f64 - offset;
+            return Some((day, start, start + 86400.0));
+        }
+    }
+    None
+}
+
 impl LiveState {
     pub fn new(heartbeat_secs: u64, live_interval_secs: u64, seeds: Vec<DeviceSeed>) -> Self {
         let mut devices = HashMap::new();
@@ -260,12 +343,18 @@ impl LiveState {
                     tool_rates: BTreeMap::new(),
                     today: seed.today,
                     today_at: seed.today_at,
+                    today_sample_at: if seed.today_sample_at > 0.0 { seed.today_sample_at } else { seed.today_at },
                     usage_today_day: seed.usage_today_day,
                     usage_today_start: seed.usage_today_start,
                     usage_today_end: seed.usage_today_end,
                     usage_today_tz: seed.usage_today_tz,
                     usage_today: seed.usage_today,
                     usage_today_at: seed.usage_today_at,
+                    usage_sample_at: if seed.usage_sample_at > 0.0 {
+                        seed.usage_sample_at
+                    } else {
+                        seed.usage_today_at
+                    },
                     stored_usage_rev: None,
                     last_send_usage_at: 0.0,
                     was_online: false,
@@ -290,44 +379,20 @@ impl LiveState {
         self.usage_version
     }
 
-    /// Serializes compact per-device live metadata (~200 bytes) for SQLite `devices.live_json` (`HUB-LIVE-RESTART-1`).
-    pub fn device_live_json(&self, device_id: &str) -> String {
+    /// Returns heartbeat-owned live fields for atomic merge into SQLite `devices.live_json` (`HUB-LIVE-WRITE-1`).
+    pub fn heartbeat_persist(&self, device_id: &str) -> HeartbeatPersist {
         let Some(d) = self.devices.get(device_id) else {
-            return "{}".to_string();
+            return HeartbeatPersist::default();
         };
-        let mut obj = object! {
-            "protocolNew" => d.protocol_new,
-            "liveCapable" => d.live_capable,
-            "lastNext" => d.last_next as i64,
-        };
-        if let Some(reason) = d.live_reason.as_deref().filter(|s| !s.is_empty()) {
-            obj.insert("liveReason", reason);
+        HeartbeatPersist {
+            protocol_new: d.protocol_new,
+            live_capable: d.live_capable,
+            live_reason: d.live_reason.clone(),
+            last_next: d.last_next,
+            today: d.today.clone(),
+            today_at: d.today_at,
+            today_sample_at: d.today_sample_at,
         }
-        if let Some(today) = &d.today {
-            obj.insert("today", today.to_json());
-            if d.today_at > 0.0 {
-                obj.insert("todayAt", d.today_at);
-            }
-        }
-        if let Some(day) = d.usage_today_day.as_deref().filter(|s| !s.is_empty()) {
-            obj.insert("usageTodayDay", day);
-        }
-        if let Some(s) = d.usage_today_start.filter(|v| v.is_finite() && *v > 0.0) {
-            obj.insert("usageTodayStart", s);
-        }
-        if let Some(e) = d.usage_today_end.filter(|v| v.is_finite() && *v > 0.0) {
-            obj.insert("usageTodayEnd", e);
-        }
-        if let Some(tz) = d.usage_today_tz.as_deref().filter(|s| !s.is_empty()) {
-            obj.insert("usageTodayTz", tz);
-        }
-        if let Some(u_today) = &d.usage_today {
-            obj.insert("usageToday", u_today.to_json());
-        }
-        if d.usage_today_at > 0.0 {
-            obj.insert("usageTodayAt", d.usage_today_at);
-        }
-        Json::Object(obj).serialized()
     }
 
     fn is_online(dev: &DeviceLive, now: f64) -> bool {
@@ -381,7 +446,7 @@ impl LiveState {
     }
 
     /// Processes a heartbeat, updates in-memory state + ring buffers, and returns pacing instructions and whether
-    /// SQLite should be written (`DESIGN.md` §5.1, §6.1).
+    /// SQLite should be written (`DESIGN.md` §5.1, §6.1, `HUB-LIVE-RESTART-1`, `HUB-LIVE-SAMPLE-1`).
     pub fn on_heartbeat(&mut self, pkt: HeartbeatPacket, now: f64) -> HeartbeatReply {
         let is_new_protocol = pkt.live.is_some();
         let live_capable = pkt.live == Some(true);
@@ -425,12 +490,14 @@ impl LiveState {
                 tool_rates: BTreeMap::new(),
                 today: None,
                 today_at: 0.0,
+                today_sample_at: 0.0,
                 usage_today_day: None,
                 usage_today_start: None,
                 usage_today_end: None,
                 usage_today_tz: None,
                 usage_today: None,
                 usage_today_at: 0.0,
+                usage_sample_at: 0.0,
                 stored_usage_rev: None,
                 last_send_usage_at: 0.0,
                 was_online: false,
@@ -471,8 +538,16 @@ impl LiveState {
             dev.active_tools = pkt.active_tools;
             dev.tool_rates = pkt.tool_rates;
             if let Some(today) = pkt.today {
-                dev.today = Some(today);
-                dev.today_at = now;
+                let sample_at = clamp_sample_at(pkt.today_sample_at, now);
+                let older_same_day = dev.today.as_ref().is_some_and(|cur| {
+                    same_local_day_window(Some(cur.day.as_str()), cur.start, Some(today.day.as_str()), today.start)
+                        && sample_at < dev.today_sample_at
+                });
+                if !older_same_day {
+                    dev.today = Some(today);
+                    dev.today_at = now;
+                    dev.today_sample_at = sample_at;
+                }
             }
             dev.state = derived_state.clone();
 
@@ -523,17 +598,27 @@ impl LiveState {
                     a.day != b.day
                         || a.start != b.start
                         || a.day_end != b.day_end
-                        || (mode != "live" && (a.tokens != b.tokens || a.requests != b.requests || a.cost_usd != b.cost_usd))
+                        || a.tokens != b.tokens
+                        || a.requests != b.requests
+                        || a.cost_usd != b.cost_usd
                 }
                 _ => false,
             };
 
-            // Throttle SQLite persistence: write only if new, metadata/protocol/normal-today changed, or >= 26s elapsed.
+            // Adaptive SQLite persistence interval (`HUB-LIVE-RESTART-1`):
+            // - In live mode (`next = 2s`, online timeout `11s`), persist every ~5s so an online live device never
+            //   looks offline after an unexpected restart, and always persist when `today` counts advance.
+            // - In normal mode (`next = 10s`, timeout `35s`), persist every 26s (<= 2 writes in 50s burst).
+            let write_interval = if mode == "live" {
+                ((next.max(1) * 3 + 5) as f64 * 0.45).clamp(4.0, DB_WRITE_INTERVAL_SECS)
+            } else {
+                DB_WRITE_INTERVAL_SECS
+            };
             let persist_db = !dev.persisted
                 || meta_changed
                 || protocol_changed
                 || today_changed
-                || (now - dev.last_db_write >= DB_WRITE_INTERVAL_SECS);
+                || (now - dev.last_db_write >= write_interval);
             if persist_db {
                 dev.persisted = true;
                 dev.last_db_write = now;
@@ -602,12 +687,14 @@ impl LiveState {
             tool_rates: BTreeMap::new(),
             today: None,
             today_at: 0.0,
+            today_sample_at: 0.0,
             usage_today_day: None,
             usage_today_start: None,
             usage_today_end: None,
             usage_today_tz: None,
             usage_today: None,
             usage_today_at: 0.0,
+            usage_sample_at: 0.0,
             stored_usage_rev: None,
             last_send_usage_at: 0.0,
             was_online: true,
@@ -632,12 +719,30 @@ impl LiveState {
             dev.stored_usage_rev = Some(rev);
         }
         if let Some(win) = today_window {
-            dev.usage_today_day = win.day.filter(|d| !d.is_empty());
-            dev.usage_today_start = win.start.filter(|s| s.is_finite() && *s > 0.0);
-            dev.usage_today_end = win.day_end.filter(|e| e.is_finite() && *e > 0.0);
-            dev.usage_today_tz = win.tz.filter(|z| !z.is_empty());
+            let new_sample_at = clamp_sample_at(win.sample_at, now);
+            let new_day = win.day.filter(|d| !d.is_empty());
+            let new_start = win.start.filter(|s| s.is_finite() && *s > 0.0);
+            let new_end = win.day_end.filter(|e| e.is_finite() && *e > 0.0);
+            let new_tz = win.tz.filter(|z| !z.is_empty());
+            let same_day = same_local_day_window(
+                dev.usage_today_day.as_deref(),
+                dev.usage_today_start,
+                new_day.as_deref(),
+                new_start,
+            );
+            // Ignore retransmitted older snapshots for the same local day (`HUB-LIVE-SAMPLE-1`).
+            if same_day && dev.usage_today.is_some() && new_sample_at < dev.usage_sample_at {
+                return;
+            }
+            dev.usage_today_day = new_day;
+            dev.usage_today_start = new_start;
+            dev.usage_today_end = new_end;
+            if new_tz.is_some() {
+                dev.usage_today_tz = new_tz;
+            }
             dev.usage_today = win.summary;
             dev.usage_today_at = now;
+            dev.usage_sample_at = new_sample_at;
         }
     }
 
@@ -659,8 +764,10 @@ impl LiveState {
             .collect()
     }
 
-    /// Validates heartbeat `today` strictly so a newer day's usage upload can NEVER extend an older heartbeat
-    /// (`HUB-LIVE-DAY-1` ①②).
+    /// Validates heartbeat `today` strictly using the device's local timezone / window (`HUB-LIVE-DAY-1`):
+    /// - Delayed previous-day heartbeats never overwrite a newly started local day even when usage omits `day`.
+    /// - New-day heartbeats arriving before the new day's usage upload are accepted immediately using the device's
+    ///   known timezone / UTC offset instead of falling back to Hub's system date.
     fn fresh_heartbeat_today(d: &DeviceLive, now: f64) -> Option<(&TodaySummary, Option<f64>, Option<f64>)> {
         let today = d.today.as_ref()?;
         if today.day.is_empty() && today.start.is_none() {
@@ -671,22 +778,32 @@ impl LiveState {
         if let Some(s) = today.start {
             if let Some(u_start) = d.usage_today_start
                 && u_start > s + 3600.0
-                && d.usage_today_at >= recorded_at
+                && d.usage_sample_at >= d.today_sample_at
             {
                 return None;
             }
-            let end = resolve_day_end(s, today.day_end, today.tz.as_deref());
+            let end = resolve_day_end(s, today.day_end, today.tz.as_deref().or(d.usage_today_tz.as_deref()));
             let mut check = object! { "day" => today.day.as_str(), "start" => s, "dayEnd" => end };
-            if let Some(tz) = today.tz.as_deref() {
+            if let Some(tz) = today.tz.as_deref().or(d.usage_today_tz.as_deref()) {
                 check.insert("tz", tz);
             }
             return range_is_fresh(&check, "today", recorded_at, now).then_some((today, Some(s), Some(end)));
         }
 
-        // Heartbeat omitted `start`. Cross-check against any known usage local-day window without ever extending
-        // a previous-day heartbeat into a newly started local day.
+        // Heartbeat omitted `start`. First check if we know the device's local timezone (explicit IANA `tz` or
+        // inferred fixed offset from `(usage_today_day, usage_today_start)`).
+        if let Some((dev_day, dev_start, dev_end)) = known_device_today_at(d, now) {
+            if today.day != dev_day {
+                // Delayed previous-day (or mismatched-day) heartbeat: strictly reject regardless of receipt time!
+                return None;
+            }
+            let check = object! { "day" => today.day.as_str(), "start" => dev_start, "dayEnd" => dev_end };
+            return range_is_fresh(&check, "today", recorded_at, now).then_some((today, Some(dev_start), Some(dev_end)));
+        }
+
+        // Device only supplied `usage_today_start` (without an IANA `tz` or valid fixed UTC offset).
         if let Some(u_start) = d.usage_today_start {
-            let u_end = resolve_day_end(u_start, d.usage_today_end, d.usage_today_tz.as_deref());
+            let u_end = resolve_day_end(u_start, d.usage_today_end, None);
             if let Some(u_day) = d.usage_today_day.as_deref() {
                 if u_day == today.day {
                     let check = object! { "day" => today.day.as_str(), "start" => u_start, "dayEnd" => u_end };
@@ -694,33 +811,35 @@ impl LiveState {
                         .then_some((today, Some(u_start), Some(u_end)));
                 }
                 if u_day > today.day.as_str() {
-                    // Usage already moved to a newer local day: old heartbeat is strictly stale (do NOT fall back to Hub date).
                     return None;
                 }
-                // Heartbeat's calendar day is newer than an older usage upload; accept only once that old day ended.
                 if now < u_end {
                     return None;
                 }
                 let check = object! { "day" => today.day.as_str() };
                 return range_is_fresh(&check, "today", recorded_at, now).then_some((today, None, None));
-            } else {
-                // Usage provided `start` without `day`: heartbeat must fall strictly inside `[u_start, u_end)`
-                // (ZERO 600s backward grace, so a 23:58 heartbeat before 00:00 midnight is strictly rejected).
-                if recorded_at < u_start {
-                    return None;
-                }
-                if recorded_at < u_end {
-                    let check = object! { "day" => today.day.as_str(), "start" => u_start, "dayEnd" => u_end };
-                    return range_is_fresh(&check, "today", recorded_at, now)
-                        .then_some((today, Some(u_start), Some(u_end)));
-                }
-                // Heartbeat arrived after the older usage day ended.
-                let check = object! { "day" => today.day.as_str() };
-                return range_is_fresh(&check, "today", recorded_at, now).then_some((today, None, None));
             }
+            if recorded_at < u_start {
+                // Heartbeat arrived before the device's new local midnight (zero 600s backward grace).
+                return None;
+            }
+            if recorded_at < u_end {
+                // Ensure the heartbeat's calendar day is plausible for `u_start` (valid UTC offset -12h..+14h).
+                if let Some(utc_mid) = parse_civil_utc_midnight(&today.day) {
+                    let implied_offset = utc_mid - u_start;
+                    if !(-43_200.0..=50_400.0).contains(&implied_offset) {
+                        return None;
+                    }
+                }
+                let check = object! { "day" => today.day.as_str(), "start" => u_start, "dayEnd" => u_end };
+                return range_is_fresh(&check, "today", recorded_at, now).then_some((today, Some(u_start), Some(u_end)));
+            }
+            // Heartbeat arrived after the older usage day ended.
+            let check = object! { "day" => today.day.as_str() };
+            return range_is_fresh(&check, "today", recorded_at, now).then_some((today, None, None));
         }
 
-        // Legacy device with no usage `start` window at all: validate by calendar day in Hub zone.
+        // Pure legacy device with no usage window at all: validate by calendar day in Hub zone.
         let check = object! { "day" => today.day.as_str() };
         range_is_fresh(&check, "today", recorded_at, now).then_some((today, None, None))
     }
@@ -740,7 +859,13 @@ impl LiveState {
             check.insert("day", day);
         }
         let eff_start = u.start.or(d.usage_today_start);
-        let eff_end = eff_start.map(|s| resolve_day_end(s, u.day_end.or(d.usage_today_end), u.tz.as_deref().or(d.usage_today_tz.as_deref())));
+        let eff_end = eff_start.map(|s| {
+            resolve_day_end(
+                s,
+                u.day_end.or(d.usage_today_end),
+                u.tz.as_deref().or(d.usage_today_tz.as_deref()),
+            )
+        });
         if let Some(s) = eff_start {
             check.insert("start", s);
         }
@@ -846,20 +971,26 @@ impl LiveState {
 
             let hb_candidate = Self::fresh_heartbeat_today(d, now);
             let usage_candidate = Self::fresh_usage_today(d, now);
+            // Compare measurement timestamps (`today_sample_at` vs `usage_sample_at`) so an older snapshot arriving
+            // after a newer heartbeat never regresses today's counters (`HUB-LIVE-SAMPLE-1`).
             let chosen = match (hb_candidate, usage_candidate) {
                 (Some(hb), Some(us)) => {
-                    if d.today_at >= d.usage_today_at {
-                        Some(hb)
-                    } else {
-                        Some(us)
-                    }
+                    let hb_ts = if d.today_sample_at > 0.0 { d.today_sample_at } else { d.today_at };
+                    let us_ts = if d.usage_sample_at > 0.0 { d.usage_sample_at } else { d.usage_today_at };
+                    if hb_ts >= us_ts { Some(hb) } else { Some(us) }
                 }
                 (Some(hb), None) => Some(hb),
                 (None, Some(us)) => Some(us),
                 (None, None) => None,
             };
             if let Some((today, eff_start, eff_end)) = chosen {
-                let day_str = if !today.day.is_empty() { today.day.as_str() } else { hub_today.as_str() };
+                let day_str = if !today.day.is_empty() {
+                    today.day.clone()
+                } else if let Some((dev_day, _, _)) = known_device_today_at(d, now) {
+                    dev_day
+                } else {
+                    hub_today.clone()
+                };
                 let mut t = object! {
                     "day" => day_str,
                     "tokens" => today.tokens,

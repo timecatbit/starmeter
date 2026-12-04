@@ -185,6 +185,7 @@
         ctx.arc(end[0], end[1], LINE.dot, 0, Math.PI * 2);
         ctx.fill();
       }
+      canvas.dataset.end = `${Math.round(end[0] * 10) / 10},${Math.round(end[1] * 10) / 10},${width},${height}`;
       if (sketch) canvas.dataset.hand = 'twice';
       else delete canvas.dataset.hand;
     }

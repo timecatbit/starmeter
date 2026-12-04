@@ -79,14 +79,18 @@
       else samples.set(point.device, [point]);
     }
     const start = status.now - 300;
-    const end = current.length ? status.now : recent.reduce((latest, p) => Math.max(latest, p.t), start);
-    const first = recent.reduce((earliest, p) => Math.min(earliest, p.t), end);
+    const axisEnd = status.now;
+    const dataEnd = current.length ? axisEnd : recent.reduce((latest, p) => Math.max(latest, p.t), start);
+    const first = recent.reduce((earliest, p) => Math.min(earliest, p.t), dataEnd);
     const times: number[] = [];
     if (recent.length) {
-      times.push(first);
+      // Include every exact raw sample timestamp plus uniform 1-second grid ticks so isolated spikes keep their exact
+      // height (no peak attenuation) and offline points end at their real timestamp on the 5-minute `[now-300, now]` axis.
+      const set = new Set<number>([first, dataEnd]);
+      for (const p of recent) if (p.t >= start && p.t <= dataEnd) set.add(p.t);
       const gridStart = Math.floor(first) + 1;
-      for (let ts = gridStart; ts < end; ts += 1) times.push(ts);
-      if (end > (times.at(-1) ?? -Infinity)) times.push(end);
+      for (let ts = gridStart; ts < dataEnd; ts += 1) set.add(ts);
+      times.push(...[...set].sort((a, b) => a - b));
     }
     const ids = device
       ? [...new Set([...(selectedDevice?.online ? selectedDevice.activeTools : []), ...recent.flatMap((p) => Object.keys(p.tools))])]
@@ -106,8 +110,8 @@
     const lines = new Map(tools.map((line) => [line.id, line]));
     const totals = times.map(() => 0);
 
-    // Smoothly interpolate between consecutive samples within each device's `stale` threshold (matching the pinned
-    // panel's continuous rate curve instead of stair-stepped zero-order holds).
+    // Linearly interpolate between consecutive samples within each device's `stale` threshold; `monotoneCurve` in
+    // `liveLines.ts` renders smooth splines passing strictly through every sample peak without shrinking spikes.
     for (const [id, list] of samples) {
       list.sort((a, b) => a.t - b.t);
       const stale = Math.max(12, 3 * (byDevice.get(id)?.next ?? status.heartbeat));
@@ -135,26 +139,29 @@
       }
     }
 
-    // Light symmetric [0.25, 0.5, 0.25] smoothing pass to soften corner kinks without shifting peaks or blurring 0s.
-    const smooth = (arr: number[]) => {
-      if (arr.length < 3) return arr;
-      const out = arr.slice();
-      for (let i = 1; i < arr.length - 1; i++) {
-        out[i] = arr[i - 1] * 0.25 + arr[i] * 0.5 + arr[i + 1] * 0.25;
-      }
-      return out;
-    };
-    const smoothTotals = smooth(totals);
-    for (const line of tools) line.values = smooth(line.values);
-    return { start, end, times, totals: smoothTotals, tools };
+    // Raw peak & full-window 5-minute time-weighted average (including zero periods, `HUB-LIVE-CHART-READINGS-1`).
+    let rawPeak = current.length ? rate : 0;
+    for (const v of totals) if (v > rawPeak) rawPeak = v;
+    let integral = 0;
+    for (let i = 1; i < times.length; i++) {
+      const dt = times[i] - times[i - 1];
+      if (dt > 0) integral += 0.5 * (totals[i - 1] + totals[i]) * dt;
+    }
+    const rawAvg = times.length >= 2 ? integral / 300 : times.length === 1 ? (totals[0] * 2) / 300 : 0;
+
+    return { start, end: axisEnd, times, totals, tools, rawPeak, rawAvg };
   });
 
-  const peakRate = $derived(Math.max(current.length ? rate : 0, ...chart.totals, 0));
-  const avgRate = $derived.by(() => {
-    const activeVals = chart.totals.filter((v) => v > 0.05);
-    if (!activeVals.length) return 0;
-    return activeVals.reduce((sum, v) => sum + v, 0) / activeVals.length;
-  });
+  const peakRate = $derived(chart.rawPeak);
+  const avgRate = $derived(chart.rawAvg);
+
+  function formatRate(v: number) {
+    if (v >= 1000) return tokens(v);
+    if (v >= 10) return Math.round(v).toString();
+    if (v >= 1) return v.toFixed(1).replace(/\.0$/, '');
+    if (v >= 0.005) return v.toFixed(2).replace(/0$/, '');
+    return '0';
+  }
 
   /** Single-device per-tool live breakdown (active tools + tools with output in the last 5 minutes). */
   const toolBreakdown = $derived.by(() => {
@@ -276,7 +283,7 @@
       <span class="kpi-sub">
         {#if current.length}
           {peakRate > 0.5
-            ? `${t('峰值 {n} Token/s', { n: tokens(peakRate) })} · ${t('每 {n} 秒', { n: status.liveInterval })}`
+            ? `${t('峰值 {n} Token/s', { n: formatRate(peakRate) })} · ${t('每 {n} 秒', { n: status.liveInterval })}`
             : t('实时 · 每 {n} 秒', { n: status.liveInterval })}
         {:else if eligible.length}
           {t('正在连线 {n} 台设备…', { n: eligible.length })}
@@ -389,15 +396,15 @@
               <span>Token/s</span>
             </div>
           </div>
-          {#if recent.length && (peakRate > 0.05 || avgRate > 0.05)}
+          {#if recent.length && (peakRate > 0.05 || avgRate > 0.005)}
             <div class="plot-meta num">
               <div class="meta-chip">
                 <span>{t('5 分钟峰值')}</span>
-                <b>{tokens(peakRate)} <small>Token/s</small></b>
+                <b>{formatRate(peakRate)} <small>Token/s</small></b>
               </div>
               <div class="meta-chip">
                 <span>{t('5 分钟均值')}</span>
-                <b>{tokens(avgRate)} <small>Token/s</small></b>
+                <b>{formatRate(avgRate)} <small>Token/s</small></b>
               </div>
             </div>
           {/if}

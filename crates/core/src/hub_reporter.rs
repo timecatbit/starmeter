@@ -78,7 +78,7 @@ impl Reporter {
                         cost = Some(cost.unwrap_or(0.0) + c);
                     }
                 }
-                let mut today = object! {"day"=>day.as_str(), "tokens"=>tokens, "requests"=>requests, "costUsd"=>cost, "outputTokens"=>outputs.values().sum::<i64>()};
+                let mut today = object! {"day"=>day.as_str(), "end"=>moment, "tokens"=>tokens, "requests"=>requests, "costUsd"=>cost, "outputTokens"=>outputs.values().sum::<i64>()};
                 if let Some(start) = bundle.get("start").and_then(Json::number).filter(|s| s.is_finite() && *s > 0.0) {
                     today.insert("start", start);
                     today.insert("dayEnd", crate::range_usage::next_local_midnight(start, &zone));

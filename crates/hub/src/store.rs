@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use starmeter_core::catalog;
 use starmeter_core::dashboard::{self, base64_encode, brand_logo, model_title};
@@ -20,6 +21,7 @@ pub type OnlineOverlay = HashMap<String, (bool, f64, i64, f64)>;
 
 pub struct HubStore {
     path: PathBuf,
+    write_lock: Mutex<()>,
 }
 
 #[derive(Clone, Debug)]
@@ -32,10 +34,35 @@ pub struct HeartbeatInput {
     pub running_sessions: i64,
     pub output_rate: f64,
     pub active_tools: Vec<String>,
-    pub live_json: String,
+    pub persist: Option<crate::live::HeartbeatPersist>,
 }
 
-/// Extracts compact today window & aggregate summary from a `POST /api/v1/usage` payload (`HUB-LIVE-DAY-1`, `HUB-LIVE-RESTART-1`).
+/// Checks `range_is_fresh` while inheriting an IANA `tz` from payload root or `ranges.today` when absent on the
+/// specific range entry (`HUB-CALENDAR-RANGES-1`).
+fn range_is_fresh_in_payload(usage_obj: &Object, range_obj: &Object, range: &str, written: f64, now: f64) -> bool {
+    if range_obj.contains_key("tz") || range_obj.contains_key("timezone") {
+        return range_is_fresh(range_obj, range, written, now);
+    }
+    let inherited_tz = usage_obj
+        .get("tz")
+        .or_else(|| usage_obj.get("timezone"))
+        .or_else(|| {
+            usage_obj
+                .get("ranges")
+                .and_then(|r| r.get("today"))
+                .and_then(|t| t.get("tz").or_else(|| t.get("timezone")))
+        })
+        .and_then(Json::as_str);
+    if let Some(tz) = inherited_tz.filter(|s| !s.trim().is_empty()) {
+        let mut with_tz = range_obj.clone();
+        with_tz.insert("tz", tz);
+        return range_is_fresh(&with_tz, range, written, now);
+    }
+    range_is_fresh(range_obj, range, written, now)
+}
+
+/// Extracts compact today window, measurement timestamp, & aggregate summary from a `POST /api/v1/usage` payload
+/// (`HUB-LIVE-DAY-1`, `HUB-LIVE-RESTART-1`, `HUB-LIVE-SAMPLE-1`).
 pub fn extract_usage_today_window(payload: &Object) -> Option<crate::live::UsageTodayWindow> {
     let today = payload.get("ranges")?.get("today")?.as_object()?;
     let day = today.get("day").and_then(Json::as_str).map(str::trim).filter(|d| !d.is_empty()).map(String::from);
@@ -43,11 +70,29 @@ pub fn extract_usage_today_window(payload: &Object) -> Option<crate::live::Usage
     let tz = today
         .get("tz")
         .or_else(|| today.get("timezone"))
+        .or_else(|| payload.get("tz"))
+        .or_else(|| payload.get("timezone"))
         .and_then(Json::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    let day_end = start.map(|s| today_window_end(today, s));
+    let sample_at = today
+        .get("end")
+        .and_then(Json::number)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .or_else(|| payload.get("updatedAt").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0));
+    let day_end = start.map(|s| {
+        if let Some(tz_s) = tz.as_deref()
+            && !today.contains_key("tz")
+            && !today.contains_key("timezone")
+        {
+            let mut probe = today.clone();
+            probe.insert("tz", tz_s);
+            today_window_end(&probe, s)
+        } else {
+            today_window_end(today, s)
+        }
+    });
 
     let mut tokens = 0.0_f64;
     let mut output_tokens = 0.0_f64;
@@ -90,12 +135,54 @@ pub fn extract_usage_today_window(payload: &Object) -> Option<crate::live::Usage
         None
     };
 
-    Some(crate::live::UsageTodayWindow { day, start, day_end, tz, summary })
+    Some(crate::live::UsageTodayWindow { day, start, day_end, tz, summary, sample_at })
 }
 
+/// Atomically merges ONLY heartbeat-owned fields into `live_json`, leaving all usage-owned fields intact (`HUB-LIVE-WRITE-1`).
+fn merge_heartbeat_into_live_json(existing: &str, persist: Option<&crate::live::HeartbeatPersist>) -> String {
+    let mut obj = Json::parse_str(existing).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    if let Some(p) = persist {
+        obj.insert("protocolNew", p.protocol_new);
+        obj.insert("liveCapable", p.live_capable);
+        obj.insert("lastNext", p.last_next.max(1) as i64);
+        if let Some(reason) = p.live_reason.as_deref().filter(|s| !s.is_empty()) {
+            obj.insert("liveReason", reason);
+        } else {
+            obj.remove("liveReason");
+        }
+        if let Some(today) = &p.today {
+            obj.insert("today", today.to_json());
+            if p.today_at > 0.0 {
+                obj.insert("todayAt", p.today_at);
+            }
+            if p.today_sample_at > 0.0 {
+                obj.insert("todaySampleAt", p.today_sample_at);
+            }
+        }
+    }
+    Json::Object(obj).serialized()
+}
+
+/// Atomically merges ONLY usage-owned fields into `live_json`, leaving all heartbeat-owned fields (`protocolNew`,
+/// `liveCapable`, `liveReason`, `lastNext`, `today`) intact (`HUB-LIVE-WRITE-1`, `HUB-LIVE-SAMPLE-1`).
 fn merge_usage_into_live_json(existing: &str, win: Option<&crate::live::UsageTodayWindow>, now: f64) -> String {
     let mut obj = Json::parse_str(existing).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
     if let Some(w) = win {
+        let new_sample_at = match w.sample_at.filter(|v| v.is_finite() && *v > 0.0) {
+            Some(ts) if ts <= now + 600.0 => ts,
+            _ => now,
+        };
+        let cur_day = obj.get("usageTodayDay").and_then(Json::as_str);
+        let cur_start = obj.get("usageTodayStart").and_then(Json::number);
+        let cur_sample_at = obj
+            .get("usageSampleAt")
+            .or_else(|| obj.get("usageTodayAt"))
+            .and_then(Json::number)
+            .unwrap_or(0.0);
+        let same_day = crate::live::same_local_day_window(cur_day, cur_start, w.day.as_deref(), w.start);
+        if same_day && obj.contains_key("usageToday") && new_sample_at < cur_sample_at {
+            return Json::Object(obj).serialized();
+        }
         if let Some(day) = w.day.as_deref().filter(|s| !s.is_empty()) {
             obj.insert("usageTodayDay", day);
         } else {
@@ -113,8 +200,6 @@ fn merge_usage_into_live_json(existing: &str, win: Option<&crate::live::UsageTod
         }
         if let Some(tz) = w.tz.as_deref().filter(|s| !s.is_empty()) {
             obj.insert("usageTodayTz", tz);
-        } else {
-            obj.remove("usageTodayTz");
         }
         if let Some(summary) = &w.summary {
             obj.insert("usageToday", summary.to_json());
@@ -122,6 +207,7 @@ fn merge_usage_into_live_json(existing: &str, win: Option<&crate::live::UsageTod
             obj.remove("usageToday");
         }
         obj.insert("usageTodayAt", now);
+        obj.insert("usageSampleAt", new_sample_at);
     }
     Json::Object(obj).serialized()
 }
@@ -170,7 +256,7 @@ impl HubStore {
             db.execute("ALTER TABLE devices ADD COLUMN live_json TEXT NOT NULL DEFAULT '{}';")
                 .map_err(|e| e.to_string())?;
         }
-        Ok(Self { path })
+        Ok(Self { path, write_lock: Mutex::new(()) })
     }
 
     fn db(&self) -> Result<Database, String> {
@@ -178,9 +264,16 @@ impl HubStore {
     }
 
     pub fn upsert_heartbeat(&self, input: &HeartbeatInput, now: f64) -> Result<(), String> {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let db = self.db()?;
         let tools_json = Json::Array(input.active_tools.iter().map(|s| Json::from(s.as_str())).collect()).serialized();
-        let live_json = if input.live_json.is_empty() { "{}".to_string() } else { input.live_json.clone() };
+        let existing_live = db
+            .rows("SELECT live_json FROM devices WHERE device_id = ?", &[Value::Text(input.device_id.clone())])
+            .ok()
+            .and_then(|mut rows| rows.pop())
+            .and_then(|r| database::text(&r[0]).map(String::from))
+            .unwrap_or_else(|| "{}".to_string());
+        let live_json = merge_heartbeat_into_live_json(&existing_live, input.persist.as_ref());
         db.run(
             "INSERT INTO devices (
                  device_id, name, os, arch, version, last_heartbeat, running_sessions, output_rate, active_tools, live_json
@@ -194,7 +287,7 @@ impl HubStore {
                  running_sessions = excluded.running_sessions,
                  output_rate = excluded.output_rate,
                  active_tools = excluded.active_tools,
-                 live_json = CASE WHEN excluded.live_json != '{}' THEN excluded.live_json ELSE devices.live_json END",
+                 live_json = excluded.live_json",
             &[
                 Value::Text(input.device_id.clone()),
                 Value::Text(input.name.clone()),
@@ -213,6 +306,7 @@ impl HubStore {
     }
 
     pub fn upsert_usage(&self, input: &UsageInput, now: f64) -> Result<(), String> {
+        let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let db = self.db()?;
         let usage_str = Json::Object(input.usage_payload.clone()).serialized();
         let balances_str = input.balances.as_ref().map(|v| Json::Array(v.clone()).serialized());
@@ -322,6 +416,11 @@ impl HubStore {
             let last_next = live_obj.get("lastNext").and_then(Json::integer).filter(|&n| n > 0).map(|n| n as u64);
             let today = live_obj.get("today").and_then(Json::as_object).and_then(crate::live::TodaySummary::from_json);
             let today_at = live_obj.get("todayAt").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+            let today_sample_at = live_obj
+                .get("todaySampleAt")
+                .and_then(Json::number)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(today_at);
             let usage_today_day = live_obj
                 .get("usageTodayDay")
                 .and_then(Json::as_str)
@@ -341,6 +440,11 @@ impl HubStore {
                 .and_then(Json::number)
                 .filter(|v| v.is_finite() && *v > 0.0)
                 .unwrap_or(last_usage_at);
+            let usage_sample_at = live_obj
+                .get("usageSampleAt")
+                .and_then(Json::number)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(usage_today_at);
 
             out.push(crate::live::DeviceSeed {
                 name: database::text(&row[1]).unwrap_or(&device_id).to_string(),
@@ -359,12 +463,14 @@ impl HubStore {
                 last_next,
                 today,
                 today_at,
+                today_sample_at,
                 usage_today_day,
                 usage_today_start,
                 usage_today_end,
                 usage_today_tz,
                 usage_today,
                 usage_today_at,
+                usage_sample_at,
             });
         }
         Ok(out)
@@ -491,7 +597,7 @@ impl HubStore {
             // Use Hub's own receipt timestamp (`last_usage_at`) for freshness so devices with fast local clocks
             // are never silently dropped (`HUB-13`).
             let range_obj = usage_obj.get("ranges").and_then(|r| r.get(range)).and_then(Json::as_object);
-            let fresh_usage = range_obj.is_some_and(|ro| range_is_fresh(ro, range, last_usage_at, now));
+            let fresh_usage = range_obj.is_some_and(|ro| range_is_fresh_in_payload(&usage_obj, ro, range, last_usage_at, now));
             let mut dev_tokens = 0.0_f64;
             let mut dev_cost = 0.0_f64;
             let mut dev_requests = 0.0_f64;
@@ -723,7 +829,7 @@ impl HubStore {
             }
             // Use Hub's own receipt timestamp (`last_usage_at`) so fast client clocks are never dropped (`HUB-13`).
             let range_obj = usage_obj.get("ranges").and_then(|r| r.get(range)).and_then(Json::as_object);
-            let fresh_usage = range_obj.is_some_and(|ro| range_is_fresh(ro, range, last_usage_at, now));
+            let fresh_usage = range_obj.is_some_and(|ro| range_is_fresh_in_payload(&usage_obj, ro, range, last_usage_at, now));
             let dup_name = name_counts.get(&name.to_ascii_lowercase()).copied().unwrap_or(0) > 1;
             let display_name = if dup_name {
                 let short_id: String = device_id.chars().take(6).collect();

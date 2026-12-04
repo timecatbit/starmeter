@@ -174,39 +174,95 @@ pub fn is_safe_device_filename(name: &str) -> bool {
         && stem.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '(' | ')' | '-'))
 }
 
-/// Resolves the exact local-midnight end timestamp for a `"today"` range starting at `start` (`HUB-LIVE-DAY-1`):
-/// 1. Explicit `dayEnd` reported by the device (exact across 23h/23.5h/24h/24.5h/25h DST transition days).
-/// 2. Explicit `tz` / `timezone` IANA zone reported by the device -> next local midnight in that zone.
-/// 3. If `start` is an exact midnight in the local system timezone -> next local midnight in system timezone.
-/// 4. Fallback for older cross-timezone clients without `dayEnd`/`tz` -> `start + 86400.0`.
-pub fn today_window_end(entry: &Object, start: f64) -> f64 {
-    if let Some(end) = entry.get("dayEnd").and_then(Json::number)
+/// Computes the exact local-midnight validity window `[valid_from, valid_until)` for any calendar range key
+/// starting at `start` in `zone` (`HUB-LIVE-DAY-1`, `HUB-CALENDAR-RANGES-1`):
+/// - `today`: `[d0, d0 + 1d)`
+/// - `yesterday`: `[d0 + 1d, d0 + 2d)`
+/// - `7d`: `[d0 + 6d, d0 + 7d)`
+/// - `30d`: `[d0 + 29d, d0 + 30d)`
+/// - `week`: `[d0, d0 + 7d)`
+/// - `month`: `[d0, first of next month)`
+pub fn calendar_range_validity_in_zone(key: &str, start: f64, zone: &jiff::tz::TimeZone) -> (f64, f64) {
+    let wall = crate::range_usage::Wall::at(start + 43_200.0, zone);
+    let d0 = crate::range_usage::Wall::date(wall.year, wall.month, wall.day, zone);
+    match key {
+        "today" => (d0.timestamp(), d0.adding_days(1).timestamp()),
+        "yesterday" => (d0.adding_days(1).timestamp(), d0.adding_days(2).timestamp()),
+        "7d" => (d0.adding_days(6).timestamp(), d0.adding_days(7).timestamp()),
+        "30d" => (d0.adding_days(29).timestamp(), d0.adding_days(30).timestamp()),
+        "week" => (d0.timestamp(), d0.adding_days(7).timestamp()),
+        "month" => {
+            let (ny, nm) = if d0.month == 12 { (d0.year + 1, 1) } else { (d0.year, d0.month + 1) };
+            (d0.timestamp(), crate::range_usage::Wall::date(ny, nm, 1, zone).timestamp())
+        }
+        _ => (d0.timestamp(), d0.adding_days(1).timestamp()),
+    }
+}
+
+/// Resolves the exact validity window `[valid_from, valid_until)` for any calendar range entry (`HUB-CALENDAR-RANGES-1`):
+/// 1. Explicit `validFrom`/`validUntil` (or `dayEnd` for `today`) reported by the device.
+/// 2. Explicit `tz` / `timezone` IANA zone reported by the device -> exact local midnights in that zone.
+/// 3. If `start` is an exact midnight in `TimeZone::system()` -> exact local midnights in system timezone.
+/// 4. Fallback for older cross-timezone clients without `validUntil`/`tz` -> fixed 86,400s day multiples.
+pub fn range_window_bounds(entry: &Object, key: &str, start: f64) -> (f64, f64) {
+    if let (Some(vf), Some(vu)) =
+        (entry.get("validFrom").and_then(Json::number), entry.get("validUntil").and_then(Json::number))
+        && vf.is_finite()
+        && vu.is_finite()
+        && vf > 0.0
+        && vu > vf + 18.0 * 3600.0
+        && vu <= vf + 35.0 * 86400.0
+    {
+        return (vf, vu);
+    }
+    if key == "today"
+        && let Some(end) = entry.get("dayEnd").and_then(Json::number)
         && end.is_finite()
         && end > start + 18.0 * 3600.0
         && end <= start + 30.0 * 3600.0
     {
-        return end;
+        return (start, end);
     }
     if let Some(tz_name) = entry.get("tz").or_else(|| entry.get("timezone")).and_then(Json::as_str)
         && let Ok(zone) = jiff::tz::TimeZone::get(tz_name.trim())
     {
-        return crate::range_usage::next_local_midnight(start, &zone);
+        return calendar_range_validity_in_zone(key, start, &zone);
     }
     let sys_zone = jiff::tz::TimeZone::system();
     let wall = crate::range_usage::Wall::at(start + 43_200.0, &sys_zone);
     let sys_midnight = crate::range_usage::Wall::date(wall.year, wall.month, wall.day, &sys_zone).timestamp();
     if (sys_midnight - start).abs() <= 1.0 {
-        return crate::range_usage::next_local_midnight(start, &sys_zone);
+        return calendar_range_validity_in_zone(key, start, &sys_zone);
     }
-    start + 86400.0
+    match key {
+        "today" => (start, start + 86400.0),
+        "yesterday" => (start + 86400.0, start + 2.0 * 86400.0),
+        "7d" => (start + 6.0 * 86400.0, start + 7.0 * 86400.0),
+        "30d" => (start + 29.0 * 86400.0, start + 30.0 * 86400.0),
+        "week" => (start, start + 7.0 * 86400.0),
+        "month" => {
+            let days_in_month = entry
+                .get("day")
+                .and_then(Json::as_str)
+                .and_then(|d| d.parse::<jiff::civil::Date>().ok())
+                .map(|d| f64::from(d.days_in_month()))
+                .unwrap_or(31.0);
+            (start, start + days_in_month * 86400.0)
+        }
+        _ => (start, start + 86400.0),
+    }
 }
 
-/// Range freshness check for Hub aggregation (`HUB-6`, `HUB-12`, `HUB-13`, `HUB-LIVE-DAY-1`).
+/// Resolves the exact local-midnight end timestamp for a `"today"` range starting at `start` (`HUB-LIVE-DAY-1`).
+pub fn today_window_end(entry: &Object, start: f64) -> f64 {
+    range_window_bounds(entry, "today", start).1
+}
+
+/// Range freshness check for Hub aggregation (`HUB-6`, `HUB-12`, `HUB-13`, `HUB-LIVE-DAY-1`, `HUB-CALENDAR-RANGES-1`).
 ///
 /// Uses Hub's own receipt timestamp (`written`) for staleness and validates calendar-day ranges against the
-/// reporting computer's own `[start, dayEnd)` local window when `start` is present, so a UTC+8 machine between
-/// 00:00 and 08:00 local time still counts in "today" on a UTC Hub while yesterday's upload stops counting as
-/// soon as that machine's local midnight passes (including 23h/24.5h/25h DST transition days).
+/// reporting computer's own `[validFrom, validUntil)` local window when `start` is present, covering `today`,
+/// `yesterday`, `7d`, `30d`, `week`, and `month` across all timezones and 23h/23.5h/24h/24.5h/25h DST days.
 pub fn range_is_fresh(entry: &Object, key: &str, written: f64, now_ts: f64) -> bool {
     if now_ts - written > STALE || written - now_ts > 600.0 {
         return false;
@@ -218,26 +274,11 @@ pub fn range_is_fresh(entry: &Object, key: &str, written: f64, now_ts: f64) -> b
         && theirs.is_finite()
         && theirs > 0.0
     {
-        return match key {
-            "24h" => (theirs - (now_ts - 86400.0)).abs() <= allowed_shift("24h"),
-            "today" => {
-                let day_end = today_window_end(entry, theirs);
-                now_ts >= theirs - 600.0 && now_ts < day_end
-            }
-            "yesterday" => now_ts >= theirs + 86400.0 - 600.0 && now_ts < theirs + 2.0 * 86400.0,
-            "7d" => now_ts >= theirs + 6.0 * 86400.0 - 600.0 && now_ts < theirs + 7.0 * 86400.0,
-            "week" => now_ts >= theirs - 600.0 && now_ts < theirs + 7.0 * 86400.0,
-            "month" => {
-                let days_in_month = entry
-                    .get("day")
-                    .and_then(Json::as_str)
-                    .and_then(|d| d.parse::<jiff::civil::Date>().ok())
-                    .map(|d| f64::from(d.days_in_month()))
-                    .unwrap_or(31.0);
-                now_ts >= theirs - 600.0 && now_ts < theirs + days_in_month * 86400.0
-            }
-            _ => now_ts >= theirs - 600.0 && now_ts < theirs + 86400.0,
-        };
+        if key == "24h" {
+            return (theirs - (now_ts - 86400.0)).abs() <= allowed_shift("24h");
+        }
+        let (valid_from, valid_until) = range_window_bounds(entry, key, theirs);
+        return now_ts >= valid_from - 600.0 && now_ts < valid_until;
     }
     let zone = jiff::tz::TimeZone::system();
     let (start, _) = crate::range_usage::range_bounds(key, now_ts, &zone);
@@ -371,10 +412,15 @@ impl Runtime {
                 "day" => range_day(bundle, &zone).map_or(Json::Null, Json::from),
                 "sources" => sources,
             };
-            if key == "today"
+            if matches!(key, "today" | "yesterday" | "7d" | "30d" | "week" | "month")
                 && let Some(start) = bundle.get("start").and_then(Json::number).filter(|s| s.is_finite() && *s > 0.0)
             {
-                entry.insert("dayEnd", crate::range_usage::next_local_midnight(start, &zone));
+                let (valid_from, valid_until) = calendar_range_validity_in_zone(key, start, &zone);
+                entry.insert("validFrom", valid_from);
+                entry.insert("validUntil", valid_until);
+                if key == "today" {
+                    entry.insert("dayEnd", valid_until);
+                }
                 if let Some(tz) = zone.iana_name() {
                     entry.insert("tz", tz);
                 }

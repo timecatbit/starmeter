@@ -544,3 +544,74 @@ test('HUB-LIVE-DAY-1, HUB-LIVE-SCOPE-1, HUB-FLEET-COUNT-1 and STAGE-LOOK-CLIP-1 
     await page.keyboard.press('Escape');
   }
 });
+
+test('HUB-LIVE-CHART-READINGS-1: raw peak, full-window average with zeros, and offline 4-minute-ago x-position', async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000);
+  const d = new Date(now * 1000);
+  const todayDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  let mode: 'spike' | 'offline' = 'spike';
+
+  await page.route('**/api/v1/**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/status')) {
+      if (mode === 'spike') {
+        // 151 samples every 2s across 5 minutes; only the middle point is 100 Token/s, all other 150 points are 0.
+        const points = Array.from({ length: 151 }, (_, i) => ({
+          t: now - 300 + i * 2,
+          device: 'desk',
+          rate: i === 75 ? 100 : 0,
+          tools: { claude: i === 75 ? 100 : 0 },
+        }));
+        return route.fulfill({
+          json: {
+            now, today: todayDay, heartbeat: 10, liveInterval: 2, usageVersion: 1, hubCanDelete: false, hubAuthProtected: false,
+            devices: [{
+              id: 'desk', name: 'Desk', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now,
+              state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 2, live: 'on',
+              today: { day: todayDay, start: now - 3600, dayEnd: now + 82800, tokens: 100, outputTokens: 20, requests: 1, costUsd: 1 },
+            }],
+            samples: { seq: 1, points },
+            events: [],
+          },
+        });
+      }
+      // Offline device with a single sample 4 minutes ago (t = now - 240 -> 20% of the 5-minute timeline).
+      return route.fulfill({
+        json: {
+          now, today: todayDay, heartbeat: 10, liveInterval: 2, usageVersion: 1, hubCanDelete: false, hubAuthProtected: false,
+          devices: [{
+            id: 'desk', name: 'Desk', os: 'macos', arch: 'arm64', version: '6.0.39', online: false, lastSeen: now - 240, lastUsage: now - 240,
+            state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10, live: 'off',
+            today: { day: todayDay, start: now - 3600, dayEnd: now + 82800, tokens: 100, outputTokens: 20, requests: 1, costUsd: 1 },
+          }],
+          samples: { seq: 1, points: [{ t: now - 240, device: 'desk', rate: 20, tools: { claude: 20 } }] },
+          events: [],
+        },
+      });
+    }
+    return route.fulfill({ status: 404 });
+  });
+  await page.route((u) => u.pathname === '/', async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, body: (await res.text()).replace('<head>', '<head><meta name="starmeter-hub" content="1">') });
+  });
+
+  // 1. 151-point single 100 Token/s spike: raw peak = 100, full-window average = 0.67 (never 75 / 40).
+  await page.setViewportSize({ width: 1120, height: 860 });
+  await page.goto('/#view=live&l=zh');
+  const chips = page.locator('.plot-meta .meta-chip');
+  await expect(chips.nth(0)).toContainText('100');
+  await expect(chips.nth(1)).toContainText('0.67');
+
+  // 2. Offline device with single sample 4 minutes ago: plotted dot lands at ~1/5 of the 5-minute x-axis (not at right edge).
+  mode = 'offline';
+  await page.reload();
+  const canvas = page.locator('.plot canvas');
+  await expect(canvas).toBeVisible();
+  await expect.poll(async () => {
+    const raw = await canvas.getAttribute('data-end');
+    if (!raw) return null;
+    const [ex, , w] = raw.split(',').map(Number);
+    return w > 0 ? ex / (w - 10) : null;
+  }).toBeCloseTo(0.2, 1);
+});
