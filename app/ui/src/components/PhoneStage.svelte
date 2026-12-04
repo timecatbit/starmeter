@@ -66,6 +66,7 @@
       top?: Snippet;
       statsHead?: Snippet;
       fleet?: Snippet;
+      fleetSize?: number;
       headline?: Snippet;
       activity?: Snippet;
       footer: Snippet;
@@ -345,10 +346,10 @@
   // first), so the two end on one line, and go on doing so as a card opens. Placed when the screen or what there is to
   // place changes, not as a card opens or a grouping is picked (nothing moves under the pointer); hidden till placed.
   type Side = 'left' | 'right';
-  const BLOCKS = ['shares', 'plans', 'tiles'] as const;
+  const BLOCKS = ['fleet', 'shares', 'plans', 'tiles'] as const;
   type Block = (typeof BLOCKS)[number];
-  /** Where each goes when it makes no difference. */
-  const HOME: Record<Block, Side> = { shares: 'left', plans: 'right', tiles: 'right' };
+  /** Where each goes when it makes no difference: devices and shares prefer the wider left column; plans and tiles the right. */
+  const HOME: Record<Block, Side> = { fleet: 'left', shares: 'left', plans: 'right', tiles: 'right' };
   let place = $state<Record<Block, Side>>({ ...HOME });
   let placed = $state(false);
   let statsBox: HTMLDivElement | undefined = $state();
@@ -361,7 +362,7 @@
   const hasTiles = $derived(shownRows.some((e) => usageShare(e) === null));
   /** The plans and the tiles in different columns: each its own heading. */
   const apart = $derived(hasPlans && hasTiles && place.plans !== place.tiles);
-  const shape = $derived(`${layout}|${screenW}|${shownRows.map((e) => e.label).join('·')}|${data.providers.length}|${summary}|${showingSessions}|${showingHistory}`);
+  const shape = $derived(`${layout}|${screenW}|${shownRows.map((e) => e.label).join('·')}|${data.providers.length}|${summary}|${showingSessions}|${showingHistory}|${sections?.fleetSize ?? 0}`);
   /** The way to share the blocks out that leaves the columns closest; between ways as close, the one with most at home. */
   function shared(a: number, b: number, sizes: number[], gap: number): Record<Block, Side> {
     let best: { cost: number; sides: Side[] } | null = null;
@@ -433,7 +434,7 @@
     const boxes = rows.map(metric);
     const first = boxes[0] ?? null;
     const figures = rect('.stats-a .figures'), trend = rect('.stats-a .trend'), chart = rect('.stats-a .trend-chart'), list = rect('.stats-b .list');
-    const after = first ? [...box.querySelectorAll<HTMLElement>('.stats-b :is(.card, .session, .panel, .plan, .tile)')]
+    const after = first ? [...box.querySelectorAll<HTMLElement>('.stats-b :is(.card, .session, .panel, .plan, .tile, .machine)')]
       .map(metric).filter((r) => r.top >= first.bottom - 0.5) : [];
     const gap = parseFloat(getComputedStyle(box.querySelector('.stats-a .figures-part') ?? box).rowGap) || 16;
     const under = !!box.querySelector('.stats-a > :is(.shares, .part.fills)');
@@ -777,6 +778,9 @@
 
             </div>
             {@render blocks('right')}
+            {#if !desk && sections?.fleet}
+              <div class="part fleet-mobile">{@render sections.fleet()}</div>
+            {/if}
             {#if !desk && entries.some((e) => !e.separator && e.label)}
               <div class="plans-head">{t('订阅与服务')}</div>
               <StagePlans {entries} enter={intro} />
@@ -785,7 +789,7 @@
           {/if}
         </div>
         {/if}
-        {#if sections?.fleet}
+        {#if sections?.fleet && !sections.statistics}
           <section class="hub-fleet">{@render sections.fleet()}</section>
         {/if}
         {#snippet providerList()}
@@ -801,7 +805,12 @@
           </div>
         {/snippet}
         {#snippet blocks(side: Side)}
-          <!-- A column's blocks, in one order in either: the shares, the plans, the tiles. -->
+          <!-- A column's blocks, in one order in either: devices (Hub), the shares, the plans, the tiles. -->
+          {#if desk && sections?.fleet && place.fleet === side}
+            <div class="part fills fleet-part" bind:this={boxes.fleet}>
+              {@render sections.fleet()}
+            </div>
+          {/if}
           {#if summary && place.shares === side && counted.some((p) => p.available && p.tokens > 0)}
             <div class="panel shares" class:reading bind:this={boxes.shares}>
               <div class="panel-head"><span>{t('工具占比')}</span><span class="quiet">{t('按 Token')}</span></div>
@@ -1107,8 +1116,10 @@
   .desk .stats { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: var(--columns); column-gap: 28px; align-items: stretch; margin-top: 22px; }
   .hub-top { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin-top: 6px; }
   .desk .hub-top { grid-column: 1 / -1; margin-bottom: 14px; }
-  .hub-fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin-top: 24px; }
-  .desk .hub-fleet { grid-column: 1 / -1; margin-top: 28px; }
+  .hub-fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin-top: 12px; }
+  .desk .hub-fleet { grid-column: 1 / -1; margin-top: 12px; }
+  .fleet-part { flex: 1 0 auto !important; }
+  .fleet-mobile { margin-top: 4px; }
   .desk .stats.history-full { display: block; }
   .history-full-pane { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .history-full-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }

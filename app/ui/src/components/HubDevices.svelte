@@ -89,6 +89,7 @@
 
 <style>
   .machines {
+    container: hub-fleet / inline-size;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -97,14 +98,14 @@
 
   .machine {
     display: grid;
-    grid-template-columns: minmax(160px, 1.25fr) minmax(160px, 1.35fr) minmax(76px, 0.45fr) minmax(104px, 0.6fr) 112px 14px;
+    grid-template-columns: minmax(145px, 1.2fr) minmax(145px, 1.3fr) minmax(70px, auto) minmax(92px, auto) 92px 12px;
     grid-template-areas: 'identity state cost usage spark go';
     align-items: center;
-    column-gap: clamp(12px, 2vw, 24px);
+    column-gap: clamp(10px, 1.8cqi, 20px);
     min-width: 0;
     width: 100%;
     box-sizing: border-box;
-    padding: 13px 16px;
+    padding: 13px 15px;
     border-radius: 18px;
     background: var(--glass);
     box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
@@ -165,9 +166,9 @@
   }
   .empty p { color: var(--ink-2); line-height: 1.55; margin: 6px 0 0; }
 
-  @media (max-width: 720px) {
+  @container hub-fleet (max-width: 600px) {
     .machine {
-      grid-template-columns: minmax(0, 1fr) auto auto minmax(44px, 76px) 10px;
+      grid-template-columns: minmax(0, 1fr) auto auto minmax(48px, 72px) 10px;
       grid-template-areas:
         'identity identity cost usage go'
         'state state state spark go';

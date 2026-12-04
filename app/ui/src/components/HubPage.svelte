@@ -221,7 +221,21 @@
 
 {#snippet liveTop()}
   {#if status && (!device || selected)}
-    <HubLive {status} {device} points={reader.points} events={reader.events} part="summary" />
+    <div class="live-top-wrap">
+      {#if machines.length > 0}
+        <div class="device-chips" role="group" aria-label={t('查看设备')}>
+          <button type="button" class="chip" aria-pressed={!device} onclick={() => navigate(true)}>
+            {t('全部设备')}
+          </button>
+          {#each machines as d (d.id)}
+            <button type="button" class="chip" aria-pressed={d.id === device} onclick={() => navigate(true, d.id === device ? '' : d.id)}>
+              <i class:on={d.online}></i><span>{d.name}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+      <HubLive {status} {device} points={reader.points} events={reader.events} part="summary" />
+    </div>
   {/if}
 {/snippet}
 
@@ -246,7 +260,14 @@
   {#if status && device && !selected}
     <p class="unavailable">{t('找不到这台设备')}</p>
   {:else if status}
-    <HubLive {status} {device} points={reader.points} events={reader.events} part="list" />
+    <HubLive
+      {status}
+      {device}
+      points={reader.points}
+      events={reader.events}
+      part="list"
+      onselect={(id) => navigate(true, id)}
+    />
   {/if}
   {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 {/snippet}
@@ -318,6 +339,7 @@
             top: hasOverviewTop ? overviewTop : undefined,
             statsHead: machines.length > 0 ? statsHead : undefined,
             fleet,
+            fleetSize: machines.length,
             footer,
             route: JSON.stringify([device, live]),
             working: working > 0,
@@ -427,7 +449,7 @@
   :global(.sketch) .chip[aria-pressed='true'] { box-shadow: inset 0 0 0 1.4px var(--coral); }
   .chip i { width: 6px; height: 6px; }
 
-  .selected-top, .missing-bar { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .selected-top, .missing-bar, .live-top-wrap { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
   .fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
   .fleet-head { justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; min-height: 30px; margin: 0 2px; }
   .fleet-title { gap: 10px; flex-wrap: wrap; }

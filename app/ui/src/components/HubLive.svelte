@@ -9,16 +9,19 @@
   import { money, tokens } from '../lib/format';
   import { toolName, type HubStatus, type Point, type Activity } from '../lib/hubStatus.svelte';
 
-  let { status, device, points, events, part, onback }: {
+  let { status, device, points, events, part, onback, onselect }: {
     part: 'summary' | 'plot' | 'list';
     status: HubStatus;
     device: string;
     points: Point[];
     events: Activity[];
     onback?: () => void;
+    onselect?: (id: string) => void;
   } = $props();
 
   const devices = $derived(status.devices.filter((d) => !device || d.id === device));
+  const listDevices = $derived(status.devices);
+  const scopedEvents = $derived(device ? events.filter((e) => e.device === device) : events);
   const current = $derived(devices.filter((d) => d.online && d.live === 'on' && status.now - d.lastSeen <= 3 * d.next));
   const rate = $derived(current.reduce((sum, d) => sum + d.outputRate, 0));
   const eligible = $derived(devices.filter((d) => d.online && (d.live === 'on' || d.live === 'starting')));
@@ -181,14 +184,20 @@
   </section>
 {:else}
   <div class="details">
-    {#if devices.length}
+    {#if listDevices.length}
       <section class="list">
         <h2>{t('设备列表')}</h2>
         <div class="rows">
-          {#each devices as d (d.id)}
-            <div class="row">
+          {#each listDevices as d (d.id)}
+            <button
+              type="button"
+              class="row"
+              class:selected={d.id === device}
+              aria-pressed={d.id === device}
+              onclick={() => onselect?.(d.id === device ? '' : d.id)}
+            >
               <div class="identity">
-                <b>{d.name}</b>
+                <b><i class:on={d.online}></i>{d.name}</b>
                 <small>
                   {!d.online
                     ? t('离线')
@@ -212,7 +221,7 @@
                   {#if d.today}<small>{t('今天')} {tokens(d.today.tokens)} Token</small>{/if}
                 </div>
               {/if}
-            </div>
+            </button>
           {/each}
         </div>
       </section>
@@ -220,7 +229,7 @@
     <section class="events">
       <h2>{t('动态')}</h2>
       <div class="rows">
-        {#each events.slice().reverse() as e (e.seq)}
+        {#each scopedEvents.slice().reverse() as e (e.seq)}
           <div class="event">
             <span>
               {e.name} · {t(({ online: '上线', offline: '离线', working: '开始工作', idle: '空闲' })[e.kind])}
@@ -357,10 +366,28 @@
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 8px 16px;
+    width: 100%;
+    box-sizing: border-box;
+    font: inherit;
     font-size: 13px;
+    color: var(--ink);
+    text-align: left;
     padding: 11px 0;
     overflow-wrap: anywhere;
   }
+  button.row {
+    cursor: pointer;
+    margin: 0 -10px;
+    width: calc(100% + 20px);
+    padding: 11px 10px;
+    border-radius: 12px;
+    transition: background-color 0.18s;
+  }
+  button.row:hover { background: var(--glass-strong); }
+  button.row.selected { background: color-mix(in srgb, var(--star) 14%, transparent); }
+  .identity b { display: inline-flex; align-items: center; gap: 7px; }
+  .identity b i { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); flex: none; }
+  .identity b i.on { background: var(--good); box-shadow: 0 0 6px color-mix(in srgb, var(--good) 58%, transparent); }
   .identity, .readings { display: grid; gap: 3px; }
   .readings { text-align: end; }
   .readings b, time { font-variant-numeric: tabular-nums; }

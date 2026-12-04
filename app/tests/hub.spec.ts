@@ -174,26 +174,30 @@ for (const width of [320, 768, 1440]) {
     }
     if (width >= 1000) {
       // Desktop matches PhoneStage: estimate above range pills, left range pills aligned with right grouping pills.
-      const seen = await page.evaluate(() => {
+      await expect.poll(async () => page.evaluate(() => {
         const box = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
-        return {
-          words: box('.stage .hero-words'),
-          ranges: box('.stage .ranges .pills'),
-          tabs: box('.stage .tabs .pills'),
-          figures: box('.stage .figures'),
-          card: box('.stage .stats-b .card'),
-        };
-      });
-      expect(seen.words.bottom).toBeLessThanOrEqual(seen.ranges.top);
-      expect(Math.abs((seen.ranges.top + seen.ranges.bottom) / 2 - (seen.tabs.top + seen.tabs.bottom) / 2)).toBeLessThanOrEqual(1);
-      expect(Math.abs(seen.figures.top - seen.card.top)).toBeLessThanOrEqual(1);
-      expect(Math.abs(seen.figures.bottom - seen.card.bottom)).toBeLessThanOrEqual(1);
+        const words = box('.stage .hero-words');
+        const r = box('.stage .ranges .pills');
+        const tabs = box('.stage .tabs .pills');
+        const figures = box('.stage .figures');
+        const card = box('.stage .stats-b .card');
+        return words.bottom <= r.top
+          && Math.abs((r.top + r.bottom) / 2 - (tabs.top + tabs.bottom) / 2) <= 1
+          && Math.abs(figures.top - card.top) <= 1
+          && Math.abs(figures.bottom - card.bottom) <= 1;
+      })).toBe(true);
     }
     await page.locator('nav button').nth(1).click();
     await expect(page.locator('.live-kpi')).toHaveCount(4);
     const list = page.locator('.details .list'), events = page.locator('.events');
     await expect(list.locator('.row')).toHaveCount(h.deviceCount);
     await expect(events).toBeVisible();
+    // Clicking a device row in Live view scopes live monitoring to that single machine.
+    await list.locator('.row').first().click();
+    await expect(page).toHaveURL(/view=live.*device=Desktop|device=Desktop.*view=live/);
+    await expect(list.locator('.row').first()).toHaveAttribute('aria-pressed', 'true');
+    await page.locator('.live-top-wrap .device-chips .chip').first().click();
+    await expect(page).not.toHaveURL(/device=/);
     const chart = (await page.locator('.plot').boundingBox())!;
     const devices = (await list.boundingBox())!, activity = (await events.boundingBox())!;
     if (width >= 1000) {
@@ -308,10 +312,13 @@ for (const count of [0, 1, 2, 6]) {
     await expect(page.locator('.stats .stats-a')).toBeVisible();
     await expect(page.locator('.stats .stats-b')).toBeVisible();
     await expect(page.locator('.device-chips .chip')).toHaveCount(count + 1);
-    const fleetBox = (await page.locator('.hub-fleet').boundingBox())!;
-    const statsBox = (await page.locator('.stats').boundingBox())!;
-    expect(fleetBox.y).toBeGreaterThan(statsBox.y + statsBox.height - 1);
-    expect(Math.abs(fleetBox.width - statsBox.width)).toBeLessThan(2);
+    await expect(page.locator('.stats .fleet')).toBeVisible();
+    // Both columns stay balanced and end on one line regardless of fleet size.
+    const balance = await page.evaluate(() => {
+      const foot = (sel: string) => [...document.querySelectorAll(sel)].map((e) => e.getBoundingClientRect().bottom).reduce((a, b) => Math.max(a, b), 0);
+      return { left: foot('.stage .stats-a > *'), right: foot('.stage .stats-b > *') };
+    });
+    expect(Math.abs(balance.left - balance.right)).toBeLessThanOrEqual(2);
     // One device per row, stacked vertically with zero horizontal split.
     const rows = await page.locator('.machine').evaluateAll((els) => els.map((el) => {
       const r = el.getBoundingClientRect();
@@ -339,6 +346,50 @@ test('entering device details from a scrolled fleet opens the page at its headin
   await expect(page.locator('.plot')).toBeVisible();
   await expect.poll(() => page.locator('.stage .scroll').evaluate((e) => e.scrollTop)).toBe(0);
 });
+
+for (const toolCount of [1, 3, 7, 12]) {
+  test('two-column balance adapts cleanly for ' + toolCount + ' tools on desktop', async ({ page }) => {
+    const base = demo.dashboards.today.providers[0];
+    await hub(page, () => ({
+      providers: Array.from({ length: toolCount }, (_, i) => ({
+        ...base,
+        id: 'tool-' + i,
+        name: `Tool ${i + 1}`,
+        available: true,
+        summaryIncluded: true,
+        cost: (toolCount - i) * 1.5,
+        tokens: (toolCount - i) * 1_200_000,
+        requests: (toolCount - i) * 18,
+      })),
+      cards: null,
+      grouping: 'tool',
+    }));
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 1360, height: 860 });
+    await page.goto('/#l=en');
+    await expect(page.locator('.stats .card')).toHaveCount(toolCount);
+    await expect(page.locator('.stage .placing')).toHaveCount(0);
+    await expect(page.locator('.stats .fleet .machine')).toHaveCount(3);
+    const seen = await page.evaluate(() => {
+      const foot = (sel: string) => [...document.querySelectorAll(sel)].map((e) => e.getBoundingClientRect().bottom).reduce((a, b) => Math.max(a, b), 0);
+      const box = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
+      return {
+        left: foot('.stage .stats-a > *'),
+        right: foot('.stage .stats-b > *'),
+        ranges: box('.stage .ranges .pills'),
+        tabs: box('.stage .tabs .pills'),
+        figures: box('.stage .figures'),
+        card: box('.stage .stats-b .card'),
+        overflow: document.querySelector('.hub')!.scrollWidth > innerWidth,
+      };
+    });
+    expect(Math.abs(seen.left - seen.right)).toBeLessThanOrEqual(2);
+    expect(Math.abs((seen.ranges.top + seen.ranges.bottom) / 2 - (seen.tabs.top + seen.tabs.bottom) / 2)).toBeLessThanOrEqual(1);
+    expect(Math.abs(seen.figures.top - seen.card.top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(seen.figures.bottom - seen.card.bottom)).toBeLessThanOrEqual(1);
+    expect(seen.overflow).toBe(false);
+  });
+}
 
 for (const width of [360, 1280]) {
   test('two-column balance, card expansion and zero overflow at ' + width, async ({ page }) => {
