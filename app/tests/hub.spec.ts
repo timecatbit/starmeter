@@ -158,6 +158,7 @@ for (const width of [320, 768, 1440]) {
   test('statistics range pills and live layout stay usable at ' + width, async ({ page }) => {
     const h = await hub(page);
     h.live = true;
+    h.working = true;
     h.showEvent = true;
     h.deviceCount = width === 320 ? 6 : 3;
     await page.setViewportSize({ width, height: 800 });
@@ -194,33 +195,27 @@ for (const width of [320, 768, 1440]) {
     const list = page.locator('.details .list'), events = page.locator('.events');
     await expect(list.locator('.row')).toHaveCount(h.deviceCount);
     await expect(events).toBeVisible();
-    // Clicking a device row in Live view scopes live monitoring to that single machine.
-    await list.locator('.row').first().click();
-    await expect(page).toHaveURL(/view=live.*device=Desktop|device=Desktop.*view=live/);
-    await expect(list.locator('.row').first()).toHaveAttribute('aria-pressed', 'true');
-    await page.locator('.live-top-wrap .device-chips .chip').first().click();
-    await expect(page).not.toHaveURL(/device=/);
+    // Multi-device Live stacks full-width rows vertically: chart -> device list -> activity at all viewports.
     const chart = (await page.locator('.plot').boundingBox())!;
     const devices = (await list.boundingBox())!, activity = (await events.boundingBox())!;
-    if (width >= 1000) {
-      // Desktop live view uses PhoneStage's 2-column 1.6fr + 1fr side-by-side layout with level tops and bottoms.
-      expect(devices.x).toBeGreaterThan(chart.x + chart.width - 2);
-      expect(activity.y).toBeGreaterThan(devices.y + devices.height);
-      const aligned = await page.evaluate(() => {
-        const box = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
-        return {
-          plotBody: box('.plot-body'),
-          firstRows: box('.details > section:first-child .rows'),
-          lastRows: box('.details > section:last-child .rows'),
-        };
-      });
-      expect(Math.abs(aligned.plotBody.top - aligned.firstRows.top)).toBeLessThanOrEqual(1.5);
-      expect(Math.abs(aligned.plotBody.bottom - aligned.lastRows.bottom)).toBeLessThanOrEqual(1.5);
-    } else {
-      expect(Math.abs(chart.width - devices.width)).toBeLessThan(2);
-      expect(Math.abs(chart.width - activity.width)).toBeLessThan(2);
-      expect(activity.y).toBeGreaterThan(devices.y + devices.height);
-    }
+    expect(Math.abs(chart.width - devices.width)).toBeLessThan(2);
+    expect(Math.abs(chart.width - activity.width)).toBeLessThan(2);
+    expect(devices.y).toBeGreaterThan(chart.y + chart.height);
+    expect(activity.y).toBeGreaterThan(devices.y + devices.height);
+    // Clicking a device row scopes live view to that machine, hides the device list, and shows device banner + active tools.
+    await list.locator('.row').first().click();
+    await expect(page).toHaveURL(/view=live.*device=Desktop|device=Desktop.*view=live/);
+    await expect(list).toHaveCount(0);
+    await expect(page.locator('.device-banner')).toBeVisible();
+    await expect(page.locator('.tools-live')).toBeVisible();
+    await expect(events).toBeVisible();
+    const singleChart = (await page.locator('.plot').boundingBox())!;
+    const singleActivity = (await events.boundingBox())!;
+    expect(Math.abs(singleChart.width - singleActivity.width)).toBeLessThan(2);
+    expect(singleActivity.y).toBeGreaterThan(singleChart.y + singleChart.height);
+    await page.locator('.live-top-wrap .device-chips .chip').first().click();
+    await expect(page).not.toHaveURL(/device=/);
+    await expect(list.locator('.row')).toHaveCount(h.deviceCount);
     expect(await page.locator('.hub').evaluate((el) => el.scrollWidth <= innerWidth)).toBe(true);
   });
 }
@@ -494,25 +489,29 @@ test('HUB-LIVE-DAY-1, HUB-LIVE-SCOPE-1, HUB-FLEET-COUNT-1 and STAGE-LOOK-CLIP-1 
   await expect(page.locator('.details .row').nth(2)).not.toContainText('今天');
   await expect(page.locator('.details .row').nth(3)).toContainText('今天');
   await expect(page.locator('.details .row').nth(4)).not.toContainText('今天');
-  // Scoping to the cross-timezone online device shows its $1 / 100 tokens / 10 requests.
+  // Scoping to the cross-timezone online device hides device list and shows its $1 / 100 tokens.
   await page.locator('.details .row').nth(3).click();
+  await expect(page.locator('.details .list')).toHaveCount(0);
   await expect(page.locator('.live-kpi').nth(2)).toContainText('$1.00');
   await expect(page.locator('.live-kpi').nth(3)).toContainText('100');
-  // Scoping to the yesterday offline device or expired cross-tz window shows — instead of stale totals.
-  await page.locator('.details .row').nth(2).click();
+  // Switching via top device chips to yesterday's offline device or expired cross-tz window shows — instead of stale totals.
+  await page.locator('.device-chips .chip', { hasText: 'OldNode' }).click();
   await expect(page.locator('.live-kpi').nth(2)).toContainText('—');
   await expect(page.locator('.live-kpi').nth(3)).toContainText('—');
-  await page.locator('.details .row').nth(4).click();
+  await page.locator('.device-chips .chip', { hasText: 'ExpiredTZ' }).click();
   await expect(page.locator('.live-kpi').nth(2)).toContainText('—');
   await expect(page.locator('.live-kpi').nth(3)).toContainText('—');
 
-  // 2. HUB-LIVE-SCOPE-1: Directly opening #view=live&device=desk shows Notebook as 未选中 (not 这台设备关闭了实时).
+  // 2. HUB-LIVE-SCOPE-1: Directly opening #view=live&device=desk hides the device list, shows Desk banner + stats shortcut,
+  // and switching to Notebook via chips accelerates Notebook to 4 Token/s without claiming it disabled live.
   await page.goto('/#view=live&device=desk&l=zh');
-  const notebookRow = page.locator('.details .row').nth(1);
-  await expect(notebookRow).toContainText('未选中');
-  await expect(notebookRow).not.toContainText('这台设备关闭了实时');
-  await notebookRow.click();
-  await expect(notebookRow).toContainText('4 Token/s');
+  await expect(page.locator('.details .list')).toHaveCount(0);
+  await expect(page.locator('.device-banner')).toContainText('Desk');
+  await expect(page.locator('.device-banner .banner-stats')).toContainText('查看统计');
+  await page.locator('.device-chips .chip', { hasText: 'Notebook' }).click();
+  await expect(page.locator('.device-banner')).toContainText('Notebook');
+  await expect(page.locator('.device-banner')).not.toContainText('这台设备关闭了实时');
+  await expect(page.locator('.live-kpi').first()).toContainText('4');
 
   // 3. HUB-FLEET-COUNT-1: Fleet heading working count always reflects all visible rows, even when a working or idle device is selected.
   mode = 'fleet-count';

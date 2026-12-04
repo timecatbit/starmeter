@@ -235,7 +235,14 @@
           {/each}
         </div>
       {/if}
-      <HubLive {status} {device} points={reader.points} events={reader.events} part="summary" />
+      <HubLive
+        {status}
+        {device}
+        points={reader.points}
+        events={reader.events}
+        part="summary"
+        onstats={device ? () => navigate(false, device) : undefined}
+      />
     </div>
   {/if}
 {/snippet}
@@ -333,6 +340,7 @@
             route: JSON.stringify([device, live]),
             working: working > 0,
             statistics: false,
+            stack: true,
             scopeLabel,
           }
         : {

@@ -74,6 +74,8 @@
       statistics: boolean;
       working: boolean;
       scopeLabel?: string;
+      /** Stack headline (live chart) and activity sections in full-width rows instead of side-by-side columns. */
+      stack?: boolean;
     };
     /** The computer's background (实色, 磨砂, 玻璃): the panes' material here, over the sky. */
     material?: string;
@@ -616,7 +618,7 @@
 
 <svelte:window bind:innerWidth={screenW} bind:innerHeight={screenH} />
 
-<div class="stage {layout} {pane}" class:light={!panel.dark} class:sketch class:wide class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
+<div class="stage {layout} {pane}" class:light={!panel.dark} class:sketch class:wide class:hub-stack={!!sections?.stack} class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
   style:--visible-h={visible ? `${visible}px` : null}
   style:--vp-top={effectiveTopInset ? `${effectiveTopInset}px` : null}>
   <div class="sky" aria-hidden="true">
@@ -1150,6 +1152,18 @@
   .desk .activity-box > :global(.activity),
   .desk .activity-box > :global(.details) { flex: 1; }
   .desk .activity-box :global(.feed) { flex: 1; }
+  /* Hub Live view: chart, device list (multi-device) and activity each occupy a full-width row cleanly stacked vertically. */
+  .hub-stack.desk .lead { grid-column: 1 / -1; max-height: none; align-self: auto; }
+  .hub-stack.desk .activity-box { grid-column: 1 / -1; align-self: auto; margin-top: 18px; }
+  .hub-stack.side .scroll { overflow-y: auto; bottom: 0; height: auto; }
+  .hub-stack.side .frame {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+    padding: 0 max(20px, env(safe-area-inset-right)) calc(36px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  }
+  .hub-stack.side .lead { overflow: visible; padding-bottom: 0; display: flex; flex-direction: column; }
+  .hub-stack.side .rest { overflow: visible; padding: 0; margin-top: 18px; }
   /* The two columns as tall as each other: the shorter one's blocks grow into what is left (the trend's chart most, then
      the plans and the tiles, the shares' ring, the cards), so both end on one line. */
   .desk .stats { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: var(--columns); column-gap: 28px; align-items: stretch; margin-top: 22px; }
