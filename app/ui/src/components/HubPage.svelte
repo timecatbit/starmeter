@@ -35,6 +35,7 @@
   const scopeLabel = $derived(
     selected ? selected.name : machines.length > 1 ? t('含 {n} 台设备', { n: machines.length }) : undefined,
   );
+  const hasOverviewTop = $derived(!status || !!device);
 
   function fromHash() {
     acceptHashToken();
@@ -145,55 +146,83 @@
   {/if}
 {/snippet}
 
-{#snippet fleet()}
-  <section class="fleet">
-    <div class="fleet-head">
-      <div class="fleet-title">
-        <h2>{t('设备')}</h2>
-        {#if !status}
-          <span class="fleet-pill" class:bad={reader.trouble} role="status">
-            <i></i>{t(reader.trouble ? '连不上 Hub · 正在重试' : '正在获取最新数据…')}
-          </span>
-        {:else if working > 0}
-          <span class="fleet-pill active">
-            <i class="on"></i>{t('{n} 台设备正在用 AI', { n: working })}
-          </span>
-        {:else if machines.length > 0}
-          <span class="fleet-pill">{t('全部 {n} 台', { n: machines.length })}</span>
-        {/if}
-      </div>
-      {#if device}
-        <button type="button" class="back" onclick={() => navigate(false)}>
-          <Icon name="chevron.left" size={13} />{t('全部设备')}
+{#snippet statsHead()}
+  {#if machines.length > 0}
+    <div class="device-chips" role="group" aria-label={t('查看设备')}>
+      <button type="button" class="chip" aria-pressed={!device} onclick={() => navigate(false)}>
+        {t('全部设备')}
+      </button>
+      {#each machines as d (d.id)}
+        <button type="button" class="chip" aria-pressed={d.id === device} onclick={() => navigate(false, d.id === device ? '' : d.id)}>
+          <i class:on={d.online}></i><span>{d.name}</span>
         </button>
-      {/if}
+      {/each}
     </div>
-    {#if status}
-      {#if device && !selected}
-        <p class="unavailable">{t('找不到这台设备')}</p>
-      {:else}
-        <HubDevices
-          devices={machines}
-          selectedId={device}
-          {data}
-          range={displayedRange}
-          now={status.now}
-          choose={(id) => navigate(false, id === device ? '' : id)}
-        />
-        {#if selected}
-          <HubDevice
-            device={selected}
-            live={status.liveInterval > 0}
-            admin={status.hubCanDelete}
-            now={status.now}
-            onlive={() => navigate(true, device)}
-            onremove={remove}
-          />
-        {/if}
-      {/if}
-    {/if}
-    {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
-  </section>
+  {/if}
+{/snippet}
+
+{#snippet overviewTop()}
+  {#if !status}
+    <div class="health unavailable" class:bad={reader.trouble} role="status">
+      <i></i>{t(reader.trouble ? '连不上 Hub · 正在重试' : '正在获取最新数据…')}
+    </div>
+  {:else if device && !selected}
+    <div class="missing-bar">
+      <button type="button" class="back" onclick={() => navigate(false)}>
+        <Icon name="chevron.left" size={13} />{t('全部设备')}
+      </button>
+      <p class="unavailable">{t('找不到这台设备')}</p>
+    </div>
+  {:else if selected}
+    <div class="selected-top">
+      <button type="button" class="back" onclick={() => navigate(false)}>
+        <Icon name="chevron.left" size={13} />{t('全部设备')}
+      </button>
+      <HubDevice
+        device={selected}
+        live={status.liveInterval > 0}
+        admin={status.hubCanDelete}
+        now={status.now}
+        onlive={() => navigate(true, device)}
+        onremove={remove}
+      />
+      {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet fleet()}
+  {#if status && (!device || selected)}
+    <section class="fleet">
+      <div class="fleet-head">
+        <div class="fleet-title">
+          <h2>{t('设备')}</h2>
+          {#if working > 0}
+            <span class="fleet-pill active">
+              <i class="on"></i>{t('{n} 台设备正在用 AI', { n: working })}
+            </span>
+          {:else if machines.length > 0}
+            <span class="fleet-pill">{t('全部 {n} 台', { n: machines.length })}</span>
+          {/if}
+        </div>
+      </div>
+      <HubDevices
+        devices={machines}
+        selectedId={device}
+        {data}
+        range={displayedRange}
+        now={status.now}
+        choose={(id) => navigate(false, id === device ? '' : id)}
+      />
+      {#if problem && !selected}<p class="problem" role="alert">{problem}</p>{/if}
+    </section>
+  {/if}
+{/snippet}
+
+{#snippet liveTop()}
+  {#if status && (!device || selected)}
+    <HubLive {status} {device} points={reader.points} events={reader.events} part="summary" />
+  {/if}
 {/snippet}
 
 {#snippet headline()}
@@ -273,8 +302,28 @@
       reading={!!data && displayedRange !== range}
       regrouping={!!data?.grouping && data.grouping !== group}
       sections={live
-        ? { toolbar, headline, activity, footer, route: JSON.stringify([device, live]), working: working > 0, statistics: false, scopeLabel }
-        : { toolbar, fleet, footer, route: JSON.stringify([device, live]), working: working > 0, statistics: showUsage && !!data, scopeLabel }}
+        ? {
+            toolbar,
+            top: status && (!device || selected) ? liveTop : undefined,
+            headline,
+            activity,
+            footer,
+            route: JSON.stringify([device, live]),
+            working: working > 0,
+            statistics: false,
+            scopeLabel,
+          }
+        : {
+            toolbar,
+            top: hasOverviewTop ? overviewTop : undefined,
+            statsHead: machines.length > 0 ? statsHead : undefined,
+            fleet,
+            footer,
+            route: JSON.stringify([device, live]),
+            working: working > 0,
+            statistics: showUsage && !!data,
+            scopeLabel,
+          }}
       onrange={(action) => { range = action[1]; }}
       ongroup={(key) => { group = key; }}
       onview={() => {}}
@@ -305,7 +354,7 @@
     background: var(--glass);
     box-shadow: inset 0 0 0 0.5px var(--glass-edge);
   }
-  nav button, .language, .back, .icon { color: var(--ink-2); font: inherit; cursor: pointer; }
+  nav button, .language, .back, .icon, .chip { color: var(--ink-2); font: inherit; cursor: pointer; }
   nav button { border-radius: 100px; padding: 5px 12px; font-size: 12px; transition: background-color 0.2s, color 0.2s; }
   nav button[aria-pressed='true'] {
     background: var(--pill);
@@ -314,12 +363,12 @@
     font-weight: 600;
   }
   :global(.sketch) nav button[aria-pressed='true'] { box-shadow: inset 0 0 0 1.4px var(--coral); }
-  .health, .fleet-head, .fleet-title, .fleet-pill, .back, .icon { display: flex; align-items: center; }
+  .health, .fleet-head, .fleet-title, .fleet-pill, .back, .icon, .chip { display: flex; align-items: center; }
   .health { gap: 6px; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
-  .health i, .fleet-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
-  .health i.on, .fleet-pill i.on { background: var(--good); box-shadow: 0 0 8px color-mix(in srgb, var(--good) 55%, transparent); }
-  .health.bad, .fleet-pill.bad { color: var(--warn); }
-  .health.bad i, .fleet-pill.bad i { background: var(--warn); box-shadow: none; }
+  .health i, .fleet-pill i, .chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
+  .health i.on, .fleet-pill i.on, .chip i.on { background: var(--good); box-shadow: 0 0 8px color-mix(in srgb, var(--good) 55%, transparent); }
+  .health.bad { color: var(--warn); }
+  .health.bad i { background: var(--warn); box-shadow: none; }
   .language {
     position: relative;
     padding: 4px 10px;
@@ -344,6 +393,41 @@
   .share-btn { margin-right: -6px; }
   .hub :global(:focus-visible), .language:focus-within { outline: 2px solid var(--star); outline-offset: 2px; }
 
+  .device-chips {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 2px 0;
+  }
+  .device-chips::-webkit-scrollbar { display: none; }
+  .chip {
+    flex: none;
+    gap: 6px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    background: var(--glass);
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+    transition: background-color 0.2s, color 0.2s, box-shadow 0.2s;
+  }
+  .chip:hover { background: var(--glass-strong); color: var(--ink); }
+  .chip[aria-pressed='true'] {
+    background: var(--pill);
+    box-shadow: 0 1px 6px var(--pill-glow);
+    color: var(--ink);
+    font-weight: 600;
+  }
+  :global(.sketch) .chip[aria-pressed='true'] { box-shadow: inset 0 0 0 1.4px var(--coral); }
+  .chip i { width: 6px; height: 6px; }
+
+  .selected-top, .missing-bar { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
   .fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
   .fleet-head { justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; min-height: 30px; margin: 0 2px; }
   .fleet-title { gap: 10px; flex-wrap: wrap; }

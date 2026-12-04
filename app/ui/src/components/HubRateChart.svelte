@@ -59,6 +59,6 @@
 
 <style>
   .rate-chart { flex: 1; display: flex; flex-direction: column; margin-top: 10px; color: var(--ink-2); font-size: 10px; }
-  canvas { display: block; width: 100%; flex: 1; min-height: clamp(140px, 22vh, 220px); max-height: 280px; color: var(--ink); }
+  canvas { display: block; width: 100%; flex: 1; min-height: clamp(180px, 28vh, 300px); color: var(--ink); }
   .axis { display: flex; justify-content: space-between; margin-top: 2px; }
 </style>

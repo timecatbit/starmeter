@@ -59,10 +59,12 @@
   let { data, today = null, rangeOptions, reading = false, grouping = null, regrouping = false, sessions = null, view = 'cards', entries, problem = null,
     material = 'solid', sections, onrange, ongroup, onview, onshare }: {
     data: Dashboard;
-    /** A remote dashboard (Starmeter Hub) supplies its own toolbar, fleet/live panels and footer while sharing the
+    /** A remote dashboard (Starmeter Hub) supplies its own toolbar, live/fleet panels and footer while sharing the
      *  exact same starry sky, responsive two-column frame, aligned range/group pills, trend, cards and plans. */
     sections?: {
       toolbar: Snippet;
+      top?: Snippet;
+      statsHead?: Snippet;
       fleet?: Snippet;
       headline?: Snippet;
       activity?: Snippet;
@@ -625,7 +627,9 @@
             {/each}
           </svg>
           <span class="titles">
-            <span class="word" class:away={!sections && headlineAway && !!compact}>Starmeter</span>
+            <span class="word" class:away={!sections && headlineAway && !!compact}>
+              <span>Starmeter</span><span class="mode-badge">{sections ? 'Hub' : t('单机')}</span>
+            </span>
             <span class="compact num" class:shown={!sections && headlineAway && !!compact} aria-hidden={!headlineAway}>{compact}<span class="compact-range">{working ? t('正在工作') : compactRange}</span></span>
           </span>
         </span>
@@ -674,9 +678,10 @@
         {/if}
       </header>
 
-      {#if sections?.fleet}
-        <section class="hub-fleet" bind:this={headline}>{@render sections.fleet()}</section>
-      {:else}
+      {#if sections?.top}
+        <section class="hub-top" bind:this={headline}>{@render sections.top()}</section>
+      {/if}
+      {#if !sections || sections.headline}
         <section class="lead" style:--big="{big}px">
           <div class="monitor-box" bind:this={headline}>
             {#if sections?.headline}{@render sections.headline()}{:else}
@@ -687,7 +692,7 @@
       {/if}
 
       <section class="rest">
-        {#if !sections?.fleet}
+        {#if !sections || sections.activity}
           <div class="activity-box">{#if sections?.activity}{@render sections.activity()}{:else}<StageActivity {live} {now} carded={desk} />{/if}</div>
         {/if}
 
@@ -704,7 +709,10 @@
           {:else}
           <div class="stats-a" class:placing={!placed}>
             <div class="part figures-part" bind:this={boxes.a}>
-            <div class="stats-head">{t('统计')}</div>
+            <div class="stats-head">
+              <span class="stats-title">{t('统计')}</span>
+              {#if sections?.statsHead}{@render sections.statsHead()}{/if}
+            </div>
             {#if summary}
               <div class="hero hero-words" class:reading>
                 <div class="hero-label">
@@ -776,6 +784,9 @@
           </div>
           {/if}
         </div>
+        {/if}
+        {#if sections?.fleet}
+          <section class="hub-fleet">{@render sections.fleet()}</section>
         {/if}
         {#snippet providerList()}
           <div class="list" class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
@@ -1016,7 +1027,8 @@
   .rest { margin-top: 18px; }
   .stats, .stats-a, .stats-b { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .stats { margin-top: 10px; }
-  .stats-head { margin: 8px 2px -4px; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
+  .stats-head { display: flex; align-items: center; gap: 10px; min-width: 0; margin: 8px 2px -4px; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
+  .stats-title { flex: none; }
 
   /* A phone on its side: the monitor held still on the left, the rest scrolling on the right. */
   /* As tall as what is seen of the page, not the window's height under Safari's bars. */
@@ -1093,8 +1105,10 @@
   /* The two columns as tall as each other: the shorter one's blocks grow into what is left (the trend's chart most, then
      the plans and the tiles, the shares' ring, the cards), so both end on one line. */
   .desk .stats { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: var(--columns); column-gap: 28px; align-items: stretch; margin-top: 22px; }
-  .hub-fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin-top: 6px; }
-  .desk .hub-fleet { grid-column: 1 / -1; }
+  .hub-top { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin-top: 6px; }
+  .desk .hub-top { grid-column: 1 / -1; margin-bottom: 14px; }
+  .hub-fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin-top: 24px; }
+  .desk .hub-fleet { grid-column: 1 / -1; margin-top: 28px; }
   .desk .stats.history-full { display: block; }
   .history-full-pane { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .history-full-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
@@ -1173,9 +1187,25 @@
   }
   .side .word, .side .compact { line-height: 24px; }
   .desk .word, .desk .compact { line-height: 32px; }
-  .word { font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }
+  .word { display: inline-flex; align-items: center; gap: 8px; font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }
   .side .word { font-size: 19px; }
   .desk .word { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+  .mode-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-family: var(--text-face);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: 0.02em;
+    color: var(--ink-2);
+    background: var(--glass);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .desk .mode-badge { padding: 2px 8px; font-size: 11.5px; }
   .word.away { transform: translateY(-100%); opacity: 0; }
   /* The figure whole; the word after it (正在工作, the range) gives way with an ellipsis on a narrow bar. */
   .compact { display: flex; align-items: baseline; max-width: 100%; font-family: var(--rounded); font-size: var(--fig-m); font-weight: 600; transform: translateY(100%); opacity: 0; }
@@ -1230,14 +1260,19 @@
     gap: 3px;
     padding: 3px;
     border-radius: 999px;
-    background: var(--glass);
-    box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+    background: var(--glass-strong);
+    box-shadow: inset 0 0 0 0.5px var(--line);
   }
   .look-choice {
-    padding: 5px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 28px;
+    padding: 0 10px;
     border-radius: 999px;
     font-size: 12px;
     font-weight: 500;
+    text-align: center;
     color: var(--ink-2);
     cursor: pointer;
     white-space: nowrap;
@@ -1412,7 +1447,7 @@
     --lift: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 14px 32px -20px rgba(40, 60, 140, 0.35);
   }
   .stage:is(.frosted, .glass) :is(.trend, .panel, .figure, .turn-done),
-  .stage:is(.frosted, .glass) :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows)) {
+  .stage:is(.frosted, .glass) :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows, .live-kpi)) {
     backdrop-filter: var(--pane-blur);
     -webkit-backdrop-filter: var(--pane-blur);
   }
@@ -1452,9 +1487,18 @@
   }
   .stage.sketch .lights, .stage.sketch .sweep { display: none; }
   .stage.sketch :is(.trend, .panel, .figure, .turn-done, .look-menu),
-  .stage.sketch :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows)) {
+  .stage.sketch :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows, .live-kpi)) {
     box-shadow: inset 0 0 0 1.3px var(--separator);
     border-radius: 18px 7px 17px 8px / 8px 17px 7px 18px;
+  }
+  .stage.sketch .mode-badge {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.2px var(--separator);
+    border-radius: 8px 4px 7px 5px / 5px 7px 4px 8px;
+  }
+  .stage.sketch .look-choices {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--separator);
   }
   /* 手绘 with the computer's 磨砂 or 玻璃 (sketch.css has its papers): the panes laid on the paper as sheets of their own.
      磨砂: patches of heavy cold-pressed paper, lighter than the page, its tooth and clouds, what floats behind blurred
@@ -1463,12 +1507,12 @@
   .stage.sketch.frosted { --glass: var(--frost-pane); --pane-blur: blur(10px) saturate(1.15); }
   .stage.sketch.glass { --glass: var(--trace-pane); --pane-blur: blur(1.5px); }
   .stage.sketch.frosted :is(.trend, .panel, .figure, .turn-done),
-  .stage.sketch.frosted :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows)) {
+  .stage.sketch.frosted :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows, .live-kpi)) {
     background-image: var(--tooth), var(--mottle);
     background-size: 160px 160px, 320px 320px;
   }
   .stage.sketch.glass :is(.trend, .panel, .figure, .turn-done),
-  .stage.sketch.glass :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows)) {
+  .stage.sketch.glass :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows, .live-kpi)) {
     background-image: var(--sheen), var(--fibres);
     background-size: 100% 100%, 360px 360px;
     box-shadow: inset 0 0 0 1.3px var(--separator), inset 0 1px 0 var(--sheen-edge), var(--sheet-shadow);

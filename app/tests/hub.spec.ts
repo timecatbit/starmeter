@@ -94,6 +94,7 @@ test('Devices, status polling, conditional snapshots, scoped live and background
   await page.locator('.machine').first().click();
   await expect(page).toHaveURL(/device=Desktop/);
   await expect(page.locator('.machine').first()).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.mode-badge')).toHaveText('Hub');
   await page.getByRole('button', { name: 'View this device live' }).click();
   await expect(page).toHaveURL(/view=live/);
   await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
@@ -189,6 +190,7 @@ for (const width of [320, 768, 1440]) {
       expect(Math.abs(seen.figures.bottom - seen.card.bottom)).toBeLessThanOrEqual(1);
     }
     await page.locator('nav button').nth(1).click();
+    await expect(page.locator('.live-kpi')).toHaveCount(4);
     const list = page.locator('.details .list'), events = page.locator('.events');
     await expect(list.locator('.row')).toHaveCount(h.deviceCount);
     await expect(events).toBeVisible();
@@ -305,9 +307,10 @@ for (const count of [0, 1, 2, 6]) {
     }
     await expect(page.locator('.stats .stats-a')).toBeVisible();
     await expect(page.locator('.stats .stats-b')).toBeVisible();
+    await expect(page.locator('.device-chips .chip')).toHaveCount(count + 1);
     const fleetBox = (await page.locator('.hub-fleet').boundingBox())!;
     const statsBox = (await page.locator('.stats').boundingBox())!;
-    expect(statsBox.y).toBeGreaterThan(fleetBox.y + fleetBox.height - 1);
+    expect(fleetBox.y).toBeGreaterThan(statsBox.y + statsBox.height - 1);
     expect(Math.abs(fleetBox.width - statsBox.width)).toBeLessThan(2);
     // One device per row, stacked vertically with zero horizontal split.
     const rows = await page.locator('.machine').evaluateAll((els) => els.map((el) => {

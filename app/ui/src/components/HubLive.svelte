@@ -6,11 +6,11 @@
   import { summaryColour, toolColour } from '../lib/colors';
   import StageNumber from './StageNumber.svelte';
   import Icon from './Icon.svelte';
-  import { tokens } from '../lib/format';
+  import { money, tokens } from '../lib/format';
   import { toolName, type HubStatus, type Point, type Activity } from '../lib/hubStatus.svelte';
 
   let { status, device, points, events, part, onback }: {
-    part: 'plot' | 'list';
+    part: 'summary' | 'plot' | 'list';
     status: HubStatus;
     device: string;
     points: Point[];
@@ -22,6 +22,20 @@
   const current = $derived(devices.filter((d) => d.online && d.live === 'on' && status.now - d.lastSeen <= 3 * d.next));
   const rate = $derived(current.reduce((sum, d) => sum + d.outputRate, 0));
   const eligible = $derived(devices.filter((d) => d.online && (d.live === 'on' || d.live === 'starting')));
+  const onlineCount = $derived(devices.filter((d) => d.online).length);
+  const workingCount = $derived(devices.filter((d) => d.online && d.state === 'working').length);
+  const sessionCount = $derived(devices.reduce((sum, d) => sum + (d.online ? d.runningSessions : 0), 0));
+  const todayStats = $derived.by(() => {
+    const list = devices.map((d) => d.today).filter((row): row is NonNullable<typeof row> => !!row);
+    const hasCost = list.some((r) => r.costUsd != null);
+    const hasTokens = list.some((r) => r.tokens != null);
+    const hasReq = list.some((r) => r.requests != null);
+    return {
+      cost: hasCost ? list.reduce((sum, r) => sum + (r.costUsd ?? 0), 0) : null,
+      tokens: hasTokens ? list.reduce((sum, r) => sum + (r.tokens ?? 0), 0) : null,
+      requests: hasReq ? list.reduce((sum, r) => sum + (r.requests ?? 0), 0) : null,
+    };
+  });
   const byDevice = $derived(new Map(devices.map((d) => [d.id, d])));
   const recent = $derived(points.filter((p) => p.t >= status.now - 300 && byDevice.has(p.device)));
 
@@ -80,7 +94,51 @@
   }
 </script>
 
-{#if part === 'plot'}
+{#if part === 'summary'}
+  <div class="live-kpis">
+    <div class="live-kpi">
+      <span class="kpi-label">
+        <i class:on={workingCount > 0 || rate > 0.5}></i>{t('当前输出')}
+      </span>
+      <div class="kpi-value num">
+        <StageNumber value={current.length ? tokens(rate) : '—'} />
+        <small>Token/s</small>
+      </div>
+      <span class="kpi-sub">
+        {current.length
+          ? t('实时 · 每 {n} 秒', { n: status.liveInterval })
+          : eligible.length
+            ? t('正在连线 {n} 台设备…', { n: eligible.length })
+            : t('暂无可实时查看的设备')}
+      </span>
+    </div>
+
+    <div class="live-kpi">
+      <span class="kpi-label">{t('活跃设备')}</span>
+      <div class="kpi-value num">
+        <span>{workingCount}</span>
+        <small>/ {onlineCount} {t('在线')}</small>
+      </div>
+      <span class="kpi-sub">{sessionCount > 0 ? t('{n} 个会话', { n: sessionCount }) : t('空闲')}</span>
+    </div>
+
+    <div class="live-kpi">
+      <span class="kpi-label">{t('今日估算')}</span>
+      <div class="kpi-value num"><StageNumber value={money(todayStats.cost)} /></div>
+      <span class="kpi-sub">{device ? (devices[0]?.name ?? device) : t('全部 {n} 台', { n: devices.length })}</span>
+    </div>
+
+    <div class="live-kpi">
+      <span class="kpi-label">{t('今日 Token')}</span>
+      <div class="kpi-value num">
+        <StageNumber value={todayStats.tokens === null ? '—' : tokens(todayStats.tokens)} />
+      </div>
+      <span class="kpi-sub">
+        {todayStats.requests === null ? '—' : t('{n} 请求', { n: todayStats.requests.toLocaleString(language.current) })}
+      </span>
+    </div>
+  </div>
+{:else if part === 'plot'}
   <section class="plot">
     <header class="plot-heading">
       <div class="heading-left">
@@ -179,6 +237,48 @@
 {/if}
 
 <style>
+  .live-kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    min-width: 0;
+  }
+  .live-kpi {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    padding: 14px 16px 13px;
+    border-radius: 20px;
+    background: var(--glass);
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
+  }
+  .kpi-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .kpi-label i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
+  .kpi-label i.on { background: var(--good); box-shadow: 0 0 8px color-mix(in srgb, var(--good) 58%, transparent); }
+  .kpi-value {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    font: 600 26px/1.15 var(--rounded);
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .kpi-value small { font: 500 12.5px var(--text-face); color: var(--ink-2); letter-spacing: 0; }
+  .kpi-sub { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  @media (max-width: 780px) {
+    .live-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .kpi-value { font-size: 22px; }
+  }
+
   .plot, .details, .identity, .readings { min-width: 0; }
   .plot { display: flex; flex-direction: column; flex: 1; }
   .plot-heading {
@@ -233,7 +333,7 @@
     flex: 1;
     display: flex;
     flex-direction: column;
-    min-height: 300px;
+    min-height: 360px;
     padding: clamp(16px, 2.2vw, 24px);
     border-radius: 26px;
   }
