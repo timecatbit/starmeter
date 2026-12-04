@@ -8,6 +8,17 @@ import type { Entry } from './types';
 export type Style = 'standard' | 'sketch';
 const KEY = 'starmeter.style';
 
+/** The computer/link style declared at page load (`STARMETER_LOOK.style` or `#s=`), ignoring manual browser overrides. */
+export function initialLookStyle(): Style {
+  const look = typeof window === 'undefined' ? null : (window as unknown as { STARMETER_LOOK?: { style?: string } }).STARMETER_LOOK?.style;
+  if (look === 'sketch' || look === 'standard') return look;
+  try {
+    const asked = typeof location === 'undefined' ? null : new URLSearchParams(location.hash.slice(1)).get('s');
+    if (asked === 'sketch' || asked === 'standard') return asked;
+  } catch {}
+  return 'standard';
+}
+
 function stored(): Style {
   try {
     // A theme explicitly picked in this browser's web appearance menu takes precedence on load (STAGE-LOOK-FIRST-1).

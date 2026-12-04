@@ -1,7 +1,7 @@
 // Shared web appearance preferences for PhoneStage (both LAN single-device view and Starmeter Hub):
 // - theme: 'auto' (follow computer snapshot on LAN, or default midnight dark on Hub) | 'dark' | 'light' | 'sketch'
 // - drift: whether floating ambient particles (StageDrift) are shown
-import { chooseStyle } from './style.svelte';
+import { chooseStyle, initialLookStyle } from './style.svelte';
 import { panel } from './ui.svelte';
 
 export type StageThemeChoice = 'auto' | 'dark' | 'light' | 'sketch';
@@ -36,7 +36,8 @@ export function setStageTheme(next: StageThemeChoice) {
     if (next === 'auto') localStorage.removeItem(THEME_KEY);
     else localStorage.setItem(THEME_KEY, next);
   } catch {}
-  if (next !== 'auto') applyStageTheme(next);
+  if (next === 'auto') chooseStyle(initialLookStyle());
+  else applyStageTheme(next);
 }
 
 /** Apply an explicit web theme choice to panel.theme, document dataset and sketch style. */

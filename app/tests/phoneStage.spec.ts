@@ -2376,3 +2376,62 @@ test('STAGE-LOOK-FIRST-1 & STAGE-LOOK-AUTO-1: first-frame honors saved light/dar
   await expect(page.locator('.stage')).toHaveClass(/\blight\b/);
   await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
 });
+
+test('STAGE-LOOK-LEGACY-1: legacy snapshot omitting style preserves #s=sketch and STARMETER_LOOK.style while explicit standard switches back', async ({ page }) => {
+  let reportedStyle: 'standard' | 'sketch' | undefined = undefined;
+  let injectedLook: { theme: string; style?: string } | null = null;
+  let sharedData: any = null;
+  await servePhone(page, PHONE_KEY, {
+    edit: (data) => {
+      sharedData = data;
+      data.snapshot.theme = 'light';
+      data.snapshot.preferences = { ...(data.snapshot.preferences ?? {}), theme: 'light' };
+      delete data.snapshot.style;
+    },
+  });
+  await page.route((u) => u.pathname === '/', async (route) => {
+    const res = await route.fetch();
+    const html = await res.text();
+    const body = injectedLook
+      ? html.replace('<script src="/first-frame.js">', `<script>window.STARMETER_LOOK=${JSON.stringify(injectedLook)};</script><script src="/first-frame.js">`)
+      : html;
+    await route.fulfill({ response: res, body });
+  });
+
+  // 1. #s=sketch with legacy snapshot omitting `style`: stays sketch after snapshot arrives.
+  await page.goto('/#k=' + PHONE_KEY + '&s=sketch');
+  await expect(page.locator('.stage')).toHaveClass(/\bsketch\b/);
+  await page.waitForTimeout(300);
+  await expect(page.locator('.stage')).toHaveClass(/\bsketch\b/);
+
+  // 2. HTML-injected STARMETER_LOOK = { style: 'sketch' } without #s= and legacy snapshot omitting `style`: stays sketch.
+  injectedLook = { theme: 'light', style: 'sketch' };
+  await page.evaluate(() => { localStorage.clear(); });
+  await page.goto('/#k=' + PHONE_KEY);
+  await expect(page.locator('.stage')).toHaveClass(/\bsketch\b/);
+  await page.waitForTimeout(300);
+  await expect(page.locator('.stage')).toHaveClass(/\bsketch\b/);
+
+  // 3. Explicit snapshot.style = 'standard' immediately switches back to standard.
+  reportedStyle = 'standard';
+  sharedData.snapshot.style = reportedStyle;
+  await page.reload();
+  await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
+
+  // 4. Legacy snapshot omitting `style` (no sketch in HTML or URL): manual 手绘 -> 跟随设备 resets back to standard.
+  injectedLook = { theme: 'dark' };
+  delete sharedData.snapshot.style;
+  sharedData.snapshot.theme = 'dark';
+  sharedData.snapshot.preferences = { ...(sharedData.snapshot.preferences ?? {}), theme: 'dark' };
+  await page.evaluate(() => { localStorage.clear(); });
+  await page.reload();
+  await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
+  await expect(page.locator('.stage')).not.toHaveClass(/\blight\b/);
+  await page.locator('.look-btn').click();
+  await page.locator('.look-menu').getByRole('radio', { name: '手绘' }).click();
+  await expect(page.locator('.stage')).toHaveClass(/\bsketch\b/);
+  // Popover stays open after selecting a theme, so click 跟随设备 directly.
+  await page.locator('.look-menu').getByRole('radio', { name: '跟随设备' }).click();
+  await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
+  await expect(page.locator('.stage')).not.toHaveClass(/\blight\b/);
+});

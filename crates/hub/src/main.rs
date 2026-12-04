@@ -571,6 +571,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             }
             let today = obj.get("today").and_then(Json::as_object).map(|t| TodaySummary {
                 day: t.get("day").and_then(Json::as_str).unwrap_or("").chars().take(16).collect(),
+                start: t.get("start").and_then(Json::number).filter(|s| s.is_finite() && *s > 0.0),
                 tokens: t.get("tokens").and_then(Json::integer).unwrap_or(0).max(0),
                 output_tokens: t.get("outputTokens").and_then(Json::integer).unwrap_or(0).max(0),
                 cost_usd: t.get("costUsd").and_then(Json::number).filter(|c| c.is_finite() && *c >= 0.0),
@@ -713,6 +714,15 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 .chars()
                 .take(32)
                 .collect();
+            let today_window = payload
+                .get("ranges")
+                .and_then(|r| r.get("today"))
+                .and_then(Json::as_object)
+                .and_then(|t| {
+                    let start = t.get("start").and_then(Json::number).filter(|s| s.is_finite() && *s > 0.0)?;
+                    let day = t.get("day").and_then(Json::as_str).filter(|d| !d.is_empty()).map(String::from);
+                    Some((day, start))
+                });
             let input = UsageInput {
                 device_id: device_id.clone(),
                 name: name.clone(),
@@ -726,11 +736,16 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             let ts = now();
             match state.store.upsert_usage(&input, ts) {
                 Ok(()) => {
-                    state
-                        .live
-                        .lock()
-                        .expect("the live lock")
-                        .on_usage(&device_id, &name, &os, &arch, &version, usage_rev, ts);
+                    state.live.lock().expect("the live lock").on_usage(
+                        &device_id,
+                        &name,
+                        &os,
+                        &arch,
+                        &version,
+                        usage_rev,
+                        today_window,
+                        ts,
+                    );
                     write_json(&mut stream, 200, "OK", &Json::Object(object! { "ok" => true }));
                 }
                 Err(err) => {
@@ -1399,6 +1414,7 @@ mod tests {
             tool_rates: BTreeMap::from([("claude".into(), 42.0)]),
             today: Some(TodaySummary {
                 day: "2026-12-03".into(),
+                start: None,
                 tokens: 1000,
                 output_tokens: 200,
                 cost_usd: Some(0.12),
@@ -1421,7 +1437,7 @@ mod tests {
         assert!(!r2.persist_db, "SQLite write throttled to 60s");
 
         // Register uploaded usage with rev1.
-        live.on_usage("dev-a", "Node A", "linux", "x86_64", "6.0.37", Some("rev1".into()), 111.0);
+        live.on_usage("dev-a", "Node A", "linux", "x86_64", "6.0.37", Some("rev1".into()), None, 111.0);
         let r3 = live.on_heartbeat(mk("dev-a", "Node A", Some("rev1"), Some(true)), 150.0);
         assert!(!r3.send_usage, "rev matches stored usageRev");
 
@@ -1487,6 +1503,7 @@ mod tests {
         let mut pkt_today_offline = mk("offline-today", "Offline Today", None, Some(true));
         pkt_today_offline.today = Some(TodaySummary {
             day: today_str.clone(),
+            start: None,
             tokens: 200,
             output_tokens: 40,
             cost_usd: Some(2.0),
@@ -1496,12 +1513,36 @@ mod tests {
         let mut pkt_yesterday = mk("offline-yesterday", "Offline Yesterday", None, Some(true));
         pkt_yesterday.today = Some(TodaySummary {
             day: yesterday_str,
+            start: None,
             tokens: 9000,
             output_tokens: 1000,
             cost_usd: Some(90.0),
             requests: 900,
         });
         day_live.on_heartbeat(pkt_yesterday, now_ts - 86400.0);
+        // Cross-timezone device: local calendar day is tomorrow relative to Hub, with valid local-midnight start window.
+        let tomorrow_str = starmeter_core::tally::local_day(now_ts + 86400.0, &zone);
+        let cross_tz_start = now_ts - 3600.0;
+        day_live.on_usage(
+            "cross-tz",
+            "Tokyo Node",
+            "macos",
+            "arm64",
+            "6.0.39",
+            None,
+            Some((Some(tomorrow_str.clone()), cross_tz_start)),
+            now_ts - 30.0,
+        );
+        let mut pkt_cross_tz = mk("cross-tz", "Tokyo Node", None, Some(true));
+        pkt_cross_tz.today = Some(TodaySummary {
+            day: tomorrow_str.clone(),
+            start: None,
+            tokens: 100,
+            output_tokens: 20,
+            cost_usd: Some(1.0),
+            requests: 10,
+        });
+        day_live.on_heartbeat(pkt_cross_tz, now_ts - 5.0);
         let st_day = day_live.status(false, false, None, None, false, false, now_ts);
         assert_eq!(st_day.get("today").and_then(Json::as_str), Some(today_str.as_str()));
         let day_devs = st_day.get("devices").and_then(Json::as_array).unwrap();
@@ -1510,6 +1551,19 @@ mod tests {
         assert_eq!(d_today.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer), Some(200));
         let d_yest = day_devs.iter().find(|d| d.get("id").and_then(Json::as_str) == Some("offline-yesterday")).unwrap();
         assert!(d_yest.get("today").is_none(), "yesterday heartbeat today summary must be excluded");
+        let d_cross = day_devs.iter().find(|d| d.get("id").and_then(Json::as_str) == Some("cross-tz")).unwrap();
+        assert_eq!(d_cross.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer), Some(100));
+        assert_eq!(d_cross.get("today").and_then(|t| t.get("start")).and_then(Json::number), Some(cross_tz_start));
+        // Once the cross-timezone device's own 24h local day elapses, it stops counting as today.
+        let st_expired = day_live.status(false, false, None, None, false, false, cross_tz_start + 86401.0);
+        let d_cross_exp = st_expired
+            .get("devices")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .find(|d| d.get("id").and_then(Json::as_str) == Some("cross-tz"))
+            .unwrap();
+        assert!(d_cross_exp.get("today").is_none(), "expired cross-tz local day must be excluded");
 
         // 4. Watcher expires after 20s (163 + 21 = 184) -> back to normal 10s.
         let ra_back = live.on_heartbeat(mk("dev-a", "Node A", Some("rev1"), Some(true)), 184.0);

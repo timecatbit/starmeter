@@ -416,6 +416,7 @@ test('HUB-LIVE-DAY-1, HUB-LIVE-SCOPE-1, HUB-FLEET-COUNT-1 and STAGE-LOOK-CLIP-1 
   };
   const todayDay = fmt(now);
   const yesterdayDay = fmt(now - 86400);
+  const tomorrowDay = fmt(now + 86400);
 
   let mode: 'live-day' | 'fleet-count' = 'live-day';
   await page.route('**/api/v1/**', async (route) => {
@@ -441,6 +442,18 @@ test('HUB-LIVE-DAY-1, HUB-LIVE-SCOPE-1, HUB-FLEET-COUNT-1 and STAGE-LOOK-CLIP-1 
             state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10,
             live: 'off',
             today: { day: yesterdayDay, tokens: 9000, outputTokens: 500, requests: 900, costUsd: 90 },
+          },
+          {
+            id: 'tokyo', name: 'TokyoNode', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now,
+            state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10,
+            live: !scoped || scoped === 'tokyo' ? 'on' : 'standby',
+            today: { day: tomorrowDay, start: now - 3600, tokens: 100, outputTokens: 20, requests: 10, costUsd: 1 },
+          },
+          {
+            id: 'expired-tz', name: 'ExpiredTZ', os: 'linux', arch: 'amd64', version: '6.0.39', online: false, lastSeen: now - 3600, lastUsage: now - 3600,
+            state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10,
+            live: 'off',
+            today: { day: tomorrowDay, start: now - 90000, tokens: 5000, outputTokens: 300, requests: 500, costUsd: 50 },
           },
         ];
         return route.fulfill({
@@ -471,15 +484,25 @@ test('HUB-LIVE-DAY-1, HUB-LIVE-SCOPE-1, HUB-FLEET-COUNT-1 and STAGE-LOOK-CLIP-1 
     await route.fulfill({ response: res, body: (await res.text()).replace('<head>', '<head><meta name="starmeter-hub" content="1">') });
   });
 
-  // 1. HUB-LIVE-DAY-1: Combined live KPIs exclude yesterday's offline device ($3, 300 tokens, 30 requests, not $93 / 930).
+  // 1. HUB-LIVE-DAY-1: Combined live KPIs include same-day + cross-timezone active local day ($4, 400 tokens, 40 requests),
+  // while excluding yesterday's offline device ($90) and an expired cross-timezone window ($50).
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto('/#view=live&l=zh');
-  await expect(page.locator('.live-kpi').nth(2)).toContainText('$3.00');
-  await expect(page.locator('.live-kpi').nth(3)).toContainText('300');
-  await expect(page.locator('.live-kpi').nth(3)).toContainText('30 请求');
+  await expect(page.locator('.live-kpi').nth(2)).toContainText('$4.00');
+  await expect(page.locator('.live-kpi').nth(3)).toContainText('400');
+  await expect(page.locator('.live-kpi').nth(3)).toContainText('40 请求');
   await expect(page.locator('.details .row').nth(2)).not.toContainText('今天');
-  // Scoping to the yesterday offline device shows — instead of yesterday's $90.
+  await expect(page.locator('.details .row').nth(3)).toContainText('今天');
+  await expect(page.locator('.details .row').nth(4)).not.toContainText('今天');
+  // Scoping to the cross-timezone online device shows its $1 / 100 tokens / 10 requests.
+  await page.locator('.details .row').nth(3).click();
+  await expect(page.locator('.live-kpi').nth(2)).toContainText('$1.00');
+  await expect(page.locator('.live-kpi').nth(3)).toContainText('100');
+  // Scoping to the yesterday offline device or expired cross-tz window shows — instead of stale totals.
   await page.locator('.details .row').nth(2).click();
+  await expect(page.locator('.live-kpi').nth(2)).toContainText('—');
+  await expect(page.locator('.live-kpi').nth(3)).toContainText('—');
+  await page.locator('.details .row').nth(4).click();
   await expect(page.locator('.live-kpi').nth(2)).toContainText('—');
   await expect(page.locator('.live-kpi').nth(3)).toContainText('—');
 

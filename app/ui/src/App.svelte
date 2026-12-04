@@ -254,7 +254,9 @@
     }
     // A phone keeps the computer's theme for its next load: until the computer answers, that one, not the phone's own.
     if (onPhone && snapshot?.theme) keepTheme(snapshot.theme);
-    if (onPhone && snapshot) followStyle(snapshot.style ?? 'standard');
+    // Only override style when the snapshot explicitly reports it; legacy snapshots omitting `style`
+    // preserve the link (`#s=sketch`) or HTML-injected (`STARMETER_LOOK.style`) style (STAGE-LOOK-LEGACY-1).
+    if (onPhone && snapshot?.style) followStyle(snapshot.style);
     const theme = snapshot?.theme ?? (onPhone ? keptTheme() : 'system'), material = snapshot?.appearance ?? 'solid';
     panel.theme = theme;
     if (theme === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = theme;

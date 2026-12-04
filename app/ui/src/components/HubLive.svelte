@@ -33,12 +33,16 @@
     const d = new Date(status.now * 1000);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   });
-  /** Matches Hub stats date freshness (`HUB-LIVE-DAY-1`): exclude previous-day heartbeats while keeping today's offline usage. */
+  /** Matches Hub stats date freshness (`HUB-LIVE-DAY-1`): honor device-local `[start, start+24h)` window across timezones, falling back to calendar day when `start` is absent. */
   function freshToday(d: (typeof devices)[number]) {
     const row = d.today;
     if (!row || !row.day) return null;
-    if (row.day !== expectedToday) return null;
     if (status.now - d.lastSeen > 2 * 86400) return null;
+    if (typeof row.start === 'number' && Number.isFinite(row.start) && row.start > 0) {
+      if (status.now < row.start - 600 || status.now >= row.start + 86400) return null;
+      return row;
+    }
+    if (row.day !== expectedToday) return null;
     return row;
   }
   const todayStats = $derived.by(() => {

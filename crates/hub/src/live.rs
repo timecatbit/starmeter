@@ -21,6 +21,7 @@ const MAX_EVENTS: usize = 30;
 #[derive(Clone, Debug, Default)]
 pub struct TodaySummary {
     pub day: String,
+    pub start: Option<f64>,
     pub tokens: i64,
     pub output_tokens: i64,
     pub cost_usd: Option<f64>,
@@ -68,6 +69,8 @@ pub struct DeviceSeed {
     pub running_sessions: i64,
     pub output_rate: f64,
     pub active_tools: Vec<String>,
+    pub usage_today_day: Option<String>,
+    pub usage_today_start: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -93,6 +96,9 @@ struct DeviceLive {
     output_rate: f64,
     tool_rates: BTreeMap<String, f64>,
     today: Option<TodaySummary>,
+    today_at: f64,
+    usage_today_day: Option<String>,
+    usage_today_start: Option<f64>,
     stored_usage_rev: Option<String>,
     last_send_usage_at: f64,
     was_online: bool,
@@ -163,6 +169,9 @@ impl LiveState {
                     output_rate: seed.output_rate,
                     tool_rates: BTreeMap::new(),
                     today: None,
+                    today_at: 0.0,
+                    usage_today_day: seed.usage_today_day,
+                    usage_today_start: seed.usage_today_start,
                     stored_usage_rev: None,
                     last_send_usage_at: 0.0,
                     was_online: false,
@@ -281,6 +290,9 @@ impl LiveState {
                 output_rate: 0.0,
                 tool_rates: BTreeMap::new(),
                 today: None,
+                today_at: 0.0,
+                usage_today_day: None,
+                usage_today_start: None,
                 stored_usage_rev: None,
                 last_send_usage_at: 0.0,
                 was_online: false,
@@ -315,6 +327,7 @@ impl LiveState {
             dev.output_rate = if pkt.output_rate.is_finite() { pkt.output_rate.max(0.0) } else { 0.0 };
             dev.active_tools = pkt.active_tools;
             dev.tool_rates = pkt.tool_rates;
+            dev.today_at = if pkt.today.is_some() { now } else { 0.0 };
             dev.today = pkt.today;
             dev.state = derived_state.clone();
 
@@ -398,6 +411,7 @@ impl LiveState {
         arch: &str,
         version: &str,
         usage_rev: Option<String>,
+        today_window: Option<(Option<String>, f64)>,
         now: f64,
     ) {
         self.usage_version += 1;
@@ -424,6 +438,9 @@ impl LiveState {
             output_rate: 0.0,
             tool_rates: BTreeMap::new(),
             today: None,
+            today_at: 0.0,
+            usage_today_day: None,
+            usage_today_start: None,
             stored_usage_rev: None,
             last_send_usage_at: 0.0,
             was_online: true,
@@ -446,6 +463,13 @@ impl LiveState {
         dev.persisted = true;
         if let Some(rev) = usage_rev.filter(|s| !s.is_empty()) {
             dev.stored_usage_rev = Some(rev);
+        }
+        if let Some((day, start)) = today_window
+            && start.is_finite()
+            && start > 0.0
+        {
+            dev.usage_today_day = day.filter(|d| !d.is_empty());
+            dev.usage_today_start = Some(start);
         }
     }
 
@@ -559,18 +583,34 @@ impl LiveState {
             }
             if let Some(today) = &d.today
                 && !today.day.is_empty()
-                && range_is_fresh(&object! { "day" => today.day.as_str() }, "today", d.last_seen, now)
             {
-                let mut t = object! {
-                    "day" => today.day.as_str(),
-                    "tokens" => today.tokens,
-                    "outputTokens" => today.output_tokens,
-                    "requests" => today.requests,
-                };
-                if let Some(cost) = today.cost_usd {
-                    t.insert("costUsd", cost);
+                let effective_start = today.start.or_else(|| {
+                    let s = d.usage_today_start?;
+                    match d.usage_today_day.as_deref() {
+                        Some(usage_day) => (usage_day == today.day).then_some(s),
+                        None => (d.today_at >= s - 600.0 && d.today_at < s + 86400.0).then_some(s),
+                    }
+                });
+                let mut check = object! { "day" => today.day.as_str() };
+                if let Some(s) = effective_start {
+                    check.insert("start", s);
                 }
-                obj.insert("today", t);
+                let recorded_at = if d.today_at > 0.0 { d.today_at } else { d.last_seen };
+                if range_is_fresh(&check, "today", recorded_at, now) {
+                    let mut t = object! {
+                        "day" => today.day.as_str(),
+                        "tokens" => today.tokens,
+                        "outputTokens" => today.output_tokens,
+                        "requests" => today.requests,
+                    };
+                    if let Some(s) = effective_start {
+                        t.insert("start", s);
+                    }
+                    if let Some(cost) = today.cost_usd {
+                        t.insert("costUsd", cost);
+                    }
+                    obj.insert("today", t);
+                }
             }
             devices_json.push(obj.into());
         }

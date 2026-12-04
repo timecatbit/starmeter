@@ -161,7 +161,7 @@ impl HubStore {
         let rows = db
             .rows(
                 "SELECT device_id, name, os, arch, version, last_heartbeat, last_usage_at,
-                        running_sessions, output_rate, active_tools
+                        running_sessions, output_rate, active_tools, usage_json
                  FROM devices ORDER BY LOWER(name) ASC, device_id ASC",
                 &[],
             )
@@ -177,6 +177,15 @@ impl HubStore {
                 .and_then(|v| v.as_array().cloned())
                 .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
                 .unwrap_or_default();
+            let (usage_today_day, usage_today_start) = database::text(&row[10])
+                .and_then(|s| Json::parse_str(s).ok())
+                .and_then(|v| {
+                    let today = v.get("ranges")?.get("today")?.as_object()?;
+                    let day = today.get("day").and_then(Json::as_str).filter(|d| !d.is_empty()).map(String::from);
+                    let start = today.get("start").and_then(Json::number).filter(|s| s.is_finite() && *s > 0.0);
+                    Some((day, start))
+                })
+                .unwrap_or((None, None));
             out.push(crate::live::DeviceSeed {
                 name: database::text(&row[1]).unwrap_or(&device_id).to_string(),
                 device_id,
@@ -188,6 +197,8 @@ impl HubStore {
                 running_sessions: database::int(&row[7]).unwrap_or(0),
                 output_rate: database::double(&row[8]).unwrap_or(0.0),
                 active_tools,
+                usage_today_day,
+                usage_today_start,
             });
         }
         Ok(out)
@@ -338,8 +349,9 @@ impl HubStore {
                         }
                     }
                     if include_in_agg {
+                        let normalized = normalize_usage_cache(usage_map);
                         let entry = merged_tools.entry(source.clone()).or_default();
-                        merge_usage(entry, usage_map);
+                        merge_usage(entry, &normalized);
                     }
                 }
             }
@@ -607,8 +619,9 @@ impl HubStore {
                         }
                     }
                     if include {
+                        let normalized = normalize_usage_cache(usage_map);
                         let entry = merged_tools.entry(source.clone()).or_default();
-                        merge_usage(entry, usage_map);
+                        merge_usage(entry, &normalized);
                     }
                 }
             }
@@ -652,8 +665,10 @@ impl HubStore {
                 continue;
             }
             let output = summary.get("outputTokens").and_then(Json::number).unwrap_or(0.0);
-            let (cached, cache_inputs) = cache_counts(summary);
-            let cache = if cache_inputs > 0.0 { Some((cached / cache_inputs).min(1.0)) } else { None };
+            let (cache, cache_inputs) = match cache_counts(summary) {
+                Some((cached, inputs)) => (Some((cached / inputs).min(1.0)), inputs),
+                None => (None, 0.0),
+            };
             let unpriced = summary.get("unpricedRequests").and_then(Json::number).unwrap_or(0.0).round() as i64;
             let cost = dashboard::summary_cost_value(summary).and_then(Json::number);
             let credits = summary.get("credits").and_then(Json::number);
@@ -670,7 +685,7 @@ impl HubStore {
                     let mr = m.get("requests").and_then(Json::number).unwrap_or(0.0).round() as i64;
                     let mo = m.get("outputTokens").and_then(Json::number).unwrap_or(0.0);
                     let mc = dashboard::summary_cost_value(m).and_then(Json::number);
-                    let (mcached, mcache_inputs) = cache_counts(m);
+                    let mcache = cache_counts(m);
                     if mt > 0.0 {
                         let share = if tokens > 0.0 { (mt / tokens).min(1.0) } else { 0.0 };
                         models.push((mt, object! { "name" => mname, "tokens" => mt, "share" => share }.into()));
@@ -683,8 +698,11 @@ impl HubStore {
                         acc.cost += c;
                         acc.has_cost = true;
                     }
-                    acc.cached += mcached;
-                    acc.cache_inputs += mcache_inputs;
+                    if let Some((mcached, mcache_inputs)) = mcache {
+                        acc.cached += mcached;
+                        acc.cache_inputs += mcache_inputs;
+                        acc.has_cache = true;
+                    }
                     *acc.by_tool.entry(tool_label(source)).or_default() += mt;
                 }
             }
@@ -731,7 +749,12 @@ impl HubStore {
                     })
                     .collect();
                 tools_breakdown.sort_by(|a, b| b.0.total_cmp(&a.0));
-                let cache = if acc.cache_inputs > 0.0 { Some((acc.cached / acc.cache_inputs).min(1.0)) } else { None };
+                let cache = if acc.has_cache && acc.cache_inputs > 0.0 {
+                    Some((acc.cached / acc.cache_inputs).min(1.0))
+                } else {
+                    None
+                };
+                let model_cache_inputs = if acc.has_cache { acc.cache_inputs } else { 0.0 };
                 let accent = model_accent(&mname);
                 let mut obj = object! {
                     "id" => format!("model:{mname}"),
@@ -745,7 +768,7 @@ impl HubStore {
                     "requests" => acc.requests,
                     "output" => acc.output,
                     "cache" => cache.map(Json::from).unwrap_or(Json::Null),
-                    "cacheInputs" => acc.cache_inputs,
+                    "cacheInputs" => model_cache_inputs,
                     "coverage" => Json::Null,
                     "sessions" => 0,
                     "unpriced" => 0,
@@ -936,19 +959,74 @@ fn device_today_hours(usage_obj: &Object, last_usage_at: f64, now: f64) -> Vec<i
     series
 }
 
-/// Extracts `(cache_read, cache_eligible_inputs)` matching `crates/core/src/dashboard.rs` (`HUB-CACHE-INPUT-1`).
-fn cache_counts(obj: &Object) -> (f64, f64) {
-    let num = |k: &str| obj.get(k).and_then(Json::number).unwrap_or(0.0).max(0.0);
-    let cached = [num("cacheReadInputTokens"), num("cachedInputTokens"), num("cacheReadTokens")]
+/// Canonicalizes cache fields on one device's `summary` and `models` BEFORE multi-device `merge_usage`
+/// (`HUB-CACHE-INPUT-1`, `HUB-CACHE-MERGE-1`):
+/// - Picks a single canonical read count and eligible-input count per row so aliases within one row are never
+///   double-counted and different aliases across devices sum together cleanly.
+/// - Rows that omit all cache-read fields are treated as unmeasured (contributing 0 to both numerator and denominator)
+///   so they never turn into fake 0% readings or dilute other devices' measured cache hit rates.
+fn normalize_cache_row(row: &mut Object) {
+    let mut read_opt: Option<f64> = None;
+    for k in ["cacheReadInputTokens", "cachedInputTokens", "cacheReadTokens"] {
+        if let Some(v) = row.get(k).and_then(Json::number) {
+            let clamped = v.max(0.0);
+            if clamped > 0.0 {
+                read_opt = Some(clamped);
+                break;
+            }
+            read_opt.get_or_insert(0.0);
+        }
+    }
+    let elig_opt = ["cacheEligibleInputTokens", "inputTokens"]
         .into_iter()
-        .find(|&v| v > 0.0)
-        .unwrap_or(0.0);
-    let inputs = if obj.get("cacheEligibleInputTokens").is_some_and(|v| !v.is_null()) {
-        num("cacheEligibleInputTokens")
-    } else {
-        num("inputTokens")
-    };
-    (cached, inputs)
+        .find_map(|k| row.get(k).and_then(Json::number))
+        .map(|v| v.max(0.0));
+    for k in [
+        "cacheReadInputTokens",
+        "cachedInputTokens",
+        "cacheReadTokens",
+        "cacheEligibleInputTokens",
+        "cacheMeasuredReadTokens",
+        "cacheMeasuredInputTokens",
+    ] {
+        row.remove(k);
+    }
+    if let (Some(read), Some(elig)) = (read_opt, elig_opt)
+        && elig > 0.0
+    {
+        row.insert("cacheMeasuredReadTokens", read);
+        row.insert("cacheMeasuredInputTokens", elig);
+    }
+}
+
+fn normalize_usage_cache(usage: &Object) -> Object {
+    let mut out = usage.clone();
+    if let Some(mut summary) = out.get("summary").and_then(Json::as_object).cloned() {
+        normalize_cache_row(&mut summary);
+        out.insert("summary", Json::Object(summary));
+    }
+    if let Some(models) = out.get("models").and_then(Json::as_array) {
+        let normalized: Vec<Json> = models
+            .iter()
+            .map(|item| match item.as_object() {
+                Some(m) => {
+                    let mut row = m.clone();
+                    normalize_cache_row(&mut row);
+                    Json::Object(row)
+                }
+                None => item.clone(),
+            })
+            .collect();
+        out.insert("models", Json::Array(normalized));
+    }
+    out
+}
+
+/// Extracts measured `(cache_read, cache_eligible_inputs)` after per-device canonicalization.
+fn cache_counts(obj: &Object) -> Option<(f64, f64)> {
+    let read = obj.get("cacheMeasuredReadTokens").and_then(Json::number)?;
+    let inputs = obj.get("cacheMeasuredInputTokens").and_then(Json::number)?;
+    (inputs > 0.0).then_some((read.max(0.0), inputs))
 }
 
 #[derive(Default)]
@@ -960,6 +1038,7 @@ struct ModelCardAcc {
     has_cost: bool,
     cached: f64,
     cache_inputs: f64,
+    has_cache: bool,
     by_tool: HashMap<String, f64>,
 }
 
@@ -1358,6 +1437,186 @@ mod chart_tests {
         let claude_b = find(prov_b, "claude");
         assert!((claude_b.get("cache").and_then(Json::number).unwrap() - 0.9).abs() < 1e-6);
         assert_eq!(claude_b.get("cacheInputs").and_then(Json::number), Some(100.0));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_hit_rate_distinguishes_unmeasured_inputs_and_merges_mixed_aliases() {
+        let dir = std::env::temp_dir().join(format!("starmeter-hub-cache-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = HubStore::open(&dir.join("hub.db")).unwrap();
+        let now = 1_800_050_000.0;
+        let zone = jiff::tz::TimeZone::system();
+        let (today_start, _) = starmeter_core::range_usage::range_bounds("today", now, &zone);
+        let today_day = starmeter_core::tally::local_day(today_start, &zone);
+
+        let upload = |id: &str, name: &str, sources: Object| {
+            store
+                .upsert_usage(
+                    &UsageInput {
+                        device_id: id.into(),
+                        name: name.into(),
+                        os: "macos".into(),
+                        arch: "arm64".into(),
+                        version: "6.0.39".into(),
+                        usage_payload: object! {
+                            "schema" => 1,
+                            "device" => id,
+                            "name" => name,
+                            "ranges" => object! {
+                                "today" => object! {
+                                    "day" => today_day.as_str(),
+                                    "start" => today_start,
+                                    "end" => now,
+                                    "sources" => sources,
+                                }
+                            }
+                        },
+                        balances: None,
+                        subscriptions: None,
+                    },
+                    now,
+                )
+                .unwrap();
+        };
+
+        fn find<'a>(list: &'a [Json], id: &str) -> &'a Json {
+            list.iter().find(|p| p.get("id").and_then(Json::as_str) == Some(id)).unwrap()
+        }
+
+        // HUB-CACHE-INPUT-1 (reopened): device reports inputTokens=100 while omitting all cache-read fields.
+        upload(
+            "dev-unmeasured",
+            "Unmeasured Node",
+            object! {
+                "claude" => object! {
+                    "summary" => object! {
+                        "totalTokens" => 120,
+                        "inputTokens" => 100,
+                        "outputTokens" => 20,
+                        "requests" => 1,
+                        "estimatedCostUsd" => 0.1,
+                    },
+                    "models" => Json::Array(vec![
+                        object! {
+                            "model" => "claude-sonnet-4-5",
+                            "totalTokens" => 120,
+                            "inputTokens" => 100,
+                            "outputTokens" => 20,
+                            "requests" => 1,
+                            "estimatedCostUsd" => 0.1,
+                        }.into()
+                    ])
+                }
+            },
+        );
+        let snap_unm_tool = store.snapshot("today", "tool", Some("dev-unmeasured"), now, None, |_| None).unwrap();
+        let unm_claude = find(
+            snap_unm_tool.get("dashboard").and_then(|d| d.get("providers")).and_then(Json::as_array).unwrap(),
+            "claude",
+        );
+        assert!(unm_claude.get("cache").is_none_or(Json::is_null), "omitted cache-read must stay unknown");
+        assert_eq!(unm_claude.get("cacheInputs").and_then(Json::number), Some(0.0));
+        let snap_unm_model = store.snapshot("today", "model", Some("dev-unmeasured"), now, None, |_| None).unwrap();
+        let unm_model = find(
+            snap_unm_model.get("dashboard").and_then(|d| d.get("cards")).and_then(Json::as_array).unwrap(),
+            "model:claude-sonnet-4-5",
+        );
+        assert!(unm_model.get("cache").is_none_or(Json::is_null), "omitted model cache-read must stay unknown");
+        assert_eq!(unm_model.get("cacheInputs").and_then(Json::number), Some(0.0));
+
+        // HUB-CACHE-MERGE-1: Dev A uses cacheReadInputTokens=90 + cacheEligibleInputTokens=100 (plus duplicate alias),
+        // Dev B uses cachedInputTokens=10 + inputTokens=100. Together with dev-unmeasured (which has no cache-read field
+        // and must NOT dilute), combined claude & claude-sonnet-4-5 must both be 100/200 = 0.5 with cacheInputs = 200.
+        upload(
+            "dev-a",
+            "Node A",
+            object! {
+                "claude" => object! {
+                    "summary" => object! {
+                        "totalTokens" => 110,
+                        "inputTokens" => 100,
+                        "cacheEligibleInputTokens" => 100,
+                        "cacheReadInputTokens" => 90,
+                        "cachedInputTokens" => 90,
+                        "outputTokens" => 10,
+                        "requests" => 1,
+                        "estimatedCostUsd" => 0.2,
+                    },
+                    "models" => Json::Array(vec![
+                        object! {
+                            "model" => "claude-sonnet-4-5",
+                            "totalTokens" => 110,
+                            "inputTokens" => 100,
+                            "cacheEligibleInputTokens" => 100,
+                            "cacheReadInputTokens" => 90,
+                            "cachedInputTokens" => 90,
+                            "outputTokens" => 10,
+                            "requests" => 1,
+                            "estimatedCostUsd" => 0.2,
+                        }.into()
+                    ])
+                }
+            },
+        );
+        upload(
+            "dev-b",
+            "Node B",
+            object! {
+                "claude" => object! {
+                    "summary" => object! {
+                        "totalTokens" => 110,
+                        "inputTokens" => 100,
+                        "cachedInputTokens" => 10,
+                        "outputTokens" => 10,
+                        "requests" => 1,
+                        "estimatedCostUsd" => 0.2,
+                    },
+                    "models" => Json::Array(vec![
+                        object! {
+                            "model" => "claude-sonnet-4-5",
+                            "totalTokens" => 110,
+                            "inputTokens" => 100,
+                            "cachedInputTokens" => 10,
+                            "outputTokens" => 10,
+                            "requests" => 1,
+                            "estimatedCostUsd" => 0.2,
+                        }.into()
+                    ])
+                }
+            },
+        );
+
+        // Single-device checks: Dev A = 90/100 (duplicate alias not double-counted), Dev B = 10/100.
+        let snap_a = store.snapshot("today", "tool", Some("dev-a"), now, None, |_| None).unwrap();
+        let claude_a =
+            find(snap_a.get("dashboard").and_then(|d| d.get("providers")).and_then(Json::as_array).unwrap(), "claude");
+        assert!((claude_a.get("cache").and_then(Json::number).unwrap() - 0.9).abs() < 1e-6);
+        assert_eq!(claude_a.get("cacheInputs").and_then(Json::number), Some(100.0));
+
+        let snap_b = store.snapshot("today", "tool", Some("dev-b"), now, None, |_| None).unwrap();
+        let claude_b =
+            find(snap_b.get("dashboard").and_then(|d| d.get("providers")).and_then(Json::as_array).unwrap(), "claude");
+        assert!((claude_b.get("cache").and_then(Json::number).unwrap() - 0.1).abs() < 1e-6);
+        assert_eq!(claude_b.get("cacheInputs").and_then(Json::number), Some(100.0));
+
+        // Combined across all 3 devices: (90 + 10) / (100 + 100) = 0.5, weight 200 (dev-unmeasured excluded from denominator).
+        let snap_all = store.snapshot("today", "tool", None, now, None, |_| None).unwrap();
+        let claude_all = find(
+            snap_all.get("dashboard").and_then(|d| d.get("providers")).and_then(Json::as_array).unwrap(),
+            "claude",
+        );
+        assert!((claude_all.get("cache").and_then(Json::number).unwrap() - 0.5).abs() < 1e-6);
+        assert_eq!(claude_all.get("cacheInputs").and_then(Json::number), Some(200.0));
+
+        let snap_model_all = store.snapshot("today", "model", None, now, None, |_| None).unwrap();
+        let model_all = find(
+            snap_model_all.get("dashboard").and_then(|d| d.get("cards")).and_then(Json::as_array).unwrap(),
+            "model:claude-sonnet-4-5",
+        );
+        assert!((model_all.get("cache").and_then(Json::number).unwrap() - 0.5).abs() < 1e-6);
+        assert_eq!(model_all.get("cacheInputs").and_then(Json::number), Some(200.0));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
