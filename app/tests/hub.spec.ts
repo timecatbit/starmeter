@@ -442,13 +442,21 @@ test('HUB-LIVE-DAY-1, HUB-LIVE-SCOPE-1, HUB-FLEET-COUNT-1 and STAGE-LOOK-CLIP-1 
             id: 'tokyo', name: 'TokyoNode', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now,
             state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10,
             live: !scoped || scoped === 'tokyo' ? 'on' : 'standby',
-            today: { day: tomorrowDay, start: now - 3600, tokens: 100, outputTokens: 20, requests: 10, costUsd: 1 },
+            today: { day: tomorrowDay, start: now - 3600, dayEnd: now + 82800, tokens: 100, outputTokens: 20, requests: 10, costUsd: 1 },
           },
           {
             id: 'expired-tz', name: 'ExpiredTZ', os: 'linux', arch: 'amd64', version: '6.0.39', online: false, lastSeen: now - 3600, lastUsage: now - 3600,
             state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10,
             live: 'off',
-            today: { day: tomorrowDay, start: now - 90000, tokens: 5000, outputTokens: 300, requests: 500, costUsd: 50 },
+            // 23h DST spring-forward day that ended 700s ago (start + 23h < now < start + 24h) must be excluded.
+            today: { day: todayDay, start: now - 83500, dayEnd: now - 700, tokens: 5000, outputTokens: 300, requests: 500, costUsd: 50 },
+          },
+          {
+            id: 'dst-25h', name: 'FallBack25h', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now,
+            state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10,
+            live: !scoped || scoped === 'dst-25h' ? 'on' : 'standby',
+            // 25h DST fall-back day at 24h30m (now > start + 24h, now < start + 25h) must still count as today!
+            today: { day: yesterdayDay, start: now - 88200, dayEnd: now + 1800, tokens: 100, outputTokens: 20, requests: 10, costUsd: 1 },
           },
         ];
         return route.fulfill({
@@ -479,16 +487,17 @@ test('HUB-LIVE-DAY-1, HUB-LIVE-SCOPE-1, HUB-FLEET-COUNT-1 and STAGE-LOOK-CLIP-1 
     await route.fulfill({ response: res, body: (await res.text()).replace('<head>', '<head><meta name="starmeter-hub" content="1">') });
   });
 
-  // 1. HUB-LIVE-DAY-1: Combined live KPIs include same-day + cross-timezone active local day ($4, 400 tokens, 40 requests),
-  // while excluding yesterday's offline device ($90) and an expired cross-timezone window ($50).
+  // 1. HUB-LIVE-DAY-1: Combined live KPIs include same-day + cross-timezone + 25h DST fall-back ($5, 500 tokens, 50 requests),
+  // while excluding yesterday's offline device ($90) and a 23h DST spring-forward expired window ($50).
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto('/#view=live&l=zh');
-  await expect(page.locator('.live-kpi').nth(2)).toContainText('$4.00');
-  await expect(page.locator('.live-kpi').nth(3)).toContainText('400');
-  await expect(page.locator('.live-kpi').nth(3)).toContainText('40 请求');
+  await expect(page.locator('.live-kpi').nth(2)).toContainText('$5.00');
+  await expect(page.locator('.live-kpi').nth(3)).toContainText('500');
+  await expect(page.locator('.live-kpi').nth(3)).toContainText('50 请求');
   await expect(page.locator('.details .row').nth(2)).not.toContainText('今天');
   await expect(page.locator('.details .row').nth(3)).toContainText('今天');
   await expect(page.locator('.details .row').nth(4)).not.toContainText('今天');
+  await expect(page.locator('.details .row').nth(5)).toContainText('今天');
   // Scoping to the cross-timezone online device hides device list and shows its $1 / 100 tokens.
   await page.locator('.details .row').nth(3).click();
   await expect(page.locator('.details .list')).toHaveCount(0);

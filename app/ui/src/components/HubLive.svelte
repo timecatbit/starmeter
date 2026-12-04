@@ -38,13 +38,17 @@
     const d = new Date(status.now * 1000);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   });
-  /** Matches Hub stats date freshness (`HUB-LIVE-DAY-1`): honor device-local `[start, start+24h)` window across timezones, falling back to calendar day when `start` is absent. */
+  /** Matches Hub stats date freshness (`HUB-LIVE-DAY-1`): honor device-local `[start, dayEnd)` window across timezones and DST (23h/24h/24.5h/25h), falling back to calendar day when `start` is absent. */
   function freshToday(d: Device) {
     const row = d.today;
     if (!row || !row.day) return null;
     if (status.now - d.lastSeen > 2 * 86400) return null;
     if (typeof row.start === 'number' && Number.isFinite(row.start) && row.start > 0) {
-      if (status.now < row.start - 600 || status.now >= row.start + 86400) return null;
+      const end =
+        typeof row.dayEnd === 'number' && Number.isFinite(row.dayEnd) && row.dayEnd > row.start
+          ? row.dayEnd
+          : row.start + 86400;
+      if (status.now < row.start - 600 || status.now >= end) return null;
       return row;
     }
     if (row.day !== expectedToday) return null;
@@ -80,37 +84,69 @@
     const times: number[] = [];
     if (recent.length) {
       times.push(first);
-      for (let ts = start + 2; ts < end; ts += 2) if (ts > first) times.push(ts);
-      if (end > first) times.push(end);
+      const gridStart = Math.floor(first) + 1;
+      for (let ts = gridStart; ts < end; ts += 1) times.push(ts);
+      if (end > (times.at(-1) ?? -Infinity)) times.push(end);
     }
     const ids = device
-      ? [...new Set(recent.flatMap((p) => Object.keys(p.tools)))]
+      ? [...new Set([...(selectedDevice?.online ? selectedDevice.activeTools : []), ...recent.flatMap((p) => Object.keys(p.tools))])]
       : [...new Set([...eligible.map((d) => d.id), ...samples.keys()])];
+    const runningSet = new Set(
+      device
+        ? (selectedDevice?.online ? selectedDevice.activeTools : [])
+        : devices.filter((d) => d.online && d.state === 'working').map((d) => d.id),
+    );
     const tools = ids.map((id) => ({
       id,
       name: device ? toolName(id) : (byDevice.get(id)?.name ?? id),
       colour: colour(id),
+      running: runningSet.has(id),
       values: times.map(() => 0),
     }));
     const lines = new Map(tools.map((line) => [line.id, line]));
     const totals = times.map(() => 0);
+
+    // Smoothly interpolate between consecutive samples within each device's `stale` threshold (matching the pinned
+    // panel's continuous rate curve instead of stair-stepped zero-order holds).
     for (const [id, list] of samples) {
       list.sort((a, b) => a.t - b.t);
-      const stale = 3 * (byDevice.get(id)?.next ?? status.heartbeat);
+      const stale = Math.max(12, 3 * (byDevice.get(id)?.next ?? status.heartbeat));
       let at = -1;
       for (const [i, ts] of times.entries()) {
         while (at + 1 < list.length && list[at + 1].t <= ts) at++;
         if (at < 0 || ts - list[at].t > stale) continue;
-        const point = list[at];
-        totals[i] += point.rate;
+        const a = list[at];
+        const b = list[at + 1];
+        const lerp = b && b.t > a.t && b.t - a.t <= stale ? (ts - a.t) / (b.t - a.t) : 0;
+        const rateAt = b && lerp > 0 ? a.rate + (b.rate - a.rate) * lerp : a.rate;
+        totals[i] += rateAt;
         if (device) {
-          for (const [key, value] of Object.entries(point.tools)) lines.get(key)!.values[i] = value;
+          const keys = b && lerp > 0 ? new Set([...Object.keys(a.tools), ...Object.keys(b.tools)]) : Object.keys(a.tools);
+          for (const key of keys) {
+            const line = lines.get(key);
+            if (!line) continue;
+            const va = a.tools[key] ?? 0;
+            const vb = b && lerp > 0 ? (b.tools[key] ?? 0) : va;
+            line.values[i] = va + (vb - va) * lerp;
+          }
         } else {
-          lines.get(id)!.values[i] = point.rate;
+          lines.get(id)!.values[i] = rateAt;
         }
       }
     }
-    return { start, times, totals, tools };
+
+    // Light symmetric [0.25, 0.5, 0.25] smoothing pass to soften corner kinks without shifting peaks or blurring 0s.
+    const smooth = (arr: number[]) => {
+      if (arr.length < 3) return arr;
+      const out = arr.slice();
+      for (let i = 1; i < arr.length - 1; i++) {
+        out[i] = arr[i - 1] * 0.25 + arr[i] * 0.5 + arr[i + 1] * 0.25;
+      }
+      return out;
+    };
+    const smoothTotals = smooth(totals);
+    for (const line of tools) line.values = smooth(line.values);
+    return { start, end, times, totals: smoothTotals, tools };
   });
 
   const peakRate = $derived(Math.max(current.length ? rate : 0, ...chart.totals, 0));

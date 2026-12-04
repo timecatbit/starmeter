@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use starmeter_core::devices::range_is_fresh;
+use starmeter_core::devices::{range_is_fresh, today_window_end};
 use starmeter_core::json::{Json, Object};
 use starmeter_core::object;
 use starmeter_core::tally::local_day;
@@ -13,19 +13,84 @@ const WATCH_TTL_SECS: f64 = 20.0;
 const FRESH_TTL_SECS: f64 = 20.0;
 const SEND_USAGE_COOLDOWN_SECS: f64 = 30.0;
 const FRESH_USAGE_STALE_SECS: f64 = 60.0;
-const DB_WRITE_INTERVAL_SECS: f64 = 60.0;
+/// Persist heartbeats at most every 26s during steady state (<= 2 writes per 50s, yet < 35s online timeout).
+const DB_WRITE_INTERVAL_SECS: f64 = 26.0;
 const SAMPLE_RETENTION_SECS: f64 = 300.0;
 const MAX_SAMPLES: usize = 20_000;
 const MAX_EVENTS: usize = 30;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TodaySummary {
     pub day: String,
     pub start: Option<f64>,
+    pub day_end: Option<f64>,
+    pub tz: Option<String>,
     pub tokens: i64,
     pub output_tokens: i64,
     pub cost_usd: Option<f64>,
     pub requests: i64,
+}
+
+impl TodaySummary {
+    pub fn to_json(&self) -> Object {
+        let mut obj = object! {
+            "day" => self.day.as_str(),
+            "tokens" => self.tokens,
+            "outputTokens" => self.output_tokens,
+            "requests" => self.requests,
+        };
+        if let Some(s) = self.start.filter(|v| v.is_finite() && *v > 0.0) {
+            obj.insert("start", s);
+        }
+        if let Some(e) = self.day_end.filter(|v| v.is_finite() && *v > 0.0) {
+            obj.insert("dayEnd", e);
+        }
+        if let Some(tz) = self.tz.as_deref().filter(|s| !s.is_empty()) {
+            obj.insert("tz", tz);
+        }
+        if let Some(cost) = self.cost_usd.filter(|c| c.is_finite() && *c >= 0.0) {
+            obj.insert("costUsd", cost);
+        }
+        obj
+    }
+
+    pub fn from_json(obj: &Object) -> Option<Self> {
+        let day = obj.get("day").and_then(Json::as_str).unwrap_or("").trim().chars().take(16).collect::<String>();
+        let start = obj.get("start").and_then(Json::number).filter(|s| s.is_finite() && *s > 0.0);
+        let tz = obj
+            .get("tz")
+            .or_else(|| obj.get("timezone"))
+            .and_then(Json::as_str)
+            .map(|s| s.trim().chars().take(64).collect::<String>())
+            .filter(|s| !s.is_empty());
+        let day_end = obj
+            .get("dayEnd")
+            .and_then(Json::number)
+            .filter(|e| e.is_finite() && *e > 0.0)
+            .or_else(|| start.map(|s| today_window_end(obj, s)));
+        if day.is_empty() && start.is_none() {
+            return None;
+        }
+        Some(Self {
+            day,
+            start,
+            day_end,
+            tz,
+            tokens: obj.get("tokens").and_then(Json::integer).unwrap_or(0).max(0),
+            output_tokens: obj.get("outputTokens").and_then(Json::integer).unwrap_or(0).max(0),
+            cost_usd: obj.get("costUsd").and_then(Json::number).filter(|c| c.is_finite() && *c >= 0.0),
+            requests: obj.get("requests").and_then(Json::integer).unwrap_or(0).max(0),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UsageTodayWindow {
+    pub day: Option<String>,
+    pub start: Option<f64>,
+    pub day_end: Option<f64>,
+    pub tz: Option<String>,
+    pub summary: Option<TodaySummary>,
 }
 
 #[derive(Clone, Debug)]
@@ -69,8 +134,18 @@ pub struct DeviceSeed {
     pub running_sessions: i64,
     pub output_rate: f64,
     pub active_tools: Vec<String>,
+    pub protocol_new: bool,
+    pub live_capable: bool,
+    pub live_reason: Option<String>,
+    pub last_next: Option<u64>,
+    pub today: Option<TodaySummary>,
+    pub today_at: f64,
     pub usage_today_day: Option<String>,
     pub usage_today_start: Option<f64>,
+    pub usage_today_end: Option<f64>,
+    pub usage_today_tz: Option<String>,
+    pub usage_today: Option<TodaySummary>,
+    pub usage_today_at: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -99,6 +174,10 @@ struct DeviceLive {
     today_at: f64,
     usage_today_day: Option<String>,
     usage_today_start: Option<f64>,
+    usage_today_end: Option<f64>,
+    usage_today_tz: Option<String>,
+    usage_today: Option<TodaySummary>,
+    usage_today_at: f64,
     stored_usage_rev: Option<String>,
     last_send_usage_at: f64,
     was_online: bool,
@@ -136,6 +215,17 @@ pub struct LiveState {
     events: VecDeque<LiveEvent>,
 }
 
+fn resolve_day_end(start: f64, day_end: Option<f64>, tz: Option<&str>) -> f64 {
+    let mut probe = Object::new();
+    if let Some(e) = day_end.filter(|v| v.is_finite() && *v > start) {
+        probe.insert("dayEnd", e);
+    }
+    if let Some(z) = tz.filter(|s| !s.is_empty()) {
+        probe.insert("tz", z);
+    }
+    today_window_end(&probe, start)
+}
+
 impl LiveState {
     pub fn new(heartbeat_secs: u64, live_interval_secs: u64, seeds: Vec<DeviceSeed>) -> Self {
         let mut devices = HashMap::new();
@@ -157,10 +247,10 @@ impl LiveState {
                     last_usage: seed.last_usage_at,
                     last_db_write: seed.last_heartbeat,
                     persisted: true,
-                    protocol_new: false,
-                    live_capable: false,
-                    live_reason: None,
-                    last_next: heartbeat_secs,
+                    protocol_new: seed.protocol_new,
+                    live_capable: seed.live_capable,
+                    live_reason: seed.live_reason,
+                    last_next: seed.last_next.unwrap_or(heartbeat_secs).max(1),
                     live_commanded: false,
                     live_confirmed: false,
                     state,
@@ -168,10 +258,14 @@ impl LiveState {
                     active_tools: seed.active_tools,
                     output_rate: seed.output_rate,
                     tool_rates: BTreeMap::new(),
-                    today: None,
-                    today_at: 0.0,
+                    today: seed.today,
+                    today_at: seed.today_at,
                     usage_today_day: seed.usage_today_day,
                     usage_today_start: seed.usage_today_start,
+                    usage_today_end: seed.usage_today_end,
+                    usage_today_tz: seed.usage_today_tz,
+                    usage_today: seed.usage_today,
+                    usage_today_at: seed.usage_today_at,
                     stored_usage_rev: None,
                     last_send_usage_at: 0.0,
                     was_online: false,
@@ -194,6 +288,46 @@ impl LiveState {
 
     pub fn usage_version(&self) -> u64 {
         self.usage_version
+    }
+
+    /// Serializes compact per-device live metadata (~200 bytes) for SQLite `devices.live_json` (`HUB-LIVE-RESTART-1`).
+    pub fn device_live_json(&self, device_id: &str) -> String {
+        let Some(d) = self.devices.get(device_id) else {
+            return "{}".to_string();
+        };
+        let mut obj = object! {
+            "protocolNew" => d.protocol_new,
+            "liveCapable" => d.live_capable,
+            "lastNext" => d.last_next as i64,
+        };
+        if let Some(reason) = d.live_reason.as_deref().filter(|s| !s.is_empty()) {
+            obj.insert("liveReason", reason);
+        }
+        if let Some(today) = &d.today {
+            obj.insert("today", today.to_json());
+            if d.today_at > 0.0 {
+                obj.insert("todayAt", d.today_at);
+            }
+        }
+        if let Some(day) = d.usage_today_day.as_deref().filter(|s| !s.is_empty()) {
+            obj.insert("usageTodayDay", day);
+        }
+        if let Some(s) = d.usage_today_start.filter(|v| v.is_finite() && *v > 0.0) {
+            obj.insert("usageTodayStart", s);
+        }
+        if let Some(e) = d.usage_today_end.filter(|v| v.is_finite() && *v > 0.0) {
+            obj.insert("usageTodayEnd", e);
+        }
+        if let Some(tz) = d.usage_today_tz.as_deref().filter(|s| !s.is_empty()) {
+            obj.insert("usageTodayTz", tz);
+        }
+        if let Some(u_today) = &d.usage_today {
+            obj.insert("usageToday", u_today.to_json());
+        }
+        if d.usage_today_at > 0.0 {
+            obj.insert("usageTodayAt", d.usage_today_at);
+        }
+        Json::Object(obj).serialized()
     }
 
     fn is_online(dev: &DeviceLive, now: f64) -> bool {
@@ -293,6 +427,10 @@ impl LiveState {
                 today_at: 0.0,
                 usage_today_day: None,
                 usage_today_start: None,
+                usage_today_end: None,
+                usage_today_tz: None,
+                usage_today: None,
+                usage_today_at: 0.0,
                 stored_usage_rev: None,
                 last_send_usage_at: 0.0,
                 was_online: false,
@@ -300,6 +438,11 @@ impl LiveState {
 
             let prev_online = dev.was_online && Self::is_online(dev, now);
             let prev_state = dev.state.clone();
+            let prev_protocol = dev.protocol_new;
+            let prev_capable = dev.live_capable;
+            let prev_reason = dev.live_reason.clone();
+            let prev_next = dev.last_next;
+            let prev_today = dev.today.clone();
             let meta_changed = (!pkt.name.is_empty() && pkt.name != dev.name)
                 || (!pkt.os.is_empty() && pkt.os != dev.os)
                 || (!pkt.arch.is_empty() && pkt.arch != dev.arch)
@@ -327,8 +470,10 @@ impl LiveState {
             dev.output_rate = if pkt.output_rate.is_finite() { pkt.output_rate.max(0.0) } else { 0.0 };
             dev.active_tools = pkt.active_tools;
             dev.tool_rates = pkt.tool_rates;
-            dev.today_at = if pkt.today.is_some() { now } else { 0.0 };
-            dev.today = pkt.today;
+            if let Some(today) = pkt.today {
+                dev.today = Some(today);
+                dev.today_at = now;
+            }
             dev.state = derived_state.clone();
 
             // Generate activity events on transitions.
@@ -347,7 +492,6 @@ impl LiveState {
                     dev.live_confirmed = true;
                 } else {
                     dev.live_commanded = true;
-                    dev.live_confirmed = false;
                 }
                 ("live", live_interval)
             } else {
@@ -369,8 +513,27 @@ impl LiveState {
                 dev.last_send_usage_at = now;
             }
 
-            // Throttle SQLite persistence: write only if new, metadata changed, or >= 60s elapsed (`DESIGN.md` §6.1).
-            let persist_db = !dev.persisted || meta_changed || (now - dev.last_db_write >= DB_WRITE_INTERVAL_SECS);
+            let protocol_changed = prev_protocol != dev.protocol_new
+                || prev_capable != dev.live_capable
+                || prev_reason != dev.live_reason
+                || prev_next != dev.last_next;
+            let today_changed = match (&prev_today, &dev.today) {
+                (None, Some(_)) => true,
+                (Some(a), Some(b)) => {
+                    a.day != b.day
+                        || a.start != b.start
+                        || a.day_end != b.day_end
+                        || (mode != "live" && (a.tokens != b.tokens || a.requests != b.requests || a.cost_usd != b.cost_usd))
+                }
+                _ => false,
+            };
+
+            // Throttle SQLite persistence: write only if new, metadata/protocol/normal-today changed, or >= 26s elapsed.
+            let persist_db = !dev.persisted
+                || meta_changed
+                || protocol_changed
+                || today_changed
+                || (now - dev.last_db_write >= DB_WRITE_INTERVAL_SECS);
             if persist_db {
                 dev.persisted = true;
                 dev.last_db_write = now;
@@ -411,7 +574,7 @@ impl LiveState {
         arch: &str,
         version: &str,
         usage_rev: Option<String>,
-        today_window: Option<(Option<String>, f64)>,
+        today_window: Option<UsageTodayWindow>,
         now: f64,
     ) {
         self.usage_version += 1;
@@ -441,6 +604,10 @@ impl LiveState {
             today_at: 0.0,
             usage_today_day: None,
             usage_today_start: None,
+            usage_today_end: None,
+            usage_today_tz: None,
+            usage_today: None,
+            usage_today_at: 0.0,
             stored_usage_rev: None,
             last_send_usage_at: 0.0,
             was_online: true,
@@ -464,12 +631,13 @@ impl LiveState {
         if let Some(rev) = usage_rev.filter(|s| !s.is_empty()) {
             dev.stored_usage_rev = Some(rev);
         }
-        if let Some((day, start)) = today_window
-            && start.is_finite()
-            && start > 0.0
-        {
-            dev.usage_today_day = day.filter(|d| !d.is_empty());
-            dev.usage_today_start = Some(start);
+        if let Some(win) = today_window {
+            dev.usage_today_day = win.day.filter(|d| !d.is_empty());
+            dev.usage_today_start = win.start.filter(|s| s.is_finite() && *s > 0.0);
+            dev.usage_today_end = win.day_end.filter(|e| e.is_finite() && *e > 0.0);
+            dev.usage_today_tz = win.tz.filter(|z| !z.is_empty());
+            dev.usage_today = win.summary;
+            dev.usage_today_at = now;
         }
     }
 
@@ -489,6 +657,100 @@ impl LiveState {
             .values()
             .map(|d| (d.id.clone(), (Self::is_online(d, now), d.last_seen, d.running_sessions, d.output_rate)))
             .collect()
+    }
+
+    /// Validates heartbeat `today` strictly so a newer day's usage upload can NEVER extend an older heartbeat
+    /// (`HUB-LIVE-DAY-1` ①②).
+    fn fresh_heartbeat_today(d: &DeviceLive, now: f64) -> Option<(&TodaySummary, Option<f64>, Option<f64>)> {
+        let today = d.today.as_ref()?;
+        if today.day.is_empty() && today.start.is_none() {
+            return None;
+        }
+        let recorded_at = if d.today_at > 0.0 { d.today_at } else { d.last_seen };
+
+        if let Some(s) = today.start {
+            if let Some(u_start) = d.usage_today_start
+                && u_start > s + 3600.0
+                && d.usage_today_at >= recorded_at
+            {
+                return None;
+            }
+            let end = resolve_day_end(s, today.day_end, today.tz.as_deref());
+            let mut check = object! { "day" => today.day.as_str(), "start" => s, "dayEnd" => end };
+            if let Some(tz) = today.tz.as_deref() {
+                check.insert("tz", tz);
+            }
+            return range_is_fresh(&check, "today", recorded_at, now).then_some((today, Some(s), Some(end)));
+        }
+
+        // Heartbeat omitted `start`. Cross-check against any known usage local-day window without ever extending
+        // a previous-day heartbeat into a newly started local day.
+        if let Some(u_start) = d.usage_today_start {
+            let u_end = resolve_day_end(u_start, d.usage_today_end, d.usage_today_tz.as_deref());
+            if let Some(u_day) = d.usage_today_day.as_deref() {
+                if u_day == today.day {
+                    let check = object! { "day" => today.day.as_str(), "start" => u_start, "dayEnd" => u_end };
+                    return range_is_fresh(&check, "today", recorded_at, now)
+                        .then_some((today, Some(u_start), Some(u_end)));
+                }
+                if u_day > today.day.as_str() {
+                    // Usage already moved to a newer local day: old heartbeat is strictly stale (do NOT fall back to Hub date).
+                    return None;
+                }
+                // Heartbeat's calendar day is newer than an older usage upload; accept only once that old day ended.
+                if now < u_end {
+                    return None;
+                }
+                let check = object! { "day" => today.day.as_str() };
+                return range_is_fresh(&check, "today", recorded_at, now).then_some((today, None, None));
+            } else {
+                // Usage provided `start` without `day`: heartbeat must fall strictly inside `[u_start, u_end)`
+                // (ZERO 600s backward grace, so a 23:58 heartbeat before 00:00 midnight is strictly rejected).
+                if recorded_at < u_start {
+                    return None;
+                }
+                if recorded_at < u_end {
+                    let check = object! { "day" => today.day.as_str(), "start" => u_start, "dayEnd" => u_end };
+                    return range_is_fresh(&check, "today", recorded_at, now)
+                        .then_some((today, Some(u_start), Some(u_end)));
+                }
+                // Heartbeat arrived after the older usage day ended.
+                let check = object! { "day" => today.day.as_str() };
+                return range_is_fresh(&check, "today", recorded_at, now).then_some((today, None, None));
+            }
+        }
+
+        // Legacy device with no usage `start` window at all: validate by calendar day in Hub zone.
+        let check = object! { "day" => today.day.as_str() };
+        range_is_fresh(&check, "today", recorded_at, now).then_some((today, None, None))
+    }
+
+    /// Validates compact usage `today` summary using the exact same `range_is_fresh` rule as `store.rs`
+    /// (`HUB-LIVE-RESTART-1`).
+    fn fresh_usage_today(d: &DeviceLive, now: f64) -> Option<(&TodaySummary, Option<f64>, Option<f64>)> {
+        let u = d.usage_today.as_ref()?;
+        let recorded_at = d.usage_today_at.max(d.last_usage);
+        if recorded_at <= 0.0 {
+            return None;
+        }
+        let mut check = Object::new();
+        if !u.day.is_empty() {
+            check.insert("day", u.day.as_str());
+        } else if let Some(day) = d.usage_today_day.as_deref() {
+            check.insert("day", day);
+        }
+        let eff_start = u.start.or(d.usage_today_start);
+        let eff_end = eff_start.map(|s| resolve_day_end(s, u.day_end.or(d.usage_today_end), u.tz.as_deref().or(d.usage_today_tz.as_deref())));
+        if let Some(s) = eff_start {
+            check.insert("start", s);
+        }
+        if let Some(e) = eff_end {
+            check.insert("dayEnd", e);
+        }
+        if let Some(tz) = u.tz.as_deref().or(d.usage_today_tz.as_deref()) {
+            check.insert("tz", tz);
+        }
+        range_is_fresh(&check, "today", recorded_at, now).then_some((u, eff_start, eff_end))
     }
 
     /// Builds the compact `GET /api/v1/status` payload (`DESIGN.md` §5.3).
@@ -581,36 +843,39 @@ impl LiveState {
             if let Some(reason) = effective_reason {
                 obj.insert("liveReason", reason);
             }
-            if let Some(today) = &d.today
-                && !today.day.is_empty()
-            {
-                let effective_start = today.start.or_else(|| {
-                    let s = d.usage_today_start?;
-                    match d.usage_today_day.as_deref() {
-                        Some(usage_day) => (usage_day == today.day).then_some(s),
-                        None => (d.today_at >= s - 600.0 && d.today_at < s + 86400.0).then_some(s),
+
+            let hb_candidate = Self::fresh_heartbeat_today(d, now);
+            let usage_candidate = Self::fresh_usage_today(d, now);
+            let chosen = match (hb_candidate, usage_candidate) {
+                (Some(hb), Some(us)) => {
+                    if d.today_at >= d.usage_today_at {
+                        Some(hb)
+                    } else {
+                        Some(us)
                     }
-                });
-                let mut check = object! { "day" => today.day.as_str() };
-                if let Some(s) = effective_start {
-                    check.insert("start", s);
                 }
-                let recorded_at = if d.today_at > 0.0 { d.today_at } else { d.last_seen };
-                if range_is_fresh(&check, "today", recorded_at, now) {
-                    let mut t = object! {
-                        "day" => today.day.as_str(),
-                        "tokens" => today.tokens,
-                        "outputTokens" => today.output_tokens,
-                        "requests" => today.requests,
-                    };
-                    if let Some(s) = effective_start {
-                        t.insert("start", s);
-                    }
-                    if let Some(cost) = today.cost_usd {
-                        t.insert("costUsd", cost);
-                    }
-                    obj.insert("today", t);
+                (Some(hb), None) => Some(hb),
+                (None, Some(us)) => Some(us),
+                (None, None) => None,
+            };
+            if let Some((today, eff_start, eff_end)) = chosen {
+                let day_str = if !today.day.is_empty() { today.day.as_str() } else { hub_today.as_str() };
+                let mut t = object! {
+                    "day" => day_str,
+                    "tokens" => today.tokens,
+                    "outputTokens" => today.output_tokens,
+                    "requests" => today.requests,
+                };
+                if let Some(s) = eff_start {
+                    t.insert("start", s);
                 }
+                if let Some(e) = eff_end {
+                    t.insert("dayEnd", e);
+                }
+                if let Some(cost) = today.cost_usd {
+                    t.insert("costUsd", cost);
+                }
+                obj.insert("today", t);
             }
             devices_json.push(obj.into());
         }
@@ -655,10 +920,11 @@ impl LiveState {
                 },
             );
 
-            let events_json: Vec<Json> = self
+            let events: Vec<Json> = self
                 .events
                 .iter()
-                .filter(|e| e.seq > min_seq && filter.is_none_or(|f| f == e.device))
+                .filter(|e| e.seq > min_seq)
+                .filter(|e| filter.is_none_or(|f| f == e.device))
                 .map(|e| {
                     object! {
                         "seq" => e.seq as i64,
@@ -671,7 +937,7 @@ impl LiveState {
                     .into()
                 })
                 .collect();
-            out.insert("events", Json::Array(events_json));
+            out.insert("events", Json::Array(events));
         }
 
         out

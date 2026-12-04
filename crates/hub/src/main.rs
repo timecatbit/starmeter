@@ -569,14 +569,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                     }
                 }
             }
-            let today = obj.get("today").and_then(Json::as_object).map(|t| TodaySummary {
-                day: t.get("day").and_then(Json::as_str).unwrap_or("").chars().take(16).collect(),
-                start: t.get("start").and_then(Json::number).filter(|s| s.is_finite() && *s > 0.0),
-                tokens: t.get("tokens").and_then(Json::integer).unwrap_or(0).max(0),
-                output_tokens: t.get("outputTokens").and_then(Json::integer).unwrap_or(0).max(0),
-                cost_usd: t.get("costUsd").and_then(Json::number).filter(|c| c.is_finite() && *c >= 0.0),
-                requests: t.get("requests").and_then(Json::integer).unwrap_or(0).max(0),
-            });
+            let today = obj.get("today").and_then(Json::as_object).and_then(TodaySummary::from_json);
             let usage_rev = obj
                 .get("usageRev")
                 .and_then(Json::as_str)
@@ -611,10 +604,24 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 live: live_flag,
                 live_reason,
             };
-            let reply = state.live.lock().expect("the live lock").on_heartbeat(pkt, ts);
+            let (reply, live_json) = {
+                let mut guard = state.live.lock().expect("the live lock");
+                let r = guard.on_heartbeat(pkt, ts);
+                let lj = if r.persist_db { guard.device_live_json(&device_id) } else { String::new() };
+                (r, lj)
+            };
             if reply.persist_db {
-                let input =
-                    HeartbeatInput { device_id, name, os, arch, version, running_sessions, output_rate, active_tools };
+                let input = HeartbeatInput {
+                    device_id,
+                    name,
+                    os,
+                    arch,
+                    version,
+                    running_sessions,
+                    output_rate,
+                    active_tools,
+                    live_json,
+                };
                 if let Err(err) = state.store.upsert_heartbeat(&input, ts) {
                     write_json(&mut stream, 500, "Internal Server Error", &Json::Object(object! { "error" => err }));
                     return;
@@ -714,15 +721,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 .chars()
                 .take(32)
                 .collect();
-            let today_window = payload
-                .get("ranges")
-                .and_then(|r| r.get("today"))
-                .and_then(Json::as_object)
-                .and_then(|t| {
-                    let start = t.get("start").and_then(Json::number).filter(|s| s.is_finite() && *s > 0.0)?;
-                    let day = t.get("day").and_then(Json::as_str).filter(|d| !d.is_empty()).map(String::from);
-                    Some((day, start))
-                });
+            let today_window = store::extract_usage_today_window(&payload);
             let input = UsageInput {
                 device_id: device_id.clone(),
                 name: name.clone(),
@@ -1415,6 +1414,8 @@ mod tests {
             today: Some(TodaySummary {
                 day: "2026-12-03".into(),
                 start: None,
+                day_end: None,
+                tz: None,
                 tokens: 1000,
                 output_tokens: 200,
                 cost_usd: Some(0.12),
@@ -1504,6 +1505,8 @@ mod tests {
         pkt_today_offline.today = Some(TodaySummary {
             day: today_str.clone(),
             start: None,
+            day_end: None,
+            tz: None,
             tokens: 200,
             output_tokens: 40,
             cost_usd: Some(2.0),
@@ -1514,6 +1517,8 @@ mod tests {
         pkt_yesterday.today = Some(TodaySummary {
             day: yesterday_str,
             start: None,
+            day_end: None,
+            tz: None,
             tokens: 9000,
             output_tokens: 1000,
             cost_usd: Some(90.0),
@@ -1530,13 +1535,21 @@ mod tests {
             "arm64",
             "6.0.39",
             None,
-            Some((Some(tomorrow_str.clone()), cross_tz_start)),
+            Some(live::UsageTodayWindow {
+                day: Some(tomorrow_str.clone()),
+                start: Some(cross_tz_start),
+                day_end: Some(cross_tz_start + 86400.0),
+                tz: None,
+                summary: None,
+            }),
             now_ts - 30.0,
         );
         let mut pkt_cross_tz = mk("cross-tz", "Tokyo Node", None, Some(true));
         pkt_cross_tz.today = Some(TodaySummary {
             day: tomorrow_str.clone(),
             start: None,
+            day_end: None,
+            tz: None,
             tokens: 100,
             output_tokens: 20,
             cost_usd: Some(1.0),
@@ -1592,5 +1605,406 @@ mod tests {
         assert_eq!(ov_200.get("dev-c").map(|x| x.0), Some(true), "legacy device stays online up to 300s");
         let ov_460 = live.online_overlay(460.0);
         assert_eq!(ov_460.get("dev-c").map(|x| x.0), Some(false), "legacy device offline past 300s");
+    }
+
+    #[test]
+    fn hub_live_day_handles_dst_day_lengths_and_cross_midnight_interleaving() {
+        use starmeter_core::devices::range_is_fresh;
+        use starmeter_core::range_usage::{Wall, next_local_midnight};
+
+        let ts_in = |zone_name: &str, y: i64, m: i64, d: i64, h: i64, min: i64| -> (f64, f64, f64) {
+            let z = jiff::tz::TimeZone::get(zone_name).unwrap();
+            let start = Wall::date(y, m, d, &z).timestamp();
+            let day_end = next_local_midnight(start, &z);
+            let at = Wall { year: y, month: m, day: d, seconds: h * 3600 + min * 60, microsecond: 0, zone: z }.timestamp();
+            (start, day_end, at)
+        };
+
+        let mk_hb = |id: &str, day: &str, start: Option<f64>, day_end: Option<f64>, tz: Option<&str>, tokens: i64, cost: f64| {
+            HeartbeatPacket {
+                device_id: id.into(),
+                name: id.into(),
+                os: "macos".into(),
+                arch: "arm64".into(),
+                version: "6.0.39".into(),
+                state: Some("idle".into()),
+                running_sessions: 0,
+                active_tools: Vec::new(),
+                output_rate: 0.0,
+                tool_rates: BTreeMap::new(),
+                today: Some(TodaySummary {
+                    day: day.into(),
+                    start,
+                    day_end,
+                    tz: tz.map(String::from),
+                    tokens,
+                    output_tokens: 10,
+                    cost_usd: Some(cost),
+                    requests: 5,
+                }),
+                usage_rev: None,
+                live: Some(true),
+                live_reason: None,
+            }
+        };
+
+        // 1. New York 23h spring-forward day (2026-03-08): 23:55 report must expire by next day 00:30.
+        let (ny_spr_start, ny_spr_end, ny_spr_2355) = ts_in("America/New_York", 2026, 3, 8, 23, 55);
+        assert_eq!((ny_spr_end - ny_spr_start) as i64, 23 * 3600);
+        let (_, _, ny_next_0030) = ts_in("America/New_York", 2026, 3, 9, 0, 30);
+        let spr_entry = object! { "day" => "2026-03-08", "start" => ny_spr_start, "dayEnd" => ny_spr_end, "tz" => "America/New_York" };
+        assert!(range_is_fresh(&spr_entry, "today", ny_spr_2355, ny_spr_2355 + 60.0));
+        assert!(!range_is_fresh(&spr_entry, "today", ny_spr_2355, ny_next_0030));
+
+        let mut dst_live = LiveState::new(10, 2, Vec::new());
+        dst_live.on_heartbeat(
+            mk_hb("ny-spring", "2026-03-08", Some(ny_spr_start), Some(ny_spr_end), Some("America/New_York"), 9000, 90.0),
+            ny_spr_2355,
+        );
+        let st_spr_next = dst_live.status(false, false, None, None, false, false, ny_next_0030);
+        let ny_spr_row = st_spr_next
+            .get("devices")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .find(|d| d.get("id").and_then(Json::as_str) == Some("ny-spring"))
+            .unwrap();
+        assert!(ny_spr_row.get("today").is_none(), "23h DST day must end at local midnight, not +24h");
+
+        // 2. New York 25h fall-back day (2026-11-01): 23:30 is still today!
+        let (ny_fall_start, ny_fall_end, ny_fall_2330) = ts_in("America/New_York", 2026, 11, 1, 23, 30);
+        assert_eq!((ny_fall_end - ny_fall_start) as i64, 25 * 3600);
+        let fall_entry = object! { "day" => "2026-11-01", "start" => ny_fall_start, "dayEnd" => ny_fall_end, "tz" => "America/New_York" };
+        assert!(range_is_fresh(&fall_entry, "today", ny_fall_2330 - 60.0, ny_fall_2330));
+        dst_live.on_heartbeat(
+            mk_hb("ny-fall", "2026-11-01", Some(ny_fall_start), Some(ny_fall_end), Some("America/New_York"), 100, 1.0),
+            ny_fall_2330 - 30.0,
+        );
+        let st_fall = dst_live.status(false, false, None, None, false, false, ny_fall_2330);
+        let ny_fall_row = st_fall
+            .get("devices")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .find(|d| d.get("id").and_then(Json::as_str) == Some("ny-fall"))
+            .unwrap();
+        assert_eq!(ny_fall_row.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer), Some(100));
+        assert_eq!(ny_fall_row.get("today").and_then(|t| t.get("dayEnd")).and_then(Json::number), Some(ny_fall_end));
+
+        // 3. Lord Howe 24.5h half-hour DST day (2026-04-05): 23:50 is still today!
+        let (lh_start, lh_end, lh_2350) = ts_in("Australia/Lord_Howe", 2026, 4, 5, 23, 50);
+        assert_eq!((lh_end - lh_start) as i64, 24 * 3600 + 1800);
+        let lh_entry = object! { "day" => "2026-04-05", "start" => lh_start, "dayEnd" => lh_end, "tz" => "Australia/Lord_Howe" };
+        assert!(range_is_fresh(&lh_entry, "today", lh_2350 - 60.0, lh_2350));
+        dst_live.on_heartbeat(
+            mk_hb("lh-half", "2026-04-05", Some(lh_start), Some(lh_end), Some("Australia/Lord_Howe"), 100, 1.0),
+            lh_2350 - 30.0,
+        );
+        let st_lh = dst_live.status(false, false, None, None, false, false, lh_2350);
+        let lh_row = st_lh
+            .get("devices")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .find(|d| d.get("id").and_then(Json::as_str) == Some("lh-half"))
+            .unwrap();
+        assert_eq!(lh_row.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer), Some(100));
+
+        // 4. Cross-midnight interleaving (HUB-LIVE-DAY-1 part 2):
+        // Taipei prev day 23:58 sends start-less $90 heartbeat; next day 00:02 uploads ONLY new usage (with or without `day`).
+        // Neither path may keep or renew the stale $90 heartbeat!
+        let (_, _, tpe_2358) = ts_in("Asia/Taipei", 2026, 12, 3, 23, 58);
+        let (tpe_new_start, tpe_new_end, tpe_0002) = ts_in("Asia/Taipei", 2026, 12, 4, 0, 2);
+
+        for with_day in [true, false] {
+            let mut il = LiveState::new(10, 2, Vec::new());
+            il.on_heartbeat(mk_hb("tpe-cross", "2026-12-03", None, None, None, 9000, 90.0), tpe_2358);
+            il.on_usage(
+                "tpe-cross",
+                "Taipei",
+                "macos",
+                "arm64",
+                "6.0.39",
+                None,
+                Some(live::UsageTodayWindow {
+                    day: with_day.then(|| "2026-12-04".to_string()),
+                    start: Some(tpe_new_start),
+                    day_end: Some(tpe_new_end),
+                    tz: Some("Asia/Taipei".into()),
+                    summary: None,
+                }),
+                tpe_0002,
+            );
+            let st = il.status(false, false, None, None, false, false, tpe_0002 + 10.0);
+            let row = st.get("devices").and_then(Json::as_array).unwrap()[0].as_object().unwrap();
+            assert!(row.get("today").is_none(), "with_day={with_day}: old 23:58 $90 heartbeat must not survive 00:02 new-day usage");
+        }
+
+        // Same-day heartbeat-then-usage AND usage-then-heartbeat (both with and without `day`) stay valid.
+        let (_, _, tpe_0001) = ts_in("Asia/Taipei", 2026, 12, 4, 0, 1);
+        for (hb_first, with_day) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut il = LiveState::new(10, 2, Vec::new());
+            let win = live::UsageTodayWindow {
+                day: with_day.then(|| "2026-12-04".to_string()),
+                start: Some(tpe_new_start),
+                day_end: Some(tpe_new_end),
+                tz: Some("Asia/Taipei".into()),
+                summary: None,
+            };
+            if hb_first {
+                il.on_heartbeat(mk_hb("tpe-same", "2026-12-04", None, None, None, 100, 1.0), tpe_0001);
+                il.on_usage("tpe-same", "Taipei", "macos", "arm64", "6.0.39", None, Some(win), tpe_0002);
+            } else {
+                il.on_usage("tpe-same", "Taipei", "macos", "arm64", "6.0.39", None, Some(win), tpe_0001);
+                il.on_heartbeat(mk_hb("tpe-same", "2026-12-04", None, None, None, 100, 1.0), tpe_0002);
+            }
+            let st = il.status(false, false, None, None, false, false, tpe_0002 + 10.0);
+            let row = st.get("devices").and_then(Json::as_array).unwrap()[0].as_object().unwrap();
+            assert_eq!(
+                row.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer),
+                Some(100),
+                "hb_first={hb_first} with_day={with_day}: same-day reading must remain valid"
+            );
+        }
+    }
+
+    #[test]
+    fn hub_restart_preserves_offline_state_today_usage_and_migrates_legacy_rows() {
+        let dir = std::env::temp_dir().join(format!("starmeter-hub-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = HubStore::open(&dir).unwrap();
+        let zone = jiff::tz::TimeZone::system();
+        let now_ts = 1_800_050_000.0;
+        let (today_start, _) = starmeter_core::range_usage::range_bounds("today", now_ts, &zone);
+        let today_end = starmeter_core::range_usage::next_local_midnight(today_start, &zone);
+        let today_day = starmeter_core::tally::local_day(today_start, &zone);
+        let yest_day = starmeter_core::tally::local_day(today_start - 86400.0, &zone);
+
+        let mut live1 = LiveState::new(10, 2, Vec::new());
+
+        let mk_usage_payload = |id: &str, day: &str, start: f64, day_end: f64, tokens: i64| {
+            object! {
+                "schema" => 1,
+                "device" => id,
+                "name" => id,
+                "ranges" => object! {
+                    "today" => object! {
+                        "day" => day,
+                        "start" => start,
+                        "dayEnd" => day_end,
+                        "sources" => object! {
+                            "claude" => object! {
+                                "summary" => object! {
+                                    "totalTokens" => tokens,
+                                    "outputTokens" => 20,
+                                    "requests" => 2,
+                                    "estimatedCostUsd" => 1.0,
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        // 6 devices upload 100 tokens + new-protocol heartbeats at t = now_ts - 60 (offline by now_ts since 60 > 35s).
+        let t_off = now_ts - 60.0;
+        for i in 1..=6 {
+            let id = format!("off-{i}");
+            let payload = mk_usage_payload(&id, &today_day, today_start, today_end, 100);
+            let win = store::extract_usage_today_window(&payload);
+            store
+                .upsert_usage(
+                    &UsageInput {
+                        device_id: id.clone(),
+                        name: id.clone(),
+                        os: "linux".into(),
+                        arch: "amd64".into(),
+                        version: "6.0.39".into(),
+                        usage_payload: payload,
+                        balances: None,
+                        subscriptions: None,
+                    },
+                    t_off - 5.0,
+                )
+                .unwrap();
+            live1.on_usage(&id, &id, "linux", "amd64", "6.0.39", None, win, t_off - 5.0);
+            let r = live1.on_heartbeat(
+                HeartbeatPacket {
+                    device_id: id.clone(),
+                    name: id.clone(),
+                    os: "linux".into(),
+                    arch: "amd64".into(),
+                    version: "6.0.39".into(),
+                    state: Some("idle".into()),
+                    running_sessions: 0,
+                    active_tools: Vec::new(),
+                    output_rate: 0.0,
+                    tool_rates: BTreeMap::new(),
+                    today: Some(TodaySummary {
+                        day: today_day.clone(),
+                        start: Some(today_start),
+                        day_end: Some(today_end),
+                        tz: None,
+                        tokens: 100,
+                        output_tokens: 20,
+                        cost_usd: Some(1.0),
+                        requests: 2,
+                    }),
+                    usage_rev: None,
+                    live: Some(true),
+                    live_reason: None,
+                },
+                t_off,
+            );
+            assert!(r.persist_db);
+            store
+                .upsert_heartbeat(
+                    &HeartbeatInput {
+                        device_id: id.clone(),
+                        name: id,
+                        os: "linux".into(),
+                        arch: "amd64".into(),
+                        version: "6.0.39".into(),
+                        running_sessions: 0,
+                        output_rate: 0.0,
+                        active_tools: Vec::new(),
+                        live_json: live1.device_live_json(&format!("off-{i}")),
+                    },
+                    t_off,
+                )
+                .unwrap();
+        }
+
+        // 1 device still online at now_ts - 5, and 1 yesterday expired device.
+        let r_on = live1.on_heartbeat(
+            HeartbeatPacket {
+                device_id: "still-on".into(),
+                name: "Still On".into(),
+                os: "macos".into(),
+                arch: "arm64".into(),
+                version: "6.0.39".into(),
+                state: Some("working".into()),
+                running_sessions: 1,
+                active_tools: vec!["claude".into()],
+                output_rate: 12.0,
+                tool_rates: BTreeMap::new(),
+                today: Some(TodaySummary {
+                    day: today_day.clone(),
+                    start: Some(today_start),
+                    day_end: Some(today_end),
+                    tz: None,
+                    tokens: 50,
+                    output_tokens: 10,
+                    cost_usd: Some(0.5),
+                    requests: 1,
+                }),
+                usage_rev: None,
+                live: Some(true),
+                live_reason: None,
+            },
+            now_ts - 5.0,
+        );
+        assert!(r_on.persist_db);
+        store
+            .upsert_heartbeat(
+                &HeartbeatInput {
+                    device_id: "still-on".into(),
+                    name: "Still On".into(),
+                    os: "macos".into(),
+                    arch: "arm64".into(),
+                    version: "6.0.39".into(),
+                    running_sessions: 1,
+                    output_rate: 12.0,
+                    active_tools: vec!["claude".into()],
+                    live_json: live1.device_live_json("still-on"),
+                },
+                now_ts - 5.0,
+            )
+            .unwrap();
+
+        let yest_payload = mk_usage_payload("expired-yest", &yest_day, today_start - 86400.0, today_start, 9000);
+        store
+            .upsert_usage(
+                &UsageInput {
+                    device_id: "expired-yest".into(),
+                    name: "Expired".into(),
+                    os: "linux".into(),
+                    arch: "amd64".into(),
+                    version: "6.0.39".into(),
+                    usage_payload: yest_payload,
+                    balances: None,
+                    subscriptions: None,
+                },
+                today_start - 3600.0,
+            )
+            .unwrap();
+
+        // Confirm all 6 are offline BEFORE restart.
+        let before = live1.status(false, false, None, None, false, false, now_ts);
+        let before_devs = before.get("devices").and_then(Json::as_array).unwrap();
+        for i in 1..=6 {
+            let id = format!("off-{i}");
+            let d = before_devs.iter().find(|x| x.get("id").and_then(Json::as_str) == Some(id.as_str())).unwrap();
+            assert_eq!(d.get("online").and_then(Json::as_bool), Some(false));
+            assert_eq!(d.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer), Some(100));
+        }
+
+        // Restart Hub reusing the same SQLite DB with ZERO new heartbeats.
+        let store2 = HubStore::open(&dir).unwrap();
+        let seeds = store2.seed_devices().unwrap();
+        let mut live2 = LiveState::new(10, 2, seeds);
+        let after = live2.status(false, false, None, None, false, false, now_ts + 2.0);
+        let after_devs = after.get("devices").and_then(Json::as_array).unwrap();
+
+        let mut restored_off_tokens = 0;
+        for i in 1..=6 {
+            let id = format!("off-{i}");
+            let d = after_devs.iter().find(|x| x.get("id").and_then(Json::as_str) == Some(id.as_str())).unwrap();
+            assert_eq!(d.get("online").and_then(Json::as_bool), Some(false), "{id} must stay offline after restart");
+            let tok = d.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer).unwrap_or(0);
+            assert_eq!(tok, 100, "{id} must keep same-day 100 tokens after restart");
+            restored_off_tokens += tok;
+        }
+        assert_eq!(restored_off_tokens, 600);
+
+        let d_on = after_devs.iter().find(|x| x.get("id").and_then(Json::as_str) == Some("still-on")).unwrap();
+        assert_eq!(d_on.get("online").and_then(Json::as_bool), Some(true), "still-online device must stay online");
+        assert_eq!(d_on.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer), Some(50));
+
+        let d_exp = after_devs.iter().find(|x| x.get("id").and_then(Json::as_str) == Some("expired-yest")).unwrap();
+        assert_eq!(d_exp.get("online").and_then(Json::as_bool), Some(false));
+        assert!(d_exp.get("today").is_none(), "expired previous-day device must stay excluded after restart");
+
+        // When only off-1 sends a new heartbeat, only off-1 becomes online; off-2..6 stay offline with 100 tokens.
+        live2.on_heartbeat(
+            HeartbeatPacket {
+                device_id: "off-1".into(),
+                name: "off-1".into(),
+                os: "linux".into(),
+                arch: "amd64".into(),
+                version: "6.0.39".into(),
+                state: Some("idle".into()),
+                running_sessions: 0,
+                active_tools: Vec::new(),
+                output_rate: 0.0,
+                tool_rates: BTreeMap::new(),
+                today: None,
+                usage_rev: None,
+                live: Some(true),
+                live_reason: None,
+            },
+            now_ts + 5.0,
+        );
+        let after_one = live2.status(false, false, None, None, false, false, now_ts + 6.0);
+        let one_devs = after_one.get("devices").and_then(Json::as_array).unwrap();
+        let d1 = one_devs.iter().find(|x| x.get("id").and_then(Json::as_str) == Some("off-1")).unwrap();
+        assert_eq!(d1.get("online").and_then(Json::as_bool), Some(true));
+        assert_eq!(d1.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer), Some(100));
+        let d2 = one_devs.iter().find(|x| x.get("id").and_then(Json::as_str) == Some("off-2")).unwrap();
+        assert_eq!(d2.get("online").and_then(Json::as_bool), Some(false));
+        assert_eq!(d2.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer), Some(100));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

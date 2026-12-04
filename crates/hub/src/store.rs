@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use starmeter_core::catalog;
 use starmeter_core::dashboard::{self, base64_encode, brand_logo, model_title};
 use starmeter_core::database::{self, Database, Mode, Value};
-use starmeter_core::devices::{merge_usage, range_is_fresh};
+use starmeter_core::devices::{merge_usage, range_is_fresh, today_window_end};
 use starmeter_core::files;
 use starmeter_core::json::{Json, Object};
 use starmeter_core::object;
@@ -32,6 +32,98 @@ pub struct HeartbeatInput {
     pub running_sessions: i64,
     pub output_rate: f64,
     pub active_tools: Vec<String>,
+    pub live_json: String,
+}
+
+/// Extracts compact today window & aggregate summary from a `POST /api/v1/usage` payload (`HUB-LIVE-DAY-1`, `HUB-LIVE-RESTART-1`).
+pub fn extract_usage_today_window(payload: &Object) -> Option<crate::live::UsageTodayWindow> {
+    let today = payload.get("ranges")?.get("today")?.as_object()?;
+    let day = today.get("day").and_then(Json::as_str).map(str::trim).filter(|d| !d.is_empty()).map(String::from);
+    let start = today.get("start").and_then(Json::number).filter(|s| s.is_finite() && *s > 0.0);
+    let tz = today
+        .get("tz")
+        .or_else(|| today.get("timezone"))
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let day_end = start.map(|s| today_window_end(today, s));
+
+    let mut tokens = 0.0_f64;
+    let mut output_tokens = 0.0_f64;
+    let mut requests = 0.0_f64;
+    let mut cost = 0.0_f64;
+    let mut has_cost = false;
+    if let Some(sources) = today.get("sources").and_then(Json::as_object) {
+        for (source, usage) in sources.iter() {
+            if !USAGE.contains(&source.as_str()) {
+                continue;
+            }
+            let Some(summary) = usage.as_object().and_then(|u| u.get("summary")).and_then(Json::as_object) else {
+                continue;
+            };
+            tokens += summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0).max(0.0);
+            output_tokens += summary.get("outputTokens").and_then(Json::number).unwrap_or(0.0).max(0.0);
+            requests += summary.get("requests").and_then(Json::number).unwrap_or(0.0).max(0.0);
+            if let Some(c) = dashboard::summary_cost_value(summary).and_then(Json::number)
+                && c.is_finite()
+                && c >= 0.0
+            {
+                cost += c;
+                has_cost = true;
+            }
+        }
+    }
+
+    let summary = if tokens > 0.0 || requests > 0.0 {
+        Some(crate::live::TodaySummary {
+            day: day.clone().unwrap_or_default(),
+            start,
+            day_end,
+            tz: tz.clone(),
+            tokens: tokens.round() as i64,
+            output_tokens: output_tokens.round() as i64,
+            cost_usd: has_cost.then_some(cost),
+            requests: requests.round() as i64,
+        })
+    } else {
+        None
+    };
+
+    Some(crate::live::UsageTodayWindow { day, start, day_end, tz, summary })
+}
+
+fn merge_usage_into_live_json(existing: &str, win: Option<&crate::live::UsageTodayWindow>, now: f64) -> String {
+    let mut obj = Json::parse_str(existing).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    if let Some(w) = win {
+        if let Some(day) = w.day.as_deref().filter(|s| !s.is_empty()) {
+            obj.insert("usageTodayDay", day);
+        } else {
+            obj.remove("usageTodayDay");
+        }
+        if let Some(s) = w.start.filter(|v| v.is_finite() && *v > 0.0) {
+            obj.insert("usageTodayStart", s);
+        } else {
+            obj.remove("usageTodayStart");
+        }
+        if let Some(e) = w.day_end.filter(|v| v.is_finite() && *v > 0.0) {
+            obj.insert("usageTodayEnd", e);
+        } else {
+            obj.remove("usageTodayEnd");
+        }
+        if let Some(tz) = w.tz.as_deref().filter(|s| !s.is_empty()) {
+            obj.insert("usageTodayTz", tz);
+        } else {
+            obj.remove("usageTodayTz");
+        }
+        if let Some(summary) = &w.summary {
+            obj.insert("usageToday", summary.to_json());
+        } else {
+            obj.remove("usageToday");
+        }
+        obj.insert("usageTodayAt", now);
+    }
+    Json::Object(obj).serialized()
 }
 
 #[derive(Clone, Debug)]
@@ -67,10 +159,17 @@ impl HubStore {
                  active_tools TEXT NOT NULL DEFAULT '[]',
                  usage_json TEXT NOT NULL DEFAULT '{}',
                  balances_json TEXT NOT NULL DEFAULT '[]',
-                 subscriptions_json TEXT NOT NULL DEFAULT '[]'
+                 subscriptions_json TEXT NOT NULL DEFAULT '[]',
+                 live_json TEXT NOT NULL DEFAULT '{}'
              );",
         )
         .map_err(|e| e.to_string())?;
+        let cols = db.rows("PRAGMA table_info(devices)", &[]).map_err(|e| e.to_string())?;
+        let has_live_json = cols.iter().any(|r| database::text(&r[1]) == Some("live_json"));
+        if !has_live_json {
+            db.execute("ALTER TABLE devices ADD COLUMN live_json TEXT NOT NULL DEFAULT '{}';")
+                .map_err(|e| e.to_string())?;
+        }
         Ok(Self { path })
     }
 
@@ -81,10 +180,11 @@ impl HubStore {
     pub fn upsert_heartbeat(&self, input: &HeartbeatInput, now: f64) -> Result<(), String> {
         let db = self.db()?;
         let tools_json = Json::Array(input.active_tools.iter().map(|s| Json::from(s.as_str())).collect()).serialized();
+        let live_json = if input.live_json.is_empty() { "{}".to_string() } else { input.live_json.clone() };
         db.run(
             "INSERT INTO devices (
-                 device_id, name, os, arch, version, last_heartbeat, running_sessions, output_rate, active_tools
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 device_id, name, os, arch, version, last_heartbeat, running_sessions, output_rate, active_tools, live_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(device_id) DO UPDATE SET
                  name = CASE WHEN excluded.name != '' THEN excluded.name ELSE devices.name END,
                  os = CASE WHEN excluded.os != '' THEN excluded.os ELSE devices.os END,
@@ -93,7 +193,8 @@ impl HubStore {
                  last_heartbeat = excluded.last_heartbeat,
                  running_sessions = excluded.running_sessions,
                  output_rate = excluded.output_rate,
-                 active_tools = excluded.active_tools",
+                 active_tools = excluded.active_tools,
+                 live_json = CASE WHEN excluded.live_json != '{}' THEN excluded.live_json ELSE devices.live_json END",
             &[
                 Value::Text(input.device_id.clone()),
                 Value::Text(input.name.clone()),
@@ -104,6 +205,7 @@ impl HubStore {
                 Value::Integer(input.running_sessions.max(0)),
                 Value::Real(input.output_rate.max(0.0)),
                 Value::Text(tools_json),
+                Value::Text(live_json),
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -115,10 +217,18 @@ impl HubStore {
         let usage_str = Json::Object(input.usage_payload.clone()).serialized();
         let balances_str = input.balances.as_ref().map(|v| Json::Array(v.clone()).serialized());
         let subs_str = input.subscriptions.as_ref().map(|v| Json::Array(v.clone()).serialized());
+        let today_win = extract_usage_today_window(&input.usage_payload);
+        let existing_live = db
+            .rows("SELECT live_json FROM devices WHERE device_id = ?", &[Value::Text(input.device_id.clone())])
+            .ok()
+            .and_then(|mut rows| rows.pop())
+            .and_then(|r| database::text(&r[0]).map(String::from))
+            .unwrap_or_else(|| "{}".to_string());
+        let live_json = merge_usage_into_live_json(&existing_live, today_win.as_ref(), now);
         db.run(
             "INSERT INTO devices (
-                 device_id, name, os, arch, version, last_heartbeat, last_usage_at, usage_json, balances_json, subscriptions_json
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 device_id, name, os, arch, version, last_heartbeat, last_usage_at, usage_json, balances_json, subscriptions_json, live_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(device_id) DO UPDATE SET
                  name = CASE WHEN excluded.name != '' THEN excluded.name ELSE devices.name END,
                  os = CASE WHEN excluded.os != '' THEN excluded.os ELSE devices.os END,
@@ -127,8 +237,9 @@ impl HubStore {
                  last_heartbeat = MAX(devices.last_heartbeat, excluded.last_heartbeat),
                  last_usage_at = excluded.last_usage_at,
                  usage_json = excluded.usage_json,
-                 balances_json = CASE WHEN ?11 = 1 THEN excluded.balances_json ELSE devices.balances_json END,
-                 subscriptions_json = CASE WHEN ?12 = 1 THEN excluded.subscriptions_json ELSE devices.subscriptions_json END",
+                 balances_json = CASE WHEN ?12 = 1 THEN excluded.balances_json ELSE devices.balances_json END,
+                 subscriptions_json = CASE WHEN ?13 = 1 THEN excluded.subscriptions_json ELSE devices.subscriptions_json END,
+                 live_json = excluded.live_json",
             &[
                 Value::Text(input.device_id.clone()),
                 Value::Text(input.name.clone()),
@@ -140,6 +251,7 @@ impl HubStore {
                 Value::Text(usage_str),
                 Value::Text(balances_str.clone().unwrap_or_else(|| "[]".into())),
                 Value::Text(subs_str.clone().unwrap_or_else(|| "[]".into())),
+                Value::Text(live_json),
                 Value::Integer(if balances_str.is_some() { 1 } else { 0 }),
                 Value::Integer(if subs_str.is_some() { 1 } else { 0 }),
             ],
@@ -155,13 +267,14 @@ impl HubStore {
         Ok(db.changes() > 0)
     }
 
-    /// Loads persisted device metadata on Hub startup to seed the in-memory `LiveState`.
+    /// Loads compact persisted device metadata on Hub startup to seed the in-memory `LiveState` without loading
+    /// bulk `usage_json` history into memory (`HUB-LIVE-RESTART-1`).
     pub fn seed_devices(&self) -> Result<Vec<crate::live::DeviceSeed>, String> {
         let db = self.db()?;
         let rows = db
             .rows(
                 "SELECT device_id, name, os, arch, version, last_heartbeat, last_usage_at,
-                        running_sessions, output_rate, active_tools, usage_json
+                        running_sessions, output_rate, active_tools, live_json
                  FROM devices ORDER BY LOWER(name) ASC, device_id ASC",
                 &[],
             )
@@ -172,33 +285,86 @@ impl HubStore {
             if device_id.is_empty() {
                 continue;
             }
+            let last_heartbeat = database::double(&row[5]).unwrap_or(0.0);
+            let last_usage_at = database::double(&row[6]).unwrap_or(0.0);
             let active_tools = database::text(&row[9])
                 .and_then(|s| Json::parse_str(s).ok())
                 .and_then(|v| v.as_array().cloned())
                 .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
                 .unwrap_or_default();
-            let (usage_today_day, usage_today_start) = database::text(&row[10])
-                .and_then(|s| Json::parse_str(s).ok())
-                .and_then(|v| {
-                    let today = v.get("ranges")?.get("today")?.as_object()?;
-                    let day = today.get("day").and_then(Json::as_str).filter(|d| !d.is_empty()).map(String::from);
-                    let start = today.get("start").and_then(Json::number).filter(|s| s.is_finite() && *s > 0.0);
-                    Some((day, start))
-                })
-                .unwrap_or((None, None));
+            let raw_live = database::text(&row[10]).unwrap_or("{}");
+            // One-time lazy backfill for databases upgraded from before `live_json`: read one row's `usage_json`
+            // at a time so startup RAM never holds all devices' full history simultaneously.
+            let live_obj = if raw_live == "{}" && last_usage_at > 0.0 {
+                let migrated = db
+                    .rows("SELECT usage_json FROM devices WHERE device_id = ?", &[Value::Text(device_id.clone())])
+                    .ok()
+                    .and_then(|mut rs| rs.pop())
+                    .and_then(|r| database::text(&r[0]).and_then(|s| Json::parse_str(s).ok()))
+                    .and_then(|v| v.as_object().and_then(extract_usage_today_window));
+                let json_str = merge_usage_into_live_json("{}", migrated.as_ref(), last_usage_at);
+                let _ = db.run(
+                    "UPDATE devices SET live_json = ? WHERE device_id = ?",
+                    &[Value::Text(json_str.clone()), Value::Text(device_id.clone())],
+                );
+                Json::parse_str(&json_str).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default()
+            } else {
+                Json::parse_str(raw_live).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default()
+            };
+
+            let protocol_new = live_obj.get("protocolNew").and_then(Json::as_bool).unwrap_or(false);
+            let live_capable = live_obj.get("liveCapable").and_then(Json::as_bool).unwrap_or(false);
+            let live_reason = live_obj
+                .get("liveReason")
+                .and_then(Json::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let last_next = live_obj.get("lastNext").and_then(Json::integer).filter(|&n| n > 0).map(|n| n as u64);
+            let today = live_obj.get("today").and_then(Json::as_object).and_then(crate::live::TodaySummary::from_json);
+            let today_at = live_obj.get("todayAt").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+            let usage_today_day = live_obj
+                .get("usageTodayDay")
+                .and_then(Json::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let usage_today_start = live_obj.get("usageTodayStart").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0);
+            let usage_today_end = live_obj.get("usageTodayEnd").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0);
+            let usage_today_tz = live_obj
+                .get("usageTodayTz")
+                .and_then(Json::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let usage_today =
+                live_obj.get("usageToday").and_then(Json::as_object).and_then(crate::live::TodaySummary::from_json);
+            let usage_today_at = live_obj
+                .get("usageTodayAt")
+                .and_then(Json::number)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(last_usage_at);
+
             out.push(crate::live::DeviceSeed {
                 name: database::text(&row[1]).unwrap_or(&device_id).to_string(),
                 device_id,
                 os: database::text(&row[2]).unwrap_or("").to_string(),
                 arch: database::text(&row[3]).unwrap_or("").to_string(),
                 version: database::text(&row[4]).unwrap_or("").to_string(),
-                last_heartbeat: database::double(&row[5]).unwrap_or(0.0),
-                last_usage_at: database::double(&row[6]).unwrap_or(0.0),
+                last_heartbeat,
+                last_usage_at,
                 running_sessions: database::int(&row[7]).unwrap_or(0),
                 output_rate: database::double(&row[8]).unwrap_or(0.0),
                 active_tools,
+                protocol_new,
+                live_capable,
+                live_reason,
+                last_next,
+                today,
+                today_at,
                 usage_today_day,
                 usage_today_start,
+                usage_today_end,
+                usage_today_tz,
+                usage_today,
+                usage_today_at,
             });
         }
         Ok(out)

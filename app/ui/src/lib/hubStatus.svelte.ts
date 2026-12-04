@@ -11,7 +11,7 @@ export interface Device {
   id: string; name: string; os: string; arch: string; version: string; online: boolean; lastSeen: number; lastUsage: number;
   state: string; runningSessions: number; activeTools: string[]; outputRate: number; next: number;
   live: 'on' | 'starting' | 'standby' | 'off' | 'unsupported'; liveReason?: string;
-  today?: {day: string; start?: number; tokens: number; outputTokens: number; requests: number; costUsd?: number};
+  today?: {day: string; start?: number; dayEnd?: number; tokens: number; outputTokens: number; requests: number; costUsd?: number};
 }
 export interface Point {t: number; device: string; rate: number; tools: Record<string,number>}
 export interface Activity {seq: number; t: number; device: string; name: string; kind: 'online'|'offline'|'working'|'idle'; tools: string[]}

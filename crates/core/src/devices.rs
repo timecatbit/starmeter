@@ -174,12 +174,39 @@ pub fn is_safe_device_filename(name: &str) -> bool {
         && stem.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '(' | ')' | '-'))
 }
 
-/// Range freshness check for Hub aggregation (`HUB-6`, `HUB-12`, `HUB-13`).
+/// Resolves the exact local-midnight end timestamp for a `"today"` range starting at `start` (`HUB-LIVE-DAY-1`):
+/// 1. Explicit `dayEnd` reported by the device (exact across 23h/23.5h/24h/24.5h/25h DST transition days).
+/// 2. Explicit `tz` / `timezone` IANA zone reported by the device -> next local midnight in that zone.
+/// 3. If `start` is an exact midnight in the local system timezone -> next local midnight in system timezone.
+/// 4. Fallback for older cross-timezone clients without `dayEnd`/`tz` -> `start + 86400.0`.
+pub fn today_window_end(entry: &Object, start: f64) -> f64 {
+    if let Some(end) = entry.get("dayEnd").and_then(Json::number)
+        && end.is_finite()
+        && end > start + 18.0 * 3600.0
+        && end <= start + 30.0 * 3600.0
+    {
+        return end;
+    }
+    if let Some(tz_name) = entry.get("tz").or_else(|| entry.get("timezone")).and_then(Json::as_str)
+        && let Ok(zone) = jiff::tz::TimeZone::get(tz_name.trim())
+    {
+        return crate::range_usage::next_local_midnight(start, &zone);
+    }
+    let sys_zone = jiff::tz::TimeZone::system();
+    let wall = crate::range_usage::Wall::at(start + 43_200.0, &sys_zone);
+    let sys_midnight = crate::range_usage::Wall::date(wall.year, wall.month, wall.day, &sys_zone).timestamp();
+    if (sys_midnight - start).abs() <= 1.0 {
+        return crate::range_usage::next_local_midnight(start, &sys_zone);
+    }
+    start + 86400.0
+}
+
+/// Range freshness check for Hub aggregation (`HUB-6`, `HUB-12`, `HUB-13`, `HUB-LIVE-DAY-1`).
 ///
 /// Uses Hub's own receipt timestamp (`written`) for staleness and validates calendar-day ranges against the
-/// reporting computer's own `[start, end)` local window when `start` is present, so a UTC+8 machine between
+/// reporting computer's own `[start, dayEnd)` local window when `start` is present, so a UTC+8 machine between
 /// 00:00 and 08:00 local time still counts in "today" on a UTC Hub while yesterday's upload stops counting as
-/// soon as that machine's local midnight passes.
+/// soon as that machine's local midnight passes (including 23h/24.5h/25h DST transition days).
 pub fn range_is_fresh(entry: &Object, key: &str, written: f64, now_ts: f64) -> bool {
     if now_ts - written > STALE || written - now_ts > 600.0 {
         return false;
@@ -193,7 +220,10 @@ pub fn range_is_fresh(entry: &Object, key: &str, written: f64, now_ts: f64) -> b
     {
         return match key {
             "24h" => (theirs - (now_ts - 86400.0)).abs() <= allowed_shift("24h"),
-            "today" => now_ts >= theirs - 600.0 && now_ts < theirs + 86400.0,
+            "today" => {
+                let day_end = today_window_end(entry, theirs);
+                now_ts >= theirs - 600.0 && now_ts < day_end
+            }
             "yesterday" => now_ts >= theirs + 86400.0 - 600.0 && now_ts < theirs + 2.0 * 86400.0,
             "7d" => now_ts >= theirs + 6.0 * 86400.0 - 600.0 && now_ts < theirs + 7.0 * 86400.0,
             "week" => now_ts >= theirs - 600.0 && now_ts < theirs + 7.0 * 86400.0,
@@ -335,15 +365,21 @@ impl Runtime {
                     .collect();
                 sources.insert(source.clone(), Json::Object(kept));
             }
-            ranges.insert(
-                key,
-                object! {
-                    "start" => bundle.get("start").cloned().unwrap_or(Json::Null),
-                    "end" => bundle.get("end").cloned().unwrap_or(Json::Null),
-                    "day" => range_day(bundle, &zone).map_or(Json::Null, Json::from),
-                    "sources" => sources,
-                },
-            );
+            let mut entry = object! {
+                "start" => bundle.get("start").cloned().unwrap_or(Json::Null),
+                "end" => bundle.get("end").cloned().unwrap_or(Json::Null),
+                "day" => range_day(bundle, &zone).map_or(Json::Null, Json::from),
+                "sources" => sources,
+            };
+            if key == "today"
+                && let Some(start) = bundle.get("start").and_then(Json::number).filter(|s| s.is_finite() && *s > 0.0)
+            {
+                entry.insert("dayEnd", crate::range_usage::next_local_midnight(start, &zone));
+                if let Some(tz) = zone.iana_name() {
+                    entry.insert("tz", tz);
+                }
+            }
+            ranges.insert(key, entry);
         }
         object! {
             "schema" => SCHEMA, "device" => id.as_str(), "name" => self.device_name(), "version" => runtime::VERSION,

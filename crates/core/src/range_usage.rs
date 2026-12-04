@@ -538,6 +538,13 @@ pub fn zone_key(zone: &TimeZone, now: f64) -> String {
     format!("{}/{}", offset(1), offset(7))
 }
 
+/// Exact timestamp of the next local midnight ending the calendar day that starts at `day_start` in `zone`
+/// (handles 23h, 23.5h, 24h, 24.5h, and 25h DST transition days).
+pub fn next_local_midnight(day_start: f64, zone: &TimeZone) -> f64 {
+    let wall = Wall::at(day_start + 43_200.0, zone);
+    Wall::date(wall.year, wall.month, wall.day, zone).adding_days(1).timestamp()
+}
+
 pub fn range_bounds(key: &str, now: f64, zone: &TimeZone) -> (f64, f64) {
     // The last 24 hours are 86,400 seconds back from this moment, whatever the clocks did: a wall-clock day back
     // is 23 or 25 hours on the day a zone changes its clocks. The calendar ranges below keep the zone's days.
