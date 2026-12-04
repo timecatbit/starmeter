@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import demo from '../ui/fixtures/default.json' with {type:'json'};
 
 async function hub(page: Page, dashboardOverride = (): Record<string, unknown> => ({})) {
-  const state={version:1,interval:2,live:false,working:false,down:false,password:false,deviceCount:3,offlineSince:0,
+  const state={version:1,interval:2,live:false,working:false,down:false,password:false,deviceCount:3,offlineSince:0,showEvent:false,
     calls:[] as URLSearchParams[],snapshots:[] as (string|null)[],legacyCalls:0};
   // WebKit's request interceptor rejects all 3xx fulfill calls. Restore the empty 304 at the fetch boundary.
   await page.addInitScript(() => {
@@ -32,7 +32,7 @@ async function hub(page: Page, dashboardOverride = (): Record<string, unknown> =
       const initialSamples=state.offlineSince && !url.searchParams.has('since');
       const points=initialSamples ? [{device:'Desktop',t:state.offlineSince-4,rate:20,tools:{claude:20}}] : [];
       return route.fulfill({json:{now,devices,heartbeat:10,liveInterval:state.interval,usageVersion:state.version,
-        ...(url.searchParams.get('watch')==='1'?{samples:{seq:1,points},events:[]}:{}),hubCanDelete:false,hubAuthProtected:state.password}});
+        ...(url.searchParams.get('watch')==='1'?{samples:{seq:1,points},events:state.showEvent ? [{seq:1,t:now,device:"Desktop",name:"Desktop",kind:"online",tools:[]}] : []}:{}),hubCanDelete:false,hubAuthProtected:state.password}});
     }
     if(url.pathname.endsWith('/snapshot')){
       const etag='"'+state.version+'"';state.snapshots.push(headers['if-none-match']??null);
@@ -100,6 +100,40 @@ test('returning before the device snapshot arrives restores the fleet chart at t
     expect(h.snapshots).toHaveLength(2);
   } finally { resume(); }
 });
+
+for (const width of [320,768,1440]) {
+  test('statistics range and live layout stay usable at '+width,async({page})=>{
+    const h=await hub(page);
+    h.live=true; h.showEvent=true; h.deviceCount=width===320?9:1;
+    await page.setViewportSize({width,height:800});
+    await page.goto('/#l=zh');
+    const overview=page.locator('.overview-heading select');
+    const stats=page.locator('.hub-section-head select');
+    await expect(stats.locator('option')).toHaveCount(8);
+    for (const key of ['7d','month','all','today']) {
+      const response=page.waitForResponse(res=>{
+        const url=new URL(res.url());
+        return url.pathname==='/api/v1/snapshot' && url.searchParams.get('range')===key;
+      });
+      await stats.selectOption(key);
+      await response;
+      await expect(overview).toHaveValue(key);
+      await expect(stats).toHaveValue(key);
+    }
+    await overview.selectOption('24h');
+    await expect(stats).toHaveValue('24h');
+    await page.locator('nav button').nth(1).click();
+    const list=page.locator('.details .list'), events=page.locator('.events');
+    await expect(list.locator('.row')).toHaveCount(h.deviceCount);
+    await expect(events).toBeVisible();
+    const chart=(await page.locator('.plot').boundingBox())!;
+    const devices=(await list.boundingBox())!, activity=(await events.boundingBox())!;
+    expect(Math.abs(chart.width-devices.width)).toBeLessThan(2);
+    expect(Math.abs(chart.width-activity.width)).toBeLessThan(2);
+    expect(activity.y).toBeGreaterThan(devices.y+devices.height);
+    expect(await page.locator('.hub').evaluate(el=>el.scrollWidth<=innerWidth)).toBe(true);
+  });
+}
 
 test('offline devices keep their last five minutes of samples without showing a current rate',async({page})=>{
   const h=await hub(page);

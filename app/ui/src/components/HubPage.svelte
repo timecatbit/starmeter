@@ -8,7 +8,6 @@
   import { panel } from '../lib/ui.svelte';
   import PhoneStage from './PhoneStage.svelte';
   import mark from '../../../../assets/starmeter-mark.svg?url';
-  import StagePills from './StagePills.svelte';
   import StageNumber from './StageNumber.svelte';
   import type { Dashboard } from '../lib/types';
   import HubDevices from './HubDevices.svelte';
@@ -117,6 +116,16 @@
   {#if !live && data}<button class="icon" onclick={() => sharing=true} aria-label={t('分享用量图')}><Icon name="square.and.arrow.up" size={18}/></button>{/if}
 {/snippet}
 
+{#snippet rangePicker()}
+  {#if rangeOptions.length}
+    <select class="range-picker" aria-label={t('统计范围')} value={range} onchange={e => range=e.currentTarget.value}>
+      {#each rangeOptions as option}
+        <option value={option.action?.[1]}>{option.label}</option>
+      {/each}
+    </select>
+  {/if}
+{/snippet}
+
 {#snippet headline()}
   {#if device}
     <button class="back" onclick={() => navigate(live)}><Icon name="chevron.left" size={13}/>{t('全部设备')}</button>
@@ -129,12 +138,11 @@
     <HubLive {status} {device} points={reader.points} events={reader.events} part="plot"/>
   {:else if !live && showUsage}
     <div class="readout">
-      <div class="kicker"><i class:on={working > 0}></i>{device && selected ? selected.name + ' · ' : ''}{t('{n} 台设备正在用 AI',{n:working})}</div>
+      <div class="overview-heading">
+        <div class="kicker"><i class:on={working > 0}></i>{device && selected ? selected.name + ' · ' : ''}{t('{n} 台设备正在用 AI',{n:working})}</div>
+        {@render rangePicker()}
+      </div>
       <div class="hero-pane">
-        {#if rangeOptions.length}
-          <div class="ranges"><StagePills options={rangeOptions.map(o=>({value:o.action?.[1] ?? '',label:o.label}))}
-            chosen={range} label={t('统计范围')} onpick={key=>range=key} busy={displayedRange !== range} scroll bare/></div>
-        {/if}
         <div class="numbers"><div class="primary">
           <div class="unit">{t('{range} · API 估算',{range:rangeName})}</div>
           <div class="figure"><StageNumber value={money(totals.cost)}/></div>
@@ -188,7 +196,7 @@
     <div class="share-box"><SharePage dashboard={data} project={snap.project??{name:'Starmeter',url:'https://github.com/timecatbit/starmeter'}} {rangeOptions} onrange={action=>{range=action[1];}} onback={() => sharing=false} onheight={() => {}}/></div>
   {:else}
     <PhoneStage data={data ?? waiting} {rangeOptions} entries={snap?.entries ?? []} grouping={group} reading={!!data && displayedRange !== range} regrouping={!!data?.grouping && data.grouping !== group}
-      sections={{toolbar,headline,activity,footer,route:JSON.stringify([device,live]),working:working>0,statistics:showUsage && !!data && !live}}
+      sections={{toolbar,headline,activity,footer,rangePicker,route:JSON.stringify([device,live]),working:working>0,statistics:showUsage && !!data && !live}}
       onrange={action=>{range=action[1];}} ongroup={key=>{group=key;}} onview={()=>{}} onshare={()=>sharing=true}/>
   {/if}
 </main>
@@ -216,7 +224,10 @@
   .fleet-head span {padding:3px 10px;border-radius:99px;background:var(--glass);box-shadow:inset 0 0 0 .5px var(--glass-edge);font-size:12px;color:var(--ink)}
   .hero-pane {min-width:0;flex:1}
   :global(.desk) .hero-pane {padding:22px 26px 16px;border-radius:28px;background:var(--glass);box-shadow:inset 0 0 0 .5px var(--glass-edge),var(--lift)}
-  .ranges {display:flex;justify-content:flex-end;min-width:0;margin:0 0 8px}.ranges :global(.pills) {max-width:100%}
+  .overview-heading {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;margin-bottom:10px}
+  .overview-heading .kicker {margin:0;overflow-wrap:anywhere}
+  .range-picker {min-height:32px;max-width:100%;padding:3px 9px;border:1px solid var(--glass-edge);border-radius:9px;background:var(--glass);color:var(--ink);font:inherit;font-size:13px;cursor:pointer;color-scheme:inherit}
+  .range-picker option {color:CanvasText;background:Canvas}
   .numbers {display:flex;align-items:end;flex-wrap:wrap;justify-content:space-between;gap:4px 22px}
   .figure {font:600 clamp(46px,5.8vw,70px)/1.1 var(--rounded);letter-spacing:-.02em;color:var(--ink);filter:drop-shadow(0 0 14px var(--halo))}
   .unit,.ticker {font-size:12px;color:var(--ink-2)}
@@ -231,7 +242,6 @@
   @media(max-width:580px) {
     .share-box :global(.sheet) {grid-template-columns:minmax(0,1fr);min-height:0}
     .share-box :global(.sheet > .stage) {height:clamp(220px,43dvh,370px)}
-    .ranges {justify-content:flex-start}
   }
   .login-brand img {display:block;flex:none}.night .login-brand img {filter:invert(1)}
   .login-brand span {display:flex;gap:8px;align-items:center}

@@ -62,49 +62,73 @@
 </script>
 {#if part === 'plot'}
 <section class="plot">
- <p>{current.length?t('实时 · 每 {n} 秒',{n:status.liveInterval}):eligible.length?t('正在连线 {n} 台设备…',{n:eligible.length}):t('暂无可实时查看的设备')}</p>
- {#if eligible.length || recent.length}
- <div class="plot-body"><div class="metric-label">{device ? (devices[0]?.name ?? device)+' · ' : ''}{t('近 5 分钟输出速度')}</div><strong><StageNumber value={current.length ? tokens(rate):'—'}/></strong> <span>Token/s</span>
- {#if chart.tools.length || recent.length}<HubChartLegend items={chart.tools} total={summaryColour(panel.dark)}/>{/if}
- {#key device}<HubRateChart {chart} online={current.length>0} active={current.some(d=>d.state==='working' || d.outputRate>0.5)}/>{/key}
- </div>
- {/if}
+  <header class="plot-heading">
+    <h2>{t('近 5 分钟输出速度')}</h2>
+    <p class:connected={current.length > 0}><i></i>{current.length ? t('实时 · 每 {n} 秒',{n:status.liveInterval}) : eligible.length ? t('正在连线 {n} 台设备…',{n:eligible.length}) : t('暂无可实时查看的设备')}</p>
+  </header>
+  {#if eligible.length || recent.length}
+    <div class="plot-body">
+      {#if device}<div class="metric-label">{devices[0]?.name ?? device}</div>{/if}
+      <div class="metric"><strong><StageNumber value={current.length ? tokens(rate) : '—'}/></strong><span>Token/s</span></div>
+      {#if recent.length}
+        <HubChartLegend items={chart.tools} total={summaryColour(panel.dark)}/>
+        {#key device}<HubRateChart {chart} online={current.length>0} active={current.some(d=>d.state==='working' || d.outputRate>0.5)}/>{/key}
+      {/if}
+    </div>
+  {/if}
 </section>
 {:else}
 <div class="details">
   {#if devices.length}
-  <section class="list"><h2>{t('设备列表')}</h2><div class="rows">
-    {#each devices as d (d.id)}
-      <div class="row"><b>{d.name}</b><span>{!d.online ? t('离线') : d.live==='unsupported' ? t(d.liveReason==='swiftbar'?'SwiftBar 版不支持实时':'版本较旧，不支持实时') : d.live==='off' ? t('这台设备关闭了实时') : d.live==='starting' ? t('正在连线…') : t('{n} 个会话',{n:d.runningSessions})}</span>
-        {#if d.live==='on' && d.online}
-          <small>{d.activeTools.map(toolName).join(' · ')}</small><span>{tokens(d.outputRate)} Token/s</span>
-          <small>{t('今天')} {d.today ? tokens(d.today.tokens) : '—'} Token</small>
-        {/if}
+    <section class="list">
+      <h2>{t('设备列表')}</h2>
+      <div class="rows">
+        {#each devices as d (d.id)}
+          <div class="row">
+            <div class="identity">
+              <b>{d.name}</b>
+              <small>{!d.online ? t('离线') : d.live==='unsupported' ? t(d.liveReason==='swiftbar'?'SwiftBar 版不支持实时':'版本较旧，不支持实时') : d.live==='off' ? t('这台设备关闭了实时') : d.live==='starting' ? t('正在连线…') : t('{n} 个会话',{n:d.runningSessions})}{#if d.online && d.live==='on' && d.activeTools.length} · {d.activeTools.map(toolName).join(' · ')}{/if}</small>
+            </div>
+            {#if d.today || (d.online && d.live==='on')}
+              <div class="readings">
+                {#if d.online && d.live==='on' && status.now-d.lastSeen<=3*d.next}<b>{tokens(d.outputRate)} <small>Token/s</small></b>{/if}
+                {#if d.today}<small>{t('今天')} {tokens(d.today.tokens)} Token</small>{/if}
+              </div>
+            {/if}
+          </div>
+        {/each}
       </div>
-    {/each}
-  </div></section>
+    </section>
   {/if}
   {#if events.length}
     <section class="events"><h2>{t('动态')}</h2><div class="rows">
       {#each events.slice().reverse() as e (e.seq)}
-        <div class="event"><span>{e.name} · {t(({online:'上线',offline:'离线',working:'开始工作',idle:'空闲'})[e.kind])} {e.tools.map(toolName).join(' · ')}</span><time>{new Date(e.t*1000).toLocaleTimeString(language.current)}</time></div>
+        <div class="event"><span>{e.name} · {t(({online:'上线',offline:'离线',working:'开始工作',idle:'空闲'})[e.kind])}{#if e.tools.length} · {e.tools.map(toolName).join(' · ')}{/if}</span><time datetime={new Date(e.t*1000).toISOString()}>{new Date(e.t*1000).toLocaleTimeString(language.current)}</time></div>
       {/each}
     </div></section>
   {/if}
 </div>
 {/if}
 <style>
-  .plot p,.details h2 {display:flex;align-items:center;min-height:24px;margin:0 2px 10px;font-size:13px;font-weight:600;color:var(--ink-2)}
+  .plot,.details,.identity,.readings {min-width:0}
+  .plot-heading {display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-bottom:10px}
+  .plot h2,.details h2 {margin:0;font-size:15px;line-height:1.4;font-weight:600;color:var(--ink)}
+  .plot p {display:flex;align-items:center;gap:6px;margin:0;color:var(--ink-2);font-size:12px}
+  .plot p i {width:6px;height:6px;border-radius:50%;background:var(--ink-3)}
+  .plot p.connected i {background:var(--good)}
   .plot-body,.rows {background:var(--glass);border-radius:18px;box-shadow:inset 0 0 0 .5px var(--glass-edge)}
-  .plot-body {padding:20px 24px 16px;border-radius:28px;box-shadow:inset 0 0 0 .5px var(--glass-edge),var(--lift)}
-  .plot strong {font:600 clamp(46px,5.8vw,70px)/1.1 var(--rounded);letter-spacing:-.02em}
-  .plot span,.metric-label,.list small,time {color:var(--ink-2);font-size:12px}
-  .list .row {display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;justify-content:space-between}
-  .rows {padding:2px 15px}.details {display:grid;gap:20px;min-width:0}
-  .row,.event {padding:11px 2px;font-size:13px;overflow-wrap:anywhere}
+  .plot-body {padding:clamp(14px,2vw,24px);border-radius:clamp(16px,2vw,26px)}
+  .metric {display:flex;align-items:baseline;gap:8px}
+  .metric strong {font:600 clamp(40px,5vw,60px)/1.1 var(--rounded);letter-spacing:-.025em}
+  .metric span,.metric-label,.row small,time {color:var(--ink-2);font-size:12px}
+  .metric-label {margin-bottom:4px;overflow-wrap:anywhere}
+  .details {display:grid;grid-template-columns:minmax(0,1fr);gap:20px}
+  .details h2 {margin-bottom:8px}
+  .rows {padding:0 clamp(12px,2vw,22px)}
+  .row,.event {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 16px;font-size:13px;padding:11px 0;overflow-wrap:anywhere}
+  .identity,.readings {display:grid;gap:3px}
+  .readings {text-align:end}
+  .readings b,time {font-variant-numeric:tabular-nums}
   .row+.row,.event+.event {border-top:1px solid var(--line-faint)}
-  .event {display:flex;align-items:baseline;justify-content:space-between;gap:8px}
-  .events .rows {max-height:250px;overflow:auto}
-  .list b {min-width:0}.metric-label {margin-bottom:4px}
-  @media(min-width:760px) {.details:has(.events) {grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)}}
+  .event time {white-space:nowrap}
 </style>

@@ -60,7 +60,7 @@
     data: Dashboard;
     /** A remote dashboard supplies its own monitor, activity and transport. The original sky,
      * responsive frame, range picker, cards and subscriptions still render here. */
-    sections?: { toolbar: Snippet; headline: Snippet; activity: Snippet; footer: Snippet; route: string; statistics: boolean; working: boolean };
+    sections?: { toolbar: Snippet; headline: Snippet; activity: Snippet; footer: Snippet; rangePicker: Snippet; route: string; statistics: boolean; working: boolean };
     /** The computer's background (实色, 磨砂, 玻璃): the panes' material here, over the sky. */
     material?: string;
     /** Today's figures from the homepage, for the monitor until the live view has its own. */
@@ -626,6 +626,7 @@
             <section class="stats hub-stats">
               <header class="hub-section-head">
                 <h2>{t('统计')}</h2>
+                {@render sections.rangePicker()}
                 {#if cache !== '—'}<span class="cache-summary">{t('缓存命中')} <strong>{cache}</strong></span>{/if}
               </header>
               {#if summary && valid.some((p) => p.tokens > 0)}
@@ -1058,7 +1059,8 @@
     gap: 14px;
     align-content: start;
   }
-  .hub-section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 14px; }
+  .hub-section-head { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+  .hub-section-head .cache-summary { margin-inline-start:auto; }
   .hub-stats h2 { margin: 0; font-size: var(--fig-m); font-weight: 600; letter-spacing: -.015em; }
   .cache-summary { font-size: var(--type-caption); color: var(--ink-2); }
   .cache-summary strong { color: var(--ink); font-family: var(--rounded); font-variant-numeric: tabular-nums; }
