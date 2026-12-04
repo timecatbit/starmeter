@@ -195,9 +195,19 @@ for (const width of [320, 768, 1440]) {
     const chart = (await page.locator('.plot').boundingBox())!;
     const devices = (await list.boundingBox())!, activity = (await events.boundingBox())!;
     if (width >= 1000) {
-      // Desktop live view uses PhoneStage's 2-column 1.6fr + 1fr side-by-side layout.
+      // Desktop live view uses PhoneStage's 2-column 1.6fr + 1fr side-by-side layout with level tops and bottoms.
       expect(devices.x).toBeGreaterThan(chart.x + chart.width - 2);
       expect(activity.y).toBeGreaterThan(devices.y + devices.height);
+      const aligned = await page.evaluate(() => {
+        const box = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
+        return {
+          plotBody: box('.plot-body'),
+          firstRows: box('.details > section:first-child .rows'),
+          lastRows: box('.details > section:last-child .rows'),
+        };
+      });
+      expect(Math.abs(aligned.plotBody.top - aligned.firstRows.top)).toBeLessThanOrEqual(1.5);
+      expect(Math.abs(aligned.plotBody.bottom - aligned.lastRows.bottom)).toBeLessThanOrEqual(1.5);
     } else {
       expect(Math.abs(chart.width - devices.width)).toBeLessThan(2);
       expect(Math.abs(chart.width - activity.width)).toBeLessThan(2);
@@ -253,13 +263,27 @@ for (const lang of ['zh', 'zh-Hant', 'en']) for (const width of [360, 1200]) {
     await expect(page.locator('nav button')).toHaveCount(1);
     const tabName = lang === 'en' ? 'Devices' : lang === 'zh-Hant' ? '設備' : '设备';
     await expect(page.getByRole('button', { name: tabName, exact: true })).toHaveAttribute('aria-pressed', 'true');
-    // Defaults to midnight starry dark frosted sky matching PhoneStage, with 1-click toggle to light and back.
+    // Defaults to midnight starry dark frosted sky matching PhoneStage, with appearance popover for dark/light/sketch + floating particles.
     await expect(page.locator('.stage')).not.toHaveClass(/\blight\b/);
     await expect(page.locator('.stage')).toHaveClass(/\bfrosted\b/);
-    await page.locator('.theme-btn').click();
+    await expect(page.locator('.stage .sky canvas')).toHaveCount(1);
+    await page.locator('.look-btn').click();
+    const menu = page.locator('.look-menu');
+    await expect(menu).toBeVisible();
+    await menu.getByRole('radio').nth(1).click();
     await expect(page.locator('.stage')).toHaveClass(/\blight\b/);
-    await page.locator('.theme-btn').click();
+    await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
+    await menu.getByRole('radio').nth(2).click();
+    await expect(page.locator('.stage')).toHaveClass(/\bsketch\b/);
+    await menu.getByRole('switch').click();
+    await expect(page.locator('.stage .sky canvas')).toHaveCount(0);
+    await menu.getByRole('switch').click();
+    await expect(page.locator('.stage .sky canvas')).toHaveCount(1);
+    await menu.getByRole('radio').nth(0).click();
     await expect(page.locator('.stage')).not.toHaveClass(/\blight\b/);
+    await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
+    await page.locator('.look-btn').click();
+    await expect(menu).toHaveCount(0);
     await expect(page.locator('.stats .card').first()).toBeVisible();
     expect(await page.locator('main').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await expect(page).not.toHaveURL(/view=live/);
@@ -285,8 +309,15 @@ for (const count of [0, 1, 2, 6]) {
     const statsBox = (await page.locator('.stats').boundingBox())!;
     expect(statsBox.y).toBeGreaterThan(fleetBox.y + fleetBox.height - 1);
     expect(Math.abs(fleetBox.width - statsBox.width)).toBeLessThan(2);
-    const columns = await page.locator('.machine').evaluateAll((els) => new Set(els.map((el) => Math.round(el.getBoundingClientRect().left))).size);
-    expect(columns).toBe(Math.min(count, 3));
+    // One device per row, stacked vertically with zero horizontal split.
+    const rows = await page.locator('.machine').evaluateAll((els) => els.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { left: Math.round(r.left), top: r.top, bottom: r.bottom, width: r.width };
+    }));
+    expect(new Set(rows.map((r) => r.left)).size).toBe(1);
+    for (let i = 1; i < rows.length; i++) {
+      expect(rows[i].top).toBeGreaterThanOrEqual(rows[i - 1].bottom - 0.5);
+    }
   });
 }
 

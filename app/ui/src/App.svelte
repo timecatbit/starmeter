@@ -15,6 +15,7 @@
   import { chooseLanguage, localize, reads, restoreLanguage, source, t } from './lib/i18n.svelte';
   import { chooseUpdateHints, markUpdatesSeen, pendingUpdates, updateHints } from './lib/updateHints.svelte';
   import { chooseStyle, followStyle, restoreStyle, style } from './lib/style.svelte';
+  import { applyStageTheme, stageLook } from './lib/stageLook.svelte';
   import { phone, phoneStatus } from './lib/phone.svelte';
   import { keepTheme, keptTheme, paintEdges } from './lib/edges';
   import { chooseShortcut, restoreShortcut, shortcut } from './lib/shortcut.svelte';
@@ -247,6 +248,10 @@
   let glass = $state(false);
   let lastLook = '';
   $effect(() => {
+    if (onPhone && stageLook.theme !== 'auto') {
+      applyStageTheme(stageLook.theme);
+      return;
+    }
     // A phone keeps the computer's theme for its next load: until the computer answers, that one, not the phone's own.
     if (onPhone && snapshot?.theme) keepTheme(snapshot.theme);
     const theme = snapshot?.theme ?? (onPhone ? keptTheme() : 'system'), material = snapshot?.appearance ?? 'solid';
@@ -564,8 +569,8 @@
   function take(answer: Snapshot) {
     interaction.source = answer;
     phoneProblem = null;
-    // A phone follows the computer's look (标准, 手绘) as it follows its theme and background.
-    if (onPhone) followStyle(answer.style);
+    // A phone follows the computer's look (标准, 手绘) unless the user explicitly picked a theme in this browser.
+    if (onPhone && stageLook.theme === 'auto') followStyle(answer.style);
     if (pinned && interaction.source.dashboard) {
       feed?.add(interaction.source.dashboard);
       const now = new Date();

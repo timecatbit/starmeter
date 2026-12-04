@@ -1,0 +1,56 @@
+// Shared web appearance preferences for PhoneStage (both LAN single-device view and Starmeter Hub):
+// - theme: 'auto' (follow computer snapshot on LAN, or default midnight dark on Hub) | 'dark' | 'light' | 'sketch'
+// - drift: whether floating ambient particles (StageDrift) are shown
+import { chooseStyle } from './style.svelte';
+import { panel } from './ui.svelte';
+
+export type StageThemeChoice = 'auto' | 'dark' | 'light' | 'sketch';
+
+const THEME_KEY = 'starmeter.stage.theme';
+const DRIFT_KEY = 'starmeter.stage.drift';
+
+function readTheme(): StageThemeChoice {
+  try {
+    const raw = localStorage.getItem(THEME_KEY);
+    if (raw === 'dark' || raw === 'light' || raw === 'sketch') return raw;
+  } catch {}
+  return 'auto';
+}
+
+function readDrift(): boolean {
+  try {
+    return localStorage.getItem(DRIFT_KEY) !== '0';
+  } catch {}
+  return true;
+}
+
+export const stageLook = $state<{ theme: StageThemeChoice; drift: boolean }>({
+  theme: readTheme(),
+  drift: readDrift(),
+});
+
+/** Choose the web view's appearance: 深色, 浅色 or 手绘. Applied immediately and persisted in this browser. */
+export function setStageTheme(next: 'dark' | 'light' | 'sketch') {
+  stageLook.theme = next;
+  try { localStorage.setItem(THEME_KEY, next); } catch {}
+  applyStageTheme(next);
+}
+
+/** Apply an explicit web theme choice to panel.theme, document dataset and sketch style. */
+export function applyStageTheme(choice: 'dark' | 'light' | 'sketch') {
+  if (choice === 'sketch') {
+    panel.theme = 'light';
+    if (typeof document !== 'undefined') document.documentElement.dataset.theme = 'light';
+    chooseStyle('sketch');
+  } else {
+    panel.theme = choice;
+    if (typeof document !== 'undefined') document.documentElement.dataset.theme = choice;
+    chooseStyle('standard');
+  }
+}
+
+/** Toggle floating sky particles (漂浮物) on or off and persist in this browser. */
+export function setStageDrift(on: boolean) {
+  stageLook.drift = on;
+  try { localStorage.setItem(DRIFT_KEY, on ? '1' : '0'); } catch {}
+}

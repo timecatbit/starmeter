@@ -4,6 +4,7 @@
   import { acceptHashToken, clearHubToken, deleteHubDevice, hasHubToken, setHubToken } from '../lib/hubBackend';
   import { language, chooseLanguage, NAMES, localize, shown, t } from '../lib/i18n.svelte';
   import { paintEdges } from '../lib/edges';
+  import { applyStageTheme, stageLook } from '../lib/stageLook.svelte';
   import { panel } from '../lib/ui.svelte';
   import PhoneStage from './PhoneStage.svelte';
   import mark from '../../../../assets/starmeter-mark.svg?url';
@@ -14,17 +15,7 @@
   import SharePage from './SharePage.svelte';
   import Icon from './Icon.svelte';
 
-  const THEME_KEY = 'starmeter-hub-theme';
-  function readSavedTheme(): 'dark' | 'light' {
-    try {
-      const saved = localStorage.getItem(THEME_KEY);
-      if (saved === 'light' || saved === 'dark') return saved;
-    } catch {}
-    return 'dark';
-  }
-
   const reader = new HubReader();
-  let hubTheme = $state<'dark' | 'light'>(readSavedTheme());
   let visible = $state(false), resume = $state(0), seenResume = -1;
   let live = $state(false), device = $state(''), range = $state('today'), group = $state('tool');
   let password = $state(''), sharing = $state(false), problem = $state('');
@@ -44,11 +35,6 @@
   const scopeLabel = $derived(
     selected ? selected.name : machines.length > 1 ? t('含 {n} 台设备', { n: machines.length }) : undefined,
   );
-
-  function toggleTheme() {
-    hubTheme = hubTheme === 'dark' ? 'light' : 'dark';
-    try { localStorage.setItem(THEME_KEY, hubTheme); } catch {}
-  }
 
   function fromHash() {
     acceptHashToken();
@@ -95,10 +81,10 @@
   }
 
   $effect(() => {
-    panel.theme = hubTheme;
-    document.documentElement.dataset.theme = panel.dark ? 'dark' : 'light';
-    if (panel.dark) paintEdges('#1F3A7A', '#050A24', '#0E1D4C');
-    else paintEdges('#DCE3FF', '#F7F6FF', '#EEF0FF');
+    const effective = stageLook.theme === 'auto' ? 'dark' : stageLook.theme;
+    applyStageTheme(effective);
+    if (effective === 'dark') paintEdges('#1F3A7A', '#050A24', '#0E1D4C');
+    else if (effective === 'light') paintEdges('#DCE3FF', '#F7F6FF', '#EEF0FF');
   });
 
   onMount(() => {
@@ -146,18 +132,6 @@
       {/if}
     </span>
   {/if}
-  <button
-    class="icon theme-btn"
-    type="button"
-    onclick={toggleTheme}
-    aria-label={t(panel.dark ? '浅色' : '深色')}
-    title={t(panel.dark ? '浅色' : '深色')}
-  >
-    <svg width="17" height="17" viewBox="0 0 20 20" class:light={!panel.dark} aria-hidden="true">
-      <circle cx="10" cy="10" r="6.5" />
-      <path d="M10 3.5a6.5 6.5 0 0 1 0 13Z" />
-    </svg>
-  </button>
   <label class="language" title={t('切换语言')}>
     {language.current === 'en' ? 'EN' : language.current === 'zh-Hant' ? '繁' : '中'}
     <select aria-label={t('切换语言')} value={language.current} onchange={(e) => lang(e.currentTarget.value)}>
@@ -223,17 +197,19 @@
 {/snippet}
 
 {#snippet headline()}
-  {#if device}
-    <button type="button" class="back live-back" onclick={() => navigate(true)}>
-      <Icon name="chevron.left" size={13} />{t('全部设备')}
-    </button>
-  {/if}
   {#if !status}
     <div class="health unavailable" class:bad={reader.trouble} role="status">
       <i></i>{t(reader.trouble ? '连不上 Hub · 正在重试' : '正在获取最新数据…')}
     </div>
   {:else if !device || selected}
-    <HubLive {status} {device} points={reader.points} events={reader.events} part="plot" />
+    <HubLive
+      {status}
+      {device}
+      points={reader.points}
+      events={reader.events}
+      part="plot"
+      onback={device ? () => navigate(true) : undefined}
+    />
   {/if}
 {/snippet}
 
@@ -337,6 +313,7 @@
     color: var(--ink);
     font-weight: 600;
   }
+  :global(.sketch) nav button[aria-pressed='true'] { box-shadow: inset 0 0 0 1.4px var(--coral); }
   .health, .fleet-head, .fleet-title, .fleet-pill, .back, .icon { display: flex; align-items: center; }
   .health { gap: 6px; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
   .health i, .fleet-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
@@ -362,10 +339,6 @@
     color: var(--ink);
     transition: background-color 0.2s, transform 0.2s;
   }
-  .theme-btn svg { fill: none; stroke: currentColor; stroke-width: 1.5; transition: transform 0.3s ease; }
-  .theme-btn svg path { fill: currentColor; stroke: none; }
-  .theme-btn svg.light { transform: rotate(180deg); }
-  .live-back { margin-bottom: 10px; }
   .icon:hover { background: var(--glass-strong); }
   .icon:active { transform: scale(0.92); }
   .share-btn { margin-right: -6px; }

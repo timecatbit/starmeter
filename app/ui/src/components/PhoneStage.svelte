@@ -41,6 +41,7 @@
   import { paintEdges } from '../lib/edges';
   import { ScreenLock } from '../lib/screenLock';
   import { style } from '../lib/style.svelte';
+  import { setStageDrift, setStageTheme, stageLook } from '../lib/stageLook.svelte';
   import type { Dashboard, Entry } from '../lib/types';
   import Icon from './Icon.svelte';
   import StageActivity from './StageActivity.svelte';
@@ -186,6 +187,26 @@
   /** Over the page: where a tap's stars and the light on a curve are drawn (StageDrift), over the panes. */
   let tapLayer: HTMLCanvasElement | undefined = $state();
   const sketch = $derived(style.current === 'sketch');
+  const activeTheme = $derived<'dark' | 'light' | 'sketch'>(
+    stageLook.theme !== 'auto' ? stageLook.theme : sketch ? 'sketch' : panel.dark ? 'dark' : 'light',
+  );
+  let lookOpen = $state(false);
+  let lookWrap: HTMLDivElement | undefined = $state();
+  $effect(() => {
+    if (!lookOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (lookWrap && !lookWrap.contains(event.target as Node)) lookOpen = false;
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') lookOpen = false;
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  });
   const driftLook = $derived(sketch ? (panel.dark ? 'sketch-dark' : 'sketch-light') : panel.dark ? 'dark' : 'light');
   const pane = $derived(material === 'frosted' || material === 'glass' ? material : 'solid');
   $effect(() => {
@@ -577,7 +598,9 @@
       {/each}
     </div>
     <!-- Things floating in the sky, more and faster as the models write (StageDrift.svelte). -->
-    <StageDrift {live} look={driftLook} still={panel.reduceMotion} {asleep} burst={live.done && doneShown === live.done.at ? live.done.at : 0} overlay={tapLayer} />
+    {#if stageLook.drift}
+      <StageDrift {live} look={driftLook} still={panel.reduceMotion} {asleep} burst={live.done && doneShown === live.done.at ? live.done.at : 0} overlay={tapLayer} />
+    {/if}
   </div>
   <!-- What is fixed at the screen's edges, in the edges' colour: Safari 26 tints its bars from it. -->
   <div class="edge top" aria-hidden="true"></div>
@@ -611,6 +634,36 @@
           onclick={() => holdScreen(!awake)}>
           <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4" /><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" /></svg>
         </button>
+        <div class="look-wrap" bind:this={lookWrap}>
+          <button type="button" class="look-btn" class:open={lookOpen} aria-label={t('外观')} title={t('外观')}
+            aria-expanded={lookOpen} aria-haspopup="dialog" onclick={() => (lookOpen = !lookOpen)}>
+            <svg width="17" height="17" viewBox="0 0 20 20" class:light={!panel.dark && !sketch} aria-hidden="true">
+              <circle cx="10" cy="10" r="6.5" />
+              <path d="M10 3.5a6.5 6.5 0 0 1 0 13Z" />
+            </svg>
+          </button>
+          {#if lookOpen}
+            <div class="look-menu" role="dialog" aria-label={t('外观')}>
+              <div class="look-row">
+                <span class="look-label">{t('主题')}</span>
+                <div class="look-choices" role="radiogroup" aria-label={t('主题')}>
+                  {#each [['dark', '深色'], ['light', '浅色'], ['sketch', '手绘']] as const as [key, label] (key)}
+                    <button type="button" class="look-choice" role="radio" aria-checked={activeTheme === key}
+                      onclick={() => setStageTheme(key)}>{t(label)}</button>
+                  {/each}
+                </div>
+              </div>
+              <div class="look-row look-toggle-row">
+                <span class="look-label">{t('漂浮物')}</span>
+                <button type="button" class="look-switch" class:on={stageLook.drift} role="switch"
+                  aria-checked={stageLook.drift} aria-label={t('漂浮物')}
+                  onclick={() => setStageDrift(!stageLook.drift)}>
+                  <span></span>
+                </button>
+              </div>
+            </div>
+          {/if}
+        </div>
         {#if notice}{#key notice.at}<p class="notice" class:long={notice.long} role="status">{notice.text}</p>{/key}{/if}
         {#if sections}{@render sections.toolbar()}{:else}
         <span class="live" class:trouble={live.trouble || !!problem} title={problem ?? ''}>
@@ -1134,7 +1187,7 @@
   @keyframes blink { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 80%, transparent); transform: scale(1.5); } to { box-shadow: 0 0 0 6px transparent; transform: scale(1); } }
   .trouble .live-dot { background: var(--warn); animation: none; }
   .stage:not(.working) .live-dot { background: var(--ink-3); }
-  .awake, .share {
+  .awake, .look-btn, .share {
     flex: none;
     width: 36px;
     height: 36px;
@@ -1143,7 +1196,83 @@
     align-items: center;
     justify-content: center;
     color: var(--ink);
+    cursor: pointer;
     transition: background-color 0.2s, transform 0.2s, color 0.2s;
+  }
+  .look-wrap { position: relative; flex: none; }
+  .look-btn svg { fill: none; stroke: currentColor; stroke-width: 1.5; transition: transform 0.25s ease; }
+  .look-btn svg path { fill: currentColor; stroke: none; }
+  .look-btn svg.light { transform: rotate(180deg); }
+  .look-btn.open { background: var(--glass-strong); }
+  .look-menu {
+    position: absolute;
+    z-index: 25;
+    right: 0;
+    top: calc(100% + 8px);
+    min-width: 214px;
+    padding: 12px 14px;
+    border-radius: 18px;
+    background: var(--bubble);
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge), 0 16px 38px rgba(0, 0, 0, 0.32);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    color: var(--ink);
+  }
+  .look-row { display: flex; flex-direction: column; gap: 7px; }
+  .look-toggle-row { flex-direction: row; align-items: center; justify-content: space-between; padding-top: 8px; border-top: 1px solid var(--line-faint); }
+  .look-label { font-size: 12px; font-weight: 500; color: var(--ink-2); }
+  .look-choices {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 3px;
+    padding: 3px;
+    border-radius: 999px;
+    background: var(--glass);
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+  }
+  .look-choice {
+    padding: 5px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-2);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.2s, color 0.2s;
+  }
+  .look-choice[aria-checked='true'] {
+    background: var(--pill);
+    box-shadow: 0 1px 6px var(--pill-glow);
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .look-switch {
+    position: relative;
+    width: 38px;
+    height: 22px;
+    padding: 2px;
+    border-radius: 999px;
+    background: var(--line);
+    cursor: pointer;
+    transition: background-color 0.2s;
+  }
+  .look-switch.on { background: var(--star); }
+  .look-switch span {
+    display: block;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .look-switch.on span { transform: translateX(16px); }
+  .awake:active, .look-btn:active, .share:active { background: var(--glass-strong); transform: scale(0.92); }
+  @media (hover: hover) {
+    .awake:hover, .look-btn:hover, .share:hover { background: var(--glass-strong); }
   }
   .share { margin-right: -6px; }
   .awake svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
@@ -1175,10 +1304,6 @@
   .notice.long { border-radius: 16px; animation-duration: 5.2s; }
   .still .notice { animation: none; }
   .awake.on svg circle { fill: currentColor; }
-  .awake:active, .share:active { background: var(--glass-strong); transform: scale(0.92); }
-  @media (hover: hover) {
-    .awake:hover, .share:hover { background: var(--glass-strong); }
-  }
 
   /* MARK: The figures for a range */
   .ranges {
@@ -1326,8 +1451,8 @@
     background-size: 180px 180px, 100% 100%, 100% 100%, 15px 15px;
   }
   .stage.sketch .lights, .stage.sketch .sweep { display: none; }
-  .stage.sketch :is(.trend, .panel, .figure, .turn-done),
-  .stage.sketch :global(:is(.card, .session, .plan, .tile, .feed)) {
+  .stage.sketch :is(.trend, .panel, .figure, .turn-done, .look-menu),
+  .stage.sketch :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows)) {
     box-shadow: inset 0 0 0 1.3px var(--separator);
     border-radius: 18px 7px 17px 8px / 8px 17px 7px 18px;
   }
@@ -1338,16 +1463,17 @@
   .stage.sketch.frosted { --glass: var(--frost-pane); --pane-blur: blur(10px) saturate(1.15); }
   .stage.sketch.glass { --glass: var(--trace-pane); --pane-blur: blur(1.5px); }
   .stage.sketch.frosted :is(.trend, .panel, .figure, .turn-done),
-  .stage.sketch.frosted :global(:is(.card, .session, .plan, .tile, .feed)) {
+  .stage.sketch.frosted :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows)) {
     background-image: var(--tooth), var(--mottle);
     background-size: 160px 160px, 320px 320px;
   }
   .stage.sketch.glass :is(.trend, .panel, .figure, .turn-done),
-  .stage.sketch.glass :global(:is(.card, .session, .plan, .tile, .feed)) {
+  .stage.sketch.glass :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows)) {
     background-image: var(--sheen), var(--fibres);
     background-size: 100% 100%, 360px 360px;
     box-shadow: inset 0 0 0 1.3px var(--separator), inset 0 1px 0 var(--sheen-edge), var(--sheet-shadow);
   }
+  .stage.sketch .look-choice[aria-checked='true'] { box-shadow: inset 0 0 0 1.4px var(--coral); }
   .stage.sketch .turn-done { background: var(--paper); }
   .stage.sketch .bar.raised { background: var(--paper); box-shadow: inset 0 -1px var(--separator); }
   /* The wobble filter on what stands still only (worked out again whenever what it covers is drawn): the live chart draws
