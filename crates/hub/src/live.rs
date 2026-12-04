@@ -798,7 +798,11 @@ impl LiveState {
                 return None;
             }
             let check = object! { "day" => today.day.as_str(), "start" => dev_start, "dayEnd" => dev_end };
-            return range_is_fresh(&check, "today", recorded_at, now).then_some((today, Some(dev_start), Some(dev_end)));
+            return range_is_fresh(&check, "today", recorded_at, now).then_some((
+                today,
+                Some(dev_start),
+                Some(dev_end),
+            ));
         }
 
         // Device only supplied `usage_today_start` (without an IANA `tz` or valid fixed UTC offset).
@@ -807,8 +811,11 @@ impl LiveState {
             if let Some(u_day) = d.usage_today_day.as_deref() {
                 if u_day == today.day {
                     let check = object! { "day" => today.day.as_str(), "start" => u_start, "dayEnd" => u_end };
-                    return range_is_fresh(&check, "today", recorded_at, now)
-                        .then_some((today, Some(u_start), Some(u_end)));
+                    return range_is_fresh(&check, "today", recorded_at, now).then_some((
+                        today,
+                        Some(u_start),
+                        Some(u_end),
+                    ));
                 }
                 if u_day > today.day.as_str() {
                     return None;
@@ -832,7 +839,11 @@ impl LiveState {
                     }
                 }
                 let check = object! { "day" => today.day.as_str(), "start" => u_start, "dayEnd" => u_end };
-                return range_is_fresh(&check, "today", recorded_at, now).then_some((today, Some(u_start), Some(u_end)));
+                return range_is_fresh(&check, "today", recorded_at, now).then_some((
+                    today,
+                    Some(u_start),
+                    Some(u_end),
+                ));
             }
             // Heartbeat arrived after the older usage day ended.
             let check = object! { "day" => today.day.as_str() };
@@ -860,11 +871,7 @@ impl LiveState {
         }
         let eff_start = u.start.or(d.usage_today_start);
         let eff_end = eff_start.map(|s| {
-            resolve_day_end(
-                s,
-                u.day_end.or(d.usage_today_end),
-                u.tz.as_deref().or(d.usage_today_tz.as_deref()),
-            )
+            resolve_day_end(s, u.day_end.or(d.usage_today_end), u.tz.as_deref().or(d.usage_today_tz.as_deref()))
         });
         if let Some(s) = eff_start {
             check.insert("start", s);

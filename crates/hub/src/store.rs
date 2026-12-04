@@ -47,10 +47,7 @@ fn range_is_fresh_in_payload(usage_obj: &Object, range_obj: &Object, range: &str
         .get("tz")
         .or_else(|| usage_obj.get("timezone"))
         .or_else(|| {
-            usage_obj
-                .get("ranges")
-                .and_then(|r| r.get("today"))
-                .and_then(|t| t.get("tz").or_else(|| t.get("timezone")))
+            usage_obj.get("ranges").and_then(|r| r.get("today")).and_then(|t| t.get("tz").or_else(|| t.get("timezone")))
         })
         .and_then(Json::as_str);
     if let Some(tz) = inherited_tz.filter(|s| !s.trim().is_empty()) {
@@ -174,11 +171,8 @@ fn merge_usage_into_live_json(existing: &str, win: Option<&crate::live::UsageTod
         };
         let cur_day = obj.get("usageTodayDay").and_then(Json::as_str);
         let cur_start = obj.get("usageTodayStart").and_then(Json::number);
-        let cur_sample_at = obj
-            .get("usageSampleAt")
-            .or_else(|| obj.get("usageTodayAt"))
-            .and_then(Json::number)
-            .unwrap_or(0.0);
+        let cur_sample_at =
+            obj.get("usageSampleAt").or_else(|| obj.get("usageTodayAt")).and_then(Json::number).unwrap_or(0.0);
         let same_day = crate::live::same_local_day_window(cur_day, cur_start, w.day.as_deref(), w.start);
         if same_day && obj.contains_key("usageToday") && new_sample_at < cur_sample_at {
             return Json::Object(obj).serialized();
@@ -408,31 +402,25 @@ impl HubStore {
 
             let protocol_new = live_obj.get("protocolNew").and_then(Json::as_bool).unwrap_or(false);
             let live_capable = live_obj.get("liveCapable").and_then(Json::as_bool).unwrap_or(false);
-            let live_reason = live_obj
-                .get("liveReason")
-                .and_then(Json::as_str)
-                .filter(|s| !s.is_empty())
-                .map(String::from);
+            let live_reason =
+                live_obj.get("liveReason").and_then(Json::as_str).filter(|s| !s.is_empty()).map(String::from);
             let last_next = live_obj.get("lastNext").and_then(Json::integer).filter(|&n| n > 0).map(|n| n as u64);
             let today = live_obj.get("today").and_then(Json::as_object).and_then(crate::live::TodaySummary::from_json);
-            let today_at = live_obj.get("todayAt").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+            let today_at =
+                live_obj.get("todayAt").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
             let today_sample_at = live_obj
                 .get("todaySampleAt")
                 .and_then(Json::number)
                 .filter(|v| v.is_finite() && *v > 0.0)
                 .unwrap_or(today_at);
-            let usage_today_day = live_obj
-                .get("usageTodayDay")
-                .and_then(Json::as_str)
-                .filter(|s| !s.is_empty())
-                .map(String::from);
-            let usage_today_start = live_obj.get("usageTodayStart").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0);
-            let usage_today_end = live_obj.get("usageTodayEnd").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0);
-            let usage_today_tz = live_obj
-                .get("usageTodayTz")
-                .and_then(Json::as_str)
-                .filter(|s| !s.is_empty())
-                .map(String::from);
+            let usage_today_day =
+                live_obj.get("usageTodayDay").and_then(Json::as_str).filter(|s| !s.is_empty()).map(String::from);
+            let usage_today_start =
+                live_obj.get("usageTodayStart").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0);
+            let usage_today_end =
+                live_obj.get("usageTodayEnd").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0);
+            let usage_today_tz =
+                live_obj.get("usageTodayTz").and_then(Json::as_str).filter(|s| !s.is_empty()).map(String::from);
             let usage_today =
                 live_obj.get("usageToday").and_then(Json::as_object).and_then(crate::live::TodaySummary::from_json);
             let usage_today_at = live_obj
@@ -597,7 +585,8 @@ impl HubStore {
             // Use Hub's own receipt timestamp (`last_usage_at`) for freshness so devices with fast local clocks
             // are never silently dropped (`HUB-13`).
             let range_obj = usage_obj.get("ranges").and_then(|r| r.get(range)).and_then(Json::as_object);
-            let fresh_usage = range_obj.is_some_and(|ro| range_is_fresh_in_payload(&usage_obj, ro, range, last_usage_at, now));
+            let fresh_usage =
+                range_obj.is_some_and(|ro| range_is_fresh_in_payload(&usage_obj, ro, range, last_usage_at, now));
             let mut dev_tokens = 0.0_f64;
             let mut dev_cost = 0.0_f64;
             let mut dev_requests = 0.0_f64;
@@ -829,7 +818,8 @@ impl HubStore {
             }
             // Use Hub's own receipt timestamp (`last_usage_at`) so fast client clocks are never dropped (`HUB-13`).
             let range_obj = usage_obj.get("ranges").and_then(|r| r.get(range)).and_then(Json::as_object);
-            let fresh_usage = range_obj.is_some_and(|ro| range_is_fresh_in_payload(&usage_obj, ro, range, last_usage_at, now));
+            let fresh_usage =
+                range_obj.is_some_and(|ro| range_is_fresh_in_payload(&usage_obj, ro, range, last_usage_at, now));
             let dup_name = name_counts.get(&name.to_ascii_lowercase()).copied().unwrap_or(0) > 1;
             let display_name = if dup_name {
                 let short_id: String = device_id.chars().take(6).collect();

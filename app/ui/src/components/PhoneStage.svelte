@@ -1270,6 +1270,18 @@
     box-shadow: inset 0 0 0 1px var(--line);
   }
   .desk .mode-badge { padding: 2px 8px; font-size: 11.5px; }
+  @media (max-width: 375px) {
+    .bar { gap: 4px; padding-left: 14px; padding-right: 14px; }
+    .brand { gap: 6px; }
+    .mark { width: 22px; height: 22px; }
+    .word { font-size: 17px; gap: 5px; }
+    .compact { font-size: 15px; }
+    .live { gap: 4px; font-size: 11.5px; }
+    .awake, .look-btn, .share { width: 28px; height: 28px; }
+  }
+  @media (max-width: 360px) {
+    .mode-badge, .compact-range { display: none; }
+  }
   .word.away { transform: translateY(-100%); opacity: 0; }
   /* The figure whole; the word after it (正在工作, the range) gives way with an ellipsis on a narrow bar. */
   .compact { display: flex; align-items: baseline; max-width: 100%; font-family: var(--rounded); font-size: var(--fig-m); font-weight: 600; transform: translateY(100%); opacity: 0; }

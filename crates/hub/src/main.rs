@@ -1629,11 +1629,18 @@ mod tests {
             let z = jiff::tz::TimeZone::get(zone_name).unwrap();
             let start = Wall::date(y, m, d, &z).timestamp();
             let day_end = next_local_midnight(start, &z);
-            let at = Wall { year: y, month: m, day: d, seconds: h * 3600 + min * 60, microsecond: 0, zone: z }.timestamp();
+            let at =
+                Wall { year: y, month: m, day: d, seconds: h * 3600 + min * 60, microsecond: 0, zone: z }.timestamp();
             (start, day_end, at)
         };
 
-        let mk_hb = |id: &str, day: &str, start: Option<f64>, day_end: Option<f64>, tz: Option<&str>, tokens: i64, cost: f64| {
+        let mk_hb = |id: &str,
+                     day: &str,
+                     start: Option<f64>,
+                     day_end: Option<f64>,
+                     tz: Option<&str>,
+                     tokens: i64,
+                     cost: f64| {
             HeartbeatPacket {
                 device_id: id.into(),
                 name: id.into(),
@@ -1672,7 +1679,15 @@ mod tests {
 
         let mut dst_live = LiveState::new(10, 2, Vec::new());
         dst_live.on_heartbeat(
-            mk_hb("ny-spring", "2026-03-08", Some(ny_spr_start), Some(ny_spr_end), Some("America/New_York"), 9000, 90.0),
+            mk_hb(
+                "ny-spring",
+                "2026-03-08",
+                Some(ny_spr_start),
+                Some(ny_spr_end),
+                Some("America/New_York"),
+                9000,
+                90.0,
+            ),
             ny_spr_2355,
         );
         let st_spr_next = dst_live.status(false, false, None, None, false, false, ny_next_0030);
@@ -1708,7 +1723,8 @@ mod tests {
         // 3. Lord Howe 24.5h half-hour DST day (2026-04-05): 23:50 is still today!
         let (lh_start, lh_end, lh_2350) = ts_in("Australia/Lord_Howe", 2026, 4, 5, 23, 50);
         assert_eq!((lh_end - lh_start) as i64, 24 * 3600 + 1800);
-        let lh_entry = object! { "day" => "2026-04-05", "start" => lh_start, "dayEnd" => lh_end, "tz" => "Australia/Lord_Howe" };
+        let lh_entry =
+            object! { "day" => "2026-04-05", "start" => lh_start, "dayEnd" => lh_end, "tz" => "Australia/Lord_Howe" };
         assert!(range_is_fresh(&lh_entry, "today", lh_2350 - 60.0, lh_2350));
         dst_live.on_heartbeat(
             mk_hb("lh-half", "2026-04-05", Some(lh_start), Some(lh_end), Some("Australia/Lord_Howe"), 100, 1.0),
@@ -1752,7 +1768,10 @@ mod tests {
             );
             let st = il.status(false, false, None, None, false, false, tpe_0002 + 10.0);
             let row = st.get("devices").and_then(Json::as_array).unwrap()[0].as_object().unwrap();
-            assert!(row.get("today").is_none(), "with_day={with_day}: old 23:58 $90 heartbeat must not survive 00:02 new-day usage");
+            assert!(
+                row.get("today").is_none(),
+                "with_day={with_day}: old 23:58 $90 heartbeat must not survive 00:02 new-day usage"
+            );
         }
 
         // Same-day heartbeat-then-usage AND usage-then-heartbeat (both with and without `day`) stay valid.
@@ -2050,13 +2069,10 @@ mod tests {
         };
 
         // Test 3 zones: normal UTC, NY 25h fall-back day (2026-11-01 23:59:59), Lord Howe 24.5h fall-back (2026-04-05 23:59:59).
-        for (idx, (tz_name, y, m, d)) in [
-            ("UTC", 2026, 6, 15),
-            ("America/New_York", 2026, 11, 1),
-            ("Australia/Lord_Howe", 2026, 4, 5),
-        ]
-        .into_iter()
-        .enumerate()
+        for (idx, (tz_name, y, m, d)) in
+            [("UTC", 2026, 6, 15), ("America/New_York", 2026, 11, 1), ("Australia/Lord_Howe", 2026, 4, 5)]
+                .into_iter()
+                .enumerate()
         {
             let zone = jiff::tz::TimeZone::get(tz_name).unwrap();
             let before_midnight = Wall {
@@ -2523,7 +2539,11 @@ mod tests {
         assert_eq!(d_live.get("online").and_then(Json::as_bool), Some(true), "active 2s live device must stay online");
         assert_eq!(d_live.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer), Some(180));
         let d_ctl = devs_re.iter().find(|d| d.get("id").and_then(Json::as_str) == Some("ctl-off")).unwrap();
-        assert_eq!(d_ctl.get("online").and_then(Json::as_bool), Some(false), "offline control device must stay offline");
+        assert_eq!(
+            d_ctl.get("online").and_then(Json::as_bool),
+            Some(false),
+            "offline control device must stay offline"
+        );
 
         // 2. HUB-LIVE-WRITE-1: 12 devices concurrently write live-disabled heartbeats + full usage uploads across threads.
         let mut handles = Vec::new();
@@ -2592,7 +2612,11 @@ mod tests {
         for i in 0..12 {
             let id = format!("conc-{i}");
             let d = conc_devs.iter().find(|x| x.get("id").and_then(Json::as_str) == Some(id.as_str())).unwrap();
-            assert_eq!(d.get("live").and_then(Json::as_str), Some("off"), "{id} must stay live=off after concurrent write");
+            assert_eq!(
+                d.get("live").and_then(Json::as_str),
+                Some("off"),
+                "{id} must stay live=off after concurrent write"
+            );
             assert_eq!(d.get("liveReason").and_then(Json::as_str), Some("disabled"), "{id} must keep liveReason");
             assert_eq!(d.get("today").and_then(|t| t.get("tokens")).and_then(Json::integer), Some(123));
         }

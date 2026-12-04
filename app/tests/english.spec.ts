@@ -223,7 +223,8 @@ test('English: on the phone, 网页版 with each grouping, a card and a session 
   clock.now += 60_000;
   await expect(page.locator('.stage .monitor:not(.working)')).toBeVisible({ timeout: 7000 });
   await left.take(page, 'phone › resting');
-  clock.now += 1000 * 1000;
+  // Advance to the start of the next 1000s cycle (phase ≈ 6s, while sessions are actively running) so the stage wakes.
+  clock.now += 925_000;
   await expect(page.locator('.stage .feed .event.wake')).toBeVisible({ timeout: 7000 });
   await left.take(page, 'phone › waking');
   for (const name of ['Model', 'Project', 'Sessions', 'Tool']) {
