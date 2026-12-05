@@ -2,7 +2,7 @@
 // scarf by night. The title, the estimate and the curve are worked in yarn, stitch by stitch, with the three figures on
 // small woven tags sewn on between them; each tool and its first models are printed on the care label below, with care
 // symbols and our signature at its foot.
-import { canvasFor, drawMark, measure, middleText, shadow, text, WIDTH } from './shareCommon';
+import { canvasFor, drawMark, fit, measure, middleText, shadow, text, WIDTH } from './shareCommon';
 import { drawMasthead, drawMembers, drawSignature, figures, GROTESK, HERO_BASELINE, layout, poster, posterFont, ROWS, seeded, SHARE_TOOLS } from './sharePoster';
 import type { Dashboard, Project } from './types';
 
@@ -42,6 +42,40 @@ function stitch(colour: string, w: number, h: number): HTMLCanvasElement {
   return s;
 }
 
+/** Fits the knit scarf's cost label into the pixel-stitch width (`maxW`), shrinking slightly first and prioritizing the
+ *  device name when truncation is needed (`HUB-NAV-6`). */
+export function fitKnitLabel(
+  ctx: CanvasRenderingContext2D,
+  costLabel: string,
+  deviceName: string | undefined,
+  maxW: number,
+): { text: string; font: string } {
+  const fonts = [
+    posterFont(10, 700, GROTESK),
+    posterFont(9, 700, GROTESK),
+    posterFont(8.5, 700, CONDENSED),
+    posterFont(8, 700, CONDENSED),
+  ];
+  for (const font of fonts) {
+    ctx.font = font;
+    if (ctx.measureText(costLabel).width <= maxW) return { text: costLabel, font };
+  }
+  const small = fonts[fonts.length - 1];
+  ctx.font = small;
+  if (deviceName) {
+    const devW = ctx.measureText(deviceName).width;
+    if (devW <= maxW) {
+      const prefix = `${deviceName} · `;
+      const rest = costLabel.startsWith(prefix) ? costLabel.slice(prefix.length) : '';
+      const rem = maxW - ctx.measureText(prefix).width;
+      if (rest && rem >= 24) return { text: `${prefix}${fit(ctx, rest, rem)}`, font: small };
+      return { text: deviceName, font: small };
+    }
+    return { text: fit(ctx, deviceName, maxW), font: small };
+  }
+  return { text: fit(ctx, costLabel, maxW), font: small };
+}
+
 export async function drawKnitPicture(d: Dashboard, project: Project, dark: boolean, tools = SHARE_TOOLS): Promise<HTMLCanvasElement> {
   const { yarn, sky, weave, clothInk, drop, tagDrop, labelPaper, labelWeave, labelInk, thread, soft, rule, orange } = dark ? palettes.dark : palettes.light;
   const p = await poster(d, labelInk, tools), G = layout(p), height = G.height;
@@ -78,8 +112,17 @@ export async function drawKnitPicture(d: Dashboard, project: Project, dark: bool
   const m = mask.getContext('2d', { willReadFrequently: true })!;
   m.fillStyle = '#000'; m.fillRect(0, 0, cols, rows);
   m.textBaseline = 'top'; m.textAlign = 'left';
-  m.fillStyle = '#F00'; m.font = posterFont(11, 900, GROTESK); m.fillText(p.title, 6, rowAt(G.title + 12));
-  m.fillStyle = '#00F'; m.font = posterFont(10, 700, GROTESK); m.fillText(p.costLabel, 6, labelRow);
+  const maskMaxW = cols - 12;
+  m.fillStyle = '#F00';
+  let titleFont = posterFont(11, 900, GROTESK);
+  for (const sz of [11, 10, 9, 8.5]) {
+    titleFont = posterFont(sz, 900, sz < 10 ? CONDENSED : GROTESK);
+    m.font = titleFont;
+    if (m.measureText(p.title).width <= maskMaxW) break;
+  }
+  m.fillText(fit(m, p.title, maskMaxW), 6, rowAt(G.title + 12));
+  const knitLabel = fitKnitLabel(m, p.costLabel, p.deviceName, maskMaxW);
+  m.fillStyle = '#00F'; m.font = knitLabel.font; m.fillText(knitLabel.text, 6, labelRow);
   m.fillStyle = '#F00'; m.textBaseline = 'alphabetic';
   const sign = p.cost.figure === '—' ? '' : p.cost.symbol;
   m.font = figureFont(Math.round(size * 0.5)); m.fillText(sign, 6, baselineRow - Math.round(size * 0.3));

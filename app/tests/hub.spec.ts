@@ -834,10 +834,11 @@ test('HUB-NAV-4: device share picture includes disambiguated deviceName while Ho
   await expect(page.locator('.share-page .sheet')).toHaveAttribute('data-device', 'MacBook (a1b2c3)');
   await expect(page.locator('.share-page img')).toBeVisible();
 
-  // Verify poster model & rendered PNG difference between device share and Home (all-devices) share.
+  // Verify poster model & rendered PNG difference between device share and Home (all-devices) share, plus HUB-NAV-6 knit fitting.
   const posterCheck = await page.evaluate(async () => {
     const { poster } = await import('/src/lib/sharePoster.ts');
     const { renderPicture } = await import('/src/lib/share.ts');
+    const { fitKnitLabel } = await import('/src/lib/shareKnit.ts');
     const resAll = await fetch('/api/v1/snapshot?range=today&group=tool');
     const snapAll = await resAll.json();
     const resDev = await fetch('/api/v1/snapshot?range=today&group=tool&device=dev-a');
@@ -847,15 +848,36 @@ test('HUB-NAV-4: device share picture includes disambiguated deviceName while Ho
     const proj = { name: 'Starmeter', url: 'https://github.com/timecatbit/starmeter' };
     const picAll = await renderPicture('card', snapAll.dashboard, proj, true, 3);
     const picDev = await renderPicture('card', snapDev.dashboard, proj, true, 3);
+    const picKnit = await renderPicture('knit', snapDev.dashboard, proj, true, 3);
     const bytesEqual = !!picAll && !!picDev
       && picAll.png.length === picDev.png.length
       && picAll.png.every((b: number, i: number) => b === picDev.png[i]);
+    // HUB-NAV-6: knit scarf label fits inside 102px mask width for long Chinese/English device names and plain English estimate.
+    const probeCanvas = document.createElement('canvas');
+    const pCtx = probeCanvas.getContext('2d')!;
+    const maxW = 102;
+    const cases = [
+      { label: 'Desk · 已知 API 等值估算', dev: 'Desk' },
+      { label: 'MacBook Pro · API 等值估算', dev: 'MacBook Pro' },
+      { label: 'MacBook Pro (a1b2c3) · API-equivalent estimate', dev: 'MacBook Pro (a1b2c3)' },
+      { label: 'API-equivalent estimate', dev: undefined },
+    ].map((c) => {
+      const fitted = fitKnitLabel(pCtx, c.label, c.dev, maxW);
+      pCtx.font = fitted.font;
+      return {
+        text: fitted.text,
+        width: pCtx.measureText(fitted.text).width,
+        keepsDevice: !c.dev || fitted.text.includes(c.dev.slice(0, 10)),
+      };
+    });
     return {
       allLabel: pAll.costLabel,
       allDevice: pAll.deviceName ?? '',
       devLabel: pDev.costLabel,
       devDevice: pDev.deviceName ?? '',
       bytesEqual,
+      knitRendered: !!picKnit && picKnit.png.length > 0,
+      knitCases: cases,
     };
   });
   expect(posterCheck.allDevice).toBe('');
@@ -863,6 +885,11 @@ test('HUB-NAV-4: device share picture includes disambiguated deviceName while Ho
   expect(posterCheck.devDevice).toBe('MacBook (a1b2c3)');
   expect(posterCheck.devLabel).toContain('MacBook (a1b2c3)');
   expect(posterCheck.bytesEqual).toBe(false);
+  expect(posterCheck.knitRendered).toBe(true);
+  for (const c of posterCheck.knitCases) {
+    expect(c.width, `knit label width for "${c.text}"`).toBeLessThanOrEqual(102.5);
+    expect(c.keepsDevice, `knit label keeps device in "${c.text}"`).toBe(true);
+  }
 
   // Home share sheet stays unchanged (no device badge).
   await page.locator('.share-page .back button').click();
