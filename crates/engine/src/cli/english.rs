@@ -178,7 +178,7 @@ pub static WHOLE: [Rule; 4] = [
 ];
 
 /// One part of the engine's text.
-pub static RULES: [Rule; 103] = [
+pub static RULES: [Rule; 104] = [
     rule!(r"^已用 (\d+(?:\.\d+)?%)$", |m| format!("{} used", group(m, 1))),
     rule!(r"^已用 (\d+(?:\.\d+)?%) 截至 (.+)$", |m| format!("{} used as of {}", group(m, 1), group(m, 2))),
     rule!(r"^已用 (.+)$", |m| format!("Used: {}", translate(group(m, 1)))),
@@ -190,6 +190,7 @@ pub static RULES: [Rule; 103] = [
     rule!(r"^(本周|本周期|5 小时) (\d+(?:\.\d+)?%)$", |m| format!("{} {}", translate(group(m, 1)), group(m, 2))),
     rule!(r"^截至 (.+)$", |m| format!("as of {}", group(m, 1))),
     rule!(r"^(\d+) 个账户$", |m| format!("{} accounts", group(m, 1))),
+    rule!(r"^(\d+) 个 Key$", |m| format!("{} {}", group(m, 1), plural(group(m, 1), "key", "keys"))),
     rule!(r"^(\d+) 台电脑$", |m| format!("{} {}", group(m, 1), plural(group(m, 1), "computer", "computers"))),
     rule!(r"^全部 (\d+) 台电脑（合并）$", |m| format!("All {} computers (combined)", group(m, 1))),
     rule!(r"^(.+)（本机）$", |m| format!("{} (this device)", group(m, 1))),

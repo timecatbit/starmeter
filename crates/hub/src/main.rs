@@ -939,7 +939,8 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             if let Some((mime, bytes)) = assets::ui_asset(path) {
                 let cache = if path.starts_with("/assets/") || path.starts_with("/fonts/") {
                     "public, max-age=31536000, immutable"
-                } else if path.starts_with("/favicon") || path.starts_with("/icon-") || path == "/apple-touch-icon.png" {
+                } else if path.starts_with("/favicon") || path.starts_with("/icon-") || path == "/apple-touch-icon.png"
+                {
                     "public, max-age=86400"
                 } else {
                     "no-cache"

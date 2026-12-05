@@ -2802,11 +2802,9 @@ mod tests {
         assert!(!rendered.contains("rel=\"manifest\""));
 
         // Verify the icon files exist in public/ and are cacheable (not forced no-store like index.html).
-        for (name, magic) in [
-            ("favicon.svg", b"<svg" as &[u8]),
-            ("favicon-32.png", b"\x89PNG"),
-            ("apple-touch-icon.png", b"\x89PNG"),
-        ] {
+        for (name, magic) in
+            [("favicon.svg", b"<svg" as &[u8]), ("favicon-32.png", b"\x89PNG"), ("apple-touch-icon.png", b"\x89PNG")]
+        {
             let bytes = std::fs::read(root.join("public").join(name)).expect(name);
             assert!(bytes.starts_with(magic), "{name} should have expected header");
             assert!(!super::fresh_asset(name), "{name} should be cacheable");
