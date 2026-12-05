@@ -1196,7 +1196,9 @@ Hub 导航与相关提示统一称为「设备」，繁体为「設備」，英�
   - `<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">`
   - `<link rel="apple-touch-icon" href="/apple-touch-icon.png">`
   - `<meta name="apple-mobile-web-app-title" content="Starmeter">`；Hub 页面挂载时把它改成「Starmeter Hub」（与标签页标题一致）。如果真机上发现 iOS 不认挂载后改的值，再改为由 Hub 服务端在返回 `index.html` 时写好。
-- **不加 Web App Manifest，不做全屏网页 App。** 网页版的链接里带着口令（`#k=`）。有 manifest 时，从主屏幕打开走的是 manifest 里的起始地址，口令会丢，打开就是「链接不完整」；没有 manifest 时，iOS 和 Android 记下的是当时的完整地址，口令还在。
+- **网页版不加 Web App Manifest。** manifest 是告诉手机「这个网页 App 叫什么、用什么图标、从哪个地址打开」的一个文件。网页版的链接里带着口令（`#k=`），而 # 后面的部分不会发到电脑，manifest 里的起始地址对所有人都一样，带不上各人的口令；从主屏幕打开时走这个地址，口令就丢了，打开是「链接不完整」。不加 manifest 时，手机记下的应该是添加时打开着的完整地址，口令还在（要在真机上确认，见验收）。
+- **iOS 26 起，任何网页添加到主屏幕后默认都以网页 App 打开**（全屏，没有 Safari 的地址栏和底部按钮），不需要 manifest；用户添加时可以关掉「作为网页 App 打开」。所以加不加 manifest，用户的 iPhone 上都可能全屏打开这两个网页，要按全屏的样子验收（见验收）。
+- 从主屏幕打开的网页 App 和 Safari 各存各的设置：Hub 的访问密码、主题、语言在网页 App 里要重新设一次。这是系统的做法，不用处理，但测试时别当成问题。
 - 这些图标不含隐私，不需要口令或 Hub 访问密码也能取到（和页面的 JS、CSS 一样）。
 - 桌面 App 的面板也用这份 `index.html`，多出这几行没有影响。
 
@@ -1223,14 +1225,15 @@ Hub 导航与相关提示统一称为「设备」，繁体为「設備」，英�
 
 #### 四、不要做
 
-- 不加 manifest，不做全屏网页 App（原因见上）。
+- 网页版不加 manifest（原因见上）。Hub 要不要加 manifest，等用户决定后另行登记。
 - 不改官网 `docs/`，不改 README（另有会话负责）。
 - 不改桌面 App 的面板和分享图。
 - 不新增依赖。导出 PNG 可以用 macOS 自带的 `sips`、`qlmanage`，或者用 Playwright 截图；提交的是导出后的文件，构建时不再生成。
 
 #### 五、验收
 
-- 用网页版（局域网链接）和 Hub 各开一次：浏览器标签页显示 App 图标；在 iPhone 上「添加到主屏幕」，图标是 App 图标，名字分别是「Starmeter」和「Starmeter Hub」；从主屏幕点开网页版，口令还在，能直接打开，不出现「链接不完整」。
+- 用网页版（局域网链接）和 Hub 各开一次：浏览器标签页显示 App 图标；在 iPhone 上「添加到主屏幕」，图标是 App 图标，名字分别是「Starmeter」和「Starmeter Hub」。
+- iOS 26 上按默认（作为网页 App 打开）从主屏幕点开：网页版口令还在，能直接打开，不出现「链接不完整」；如果口令丢了，记下现象，另外登记，不要改成把口令放进 `?k=` 查询参数（会进到反代和 Cloudflare 的日志）。全屏时顶部状态栏和底部横条的位置排版正常，没有内容被盖住，没有 Safari 的按钮也能在各页之间来回（Hub 设备页有自己的返回按钮）。
 - `/favicon.svg`、`/favicon-32.png`、`/apple-touch-icon.png` 在手机查看服务和 Hub 上都返回 200，类型分别是 `image/svg+xml` 和 `image/png`，不带口令也能取到。
 - 顶栏左上角是 App 图标小号版：深色、浅色、手绘，中文、繁体、英文，320–1440 宽都完整，不被裁；HUB-BAR-1 的一行仍放得下；读取中时点阵照旧闪动。
 - 登录页品牌行、两种出错页和等待页都是 App 图标，中英文排版整齐。
