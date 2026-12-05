@@ -2022,7 +2022,7 @@
     --lift: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 14px 32px -20px rgba(40, 60, 140, 0.35);
   }
   .stage:is(.frosted, .glass) :is(.trend, .panel, .figure, .turn-done, .usage-empty-card),
-  .stage:is(.frosted, .glass) :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
+  .stage:is(.frosted, .glass) :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-card, .events-card, .now-card, .confirm-card, .plot-body, .details .rows)) {
     backdrop-filter: var(--pane-blur);
     -webkit-backdrop-filter: var(--pane-blur);
   }
@@ -2062,7 +2062,7 @@
   }
   .stage.sketch .lights, .stage.sketch .sweep { display: none; }
   .stage.sketch :is(.trend, .panel, .figure, .turn-done, .look-menu, .usage-empty-card),
-  .stage.sketch :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
+  .stage.sketch :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-card, .events-card, .now-card, .confirm-card, .plot-body, .details .rows)) {
     box-shadow: inset 0 0 0 1.3px var(--separator);
     border-radius: 18px 7px 17px 8px / 8px 17px 7px 18px;
   }
@@ -2082,12 +2082,12 @@
   .stage.sketch.frosted { --glass: var(--frost-pane); --pane-blur: blur(10px) saturate(1.15); }
   .stage.sketch.glass { --glass: var(--trace-pane); --pane-blur: blur(1.5px); }
   .stage.sketch.frosted :is(.trend, .panel, .figure, .turn-done, .usage-empty-card),
-  .stage.sketch.frosted :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
+  .stage.sketch.frosted :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-card, .events-card, .now-card, .confirm-card, .plot-body, .details .rows)) {
     background-image: var(--tooth), var(--mottle);
     background-size: 160px 160px, 320px 320px;
   }
   .stage.sketch.glass :is(.trend, .panel, .figure, .turn-done, .usage-empty-card),
-  .stage.sketch.glass :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
+  .stage.sketch.glass :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-card, .events-card, .now-card, .confirm-card, .plot-body, .details .rows)) {
     background-image: var(--sheen), var(--fibres);
     background-size: 100% 100%, 360px 360px;
     box-shadow: inset 0 0 0 1.3px var(--separator), inset 0 1px 0 var(--sheen-edge), var(--sheet-shadow);

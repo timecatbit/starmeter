@@ -2073,18 +2073,21 @@ test('HUB-DISP-1, HUB-DISP-2, HUB-DISP-4, HUB-DISP-6: asOf locale/1h rule, Live 
   await expect(page.locator('.hub-device-pair .device-header')).toBeVisible();
   await expect(page.locator('.hub-device-pair .now-section')).toBeVisible();
   const pairMetrics = await page.evaluate(() => {
-    const head = document.querySelector('.hub-device-pair .device-header')!.getBoundingClientRect();
+    const headEl = document.querySelector('.hub-device-pair .device-header')!;
+    const head = headEl.getBoundingClientRect();
     const headCard = document.querySelector('.hub-device-pair .device-card')!.getBoundingClientRect();
     const nowSecEl = document.querySelector('.hub-device-pair .now-section')!.getBoundingClientRect();
     const nowCard = document.querySelector('.hub-device-pair .now-card')!.getBoundingClientRect();
     const statsA = document.querySelector('.stats-a')!.getBoundingClientRect();
     const statsB = document.querySelector('.stats-b')!.getBoundingClientRect();
+    const headCs = getComputedStyle(headEl);
     return {
       sideBySide: nowSecEl.left > head.right,
       leftAlignDiff: Math.abs(head.left - statsA.left),
       rightAlignDiff: Math.abs(nowSecEl.right - statsB.right),
       cardTopDiff: Math.abs(headCard.top - nowCard.top),
       bottomDiff: Math.abs(head.bottom - nowSecEl.bottom),
+      wrapperBackdrop: headCs.backdropFilter || headCs.webkitBackdropFilter || 'none',
     };
   });
   expect(pairMetrics.sideBySide).toBe(true);
@@ -2092,4 +2095,5 @@ test('HUB-DISP-1, HUB-DISP-2, HUB-DISP-4, HUB-DISP-6: asOf locale/1h rule, Live 
   expect(pairMetrics.rightAlignDiff).toBeLessThanOrEqual(2);
   expect(pairMetrics.cardTopDiff).toBeLessThanOrEqual(1);
   expect(pairMetrics.bottomDiff).toBeLessThanOrEqual(2);
+  expect(pairMetrics.wrapperBackdrop).toBe('none');
 });
