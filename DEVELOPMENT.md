@@ -1172,3 +1172,68 @@ Hub 导航与相关提示统一称为「设备」，繁体为「設備」，英�
 - HUB-DISP-1 至 HUB-DISP-6 各补一个用例。
 - 在 app 目录跑 `npm run check` 和 `npx playwright test tests/hub.spec.ts tests/phoneStage.spec.ts tests/textFits.spec.ts`，全部通过。
 - 每个改动单独提交到 main，提交信息不加 AI 署名。做完在对应行填「待复审」、提交号和自测结果。
+
+## 网页版和 Hub 网页加上 App 图标（2026-12-05，用户要求）
+
+用户：「我还想要我们的网站上有我们 APP 的 logo，目前我好像没有看到。所有的网站上都加，无论是内网还是 Hub」。交给 Gemini，按下面的任务说明做。
+
+| 编号 | 状态 | 问题与验收 |
+| --- | --- | --- |
+| LOGO-1 | 待处理 · P2 · 用户要求 | **网页版和 Hub 网页上看不到 App 图标。** 两者用的是同一份 `app/ui/index.html`（网页版由电脑上的手机查看服务提供，经局域网、Tailscale、Cloudflare 链接或自有域名打开；Hub 把它内嵌在 `starmeter-hub` 里）。这份页面没有标签页图标、没有添加到主屏幕用的图标，浏览器标签页上是默认图标，iPhone 添加到主屏幕时只是一张页面截图。页面里顶栏左上角是白色的点阵星标，不是 App 那个深蓝圆角方块、中间点阵星的图标（`app/src-tauri/icons/icon.png`，官网用的 `docs/images/starmeter.svg`）。官网 `docs/` 已经有标签页图标和大图标，不用改。验收见任务说明。 |
+
+### 任务说明：加上 App 图标（交给 Gemini）
+
+先读 CLAUDE.md、本节，以及上面 HUB-BAR-1 的任务说明（顶栏会一起改，宽度要一起算）。
+
+#### 一、浏览器标签页和主屏幕上的图标
+
+- 在 `app/ui/public/` 放三个文件（构建后在网站根目录，手机查看服务和 Hub 都会原样提供，不用改服务端）：
+  - `favicon.svg`：照搬 `docs/images/starmeter-small.svg`（App 图标的小号画法，点少，小尺寸看得清）；
+  - `favicon-32.png`：32×32，由同一图案导出，给不认 SVG 图标的浏览器；
+  - `apple-touch-icon.png`：180×180，iPhone 添加到主屏幕和 Safari 用。要铺满整个正方形、不透明、不带圆角（iOS 自己会切圆角；带透明圆角的话，角上会变黑）。用 `docs/images/starmeter.svg` 只取圆角方块里面的部分（viewBox 取 100 100 824 824），去掉圆角后导出。
+- `index.html` 的 head 里加：
+  - `<link rel="icon" href="/favicon.svg" type="image/svg+xml">`
+  - `<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">`
+  - `<link rel="apple-touch-icon" href="/apple-touch-icon.png">`
+  - `<meta name="apple-mobile-web-app-title" content="Starmeter">`；Hub 页面挂载时把它改成「Starmeter Hub」（与标签页标题一致）。如果真机上发现 iOS 不认挂载后改的值，再改为由 Hub 服务端在返回 `index.html` 时写好。
+- **不加 Web App Manifest，不做全屏网页 App。** 网页版的链接里带着口令（`#k=`）。有 manifest 时，从主屏幕打开走的是 manifest 里的起始地址，口令会丢，打开就是「链接不完整」；没有 manifest 时，iOS 和 Android 记下的是当时的完整地址，口令还在。
+- 这些图标不含隐私，不需要口令或 Hub 访问密码也能取到（和页面的 JS、CSS 一样）。
+- 桌面 App 的面板也用这份 `index.html`，多出这几行没有影响。
+
+#### 二、页面里看得到的图标
+
+- **顶栏左上角**：白色点阵星标换成 App 图标的小号版：圆角方块、深蓝渐变、中间白色点阵星，图案与 `favicon.svg` 相同。网页版和 Hub 共用 `PhoneStage.svelte` 的顶栏，改一处，两边都变。
+  - 用内联 SVG，不用 `<img>`：「读取中」时点阵一圈圈闪动的动画（`.mark.reading`）照旧作用在白色的点上。
+  - 尺寸：手机 28 像素，电脑 34 像素；圆角比例与 App 图标相同。HUB-BAR-1 里 320 宽的宽度按 28 像素重新算一遍（比原来的 22 多 6 像素，仍放得下）。
+  - 深色、浅色、手绘三种主题都用同一个深蓝图标，品牌不随主题变；浅色和手绘下加一层很淡的阴影，不让它像一块突兀的色块。图标不要套手绘的抖动滤镜。
+- **其他几页也换成 App 图标**：
+  - Hub 访问密码的登录页：品牌行「Starmeter Hub」前面的小星标（`HubPage.svelte` 的 `login-brand`）换成 App 图标，32 像素；
+  - 网页版的「链接不完整」「链接打不开」页（`App.svelte` 的 `phone-gate`）：标题上方的 iPhone 图标换成 App 图标，56 像素；
+  - 网页版「等电脑读到用量」的等待页（`StageWaiting.svelte`）：标题上方的点阵星标换成 App 图标，56 像素，原有的闪动动画作用在白色的点上。
+- 分享图、桌面 App 的面板不改。
+
+#### 三、代码往哪改
+
+- `app/ui/public/`：三个图标文件。
+- `app/ui/index.html`：head 里的几行。
+- `PhoneStage.svelte`：顶栏的图标。
+- `HubPage.svelte`：挂载时改主屏幕名字；登录页品牌行的图标。
+- `App.svelte`（网页版的出错页）和 `StageWaiting.svelte`（等待页）：大图标。
+- 顶栏、登录页、出错页、等待页用同一个图标组件（例如 `AppIcon.svelte`，参数是尺寸和是否在读取），不要各画一份。
+
+#### 四、不要做
+
+- 不加 manifest，不做全屏网页 App（原因见上）。
+- 不改官网 `docs/`，不改 README（另有会话负责）。
+- 不改桌面 App 的面板和分享图。
+- 不新增依赖。导出 PNG 可以用 macOS 自带的 `sips`、`qlmanage`，或者用 Playwright 截图；提交的是导出后的文件，构建时不再生成。
+
+#### 五、验收
+
+- 用网页版（局域网链接）和 Hub 各开一次：浏览器标签页显示 App 图标；在 iPhone 上「添加到主屏幕」，图标是 App 图标，名字分别是「Starmeter」和「Starmeter Hub」；从主屏幕点开网页版，口令还在，能直接打开，不出现「链接不完整」。
+- `/favicon.svg`、`/favicon-32.png`、`/apple-touch-icon.png` 在手机查看服务和 Hub 上都返回 200，类型分别是 `image/svg+xml` 和 `image/png`，不带口令也能取到。
+- 顶栏左上角是 App 图标小号版：深色、浅色、手绘，中文、繁体、英文，320–1440 宽都完整，不被裁；HUB-BAR-1 的一行仍放得下；读取中时点阵照旧闪动。
+- 登录页品牌行、两种出错页和等待页都是 App 图标，中英文排版整齐。
+- 在 `hub.spec.ts`、`phoneStage.spec.ts` 里检查 head 里的三条图标链接和顶栏的图标；Rust 测试检查两个服务都能取到这三个文件。
+- 在 app 目录跑 `npm run check` 和 `npx playwright test tests/hub.spec.ts tests/phoneStage.spec.ts tests/textFits.spec.ts`；在仓库根目录跑 `cargo test -p starmeter-hub -p starmeter-app`。全部通过。
+- 每个改动单独提交到 main，提交信息不加 AI 署名。做完在 LOGO-1 这一行填「待复审」、提交号和自测结果，并注明顶栏图标变了，README 和官网截图里的网页版可能要重拍（由 Claude 转告网站会话）。
