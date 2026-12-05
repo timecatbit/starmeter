@@ -373,6 +373,8 @@
         admin={status.hubCanDelete}
         now={status.now}
         {stale}
+        events={reader.events}
+        showDesktopEvents={status.liveInterval > 0 && selected.online && (selected.live === 'on' || selected.live === 'starting')}
         onback={goBack}
         onswitch={switchDevice}
         onremove={() => { problem = ''; confirmRemove = true; }}

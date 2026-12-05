@@ -187,7 +187,7 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 6px 12px;
-    min-height: 28px;
+    min-height: 30px;
     margin: 0 2px 10px;
   }
   .section-head h2 {
@@ -281,6 +281,7 @@
     flex-direction: column;
     gap: 6px;
   }
+  :global(.desk) .events-wrap { display: none; }
   .events-label { font-size: 12px; font-weight: 600; color: var(--ink-2); }
   .events-list { display: flex; flex-direction: column; }
   .event {

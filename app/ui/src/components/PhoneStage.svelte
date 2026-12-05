@@ -1554,7 +1554,7 @@
     grid-template-columns: var(--columns);
     column-gap: 28px;
     align-items: stretch;
-    margin-top: 10px;
+    margin-top: 8px;
   }
   .desk .device-head-col > :global(*),
   .desk .device-now-col > :global(*) { flex: 1; display: flex; flex-direction: column; }

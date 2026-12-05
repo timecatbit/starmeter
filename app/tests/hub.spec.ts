@@ -1750,8 +1750,8 @@ test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tab
       const t = document.querySelector('.hub-totals .tabs')!.getBoundingClientRect();
       return Math.abs((r.top + r.bottom) / 2 - (t.top + t.bottom) / 2);
     }), { message: `device page ranges/tabs row alignment w=${width}` }).toBeLessThanOrEqual(1);
-    const stacked = await page.locator('.hub-totals').evaluate((el) => el.classList.contains('stacked'));
-    expect(stacked, `device page stacked at w=${width}`).toBe(width < 1240);
+    if (width < 1240) await expect(page.locator('.hub-totals')).toHaveClass(/\bstacked\b/);
+    else await expect(page.locator('.hub-totals')).not.toHaveClass(/\bstacked\b/);
     await expect.poll(async () => page.evaluate(() => {
       const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
       const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
@@ -2068,24 +2068,28 @@ test('HUB-DISP-1, HUB-DISP-2, HUB-DISP-4, HUB-DISP-6: asOf locale/1h rule, Live 
   await expect(swiftRow.locator('.status-detail')).toHaveText('Claude · Gemini · 2 sessions');
   await expect(swiftRow.locator('.status-reason')).toContainText('SwiftBar');
 
-  // HUB-DISP-4 on Desktop Device page: HubDeviceHeader & HubDeviceNow side-by-side matching .stats columns and bottom-aligned!
+  // HUB-DISP-4 on Desktop Device page: HubDeviceHeader & HubDeviceNow side-by-side matching .stats columns, top & bottom aligned!
   await swiftRow.click();
   await expect(page.locator('.hub-device-pair .device-header')).toBeVisible();
   await expect(page.locator('.hub-device-pair .now-section')).toBeVisible();
   const pairMetrics = await page.evaluate(() => {
     const head = document.querySelector('.hub-device-pair .device-header')!.getBoundingClientRect();
+    const headCard = document.querySelector('.hub-device-pair .device-card')!.getBoundingClientRect();
     const nowSecEl = document.querySelector('.hub-device-pair .now-section')!.getBoundingClientRect();
+    const nowCard = document.querySelector('.hub-device-pair .now-card')!.getBoundingClientRect();
     const statsA = document.querySelector('.stats-a')!.getBoundingClientRect();
     const statsB = document.querySelector('.stats-b')!.getBoundingClientRect();
     return {
       sideBySide: nowSecEl.left > head.right,
       leftAlignDiff: Math.abs(head.left - statsA.left),
       rightAlignDiff: Math.abs(nowSecEl.right - statsB.right),
+      cardTopDiff: Math.abs(headCard.top - nowCard.top),
       bottomDiff: Math.abs(head.bottom - nowSecEl.bottom),
     };
   });
   expect(pairMetrics.sideBySide).toBe(true);
   expect(pairMetrics.leftAlignDiff).toBeLessThanOrEqual(2);
   expect(pairMetrics.rightAlignDiff).toBeLessThanOrEqual(2);
+  expect(pairMetrics.cardTopDiff).toBeLessThanOrEqual(1);
   expect(pairMetrics.bottomDiff).toBeLessThanOrEqual(2);
 });
