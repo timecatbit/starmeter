@@ -1400,3 +1400,63 @@ Hub 的链接里没有口令，加 manifest 没有网页版那种丢口令的问
 - 中文、繁体、英文；深色、浅色、手绘；用 `textFits` 的方法检查文字不截断。
 - 在 app 目录跑 `npm run check` 和 `npx playwright test tests/hub.spec.ts tests/phoneStage.spec.ts tests/textFits.spec.ts`，全部通过。
 - 每个改动单独提交到 main，提交信息不加 AI 署名。做完在 STYLE-1、STYLE-2、STYLE-3 和 HUB-ROW-3 各行填「待复审」、提交号和自测结果，并注明网页版的电脑截图变了。
+
+## 顶栏加 GitHub 链接（2026-12-05，用户要求）
+
+用户：「右上角我还想加个 github 标跳转到我的 github。你想想怎么加。」Claude 量了各宽度顶栏的空位，又把按钮临时放进开发服务器的页面截图给用户看：电脑宽度空位很多，Hub 1440 宽中文剩 640 像素；手机上放不下，Hub 英文 320 宽和 440 宽都只剩 28 像素，一个按钮加间距要 34–42 像素。所以按顶栏现有的分档来：宽屏放在顶栏最右边，窄屏收进「显示」菜单的最后一行。交给 Gemini，按下面的任务说明做；规格同时写进 [crates/hub/DESIGN.md](crates/hub/DESIGN.md) 3.2。
+
+| 编号 | 状态 | 问题与验收 |
+| --- | --- | --- |
+| GITHUB-1 | 待处理 · P3 · 用户要求 | **网页版和 Hub 网页上没有通往项目 GitHub 的入口。** 宽屏在顶栏最右边加 GitHub 图标，窄屏在「显示」菜单最后一行加「在 GitHub 上查看 Starmeter」，Hub 访问密码登录页的品牌行也加一个。链接是项目仓库，新窗口打开，不带 Referer。验收见任务说明。 |
+
+### 任务说明：顶栏加 GitHub 链接（交给 Gemini）
+
+先读 CLAUDE.md、本节，以及 HUB-BAR-1、STYLE-2 的任务说明（顶栏的分档和「显示」菜单都在那里）。
+
+#### 一、放在哪里
+
+- **宽屏（顶栏 ≥ 760）**：顶栏最右边，排在分享后面；实时页没有分享，排在分享的留位后面，这样切换页面时它和「设备 | 实时」都不动。尺寸、形状、颜色和外观、保持亮屏、分享这几个图标按钮相同（34 像素圆形、`--ink`、同样的悬停底色），上下居中对齐。Hub 的三个页面和网页版都一样。宽屏的外观菜单里不加这一行（顶栏上已经有）。
+- **窄屏（顶栏 < 760）**：顶栏上不放。「显示」菜单最后一行，上面一条分隔线，和保持亮屏、语言两行的写法相同：左边 GitHub 标志，接着文字「在 GitHub 上查看 Starmeter」，最右边一个 ↗ 表示会离开这个页面；整行可点。Hub 和网页版都一样。
+- **Hub 访问密码登录页**：品牌行（`login-brand`）里语言选择的左边，放一个 28 像素的 GitHub 图标链接。被挡在门外的人也能知道这是什么。
+- 不加：网页版的「链接不完整」「链接打不开」页和等待页、桌面 App 的面板、分享图（分享图里已有项目名和二维码）。
+
+#### 二、链接
+
+- 地址是项目仓库 `https://github.com/timecatbit/starmeter`，和官网、分享图用的同一个。抽成一个常量（例如 `app/ui/src/lib/project.ts` 的 `PROJECT_URL`），顺手替换 `App.svelte`、`HubPage.svelte` 里两处写死的分享页退路地址。
+- 写成 `<a href={PROJECT_URL} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">`，不用 button：
+  - 新窗口打开，看板留在原处；
+  - 不通过 Referer 把 Hub 的域名、局域网地址、Cloudflare 链接或自有域名告诉 GitHub。网页版链接里的口令在 # 后面，本来就不会发出去，但地址本身也不该带出去；
+  - Hub 装成 App（manifest 的 standalone）后，由系统浏览器打开，不在 App 窗口里离开看板。
+- 读屏和 title：「在 GitHub 上查看 Starmeter（新窗口打开）」，英文「View Starmeter on GitHub (opens in a new window)」。菜单行里看得见的文字不带括号那段。
+
+#### 三、图标
+
+- 用 GitHub 的标志（Octicons 的 `mark-github`，16×16 视图，MIT 许可）。按 GitHub 的标志使用规则，不改形状、不加颜色，单色内联 SVG，`fill: currentColor`，跟着深色、浅色、手绘的文字颜色走；手绘主题下不套抖动滤镜（和 App 图标一样）。
+- 顶栏里 18 像素（和分享图标同大），菜单行和登录页里 16 像素。
+- 做成一个小组件（例如 `GitHubMark.svelte`，参数是尺寸），顶栏、菜单、登录页共用，不要各画一份。
+
+#### 四、代码往哪改
+
+- `PhoneStage.svelte`：顶栏的 Hub 分支和网页版分支各有一份按钮和「显示」菜单，两处都加：宽屏在分享（或 `share-slot`）后面加链接；`barTier !== 'wide'` 时在 `look-menu` 末尾加一行。
+- `HubPage.svelte`：登录页品牌行；分享页退路地址改用常量。
+- `App.svelte`：分享页退路地址改用常量。
+- 新增 `lib/project.ts`、`GitHubMark.svelte`。
+- `en.ts`：「在 GitHub 上查看 Starmeter」和带「（新窗口打开）」的两条，繁体由转换器生成。
+
+#### 五、不要做
+
+- 不显示 Star 数，不请求 GitHub 的接口：页面不替用户向 GitHub 发请求，也免得遇到接口限流。
+- 不改官网和 README（另有会话负责）。
+- 不改桌面面板、分享图。
+- 不新增依赖。
+
+#### 六、验收
+
+- 1440、1024、760 宽：顶栏最右边是 GitHub 图标，和分享等按钮同尺寸，上边在同一高度（误差 1 像素），顶栏仍是一行；在 Hub 首页、实时页、设备页之间切换，GitHub 图标和「设备 | 实时」的位置不变。
+- 759、600、440、390、320 宽：顶栏上没有 GitHub 图标；「显示」菜单最后一行是 GitHub，在 320 宽整个菜单仍放得下（沿用 STAGE-LOOK-CLIP-1 的检查），中文、繁体、英文都不截断。
+- 网页版在同样的宽度下行为相同（网页版的顶栏在电脑上按它自己的宽度分档）。
+- 链接的 `href`、`target="_blank"`、`rel` 含 `noopener noreferrer`、`referrerpolicy="no-referrer"` 都对；用 Playwright 点击后，新开页面的地址是仓库地址（拦截 github.com 的请求，不真的联网）。
+- 深色、浅色、手绘下图标颜色与旁边的图标一致，看得清。
+- Hub 开了访问密码时，登录页品牌行有 GitHub 图标，中英文排版整齐。
+- 在 app 目录跑 `npm run check` 和 `npx playwright test tests/hub.spec.ts tests/phoneStage.spec.ts tests/textFits.spec.ts`，全部通过。
+- 每个改动单独提交到 main，提交信息不加 AI 署名。做完在 GITHUB-1 这一行填「待复审」、提交号和自测结果，并注明网页版和 Hub 的顶栏变了，README 和官网截图可能要重拍（由 Claude 转告网站会话）。
