@@ -80,6 +80,10 @@
       statsTitle?: string;
       plansTitle?: string;
       emptyUsage?: string;
+      /** When true (e.g. a Hub device with no data in the chosen range), render only the heading + reason card instead of empty figures/chart (`HUB-NAV-5`). */
+      emptyUsageOnly?: boolean;
+      /** Hide range pills inside `emptyUsageOnly` (e.g. device has never uploaded any usage). */
+      hideRanges?: boolean;
       stale?: boolean;
       /** Stack headline (live chart) and activity sections in full-width rows instead of side-by-side columns. */
       stack?: boolean;
@@ -773,7 +777,7 @@
         {/if}
 
         {#if !sections || sections.statistics}
-        <div class="stats" class:stale={!!sections?.stale} class:history-full={desk && showingHistory} bind:this={statsBox}>
+        <div class="stats" class:stale={!!sections?.stale} class:history-full={desk && showingHistory} class:empty-only={!!sections?.emptyUsageOnly} bind:this={statsBox}>
           {#if desk && showingHistory}
             <div class="history-full-pane">
               <div class="history-full-bar">
@@ -781,6 +785,20 @@
                 <div class="history-tabs"><StagePills options={tabs} chosen="history" label={t('卡片分组')} onpick={pickTab} small /></div>
               </div>
               <StageHistory desk={true} liveVersion={live.version} />
+            </div>
+          {:else if sections?.emptyUsageOnly}
+            <div class="usage-empty-pane">
+              <div class="stats-head">
+                <span class="stats-title">{sections.statsTitle ?? t('统计')}</span>
+              </div>
+              {#if !sections.hideRanges && rangeChoices.length > 1}
+                <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
+              {/if}
+              <p class="usage-empty-card">{sections.emptyUsage ?? t('此时段暂无调用')}</p>
+              {#if entries.some((e) => !e.separator && !e.section && e.label)}
+                <div class="plans-head">{sections.plansTitle ?? t('订阅与服务')}</div>
+                <StagePlans {entries} enter={intro} />
+              {/if}
             </div>
           {:else}
           <div class="stats-a" class:placing={!placed}>
@@ -1216,7 +1234,18 @@
   .desk .hub-fleet { grid-column: 1 / -1; margin-top: 12px; }
   .fleet-part { flex: 1 0 auto !important; }
   .fleet-mobile { margin-top: 4px; }
-  .desk .stats.history-full { display: block; }
+  .desk .stats.history-full, .desk .stats.empty-only { display: block; }
+  .usage-empty-pane { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .usage-empty-card {
+    margin: 0;
+    padding: 18px 20px;
+    border-radius: 20px;
+    background: var(--glass);
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--ink-2);
+  }
   .history-full-pane { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .history-full-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
   .history-tabs { display: flex; align-items: center; }
@@ -1588,7 +1617,7 @@
     --glass-edge: rgba(255, 255, 255, 0.8);
     --lift: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 14px 32px -20px rgba(40, 60, 140, 0.35);
   }
-  .stage:is(.frosted, .glass) :is(.trend, .panel, .figure, .turn-done),
+  .stage:is(.frosted, .glass) :is(.trend, .panel, .figure, .turn-done, .usage-empty-card),
   .stage:is(.frosted, .glass) :global(:is(.card, .session, .plan, .tile, .feed, .machine, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
     backdrop-filter: var(--pane-blur);
     -webkit-backdrop-filter: var(--pane-blur);
@@ -1628,7 +1657,7 @@
     background-size: 180px 180px, 100% 100%, 100% 100%, 15px 15px;
   }
   .stage.sketch .lights, .stage.sketch .sweep { display: none; }
-  .stage.sketch :is(.trend, .panel, .figure, .turn-done, .look-menu),
+  .stage.sketch :is(.trend, .panel, .figure, .turn-done, .look-menu, .usage-empty-card),
   .stage.sketch :global(:is(.card, .session, .plan, .tile, .feed, .machine, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
     box-shadow: inset 0 0 0 1.3px var(--separator);
     border-radius: 18px 7px 17px 8px / 8px 17px 7px 18px;
@@ -1648,12 +1677,12 @@
      catching the light and the sheet's shadow under it. */
   .stage.sketch.frosted { --glass: var(--frost-pane); --pane-blur: blur(10px) saturate(1.15); }
   .stage.sketch.glass { --glass: var(--trace-pane); --pane-blur: blur(1.5px); }
-  .stage.sketch.frosted :is(.trend, .panel, .figure, .turn-done),
+  .stage.sketch.frosted :is(.trend, .panel, .figure, .turn-done, .usage-empty-card),
   .stage.sketch.frosted :global(:is(.card, .session, .plan, .tile, .feed, .machine, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
     background-image: var(--tooth), var(--mottle);
     background-size: 160px 160px, 320px 320px;
   }
-  .stage.sketch.glass :is(.trend, .panel, .figure, .turn-done),
+  .stage.sketch.glass :is(.trend, .panel, .figure, .turn-done, .usage-empty-card),
   .stage.sketch.glass :global(:is(.card, .session, .plan, .tile, .feed, .machine, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
     background-image: var(--sheen), var(--fibres);
     background-size: 100% 100%, 360px 360px;

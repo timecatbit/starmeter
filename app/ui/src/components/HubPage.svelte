@@ -52,12 +52,20 @@
   const homeScopeLabel = $derived(machines.length > 1 ? t('含 {n} 台设备', { n: machines.length }) : undefined);
   const stale = $derived(reader.trouble);
 
+  const deviceRow = $derived(route === 'device' && selected ? data?.deviceList?.find((r) => r.id === selected.id) : undefined);
+  const deviceUsageEmpty = $derived(
+    route === 'device'
+      && !!selected
+      && (selected.lastUsage <= 0
+        || deviceRow?.fresh === false
+        || (!!data && !data.providers.some((p) => p.available && (p.tokens > 0 || p.requests > 0 || (p.credits ?? 0) > 0)))),
+  );
+
   const emptyDeviceUsage = $derived.by(() => {
     if (route !== 'device' || !selected) return undefined;
     const rangeName = data?.rangeLabel || rangeOptions.find((o) => o.checked)?.label || t('今天');
     if (selected.lastUsage <= 0) return t('这台设备还没上传过用量');
-    const row = data?.deviceList?.find((r) => r.id === selected.id);
-    if (row && row.fresh === false && status) {
+    if (deviceRow && deviceRow.fresh === false && status) {
       const days = Math.max(1, Math.floor(Math.max(0, status.now - selected.lastUsage) / 86400));
       return t('这台设备 {n} 天前最后同步，{range}的数据未计入', { n: days, range: rangeName });
     }
@@ -289,7 +297,12 @@
 
   const stageRoute = $derived(route === 'device' ? `device:${deviceId}` : route);
   const canShare = $derived(
-    (route === 'home' && !!data) || (route === 'device' && !!selected && !!data),
+    (route === 'home' && !!data) || (route === 'device' && !!selected && !!data && !deviceUsageEmpty),
+  );
+  const shareDashboard = $derived(
+    route === 'device' && data && selected && displayName
+      ? { ...data, deviceScope: selected.id, deviceName: displayName }
+      : data,
   );
 </script>
 
@@ -466,10 +479,10 @@
         {#if reader.auth}<p class="login-error" role="alert">{t(reader.auth)}</p>{/if}
       </form>
     </div>
-  {:else if sharing && data && snap}
+  {:else if sharing && shareDashboard && snap}
     <div class="share-box">
       <SharePage
-        dashboard={data}
+        dashboard={shareDashboard}
         project={snap.project ?? { name: 'Starmeter', url: 'https://github.com/timecatbit/starmeter' }}
         {rangeOptions}
         onrange={(action) => { range = action[1]; }}
@@ -509,10 +522,12 @@
               route: stageRoute,
               restoreScroll: false,
               working: working > 0,
-              statistics: !!status && !!selected && !!data,
+              statistics: !!status && !!selected && (!!data || selected.lastUsage <= 0),
               statsTitle: t('用量'),
               plansTitle: t('这台设备的订阅与服务'),
               emptyUsage: emptyDeviceUsage,
+              emptyUsageOnly: deviceUsageEmpty,
+              hideRanges: selected ? selected.lastUsage <= 0 : false,
               stack: true,
               stale,
             }
