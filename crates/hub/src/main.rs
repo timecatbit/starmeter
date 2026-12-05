@@ -571,6 +571,14 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             }
             let today_obj = obj.get("today").and_then(Json::as_object);
             let today = today_obj.and_then(TodaySummary::from_json);
+            let mut today_outputs = BTreeMap::new();
+            if let Some(map) = today_obj.and_then(|t| t.get("outputs")).and_then(Json::as_object) {
+                for (k, v) in map.iter().take(32) {
+                    if let Some(n) = v.integer() {
+                        today_outputs.insert(k.clone(), n.max(0));
+                    }
+                }
+            }
             let today_sample_at = today_obj
                 .and_then(|t| {
                     t.get("end")
@@ -610,6 +618,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 output_rate,
                 tool_rates,
                 today,
+                today_outputs,
                 today_sample_at,
                 usage_rev,
                 live: live_flag,
@@ -1432,6 +1441,7 @@ mod tests {
                 cost_usd: Some(0.12),
                 requests: 3,
             }),
+            today_outputs: BTreeMap::new(),
             today_sample_at: None,
             usage_rev: rev.map(String::from),
             live: live_flag,
@@ -1662,6 +1672,7 @@ mod tests {
                     cost_usd: Some(cost),
                     requests: 5,
                 }),
+                today_outputs: BTreeMap::new(),
                 today_sample_at: None,
                 usage_rev: None,
                 live: Some(true),
@@ -1886,6 +1897,7 @@ mod tests {
                         cost_usd: Some(1.0),
                         requests: 2,
                     }),
+                    today_outputs: BTreeMap::new(),
                     today_sample_at: None,
                     usage_rev: None,
                     live: Some(true),
@@ -1935,6 +1947,7 @@ mod tests {
                     cost_usd: Some(0.5),
                     requests: 1,
                 }),
+                today_outputs: BTreeMap::new(),
                 today_sample_at: None,
                 usage_rev: None,
                 live: Some(true),
@@ -2027,6 +2040,7 @@ mod tests {
                 output_rate: 0.0,
                 tool_rates: BTreeMap::new(),
                 today: None,
+                today_outputs: BTreeMap::new(),
                 today_sample_at: None,
                 usage_rev: None,
                 live: Some(true),
@@ -2214,6 +2228,7 @@ mod tests {
                     cost_usd: Some(90.0),
                     requests: 90,
                 }),
+                today_outputs: BTreeMap::new(),
                 today_sample_at: None,
                 usage_rev: None,
                 live: Some(true),
@@ -2277,6 +2292,7 @@ mod tests {
                         cost_usd: Some(90.0),
                         requests: 90,
                     }),
+                    today_outputs: BTreeMap::new(),
                     today_sample_at: None,
                     usage_rev: None,
                     live: Some(true),
@@ -2323,6 +2339,7 @@ mod tests {
                     cost_usd: Some(9.5),
                     requests: 10,
                 }),
+                today_outputs: BTreeMap::new(),
                 today_sample_at: Some(t_hb),
                 usage_rev: None,
                 live: Some(true),
@@ -2454,6 +2471,7 @@ mod tests {
                     cost_usd: Some(1.0),
                     requests: 1,
                 }),
+                today_outputs: BTreeMap::new(),
                 today_sample_at: Some(t0 - 20.0),
                 usage_rev: None,
                 live: Some(true),
@@ -2505,6 +2523,7 @@ mod tests {
                         cost_usd: Some(tok as f64 / 100.0),
                         requests: step + 1,
                     }),
+                    today_outputs: BTreeMap::new(),
                     today_sample_at: Some(ts),
                     usage_rev: None,
                     live: Some(true),
@@ -2622,5 +2641,90 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hub_curve_samples_carry_cumulative_output_and_per_tool_outputs_and_tolerate_legacy() {
+        let mut live = LiveState::new(10, 2, Vec::new());
+        // New client reports both `today.outputTokens` and per-tool `today.outputs`.
+        live.on_heartbeat(
+            HeartbeatPacket {
+                device_id: "new-mac".into(),
+                name: "Mac".into(),
+                os: "macos".into(),
+                arch: "aarch64".into(),
+                version: "6.0.42".into(),
+                state: Some("working".into()),
+                running_sessions: 1,
+                active_tools: vec!["claude".into(), "codex".into()],
+                output_rate: 120.0,
+                tool_rates: BTreeMap::from([("claude".into(), 80.0), ("codex".into(), 40.0)]),
+                today: Some(TodaySummary {
+                    day: "2026-12-05".into(),
+                    start: None,
+                    day_end: None,
+                    tz: None,
+                    tokens: 50_000,
+                    output_tokens: 1_500,
+                    cost_usd: Some(0.5),
+                    requests: 3,
+                }),
+                today_outputs: BTreeMap::from([("claude".into(), 1_000), ("codex".into(), 500)]),
+                today_sample_at: None,
+                usage_rev: None,
+                live: Some(true),
+                live_reason: None,
+            },
+            1_000.0,
+        );
+        // Legacy client omits `today.outputs` (only sends aggregate `today.outputTokens`).
+        live.on_heartbeat(
+            HeartbeatPacket {
+                device_id: "old-linux".into(),
+                name: "Linux".into(),
+                os: "linux".into(),
+                arch: "x86_64".into(),
+                version: "6.0.35".into(),
+                state: Some("working".into()),
+                running_sessions: 1,
+                active_tools: vec!["claude".into()],
+                output_rate: 30.0,
+                tool_rates: BTreeMap::new(),
+                today: Some(TodaySummary {
+                    day: "2026-12-05".into(),
+                    start: None,
+                    day_end: None,
+                    tz: None,
+                    tokens: 10_000,
+                    output_tokens: 300,
+                    cost_usd: Some(0.1),
+                    requests: 1,
+                }),
+                today_outputs: BTreeMap::new(),
+                today_sample_at: None,
+                usage_rev: None,
+                live: None,
+                live_reason: None,
+            },
+            1_002.0,
+        );
+
+        let st = live.status(true, false, None, None, false, false, 1_003.0);
+        let points = st.get("samples").and_then(|s| s.get("points")).and_then(Json::as_array).expect("samples.points");
+        assert_eq!(points.len(), 2);
+
+        let new_pt = points.iter().find(|p| p.get("device").and_then(Json::as_str) == Some("new-mac")).unwrap();
+        assert_eq!(new_pt.get("output").and_then(Json::integer), Some(1_500));
+        let new_outputs = new_pt.get("outputs").and_then(Json::as_object).expect("new-mac outputs map");
+        assert_eq!(new_outputs.get("claude").and_then(Json::integer), Some(1_000));
+        assert_eq!(new_outputs.get("codex").and_then(Json::integer), Some(500));
+
+        let old_pt = points.iter().find(|p| p.get("device").and_then(Json::as_str) == Some("old-linux")).unwrap();
+        assert_eq!(old_pt.get("output").and_then(Json::integer), Some(300));
+        assert!(old_pt.get("outputs").is_none(), "legacy client without outputs omits outputs key");
+
+        // When watch=0, samples are still omitted.
+        let st_no_watch = live.status(false, false, None, None, false, false, 1_004.0);
+        assert!(st_no_watch.get("samples").is_none());
     }
 }

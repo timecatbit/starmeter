@@ -108,7 +108,7 @@ export function readingDashboard(template: Dashboard, reading: LiveReading): Das
       tokens: then.tokens ?? 0, output: then.output ?? 0, cost: then.cost ?? null, counted } as Dashboard['providers'][number];
   }) } as Dashboard;
 }
-type Part = { tokens: number; output: number; cost: number };
+export type Part = { tokens: number; output: number; cost: number };
 
 export class LiveFeed {
   /** The window on screen: always the last minute, so the line flows at one steady speed and the rate reads true. */
@@ -185,32 +185,66 @@ export class LiveFeed {
     const newDevice = this.deviceScope !== undefined && scope !== this.deviceScope;
     this.rangeKey = dashboard.rangeKey;
     this.deviceScope = scope;
-    const comparable = !fresh && !newRange && !newDevice && this.raw.size > 0 && raw.size === this.raw.size && [...raw].every(([id, now]) => {
-      const before = this.raw.get(id);
-      return !!before && now.tokens >= before.tokens - 0.5 && now.output >= before.output - 0.5 && now.cost >= before.cost - 1e-9;
-    });
-    if (!comparable) {
+    const { sample, comparable } = this.addParts(at, raw, { fresh: fresh || newRange || newDevice, coarse });
+    if (!comparable || this.samples.length === 1) this.offset = LiveFeed.latest(dashboard) - sample.total;
+  }
+
+  /** Feeds raw cumulative counters directly into `LiveFeed` (`HUB-CURVE-1`), sharing the exact shift/cut/continuity
+   *  pipeline with `add()`. With `perSource: true` (Hub fleet & device live), new or midnight-rolled sources re-anchor
+   *  independently without cutting sibling sources reporting asynchronously. */
+  addParts(
+    at: number,
+    raw: Map<string, Part>,
+    options: { fresh?: boolean; coarse?: boolean; perSource?: boolean } = {},
+  ): { sample: Sample; comparable: boolean } {
+    const { fresh = false, coarse = false, perSource = false } = options;
+    const hadSamples = this.samples.length > 0;
+    let comparable: boolean;
+    if (perSource) {
+      comparable = !fresh && this.raw.size > 0;
+      const nextRaw = new Map(this.raw);
+      const shifted = new Map(this.shifted);
       for (const [id, now] of raw) {
-        const stood = this.shifted.get(id) ?? { tokens: 0, output: 0, cost: 0 };
-        this.shifts.set(id, { tokens: stood.tokens - now.tokens, output: stood.output - now.output, cost: stood.cost - now.cost });
+        const before = this.raw.get(id);
+        const decreased = !!before && (now.tokens < before.tokens - 0.5 || now.output < before.output - 0.5 || now.cost < before.cost - 1e-9);
+        if (fresh || !before || decreased) {
+          const stood = this.shifted.get(id) ?? { tokens: 0, output: 0, cost: 0 };
+          this.shifts.set(id, { tokens: stood.tokens - now.tokens, output: stood.output - now.output, cost: stood.cost - now.cost });
+        }
+        nextRaw.set(id, now);
+        const by = this.shifts.get(id)!;
+        shifted.set(id, { tokens: now.tokens + by.tokens, output: now.output + by.output, cost: now.cost + by.cost });
       }
+      this.raw = nextRaw;
+      this.shifted = shifted;
+    } else {
+      comparable = !fresh && this.raw.size > 0 && raw.size === this.raw.size && [...raw].every(([id, now]) => {
+        const before = this.raw.get(id);
+        return !!before && now.tokens >= before.tokens - 0.5 && now.output >= before.output - 0.5 && now.cost >= before.cost - 1e-9;
+      });
+      if (!comparable) {
+        for (const [id, now] of raw) {
+          const stood = this.shifted.get(id) ?? { tokens: 0, output: 0, cost: 0 };
+          this.shifts.set(id, { tokens: stood.tokens - now.tokens, output: stood.output - now.output, cost: stood.cost - now.cost });
+        }
+      }
+      // A source missing from this reading keeps where its line stood.
+      const shifted = new Map(this.shifted);
+      for (const [id, now] of raw) {
+        const by = this.shifts.get(id)!;
+        shifted.set(id, { tokens: now.tokens + by.tokens, output: now.output + by.output, cost: now.cost + by.cost });
+      }
+      this.raw = raw;
+      this.shifted = shifted;
     }
-    // A source missing from this reading keeps where its line stood.
-    const shifted = new Map(this.shifted);
-    for (const [id, now] of raw) {
-      const by = this.shifts.get(id)!;
-      shifted.set(id, { tokens: now.tokens + by.tokens, output: now.output + by.output, cost: now.cost + by.cost });
-    }
-    this.raw = raw;
-    this.shifted = shifted;
-    const sum = (key: keyof Part) => [...shifted.values()].reduce((s, part) => s + part[key], 0);
+    const sum = (key: keyof Part) => [...this.shifted.values()].reduce((s, part) => s + part[key], 0);
     const sample: Sample = { at, total: sum('tokens'), output: sum('output'), cost: sum('cost'),
-      parts: Object.fromEntries([...shifted].map(([id, part]) => [id, part.tokens])),
-      outputs: Object.fromEntries([...shifted].map(([id, part]) => [id, part.output])) };
-    if (!comparable || !this.samples.length) this.offset = LiveFeed.latest(dashboard) - sample.total;
-    if (!comparable && this.samples.length) sample.cut = true;
-    else if (coarse && this.samples.length) sample.coarse = true;
+      parts: Object.fromEntries([...this.shifted].map(([id, part]) => [id, part.tokens])),
+      outputs: Object.fromEntries([...this.shifted].map(([id, part]) => [id, part.output])) };
+    if ((!comparable || (perSource && fresh)) && hadSamples) sample.cut = true;
+    else if (coarse && hadSamples) sample.coarse = true;
     this.keep(sample, at);
+    return { sample, comparable };
   }
 
   /** The computer's last minutes, before the readings to come: each as a dashboard of `template`'s tools (on this

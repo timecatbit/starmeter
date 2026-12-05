@@ -78,7 +78,8 @@ impl Reporter {
                         cost = Some(cost.unwrap_or(0.0) + c);
                     }
                 }
-                let mut today = object! {"day"=>day.as_str(), "end"=>moment, "tokens"=>tokens, "requests"=>requests, "costUsd"=>cost, "outputTokens"=>outputs.values().sum::<i64>()};
+                let outputs_obj: Object = outputs.iter().map(|(k, &v)| (k.clone(), Json::from(v))).collect();
+                let mut today = object! {"day"=>day.as_str(), "end"=>moment, "tokens"=>tokens, "requests"=>requests, "costUsd"=>cost, "outputTokens"=>outputs.values().sum::<i64>(), "outputs"=>outputs_obj};
                 if let Some(start) = bundle.get("start").and_then(Json::number).filter(|s| s.is_finite() && *s > 0.0) {
                     today.insert("start", start);
                     today.insert("dayEnd", crate::range_usage::next_local_midnight(start, &zone));
@@ -146,5 +147,31 @@ impl Reporter {
             );
         }
         Ok(Instruction { next, send_usage: reply.get("sendUsage").and_then(Json::as_bool).unwrap_or(false) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heartbeat_today_includes_per_tool_outputs_map() {
+        let mut outputs = BTreeMap::new();
+        outputs.insert("claude".to_string(), 1200_i64);
+        outputs.insert("codex".to_string(), 450_i64);
+        let outputs_obj: Object = outputs.iter().map(|(k, &v)| (k.clone(), Json::from(v))).collect();
+        let today = object! {
+            "day" => "2026-12-05",
+            "end" => 1_760_000_000.0,
+            "tokens" => 12_000_i64,
+            "requests" => 4_i64,
+            "costUsd" => 0.42,
+            "outputTokens" => outputs.values().sum::<i64>(),
+            "outputs" => outputs_obj,
+        };
+        assert_eq!(today.get("outputTokens").and_then(Json::integer), Some(1650));
+        let map = today.get("outputs").and_then(Json::as_object).expect("outputs object");
+        assert_eq!(map.get("claude").and_then(Json::integer), Some(1200));
+        assert_eq!(map.get("codex").and_then(Json::integer), Some(450));
     }
 }

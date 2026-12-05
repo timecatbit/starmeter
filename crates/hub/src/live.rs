@@ -122,6 +122,7 @@ pub struct HeartbeatPacket {
     pub output_rate: f64,
     pub tool_rates: BTreeMap<String, f64>,
     pub today: Option<TodaySummary>,
+    pub today_outputs: BTreeMap<String, i64>,
     pub today_sample_at: Option<f64>,
     pub usage_rev: Option<String>,
     /// `Some(true)` = supports & allows live; `Some(false)` = new protocol but live disabled or unsupported (e.g. SwiftBar);
@@ -211,6 +212,8 @@ struct RateSample {
     device: String,
     rate: f64,
     tools: BTreeMap<String, f64>,
+    output: Option<i64>,
+    outputs: BTreeMap<String, i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -466,7 +469,7 @@ impl LiveState {
 
         let mut events_to_push: Vec<(String, String, &'static str, Vec<String>)> = Vec::new();
 
-        let (next, mode, send_usage, persist_db, sample_rate, sample_tools) = {
+        let (next, mode, send_usage, persist_db, sample_rate, sample_tools, sample_output, sample_outputs) = {
             let dev = self.devices.entry(pkt.device_id.clone()).or_insert_with(|| DeviceLive {
                 id: pkt.device_id.clone(),
                 name: pkt.name.clone(),
@@ -537,6 +540,8 @@ impl LiveState {
             dev.output_rate = if pkt.output_rate.is_finite() { pkt.output_rate.max(0.0) } else { 0.0 };
             dev.active_tools = pkt.active_tools;
             dev.tool_rates = pkt.tool_rates;
+            let mut sample_output: Option<i64> = None;
+            let mut sample_outputs: BTreeMap<String, i64> = BTreeMap::new();
             if let Some(today) = pkt.today {
                 let sample_at = clamp_sample_at(pkt.today_sample_at, now);
                 let older_same_day = dev.today.as_ref().is_some_and(|cur| {
@@ -544,6 +549,8 @@ impl LiveState {
                         && sample_at < dev.today_sample_at
                 });
                 if !older_same_day {
+                    sample_output = Some(today.output_tokens);
+                    sample_outputs = pkt.today_outputs;
                     dev.today = Some(today);
                     dev.today_at = now;
                     dev.today_sample_at = sample_at;
@@ -624,14 +631,14 @@ impl LiveState {
                 dev.last_db_write = now;
             }
 
-            (next, mode, send_usage, persist_db, dev.output_rate, dev.tool_rates.clone())
+            (next, mode, send_usage, persist_db, dev.output_rate, dev.tool_rates.clone(), sample_output, sample_outputs)
         };
 
         for (id, name, kind, tools) in events_to_push {
             self.push_event(now, &id, &name, kind, tools);
         }
 
-        // Record speed sample in the 5-minute ring buffer.
+        // Record speed + cumulative output sample in the 5-minute in-memory ring buffer (`HUB-CURVE-1`).
         self.sample_seq += 1;
         self.samples.push_back(RateSample {
             seq: self.sample_seq,
@@ -639,6 +646,8 @@ impl LiveState {
             device: pkt.device_id,
             rate: sample_rate,
             tools: sample_tools,
+            output: sample_output,
+            outputs: sample_outputs,
         });
         while self.samples.len() > MAX_SAMPLES
             || self.samples.front().is_some_and(|s| now - s.t > SAMPLE_RETENTION_SECS)
@@ -1041,13 +1050,23 @@ impl LiveState {
                     for (k, &v) in &s.tools {
                         tools_obj.insert(k.as_str(), v);
                     }
-                    object! {
+                    let mut pt = object! {
                         "t" => s.t,
                         "device" => s.device.as_str(),
                         "rate" => s.rate,
                         "tools" => tools_obj,
+                    };
+                    if let Some(output) = s.output {
+                        pt.insert("output", output);
                     }
-                    .into()
+                    if !s.outputs.is_empty() {
+                        let mut outputs_obj = Object::new();
+                        for (k, &v) in &s.outputs {
+                            outputs_obj.insert(k.as_str(), v);
+                        }
+                        pt.insert("outputs", outputs_obj);
+                    }
+                    pt.into()
                 })
                 .collect();
             out.insert(

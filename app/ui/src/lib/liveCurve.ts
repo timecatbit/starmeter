@@ -77,6 +77,33 @@ export function easeCeiling(shown: number, target: number, highest: number, dtMs
   return Math.abs(target - next) < target * 0.002 ? target : next;
 }
 
+/** Deterministic per-device colour for Hub fleet live curves (well-separated hues in dark and light themes). */
+export function deviceColour(id: string, dark: boolean): string {
+  let hash = 0;
+  for (const ch of id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  const hue = (Math.imul(hash, 137) >>> 0) % 360;
+  return dark ? `hsl(${hue}, 69%, 74%)` : `hsl(${hue}, 56%, 40%)`;
+}
+
+/** Generic live-chart data source accepted by `StageLiveChart` so single-machine web stage and Hub live share one chart. */
+export interface LiveChartSource {
+  feed: LiveFeed;
+  version: number;
+  working: boolean;
+  ready(): boolean;
+  names: Map<string, string>;
+  runningIds: Set<string>;
+  runningStarted?: Map<string, number>;
+  /** Extra series IDs to include in the legend/plot before they have non-zero output (e.g. online live devices). */
+  extraIds?: Iterable<string>;
+  /** Optional predicate filtering which series IDs appear as sub-lines & legend items (e.g. hiding `__total__` or non-live devices). */
+  legendFilter?: (id: string) => boolean;
+  /** Optional custom colour resolver per series ID (defaults to `toolColour`). */
+  colour?: (id: string, dark: boolean) => string;
+  /** Recent landing events triggering drop/ripple/spark feedback on the curve tip. */
+  landings?: { id: string; tokens: number; at: number }[];
+}
+
 /** Builds the `ToolLine[]` array expected by `drawLines()` (`liveLines.ts`) from per-tool point series and running state. */
 export function buildToolLines(
   series: { id: string; points: Point[] }[],
@@ -84,12 +111,13 @@ export function buildToolLines(
   runningSet: ReadonlySet<string>,
   startedAt: (id: string) => number | undefined,
   xOf: (at: number) => number,
+  colourOf: (id: string, dark: boolean) => string = toolColour,
 ): ToolLine[] {
   return series.map((tool) => {
     const began = startedAt(tool.id);
     return {
       ...tool,
-      colour: toolColour(tool.id, dark),
+      colour: colourOf(tool.id, dark),
       running: runningSet.has(tool.id),
       startedX: began !== undefined ? xOf(began) : undefined,
     };

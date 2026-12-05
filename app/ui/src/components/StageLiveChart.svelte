@@ -12,17 +12,21 @@
   import { style } from '../lib/style.svelte';
   import { t } from '../lib/i18n.svelte';
   import { rateText } from '../lib/live';
-  import { buildTimeGrid, buildToolLines, easeCeiling, evaluateRates, stickyRateCeiling } from '../lib/liveCurve';
+  import { buildTimeGrid, buildToolLines, easeCeiling, evaluateRates, stickyRateCeiling, type LiveChartSource } from '../lib/liveCurve';
   import { drawLines, gridLine, LINE } from '../lib/liveLines';
   import { LIVE_SPAN, type PhoneLive } from '../lib/phoneLive.svelte';
   import { legendName, tokens } from '../lib/format';
   import { panel } from '../lib/ui.svelte';
 
-  let { live, height, legendHeight = $bindable(0) }: {
-    live: PhoneLive; height: number;
+  let { live, source, height, legendHeight = $bindable(0) }: {
+    live?: PhoneLive;
+    source?: LiveChartSource;
+    height: number;
     /** The legend's height over the curve, for the monitor to give the curve its room under it. */
     legendHeight?: number;
   } = $props();
+
+  const colourOf = $derived(source?.colour ?? toolColour);
 
   /** The lines named: the total's, then each tool's as drawn (the busiest first). */
   let named = $state<{ id: string; name: string; idle: boolean }[]>([]);
@@ -60,23 +64,48 @@
   const SPARK = 1100;
   const DROP = 650, RIPPLE = 700, RISE = 1700;
 
+  let lastLandingAt = 0;
+
   $effect(() => {
-    void live.version;
+    void (source ? source.version : live?.version);
     untrack(() => {
-      const feed = live.feed, samples = feed.samples, now = Date.now();
+      const src = source;
+      const feed = src ? src.feed : live?.feed;
+      if (!feed) return;
+      const samples = feed.samples, now = Date.now();
+      const filter = src?.legendFilter;
+      const keep = (id: string) => (!filter || filter(id));
       const seen = new Set<string>();
-      for (const s of samples) for (const id of Object.keys(s.outputs ?? {})) seen.add(id);
+      for (const s of samples) for (const id of Object.keys(s.outputs ?? {})) if (keep(id)) seen.add(id);
       const runningNow = new Set<string>();
       const startedNow = new Map<string, number>();
-      const countedIds = new Set((live.dashboard?.providers ?? []).filter((p) => p.available && p.summaryIncluded !== false).map((p) => p.id));
-      for (const s of live.sessions) {
-        if (s.running && s.tool) {
-          runningNow.add(s.tool);
-          const began = s.began ?? runningStarted.get(s.tool) ?? now;
-          const prev = startedNow.get(s.tool);
-          startedNow.set(s.tool, prev !== undefined ? Math.min(prev, began) : began);
-          if (countedIds.has(s.tool)) seen.add(s.tool);
+      let names: Map<string, string>;
+      let landings: { id: string; tokens: number; at: number }[] = [];
+      if (src) {
+        for (const id of src.extraIds ?? []) if (keep(id)) seen.add(id);
+        for (const id of src.runningIds) {
+          if (!keep(id)) continue;
+          runningNow.add(id);
+          startedNow.set(id, src.runningStarted?.get(id) ?? runningStarted.get(id) ?? now);
         }
+        names = src.names;
+        landings = (src.landings ?? []).filter((l) => l.at > lastLandingAt);
+        for (const l of landings) if (l.at > lastLandingAt) lastLandingAt = l.at;
+      } else if (live) {
+        const countedIds = new Set((live.dashboard?.providers ?? []).filter((p) => p.available && p.summaryIncluded !== false).map((p) => p.id));
+        for (const s of live.sessions) {
+          if (s.running && s.tool) {
+            runningNow.add(s.tool);
+            const began = s.began ?? runningStarted.get(s.tool) ?? now;
+            const prev = startedNow.get(s.tool);
+            startedNow.set(s.tool, prev !== undefined ? Math.min(prev, began) : began);
+            if (countedIds.has(s.tool)) seen.add(s.tool);
+          }
+        }
+        names = new Map((live.dashboard?.providers ?? []).map((p) => [p.id, legendName(p)]));
+        landings = live.landings;
+      } else {
+        names = new Map();
       }
       runningIds = runningNow;
       runningStarted = startedNow;
@@ -93,8 +122,7 @@
       const evaluated = evaluateRates(feed, times, ids, AHEAD);
       totals = evaluated.totals;
       rates = evaluated.toolRates.map((tool) => tool.values);
-      // Named in the legend; a tool that wrote nothing in these minutes quieter there unless it has a running session.
-      const names = new Map((live.dashboard?.providers ?? []).map((p) => [p.id, legendName(p)]));
+      // Named in the legend; a tool/device that wrote nothing in these minutes quieter there unless actively running.
       const next = ids.map((id, k) => ({ id, name: names.get(id) ?? id, idle: !runningIds.has(id) && rates[k].every((r) => r <= 0.05) }));
       const key = (list: typeof named) => list.map((n) => `${n.id}${n.name}${n.idle}`).join();
       if (key(next) !== key(named)) named = next;
@@ -106,7 +134,7 @@
       }
       highest = visibleHighest;
       top = stickyRateCeiling(top, visibleHighest, 4);
-      for (const landing of live.landings) {
+      for (const landing of landings) {
         drops.push({ id: landing.id, tokens: landing.tokens, born: now });
         for (let i = 0; i < 4; i++) sparks.push({ id: landing.id, born: now + DROP, dx: (Math.random() - 0.5) * 26, rise: 18 + Math.random() * 22, size: 1.2 + Math.random() * 0.9 });
       }
@@ -203,9 +231,11 @@
     ctx.font = `9.5px ${faces.text}`;
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'left';
+    const isReady = source ? source.ready() : !!live?.ready();
+    const isWorking = source ? source.working : live?.state === 'working';
     // The top's round target rate over its line, once there is a speed to scale (using `top` instead of `shownTop`
     // keeps the axis label calm instead of spinning through intermediate integers during easing).
-    if (live.ready()) ctx.fillText(`${rateText(top)} Token/s`, 0, y(shownTop) - 4);
+    if (isReady) ctx.fillText(`${rateText(top)} Token/s`, 0, y(shownTop) - 4);
     const ago = Math.round(span / 60_000);
     ctx.fillText(t('{n} 分钟前', { n: ago }), 0, H - 3);
     ctx.textAlign = 'right';
@@ -234,7 +264,7 @@
       } : undefined;
       drawn = drawLines(ctx, {
         total: line(totals), base, plotTop: padTop, totalColour: total, areaColour: summaryColour(panel.dark), dark: panel.dark,
-        tools: buildToolLines(ids.map((id, k) => ({ id, points: line(rates[k]) })), panel.dark, runningIds, (id) => runningStarted.get(id), x),
+        tools: buildToolLines(ids.map((id, k) => ({ id, points: line(rates[k]) })), panel.dark, runningIds, (id) => runningStarted.get(id), x, colourOf),
         // Starlight on the total at night; by day and by hand, none.
         glow: !sketch && panel.dark ? 'rgba(196, 216, 255, 0.7)' : null, again, now, still,
       });
@@ -256,14 +286,14 @@
           if (age < 0 || age >= SPARK) continue;
           const k = ease(age / SPARK);
           ctx.globalAlpha = 0.85 * (1 - age / SPARK);
-          ctx.fillStyle = toolColour(s.id, panel.dark);
+          ctx.fillStyle = colourOf(s.id, panel.dark);
           ctx.beginPath(); ctx.arc(ex + s.dx * k, ey - s.rise * k, s.size, 0, Math.PI * 2); ctx.fill();
         }
         ctx.globalAlpha = 1;
         // The requests landing: each falls onto the end, ripples, and says what it added as it rises away.
         let lift = 0;
         for (const d of drops) {
-          const age = now - d.born, colour = toolColour(d.id, panel.dark);
+          const age = now - d.born, colour = colourOf(d.id, panel.dark);
           if (age < DROP) {
             const fy = padTop - 6 + (ey - padTop + 6) * bounce(age / DROP);
             ctx.fillStyle = colour;
@@ -306,7 +336,7 @@
     const moving = drops.some((d) => now - d.born < DROP + RISE) || sparks.some((s) => now - s.born < SPARK) || shownTop !== top || waitingActive;
     if (moving) queue();
     // Resting on a completely flat zero line: nothing changes between readings, so stop idle redraws until the next reading (R10-12).
-    else if (highest > 0 || live.state === 'working' || runningIds.size > 0) later = setTimeout(queue, Math.min(1000, Math.max(33, (span / Math.max(1, right)) * 0.5)));
+    else if (highest > 0 || isWorking || runningIds.size > 0) later = setTimeout(queue, Math.min(1000, Math.max(33, (span / Math.max(1, right)) * 0.5)));
   }
 </script>
 
@@ -315,7 +345,7 @@
     <!-- What each line is: the total's, then each tool's in its colour. -->
     <ul class="legend" bind:offsetHeight={legendHeight}>
       <li><span class="swatch total"></span>{t('总量')}</li>
-      {#each named as n (n.id)}<li class:idle={n.idle}><span class="swatch" style:background={toolColour(n.id, panel.dark)}></span>{n.name}</li>{/each}
+      {#each named as n (n.id)}<li class:idle={n.idle}><span class="swatch" style:background={colourOf(n.id, panel.dark)}></span>{n.name}</li>{/each}
     </ul>
   {/if}
   <div class="plot" role="img" aria-label={t('实时用量图')} data-tap="beam">
