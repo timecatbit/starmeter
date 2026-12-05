@@ -51,7 +51,12 @@
     // New figures are taken for a new range, and while the range's figures are still coming in (a source read late,
     // a gateway's share settled): only the live readings' rising numbers leave the picture as it is.
     const before = untrack(() => frozen);
-    if (next.rangeKey === before.rangeKey && shape(next) === shape(before)) return;
+    if (
+      next.rangeKey === before.rangeKey
+      && next.deviceScope === before.deviceScope
+      && next.deviceName === before.deviceName
+      && shape(next) === shape(before)
+    ) return;
     frozen = $state.snapshot(next) as Dashboard;
     // New figures: the pictures drawn from the last ones are spent (back on a range seen before, its figures may have
     // grown since), all but the one on screen, which stays until the new one is drawn.
@@ -165,7 +170,10 @@
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   });
   const styleName = $derived(shareStyles.find((s) => s.key === style)?.name ?? '');
-  const fileName = $derived(`Starmeter ${frozen.date} ${styleName}.png`);
+  const scopedDevice = $derived(frozen.deviceScope && frozen.deviceScope !== 'all' ? frozen.deviceName?.trim() || '' : '');
+  const fileName = $derived(
+    scopedDevice ? `Starmeter ${scopedDevice} ${frozen.date} ${styleName}.png` : `Starmeter ${frozen.date} ${styleName}.png`,
+  );
 
   function settle(op: 'copy' | 'save', ok: boolean) {
     clearTimeout(resultTimer);
@@ -234,11 +242,11 @@
     onmousedown={grabWindow}></div>
   <span class="back"><HintButton icon="chevron.left" size={17} hint={t('返回')} label={t('返回')} onclick={onback} /></span>
   <span class="page-glyph"><Icon name="square.and.arrow.up" size={17} system /></span>
-  <h2 class="title">{t('分享用量图')}<span class="range">{frozen.rangeLabel}</span></h2>
+  <h2 class="title">{t('分享用量图')}{#if scopedDevice}<span class="range">{scopedDevice}</span>{/if}<span class="range">{frozen.rangeLabel}</span></h2>
   <span class="rule"></span>
   <div class="body">
     <Scroller onswipeback={onback}>
-      <div class="sheet" bind:this={sheet}>
+      <div class="sheet" data-device={scopedDevice} bind:this={sheet}>
       <div class="stage" bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}>
         {#if picture && thumb.width}
           <img src={picture.url} alt={t('{style}风格的用量图预览', { style: t(shareStyles.find((s) => s.key === drawnStyle)?.name ?? '') })} width={thumb.width} height={thumb.height} />
