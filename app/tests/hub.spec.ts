@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import demo from '../ui/fixtures/default.json' with { type: 'json' };
+import { cutWords } from './textFits';
 
 type MockDevice = {
   id: string;
@@ -229,11 +230,12 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   await page.goto('/#l=zh');
 
   // 1. Home page (`#`): NO device filter chips beside 统计, NO selected highlight on device rows, friendly chip names.
-  await expect(page.locator('.machine strong')).toHaveText(['Desktop', 'Legacy', 'Server']);
+  await expect(page.locator('.device-row .dev-name')).toHaveText(['Desktop', 'Legacy', 'Server']);
   await expect(page.locator('.device-chips')).toHaveCount(0);
-  await expect(page.locator('.machine.selected')).toHaveCount(0);
-  await expect(page.locator('.machine .meta').first()).toContainText('Apple 芯片');
-  await expect(page.locator('.machine .meta').nth(2)).toContainText('x64');
+  await expect(page.locator('.device-row.selected')).toHaveCount(0);
+  await expect(page.locator('.device-row').first()).toContainText('Apple 芯片');
+  await expect(page.locator('.device-row').nth(2)).toContainText('x64');
+  await expect(page.locator('.device-row').first()).toHaveAttribute('href', '#device=Desktop');
   expect(h.calls[0].get('watch')).toBe('0');
   expect(h.calls[0].get('fresh')).toBe('1');
   expect(h.calls[0].has('device')).toBe(false);
@@ -241,21 +243,21 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   expect(h.snapshots[0].device).toBeNull();
   expect(await page.title()).toBe('Starmeter Hub');
 
-  // Scroll Home down, then open Desktop -> `#device=Desktop` at scroll 0.
+  // Scroll Home down while keeping the 3rd device row visible, then click it -> `#device=Server` at scroll 0.
   await page.evaluate(() => {
     const el = document.querySelector<HTMLElement>('.stage .scroll')!;
-    el.scrollTop = 260;
+    el.scrollTop = 140;
   });
   const savedHomeScroll = await page.evaluate(() => document.querySelector<HTMLElement>('.stage .scroll')!.scrollTop);
   expect(savedHomeScroll).toBeGreaterThan(100);
 
-  await page.locator('.machine').first().click();
-  await expect(page).toHaveURL(/#l=zh&device=Desktop$|#device=Desktop/);
-  expect(await page.title()).toBe('Desktop · Starmeter Hub');
-  await expect(page.locator('.device-header h1')).toContainText('Desktop');
+  await page.locator('.device-row').nth(2).click();
+  await expect(page).toHaveURL(/#l=zh&device=Server$|#device=Server/);
+  expect(await page.title()).toBe('Server · Starmeter Hub');
+  await expect(page.locator('.device-header h1')).toContainText('Server');
   await expect(page.locator('.device-header .back-btn')).toContainText('设备');
   // Device page purity: NO 查看实时, NO 查看统计, NO fleet list, NO device chips, top bar says Hub 已连接 (not X/Y 在线).
-  await expect(page.locator('.machine')).toHaveCount(0);
+  await expect(page.locator('.device-row')).toHaveCount(0);
   await expect(page.locator('.device-chips')).toHaveCount(0);
   await expect(page.getByText('查看设备实时状态')).toHaveCount(0);
   await expect(page.getByText('查看统计')).toHaveCount(0);
@@ -266,15 +268,15 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   await expect(page.locator('.stats-title')).toHaveText('用量');
   await expect(page.locator('.plans-head').first()).toContainText('这台设备的订阅与服务');
   await expect(page.locator('.share-btn')).toBeVisible();
-  // Device page polls status with watch=1&device=Desktop and fetches device snapshot.
+  // Device page polls status with watch=1&device=Server and fetches device snapshot.
   await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
-  expect(h.calls.at(-1)?.get('device')).toBe('Desktop');
-  await expect.poll(() => h.snapshots.some((s) => s.device === 'Desktop')).toBe(true);
+  expect(h.calls.at(-1)?.get('device')).toBe('Server');
+  await expect.poll(() => h.snapshots.some((s) => s.device === 'Server')).toBe(true);
   expect(await page.evaluate(() => document.querySelector<HTMLElement>('.stage .scroll')!.scrollTop)).toBe(0);
 
   // Return via ‹ 设备 -> restores Home scroll position and drops watch=1!
   await page.locator('.device-header .back-btn').click();
-  await expect(page.locator('.machine')).toHaveCount(3);
+  await expect(page.locator('.device-row')).toHaveCount(3);
   await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('0');
   await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>('.stage .scroll')!.scrollTop))
     .toBeGreaterThanOrEqual(savedHomeScroll - 20);
@@ -302,7 +304,9 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   expect(h.snapshots.length).toBe(snapCountBeforeLive);
 
   // Click device from Fleet Live -> `#device=Desktop&from=live`, Back says ‹ 实时 and returns to Live.
-  await page.locator('.details .list button.row', { hasText: 'Desktop' }).click();
+  const liveDesktopRow = page.locator('.details .list a.device-row', { hasText: 'Desktop' });
+  await expect(liveDesktopRow).toHaveAttribute('href', '#device=Desktop&from=live');
+  await liveDesktopRow.click();
   await expect(page).toHaveURL(/device=Desktop/);
   await expect(page).toHaveURL(/from=live/);
   await expect(page.locator('.device-header .back-btn')).toContainText('实时');
@@ -716,15 +720,15 @@ test('authentication gate, hash token stripping, and Hub unreachable dimming (UX
   await page.locator('.login button').click();
   await expect(page.locator('.device-header h1')).toContainText('Desktop');
 
-  // Hub becomes unreachable -> keeps old data dimmed, shows red status banner, stops claiming "Just now".
+  // Hub becomes unreachable -> keeps old data dimmed, shows red status banner, stops claiming "Just now" or live pills.
   await page.goto('/#l=en');
-  await expect(page.locator('.machine')).toHaveCount(3);
+  await expect(page.locator('.device-row')).toHaveCount(3);
   h.down = true;
   await page.clock.install();
   await page.clock.runFor(5200);
   await expect(page.locator('header.bar .health.bad')).toContainText('Hub unreachable');
-  await expect(page.locator('.machines.stale')).toBeVisible();
-  await expect(page.locator('.machine .seen')).toHaveCount(0);
+  await expect(page.locator('.fleet-wrap.stale')).toBeVisible();
+  await expect(page.getByText('Just now')).toHaveCount(0);
 });
 
 for (const width of [320, 390, 768, 1240, 1440]) {
@@ -745,7 +749,7 @@ for (const width of [320, 390, 768, 1240, 1440]) {
 
       // Home page
       await page.goto(`/#l=${langKey}`);
-      await expect(page.locator('.machine')).toHaveCount(3);
+      await expect(page.locator('.device-row')).toHaveCount(3);
       const homeOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       expect(homeOverflow, `home overflow ${width} ${langKey}`).toBeLessThanOrEqual(1);
       if (width >= 1000) {
@@ -894,7 +898,7 @@ test('HUB-NAV-4: device share picture includes disambiguated deviceName while Ho
   // Home share sheet stays unchanged (no device badge).
   await page.locator('.share-page .back button').click();
   await page.locator('.device-header .back-btn').click();
-  await expect(page.locator('.machine')).toHaveCount(2);
+  await expect(page.locator('.device-row')).toHaveCount(2);
   await page.locator('.share-btn').click();
   await expect(page.locator('.share-page .sheet')).toHaveAttribute('data-device', '');
   await expect(page.locator('.share-page .title')).not.toContainText('MacBook');
@@ -918,7 +922,7 @@ test('HUB-TEST-1: returning to Home before a slow device snapshot arrives restor
     await route.abort().catch(() => {});
   });
   try {
-    await page.locator('.machine').first().click();
+    await page.locator('.device-row').first().click();
     await deviceRequest;
     await page.locator('.device-header .back-btn').click();
     await expect(chart).toBeVisible();
@@ -985,7 +989,7 @@ test('HUB-TEST-1: password auth, disabled live, dark default, and look switcher 
   // Default Hub look is dark; Live tab hidden because liveInterval === 0.
   await expect(page.locator('.hub.night')).toBeVisible();
   await expect(page.locator('nav button')).toHaveCount(1);
-  await expect(page.locator('.machine')).toHaveCount(3);
+  await expect(page.locator('.device-row')).toHaveCount(3);
 
   // Switch looks via toolbar menu (dark -> light -> sketch -> dark) across languages and widths.
   for (const [width, langKey, lightLabel, sketchLabel, darkLabel] of [
@@ -1006,4 +1010,483 @@ test('HUB-TEST-1: password auth, disabled live, dark default, and look switcher 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow, `auth+look overflow ${width} ${langKey}`).toBeLessThanOrEqual(1);
   }
+});
+
+test('HUB-ROW-1: full-width table above stats, first-screen visibility, column alignment across 1/3/10/24 devices, and collapse persistence', async ({ page }) => {
+  const h = await hub(page, {
+    devices: (now, todayDay) => Array.from({ length: h.deviceCount }, (_, i) => ({
+      id: `dev-${String(i + 1).padStart(2, '0')}`,
+      name: i === 0 ? 'Alpha Workstation' : `Node ${String(i + 1).padStart(2, '0')}`,
+      os: i % 2 === 0 ? 'macos' : 'linux',
+      arch: i % 2 === 0 ? 'aarch64' : 'x86_64',
+      version: '6.0.42',
+      online: i % 4 !== 3,
+      lastSeen: i % 4 === 3 ? now - 3600 : now,
+      lastUsage: now - 30,
+      state: i % 6 === 0 ? 'working' : 'idle',
+      runningSessions: i % 6 === 0 ? 2 : 0,
+      activeTools: i % 6 === 0 ? ['claude', 'codex'] : [],
+      outputRate: i % 6 === 0 ? 12.8 + i : 0,
+      next: 10,
+      live: 'on',
+      today: { day: todayDay, tokens: 120_000 + i * 5000, outputTokens: 2000, requests: 14 + i, costUsd: 1.42 + i * 0.25 },
+    })),
+  });
+
+  // 1. Desktop 1440x900: Devices visible on first screen, full-width above .stats, columns aligned within <= 1px for 1, 3, 10, 24.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const count of [1, 3, 10, 24]) {
+    h.deviceCount = count;
+    await page.goto('/#l=zh');
+    await page.reload();
+    const expectedShown = Math.min(count, 10);
+    await expect(page.locator('.fleet-table a.device-row')).toHaveCount(expectedShown);
+    await expect(page.locator('.fleet-head-row')).toHaveAttribute('aria-hidden', 'true');
+
+    // First-screen & full-width placement BEFORE .stats.
+    const layoutInfo = await page.evaluate(() => {
+      const fleet = document.querySelector('.hub-fleet')!.getBoundingClientRect();
+      const stats = document.querySelector('.stats')!.getBoundingClientRect();
+      const table = document.querySelector('.fleet-table')!.getBoundingClientRect();
+      return {
+        fleetTop: fleet.top,
+        fleetBottom: fleet.bottom,
+        statsTop: stats.top,
+        tableWidth: table.width,
+        statsWidth: stats.width,
+      };
+    });
+    expect(layoutInfo.fleetTop, `count=${count} first screen top`).toBeLessThan(900);
+    expect(layoutInfo.fleetBottom, `count=${count} fleet above stats`).toBeLessThanOrEqual(layoutInfo.statsTop + 1);
+    expect(Math.abs(layoutInfo.tableWidth - layoutInfo.statsWidth), `count=${count} full width`).toBeLessThanOrEqual(2);
+
+    // Column left/right edge alignment between header and EVERY row <= 1px.
+    const maxEdgeDiff = await page.evaluate(() => {
+      const headCols = [...document.querySelectorAll<HTMLElement>('.fleet-head-row > span')].filter((el) => getComputedStyle(el).display !== 'none');
+      const rows = [...document.querySelectorAll<HTMLElement>('.fleet-table > a.device-row')];
+      let worst = 0;
+      for (const row of rows) {
+        const cols = [...row.children].filter((el) => getComputedStyle(el as HTMLElement).display !== 'none') as HTMLElement[];
+        if (cols.length !== headCols.length) return 999;
+        for (let i = 0; i < headCols.length; i++) {
+          const hr = headCols[i].getBoundingClientRect();
+          const rr = cols[i].getBoundingClientRect();
+          worst = Math.max(worst, Math.abs(hr.left - rr.left), Math.abs(hr.right - rr.right));
+        }
+      }
+      return worst;
+    });
+    expect(maxEdgeDiff, `column alignment error for ${count} devices`).toBeLessThanOrEqual(1);
+
+    // 24 devices: collapsed to 10 with hidden working count -> expand shows all 24 -> reload persists expanded -> collapse back!
+    if (count === 24) {
+      // Indices 0..9 shown (working: 0, 6); indices 10..23 hidden (working: 12, 18 -> 2 hidden working).
+      const moreBtn = page.locator('.fleet-more');
+      await expect(moreBtn).toHaveText('查看全部 24 台 · 2 台在工作');
+      await moreBtn.click();
+      await expect(page.locator('.fleet-table a.device-row')).toHaveCount(24);
+      await expect(moreBtn).toHaveText('收起');
+
+      // Alignment still <= 1px with all 24 rows visible!
+      const expandedDiff = await page.evaluate(() => {
+        const headCols = [...document.querySelectorAll<HTMLElement>('.fleet-head-row > span')];
+        const rows = [...document.querySelectorAll<HTMLElement>('.fleet-table > a.device-row')];
+        let worst = 0;
+        for (const row of rows) {
+          const cols = [...row.children] as HTMLElement[];
+          for (let i = 0; i < headCols.length; i++) {
+            const hr = headCols[i].getBoundingClientRect();
+            const rr = cols[i].getBoundingClientRect();
+            worst = Math.max(worst, Math.abs(hr.left - rr.left), Math.abs(hr.right - rr.right));
+          }
+        }
+        return worst;
+      });
+      expect(expandedDiff, '24 expanded rows alignment').toBeLessThanOrEqual(1);
+
+      // Reload persists expanded state (`hub-fleet` in expanded.svelte.ts).
+      await page.reload();
+      await expect(page.locator('.fleet-table a.device-row')).toHaveCount(24);
+      await expect(page.locator('.fleet-more')).toHaveText('收起');
+
+      // Collapse again and verify persistence.
+      await page.locator('.fleet-more').click();
+      await expect(page.locator('.fleet-table a.device-row')).toHaveCount(10);
+      await page.reload();
+      await expect(page.locator('.fleet-table a.device-row')).toHaveCount(10);
+    }
+  }
+
+  // 2. Mobile 390x844: Devices visible on first screen above .stats, folds past 5, no header, 8px gap cards.
+  h.deviceCount = 8;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await expect(page.locator('.fleet-head-row')).toHaveCount(0);
+  await expect(page.locator('.fleet-cards a.device-row.compact')).toHaveCount(5);
+  await expect(page.locator('.fleet-more')).toHaveText('查看全部 8 台 · 1 台在工作');
+  const mobileBox = await page.evaluate(() => {
+    const fleet = document.querySelector('.hub-fleet')!.getBoundingClientRect();
+    const stats = document.querySelector('.stats')!.getBoundingClientRect();
+    const cards = [...document.querySelectorAll('.fleet-cards a.device-row.compact')].map((el) => el.getBoundingClientRect());
+    return {
+      fleetTop: fleet.top,
+      fleetBottom: fleet.bottom,
+      statsTop: stats.top,
+      gap: cards[1].top - cards[0].bottom,
+    };
+  });
+  expect(mobileBox.fleetTop).toBeLessThan(844);
+  expect(mobileBox.fleetBottom).toBeLessThanOrEqual(mobileBox.statsTop + 1);
+  expect(Math.abs(mobileBox.gap - 8)).toBeLessThanOrEqual(1);
+});
+
+test('HUB-ROW-1: all device row states, range independence, heading pill, and shared Live rows', async ({ page }) => {
+  const longName = 'MacBook-Pro-M4-Max-Engineering-Build-Workstation-Ultra-Long-Name';
+  const h = await hub(page, {
+    devices: (now, todayDay) => [
+      {
+        id: 'dev-working',
+        name: 'WorkMac',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 10,
+        state: 'working',
+        runningSessions: 2,
+        activeTools: ['claude', 'codex'],
+        outputRate: 12.8,
+        next: 10,
+        live: 'on',
+        today: { day: todayDay, tokens: 321_000, outputTokens: 5000, requests: 28, costUsd: 4.56 },
+      },
+      {
+        id: 'dev-idle',
+        name: 'IdleBox',
+        os: 'linux',
+        arch: 'x86_64',
+        version: '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 30,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 10,
+        live: 'on',
+        today: { day: todayDay, tokens: 12_000, outputTokens: 400, requests: 3, costUsd: 0.12 },
+      },
+      {
+        id: 'dev-off-today',
+        name: 'OffToday',
+        os: 'macos',
+        arch: 'x86_64',
+        version: '6.0.42',
+        online: false,
+        lastSeen: now - 600,
+        lastUsage: now - 600,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 10,
+        live: 'off',
+        today: { day: todayDay, tokens: 5000, outputTokens: 100, requests: 2, costUsd: 0.05 },
+      },
+      {
+        id: 'dev-off-old',
+        name: 'OffEarlier',
+        os: 'windows',
+        arch: 'x86_64',
+        version: '6.0.42',
+        online: false,
+        lastSeen: now - 3 * 86400,
+        lastUsage: now - 3 * 86400,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 10,
+        live: 'off',
+      },
+      {
+        id: 'dev-legacy',
+        name: 'LegacyNode',
+        os: 'linux',
+        arch: 'arm64',
+        version: '6.0.30',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 60,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 10,
+        live: 'unsupported',
+      },
+      {
+        id: 'dev-dup-1',
+        name: 'MacBook',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 60,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 10,
+        live: 'on',
+        today: { day: todayDay, tokens: 8000, outputTokens: 200, requests: 4, costUsd: 0.08 },
+      },
+      {
+        id: 'dev-dup-2',
+        name: 'MacBook',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: 0,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 10,
+        live: 'on',
+      },
+      {
+        id: 'dev-long',
+        name: longName,
+        os: 'linux',
+        arch: 'x86_64',
+        version: '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 20,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 10,
+        live: 'on',
+        today: { day: todayDay, tokens: 90_000, outputTokens: 900, requests: 9, costUsd: 0.99 },
+      },
+    ],
+    dashboardOverride: (params) => {
+      const r = params.get('range') ?? 'today';
+      return {
+        deviceList: [
+          { id: 'dev-working', name: 'WorkMac', online: true, fresh: true, tokens: r === '7d' ? 9_999_999 : 321_000, requests: r === '7d' ? 999 : 28, costUsd: r === '7d' ? 99.99 : 4.56, todayHours: Array.from({ length: 24 }, (_, idx) => (idx === 10 ? 2000 : 0)) },
+          { id: 'dev-idle', name: 'IdleBox', online: true, fresh: true, tokens: 12_000, requests: 3, costUsd: 0.12, todayHours: Array.from({ length: 24 }, () => 0) },
+          { id: 'dev-off-today', name: 'OffToday', online: false, fresh: true, tokens: 5000, requests: 2, costUsd: 0.05, todayHours: Array.from({ length: 24 }, () => 0) },
+          { id: 'dev-off-old', name: 'OffEarlier', online: false, fresh: false, tokens: 0, requests: 0, costUsd: null, todayHours: [] },
+          { id: 'dev-legacy', name: 'LegacyNode', online: true, fresh: true, tokens: 0, requests: 0, costUsd: null, todayHours: [] },
+          { id: 'dev-dup-1', name: 'MacBook (a1b2c3)', online: true, fresh: true, tokens: 8000, requests: 4, costUsd: 0.08, todayHours: [] },
+          { id: 'dev-dup-2', name: 'MacBook (d4e5f6)', online: true, fresh: false, tokens: 0, requests: 0, costUsd: null, todayHours: [] },
+          { id: 'dev-long', name: longName, online: true, fresh: true, tokens: 90_000, requests: 9, costUsd: 0.99, todayHours: [] },
+        ],
+      };
+    },
+  });
+  h.live = true;
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh');
+  await expect(page.locator('.fleet-table a.device-row')).toHaveCount(8);
+
+  // Heading pill matches Hub Live wording: `{w} 工作中 · {on}/{total} 在线`.
+  await expect(page.locator('.fleet-head .fleet-pill')).toContainText('1 工作中 · 6/8 在线');
+
+  // Working row: `工作中` pill, `Claude · ChatGPT · 2 个会话`, `12.8 Token/s`, `$4.56`, `321.0K`, `28`.
+  const workRow = page.locator('a.device-row[href="#device=dev-working"]');
+  await expect(workRow.locator('.status-pill')).toHaveText('工作中');
+  await expect(workRow.locator('.status-detail')).toHaveText('Claude · ChatGPT · 2 个会话');
+  await expect(workRow.locator('.col-rate')).toHaveText('12.8 Token/s');
+  await expect(workRow.locator('.col-cost')).toHaveText('$4.56');
+  await expect(workRow.locator('.col-tokens')).toHaveText('321.0K');
+  await expect(workRow.locator('.col-req')).toHaveText('28');
+  await expect(workRow).toHaveAttribute('aria-label', /WorkMac.*工作中.*\$4\.56/);
+
+  // Online idle row: `在线` pill, NO follow-up sentence, NO `刚刚`, `0` rate.
+  const idleRow = page.locator('a.device-row[href="#device=dev-idle"]');
+  await expect(idleRow.locator('.status-pill')).toHaveText('在线');
+  await expect(idleRow.locator('.status-detail')).toHaveCount(0);
+  await expect(idleRow).not.toContainText('刚刚');
+  await expect(idleRow.locator('.col-rate')).toHaveText('0');
+
+  // Offline rows: `离线` pill, `上次在线 ...`, `—` rate; earlier day includes month/day date.
+  const offTodayRow = page.locator('a.device-row[href="#device=dev-off-today"]');
+  await expect(offTodayRow.locator('.status-pill')).toHaveText('离线');
+  await expect(offTodayRow.locator('.status-detail')).toContainText('上次在线');
+  await expect(offTodayRow.locator('.col-rate')).toHaveText('—');
+  const offOldRow = page.locator('a.device-row[href="#device=dev-off-old"]');
+  await expect(offOldRow.locator('.status-detail')).toHaveText(/上次在线 .*\d+.*:/);
+  await expect(offOldRow.locator('.col-cost')).toHaveText('—');
+  await expect(offOldRow.locator('.col-tokens')).toHaveText('—');
+  await expect(offOldRow.locator('.col-req')).toHaveText('—');
+
+  // Legacy (no `today`) and never-uploaded (`lastUsage = 0`) show `—` for today figures.
+  const legacyRow = page.locator('a.device-row[href="#device=dev-legacy"]');
+  await expect(legacyRow.locator('.col-cost')).toHaveText('—');
+  await expect(legacyRow.locator('.col-tokens')).toHaveText('—');
+  await expect(legacyRow.locator('.col-req')).toHaveText('—');
+
+  // Duplicate names use snapshot disambiguated names (`MacBook (a1b2c3)` & `MacBook (d4e5f6)`).
+  await expect(page.locator('a.device-row[href="#device=dev-dup-1"] .dev-name')).toHaveText('MacBook (a1b2c3)');
+  await expect(page.locator('a.device-row[href="#device=dev-dup-2"] .dev-name')).toHaveText('MacBook (d4e5f6)');
+
+  // Long name has full name in `title` attribute and single-line ellipsis CSS.
+  const longNameEl = page.locator('a.device-row[href="#device=dev-long"] .dev-name');
+  await expect(longNameEl).toHaveAttribute('title', longName);
+  const longStyle = await longNameEl.evaluate((el) => ({
+    overflow: getComputedStyle(el).overflowX,
+    ellipsis: getComputedStyle(el).textOverflow,
+  }));
+  expect(longStyle.ellipsis).toBe('ellipsis');
+  expect(longStyle.overflow).toBe('hidden');
+
+  // Switching statistics range to `近 7 天` leaves device rows' Today figures UNCHANGED!
+  await page.locator('.stats .ranges').getByRole('radio', { name: '近 7 天', exact: true }).click();
+  await expect(page.locator('.stats .ranges').getByRole('radio', { name: '近 7 天', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(workRow.locator('.col-cost')).toHaveText('$4.56');
+  await expect(workRow.locator('.col-tokens')).toHaveText('321.0K');
+  await expect(workRow.locator('.col-req')).toHaveText('28');
+
+  // Medium width (768px): hides 请求 and 今天每小时, keeps header + 5 aligned columns.
+  await page.setViewportSize({ width: 768, height: 860 });
+  await expect(page.locator('.fleet-head-row .col-req')).toBeHidden();
+  await expect(page.locator('.fleet-head-row .col-spark')).toBeHidden();
+  await expect(page.locator('.fleet-head-row .col-cost')).toBeVisible();
+  const medDiff = await page.evaluate(() => {
+    const headCols = [...document.querySelectorAll<HTMLElement>('.fleet-head-row > span')].filter((el) => getComputedStyle(el).display !== 'none');
+    const rows = [...document.querySelectorAll<HTMLElement>('.fleet-table > a.device-row')];
+    let worst = 0;
+    for (const row of rows) {
+      const cols = [...row.children].filter((el) => getComputedStyle(el as HTMLElement).display !== 'none') as HTMLElement[];
+      if (cols.length !== headCols.length) return 999;
+      for (let i = 0; i < headCols.length; i++) {
+        const hr = headCols[i].getBoundingClientRect();
+        const rr = cols[i].getBoundingClientRect();
+        worst = Math.max(worst, Math.abs(hr.left - rr.left), Math.abs(hr.right - rr.right));
+      }
+    }
+    return worst;
+  });
+  expect(medDiff).toBeLessThanOrEqual(1);
+
+  // Live page uses shared HubDeviceRow: same dot/name/pill, `#device=<id>&from=live`, no cost/tokens, non-live after live.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('nav button').nth(1).click();
+  await expect(page.locator('.details .live-table a.device-row')).toHaveCount(8);
+  const liveWork = page.locator('.details .live-table a.device-row[href="#device=dev-working&from=live"]');
+  await expect(liveWork.locator('.dev-name')).toHaveText('WorkMac');
+  await expect(liveWork.locator('.status-pill')).toHaveText('工作中');
+  await expect(liveWork.locator('.col-cost')).toHaveCount(0);
+  await expect(liveWork.locator('.col-tokens')).toHaveCount(0);
+  const liveLegacy = page.locator('.details .live-table a.device-row[href="#device=dev-legacy&from=live"]');
+  await expect(liveLegacy.locator('.status-detail')).toContainText('版本较旧，不支持实时');
+});
+
+test('HUB-ROW-1: textFits check across zh/zh-Hant/en, 7 widths (320..1440), and dark/light/sketch themes', async ({ page }) => {
+  test.setTimeout(180_000);
+  const h = await hub(page, {
+    devices: (now, todayDay) => [
+      {
+        id: 'dev-1',
+        name: 'MacBook Pro Studio Workstation',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 15,
+        state: 'working',
+        runningSessions: 2,
+        activeTools: ['claude', 'codex'],
+        outputRate: 182.4,
+        next: 10,
+        live: 'on',
+        today: { day: todayDay, tokens: 1_234_567, outputTokens: 23_456, requests: 120, costUsd: 12.34 },
+      },
+      {
+        id: 'dev-2',
+        name: 'Linux Build Node',
+        os: 'linux',
+        arch: 'x86_64',
+        version: '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 40,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 10,
+        live: 'on',
+        today: { day: todayDay, tokens: 45_600, outputTokens: 1200, requests: 8, costUsd: 0.52 },
+      },
+      {
+        id: 'dev-3',
+        name: 'Home Server',
+        os: 'windows',
+        arch: 'x86_64',
+        version: '6.0.42',
+        online: false,
+        lastSeen: now - 2 * 86400,
+        lastUsage: now - 2 * 86400,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 10,
+        live: 'off',
+      },
+    ],
+  });
+  h.live = true;
+
+  const matrix: [number, 'zh' | 'zh-Hant' | 'en', 'dark' | 'light' | 'sketch'][] = [
+    [320, 'zh', 'dark'],
+    [320, 'en', 'sketch'],
+    [390, 'zh', 'dark'],
+    [390, 'zh-Hant', 'light'],
+    [390, 'en', 'sketch'],
+    [640, 'zh', 'light'],
+    [640, 'en', 'dark'],
+    [768, 'zh', 'dark'],
+    [768, 'zh-Hant', 'sketch'],
+    [768, 'en', 'light'],
+    [880, 'zh', 'dark'],
+    [880, 'en', 'light'],
+    [1240, 'zh', 'dark'],
+    [1240, 'zh-Hant', 'light'],
+    [1240, 'en', 'sketch'],
+    [1440, 'zh', 'dark'],
+    [1440, 'zh-Hant', 'light'],
+    [1440, 'en', 'sketch'],
+  ];
+
+  const problems: string[] = [];
+  for (const [width, langKey, theme] of matrix) {
+    await page.setViewportSize({ width, height: 860 });
+    await page.addInitScript((t) => localStorage.setItem('starmeter.stage.theme', t), theme);
+    await page.goto(`/#l=${langKey}`);
+    await page.evaluate((t) => localStorage.setItem('starmeter.stage.theme', t), theme);
+    await page.reload();
+    await expect(page.locator('.device-row')).toHaveCount(3);
+    await page.waitForTimeout(300);
+
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    if (overflow > 1) problems.push(`${width} ${langKey} ${theme}: horizontal overflow ${overflow}px`);
+
+    const clipped = await cutWords(page, '.hub-fleet');
+    for (const line of clipped) problems.push(`${width} ${langKey} ${theme} (home fleet): ${line}`);
+  }
+  expect(problems).toEqual([]);
 });
