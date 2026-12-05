@@ -682,18 +682,18 @@ test('switcher uses replaceState keeping range/group, legacy hash redirects, lan
   await expect(page.locator('.device-header .meta-line')).toContainText('Apple silicon');
 
   // Switch range to Last 7 days and group to Model, then switch device via dropdown: range & group persist, replaceState used.
-  await page.locator('.stats .ranges').getByRole('radio', { name: 'Last 7 days', exact: true }).click();
-  await page.locator('.stats .tabs').getByRole('radio', { name: 'Model', exact: true }).click();
-  await expect(page.locator('.stats .ranges').getByRole('radio', { name: 'Last 7 days', exact: true })).toHaveAttribute('aria-checked', 'true');
-  await expect(page.locator('.stats .tabs').getByRole('radio', { name: 'Model', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await page.locator('.stage .ranges').getByRole('radio', { name: 'Last 7 days', exact: true }).click();
+  await page.locator('.stage .tabs').getByRole('radio', { name: 'Model', exact: true }).click();
+  await expect(page.locator('.stage .ranges').getByRole('radio', { name: 'Last 7 days', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('.stage .tabs').getByRole('radio', { name: 'Model', exact: true })).toHaveAttribute('aria-checked', 'true');
 
   const historyLenBefore = await page.evaluate(() => history.length);
   await page.locator('.switcher-btn').click();
   await page.locator('.menu [role="option"]', { hasText: 'LinuxOffline' }).click();
   await expect(page).toHaveURL(/device=linux-off/);
   expect(await page.evaluate(() => history.length)).toBe(historyLenBefore);
-  await expect(page.locator('.stats .ranges').getByRole('radio', { name: 'Last 7 days', exact: true })).toHaveAttribute('aria-checked', 'true');
-  await expect(page.locator('.stats .tabs').getByRole('radio', { name: 'Model', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('.stage .ranges').getByRole('radio', { name: 'Last 7 days', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('.stage .tabs').getByRole('radio', { name: 'Model', exact: true })).toHaveAttribute('aria-checked', 'true');
 
   // Language switch stays on the exact same device page!
   await page.locator('header.bar .look-btn').click();
@@ -999,12 +999,16 @@ test('HUB-TEST-1: desktop two-column bottom edges stay aligned across 1, 3, 6, a
         const b = document.querySelector('.stats-b')!.getBoundingClientRect();
         return Math.abs(a.bottom - b.bottom);
       })).toBeLessThanOrEqual(4);
-      if (hash === '/#l=zh') {
-        await expect.poll(async () => page.evaluate(() => {
-          const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
-          const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
-          return Math.abs(trend.top - card.top);
-        }), { message: `HUB-ROW-2 trend/card top alignment count=${count}` }).toBeLessThanOrEqual(1);
+      // HUB-ROW-2 & STYLE-1: trend top aligns with first card top <= 1px on BOTH Home and Device page.
+      await expect.poll(async () => page.evaluate(() => {
+        const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
+        const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
+        return Math.abs(trend.top - card.top);
+      }), { message: `trend/card top alignment count=${count} ${hash}` }).toBeLessThanOrEqual(1);
+      // HUB-ROW-3 #2: single tool card keeps natural height (not stretched into empty space).
+      if (count === 1) {
+        const cardH = await page.locator('.stats-b .card').first().evaluate((el) => el.getBoundingClientRect().height);
+        expect(cardH, `single tool card natural height ${hash}`).toBeLessThanOrEqual(110);
       }
 
       // Expanding a tool card stays inside viewport without horizontal overflow.
@@ -1364,7 +1368,8 @@ test('HUB-ROW-1 & HUB-ROW-2: all device row states, range-synced figures, exclud
           { id: 'dev-off-old', name: 'OffEarlier', online: false, fresh: false, tokens: 0, requests: 0, costUsd: null, todayHours: [] },
           { id: 'dev-legacy', name: 'LegacyNode', online: true, fresh: true, tokens: 0, requests: 0, costUsd: null, todayHours: [] },
           { id: 'dev-dup-1', name: 'MacBook (a1b2c3)', online: true, fresh: true, tokens: 8000, requests: 4, costUsd: 0.08, todayHours: [] },
-          { id: 'dev-dup-2', name: 'MacBook (d4e5f6)', online: true, fresh: false, tokens: 0, requests: 0, costUsd: null, todayHours: [] },
+          // HUB-ROW-3 #1: Hub backend sets `fresh = online || fresh_usage`, so an online never-uploaded device has `fresh: true` & `lastUsage: 0`.
+          { id: 'dev-dup-2', name: 'MacBook (d4e5f6)', online: true, fresh: true, tokens: 0, requests: 0, costUsd: null, todayHours: [] },
           { id: 'dev-long', name: longName, online: true, fresh: true, tokens: 90_000, requests: 9, costUsd: 0.99, todayHours: [] },
         ],
       };
@@ -1411,14 +1416,18 @@ test('HUB-ROW-1 & HUB-ROW-2: all device row states, range-synced figures, exclud
   await expect(offOldRow.locator('.col-tokens')).toHaveAttribute('title', '这台设备的数据过期，未计入');
   await expect(offOldRow.locator('.col-req')).toHaveAttribute('title', '这台设备的数据过期，未计入');
 
-  // Fresh device with 0 usage shows `$0.00`, `0`, `0` (not `—`); never-uploaded (`fresh: false`) shows `—`.
+  // Fresh device with 0 usage shows `$0.00`, `0`, `0` (not `—`); online never-uploaded (`lastUsage = 0`, even with `fresh: true`) shows `—` with HUB-ROW-3 tooltip!
   const legacyRow = page.locator('a.device-row[href="#device=dev-legacy"]');
   await expect(legacyRow.locator('.col-cost')).toHaveText('$0.00');
   await expect(legacyRow.locator('.col-tokens')).toHaveText('0');
   await expect(legacyRow.locator('.col-req')).toHaveText('0');
   const dup2Row = page.locator('a.device-row[href="#device=dev-dup-2"]');
   await expect(dup2Row.locator('.col-cost')).toHaveText('—');
-  await expect(dup2Row.locator('.col-cost')).toHaveAttribute('title', '这台设备的数据过期，未计入');
+  await expect(dup2Row.locator('.col-tokens')).toHaveText('—');
+  await expect(dup2Row.locator('.col-req')).toHaveText('—');
+  await expect(dup2Row.locator('.col-cost')).toHaveAttribute('title', '这台设备还没上传过用量');
+  await expect(dup2Row.locator('.col-tokens')).toHaveAttribute('title', '这台设备还没上传过用量');
+  await expect(dup2Row.locator('.col-req')).toHaveAttribute('title', '这台设备还没上传过用量');
 
   // Duplicate names use snapshot disambiguated names (`MacBook (a1b2c3)` & `MacBook (d4e5f6)`).
   await expect(page.locator('a.device-row[href="#device=dev-dup-1"] .dev-name')).toHaveText('MacBook (a1b2c3)');
@@ -1698,6 +1707,57 @@ test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tab
 
   const desyncFrames = await page.evaluate(() => (window as unknown as { __desyncFrames: string[] }).__desyncFrames);
   expect(desyncFrames).toEqual([]);
+
+  // 3. STYLE-1: Hub Device page uses the exact same totals band as Hub Home (aligned at 1440/1240, stacked at 1000, ranges + tabs on one row).
+  const measureTotals = () => page.evaluate(() => {
+    const title = document.querySelector('.hub-totals .stats-head')!;
+    const amount = document.querySelector('.hub-totals .amount')!;
+    const figs = document.querySelector('.hub-totals .figures')!;
+    const fig = document.querySelector('.hub-totals .figure')!;
+    const ar = amount.getBoundingClientRect();
+    const fr = figs.getBoundingClientRect();
+    const gr = fig.getBoundingClientRect();
+    return {
+      titleFont: getComputedStyle(title).fontSize,
+      amountFont: getComputedStyle(amount).fontSize,
+      figsLeft: Math.round(fr.left),
+      figsRight: Math.round(fr.right),
+      figsWidth: Math.round(fr.width),
+      figWidth: Math.round(gr.width),
+      figHeight: Math.round(gr.height),
+      bottomDiff: Math.abs(ar.bottom - fr.bottom),
+    };
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const homeTotals = await measureTotals();
+  await page.goto('/#l=zh&device=dev-a');
+  await expect(page.locator('.device-header h1')).toContainText('Studio Mac');
+  await expect(page.locator('.hub-totals .amount')).toBeVisible();
+  const devTotals = await measureTotals();
+  expect(devTotals.titleFont).toBe(homeTotals.titleFont);
+  expect(devTotals.amountFont).toBe(homeTotals.amountFont);
+  expect(Math.abs(devTotals.figsLeft - homeTotals.figsLeft)).toBeLessThanOrEqual(1);
+  expect(Math.abs(devTotals.figsRight - homeTotals.figsRight)).toBeLessThanOrEqual(1);
+  expect(Math.abs(devTotals.figsWidth - homeTotals.figsWidth)).toBeLessThanOrEqual(1);
+  expect(Math.abs(devTotals.figWidth - homeTotals.figWidth)).toBeLessThanOrEqual(1);
+  expect(Math.abs(devTotals.figHeight - homeTotals.figHeight)).toBeLessThanOrEqual(1);
+  expect(devTotals.bottomDiff).toBeLessThanOrEqual(1);
+
+  for (const width of [1440, 1240, 1000]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(async () => page.evaluate(() => {
+      const r = document.querySelector('.hub-totals .ranges')!.getBoundingClientRect();
+      const t = document.querySelector('.hub-totals .tabs')!.getBoundingClientRect();
+      return Math.abs((r.top + r.bottom) / 2 - (t.top + t.bottom) / 2);
+    }), { message: `device page ranges/tabs row alignment w=${width}` }).toBeLessThanOrEqual(1);
+    const stacked = await page.locator('.hub-totals').evaluate((el) => el.classList.contains('stacked'));
+    expect(stacked, `device page stacked at w=${width}`).toBe(width < 1240);
+    await expect.poll(async () => page.evaluate(() => {
+      const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
+      const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
+      return Math.abs(trend.top - card.top);
+    }), { message: `device page trend/card top w=${width}` }).toBeLessThanOrEqual(1);
+  }
 });
 
 test('HUB-ROW-1 & HUB-ROW-2: textFits check across zh/zh-Hant/en, 7 widths (320..1440), and dark/light/sketch themes', async ({ page }) => {

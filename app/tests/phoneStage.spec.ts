@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { liveWork, PHONE_KEY, servePhone } from './phone';
+import { cutWords } from './textFits';
 
 const errors: string[] = [];
 test.beforeEach(({ page }) => {
@@ -201,7 +202,8 @@ test('网页版: the trend reads under a finger, the share page opens and comes 
   await page.route('**/api/snapshot**', (route) => route.abort('connectionrefused'));
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(page.locator('.phone-problem.staged')).toContainText('连不上电脑');
-  await expect(page.locator('.stage .live.trouble')).toBeVisible();
+  await expect(page.locator('.stage .hub-offline-bar')).toContainText('连不上电脑');
+  await expect(page.locator('.stage .bar .mode-badge.bad .badge-dot.bad')).toBeVisible();
   await expect(page.locator('.stage .hero .amount')).toBeVisible();
   errors.splice(0, errors.length, ...errors.filter((line) => !/Failed to load resource|Could not connect/.test(line)));
 });
@@ -780,7 +782,7 @@ test('保持亮屏 holds one lock at most, and lets it go when switched off or w
       },
     });
   });
-  await phone(page, LANDSCAPE);
+  await phone(page, { width: 1024, height: 700 });
   const held = () => page.evaluate(() => (window as unknown as { lockState: { held: number; asked: number } }).lockState);
   const button = page.getByRole('button', { name: '保持亮屏' });
   await button.click();
@@ -955,15 +957,16 @@ const resting = (data = fixtureData()) => () => ({ at: Date.now() / 1000, dashbo
 
 test('resting, the bar says when the computer was last read, not the time now (STAGE-8 · 1)', async ({ page }) => {
   await phone(page, PORTRAIT, '', { live: resting() });
-  const said = page.locator('.stage .bar .live .num');
-  await expect(said).toHaveText(/^\d\d:\d\d$/);
-  const read = await said.textContent();
+  // On narrow (< 760px, STYLE-2), status is carried on the 单机 badge dot with full aria-label/title.
+  const badge = page.locator('.stage .bar .mode-badge');
+  await expect(badge).toHaveAttribute('aria-label', /^最后读到 \d\d:\d\d$/);
+  const read = await badge.getAttribute('aria-label');
   // The computer stops answering (a reading on its way for ever), and five minutes pass on the phone.
   await page.route('**/api/live**', () => {});
   await page.waitForTimeout(5500);
   await page.evaluate(() => { const was = Date.now.bind(Date); Date.now = () => was() + 5 * 60_000; });
   await page.waitForTimeout(1300);
-  await expect(said).toHaveText(read!);
+  await expect(badge).toHaveAttribute('aria-label', read!);
 });
 
 test('in English, resting, today\'s tokens are Tokens (STAGE-8 · 2)', async ({ page }) => {
@@ -1294,7 +1297,7 @@ test('网页版 on a computer\'s screen is laid on one grid, however many tools,
         state: box('.stage .monitor .state')!, body: box('.stage .monitor .body')!, head: box('.stage .activity > .head')!, first: box('.stage .activity .session')!,
         lead: box('.stage .lead')!, activity: box('.stage .activity-box')!, a: box('.stage .stats-a')!, b: box('.stage .stats-b')!,
         left: foot('.stage .stats-a > *'), right: foot('.stage .stats-b > *'),
-        words: box('.stage .hero-words')!, ranges: box('.stage .ranges .pills')!, pills: box('.stage .tabs .pills')!, figures: box('.stage .figures')!, tile: box('.stage .figure')!, card: box('.stage .stats-b .card')!,
+        words: box('.stage .hero-words')!, amount: box('.stage .hero .amount')!, ranges: box('.stage .ranges .pills')!, pills: box('.stage .tabs .pills')!, figures: box('.stage .figures')!, tile: box('.stage .figure')!, card: box('.stage .stats-b .card')!,
         trend: box('.stage .trend')!, snapped: document.querySelector<HTMLElement>('.stage .stats')!.dataset.snap !== undefined,
         // What stands in the cards' column under the first card: the capsules' tops and the cards' feet.
         tops: [...document.querySelectorAll('.stage .stats-b :is(.card, .panel, .plan, .tile)')].map((e) => e.getBoundingClientRect().top),
@@ -1314,16 +1317,15 @@ test('网页版 on a computer\'s screen is laid on one grid, however many tools,
     expect(Math.abs(seen.lead.right - seen.a.right), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.activity.left - seen.b.left), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.activity.right - seen.b.right), said).toBeLessThanOrEqual(1);
-    // The capsules' edges: the estimate stands above the range pills, left range options align horizontally with right
-    // grouping options, and the three figures stand beside the first card on its line and as tall as it.
+    // STYLE-1 unified totals band: amount bottom aligns with 3 KPI tiles bottom (<= 1px), KPI tiles match right column,
+    // ranges & grouping tabs sit on one horizontal row, and trend top aligns with first tool card top (<= 1px).
     expect(seen.words.bottom, said).toBeLessThanOrEqual(seen.ranges.top);
-    expect(Math.abs(seen.figures.top - seen.card.top), said).toBeLessThanOrEqual(1);
-    expect(Math.abs(seen.figures.bottom - seen.card.bottom), said).toBeLessThanOrEqual(1);
-    expect(Math.abs(seen.tile.height - seen.card.height), said).toBeLessThanOrEqual(1);
+    expect(Math.abs(seen.amount.bottom - seen.figures.bottom), said).toBeLessThanOrEqual(1);
+    expect(Math.abs(seen.figures.left - seen.b.left), said).toBeLessThanOrEqual(1);
+    expect(Math.abs(seen.figures.right - seen.b.right), said).toBeLessThanOrEqual(1);
     expect(Math.abs((seen.ranges.top + seen.ranges.bottom) / 2 - (seen.pills.top + seen.pills.bottom) / 2), said).toBeLessThanOrEqual(1);
-    // The trend starts on the line of what follows the first card, and with cards enough beside it ends on a card's foot.
-    const next = Math.min(...seen.tops.filter((top) => top >= seen.card.bottom - 0.5));
-    if (Number.isFinite(next)) expect(Math.abs(seen.trend.top - next), said).toBeLessThanOrEqual(1);
+    expect(Math.abs(seen.trend.top - seen.card.top), said).toBeLessThanOrEqual(1);
+    if (shape.tools === 1) expect(seen.card.height, `${said} single tool natural height`).toBeLessThanOrEqual(110);
     if (shape.tools >= 4) expect(seen.snapped, said).toBe(true);
     if (seen.snapped) expect(Math.min(...seen.feet.map((foot) => Math.abs(foot - seen.trend.bottom))), said).toBeLessThanOrEqual(1);
     // The two columns end on one line; the trend's chart fills the room it is given, never under its least.
@@ -1339,34 +1341,26 @@ test('网页版 on a computer\'s screen is laid on one grid, however many tools,
   }
 });
 
-test('网页版 on a computer\'s screen from SwiftBar\'s panel (one range, no row of ranges): the three figures beside the first card and as tall, the trend from the second card\'s top to a card\'s foot, the tabs beside the estimate', async ({ page }) => {
-  // 用户：这上面一行还是没有对齐…… 我是说胶囊没对齐，不是其他，主要影响美观的就是一个个胶囊。 The figures' three
-  // tiles stood lower than the first card and shorter, the trend began under the second card's top and ended between
-  // two cards.
+test('网页版 on a computer\'s screen from SwiftBar\'s panel (one range, no row of ranges): STYLE-1 totals band, right-aligned tabs row, trend aligned with first card', async ({ page }) => {
   for (const size of [{ width: 1440, height: 900 }, { width: 1100, height: 760 }]) {
     await phone(page, size, '', { swiftbar: true });
     await expect(page.locator('.stage.desk')).toBeVisible();
     await expect(page.locator('.stage .ranges')).toHaveCount(0);
     await expect(page.locator('.stage .placing')).toHaveCount(0);
     const seen = await page.evaluate(() => {
-      const box = (selector: string) => { const b = document.querySelector(selector)!.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, height: b.height, middle: (b.top + b.bottom) / 2 }; };
+      const box = (selector: string) => { const b = document.querySelector(selector)!.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, height: b.height }; };
       const all = (selector: string) => [...document.querySelectorAll(selector)].map((e) => { const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, height: b.height }; });
       const foot = (selector: string) => all(selector).map((b) => b.bottom).reduce((a, b) => Math.max(a, b), 0);
-      return { words: box('.stage .hero-words'), pills: box('.stage .tabs .pills'), tiles: all('.stage .figure'), cards: all('.stage .stats-b .list > .card'), trend: box('.stage .trend'),
+      return { amount: box('.stage .hero .amount'), figures: box('.stage .figures'), pills: box('.stage .tabs .pills'), b: box('.stage .stats-b'), tiles: all('.stage .figure'), cards: all('.stage .stats-b .list > .card'), trend: box('.stage .trend'),
         left: foot('.stage .stats-a > *'), right: foot('.stage .stats-b > *') };
     });
     const said = String(size.width);
-    // Each of the three figures on the first card's line, as tall as it.
+    // Totals band: 3 KPI tiles bottom-aligned with amount; tabs right-aligned in controls row; trend flush with first card.
     expect(seen.tiles.length, said).toBe(3);
-    for (const tile of seen.tiles) {
-      expect(Math.abs(tile.top - seen.cards[0].top), said).toBeLessThanOrEqual(1);
-      expect(Math.abs(tile.bottom - seen.cards[0].bottom), said).toBeLessThanOrEqual(1);
-    }
-    // The trend from the second card's top to a card's foot.
-    expect(Math.abs(seen.trend.top - seen.cards[1].top), said).toBeLessThanOrEqual(1);
-    expect(Math.min(...seen.cards.slice(1).map((card) => Math.abs(card.bottom - seen.trend.bottom))), said).toBeLessThanOrEqual(1);
-    // The tabs beside the estimate, and the columns still ending on one line.
-    expect(Math.abs(seen.words.middle - seen.pills.middle), said).toBeLessThanOrEqual(1);
+    expect(Math.abs(seen.amount.bottom - seen.figures.bottom), said).toBeLessThanOrEqual(1);
+    expect(Math.abs(seen.pills.right - seen.b.right), said).toBeLessThanOrEqual(1);
+    expect(Math.abs(seen.trend.top - seen.cards[0].top), said).toBeLessThanOrEqual(1);
+    expect(Math.min(...seen.cards.map((card) => Math.abs(card.bottom - seen.trend.bottom))), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.left - seen.right), said).toBeLessThanOrEqual(1);
   }
 });
@@ -1558,7 +1552,7 @@ test('保持亮屏 refused on coming back (low power mode) goes off, not lit and
       request: () => state.refuse ? Promise.reject(new Error('NotAllowedError')) : Promise.resolve({
         release: async () => {}, addEventListener: (_: string, listener: () => void) => { state.release = listener; } }) } });
   });
-  await phone(page, LANDSCAPE, '', { live: resting() });
+  await phone(page, { width: 1024, height: 700 }, '', { live: resting() });
   const button = page.getByRole('button', { name: '保持亮屏' });
   await button.click();
   await expect(button).toHaveAttribute('aria-pressed', 'true');
@@ -1751,12 +1745,13 @@ test('a tap anywhere but a control answers: the figure hops, the curve lights up
   await expect.poll(async () => (await read()).pokes).toBe(++pokes);
   await click('.stage .figure');
   await expect.poll(async () => (await read()).pokes).toBe(++pokes);
-  // The controls take their taps, and the sky none: a choice, a card's head, the sun.
+  // The controls take their taps, and the sky none: a choice, a card's head, the top-bar Display button.
   await page.getByRole('radio', { name: '模型' }).click();
   await expect(page.getByRole('radio', { name: '模型' })).toHaveAttribute('aria-checked', 'true');
   await click('.stage .card .head');
   await expect(page.locator('.stage .card .head').first()).toHaveAttribute('aria-expanded', 'true');
-  await page.getByRole('button', { name: '保持亮屏' }).click();
+  await page.getByRole('button', { name: '显示' }).click();
+  await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
   expect((await read()).pokes).toBe(pokes);
   // A long press (a word chosen) and a finger moved on (a scroll): no tap.
@@ -1873,7 +1868,7 @@ test('保持亮屏 says what it did: on, off, or why the browser would not (the 
       request: () => state.refuse ? Promise.reject(Object.assign(new Error('not now'), { name: 'NotAllowedError' }))
         : Promise.resolve({ release: async () => {}, addEventListener: () => {} }) } });
   });
-  await phone(page, LANDSCAPE, '', { live: resting() });
+  await phone(page, { width: 1024, height: 700 }, '', { live: resting() });
   const button = page.getByRole('button', { name: '保持亮屏' }), notice = page.locator('.stage .notice');
   await button.click();
   await expect(notice).toHaveText('屏幕会保持常亮，离开这一页就恢复自动锁屏');
@@ -1891,7 +1886,7 @@ test('保持亮屏 says what it did: on, off, or why the browser would not (the 
   await expect(notice).toHaveCount(0, { timeout: 5000 });
 });
 
-test('保持亮屏 on an http page (the same network, Tailscale): the sun there all the same, fainter, saying it needs the https link', async ({ page }) => {
+test('保持亮屏 on an http page (the same network, Tailscale): explains it needs https in narrow Display menu and wide sun button', async ({ page }) => {
   // An http page: no secure context, so no wake lock in the browser.
   await page.addInitScript(() => {
     Object.defineProperty(window, 'isSecureContext', { configurable: true, value: false });
@@ -1900,16 +1895,24 @@ test('保持亮屏 on an http page (the same network, Tailscale): the sun there 
   });
   await phone(page, PORTRAIT, '', { live: resting() });
   expect(await page.evaluate(() => 'wakeLock' in navigator)).toBe(false);
+  // Narrow (< 760px, STYLE-2): Display menu holds the keep-awake explanation inside viewport.
+  await page.getByRole('button', { name: '显示' }).click();
+  const note = page.locator('.look-menu .look-awake-row .look-note');
+  await expect(note).toHaveText('保持亮屏要用 https 链接：用电脑上的 Cloudflare 临时链接或 https 的自有域名打开就能用');
+  const noteBox = (await note.boundingBox())!;
+  expect(noteBox.x).toBeGreaterThanOrEqual(0);
+  expect(noteBox.x + noteBox.width).toBeLessThanOrEqual(PORTRAIT.width);
+  await page.keyboard.press('Escape');
+
+  // Wide (>= 760px bar width): sun button stays on bar, fainter, clicking it shows the toast notice.
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await expect(page.locator('.stage header.bar')).toHaveAttribute('data-tier', 'wide');
   const button = page.getByRole('button', { name: '保持亮屏' }), notice = page.locator('.stage .notice');
   await expect(button).toBeVisible();
   await expect(button).toHaveClass(/unoffered/);
   await button.click();
   await expect(notice).toHaveText('保持亮屏要用 https 链接：用电脑上的 Cloudflare 临时链接或 https 的自有域名打开就能用');
   await expect(button).toHaveAttribute('aria-pressed', 'false');
-  // Said whole within the screen, a little longer than the switch's own words, then gone.
-  const said = await notice.boundingBox();
-  expect(said!.x).toBeGreaterThanOrEqual(0);
-  expect(said!.x + said!.width).toBeLessThanOrEqual(PORTRAIT.width);
   await page.waitForTimeout(3600);
   await expect(notice).toBeVisible();
   await expect(notice).toHaveCount(0, { timeout: 3000 });
@@ -2079,7 +2082,7 @@ test('保持亮屏 switched off before the lock comes says it is off, not that t
     Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: {
       request: () => new Promise((resolve) => setTimeout(() => resolve({ release: async () => {}, addEventListener: () => {} }), 400)) } });
   });
-  await phone(page, LANDSCAPE);
+  await phone(page, { width: 1024, height: 700 });
   const button = page.getByRole('button', { name: '保持亮屏' });
   await button.click();
   await button.click();
@@ -2366,7 +2369,7 @@ test('STAGE-LOOK-FIRST-1 & STAGE-LOOK-AUTO-1: first-frame honors saved light/dar
 
   // 3. Click 跟随设备: immediately restores computer's dark standard theme, then follows computer switching to light on reload.
   await page.locator('.look-btn').click();
-  await page.locator('.look-menu').getByRole('radio', { name: '跟随设备' }).click();
+  await page.locator('.look-menu').getByRole('radiogroup', { name: '主题' }).getByRole('radio', { name: '跟随设备' }).click();
   await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
   await expect(page.locator('.stage')).not.toHaveClass(/\blight\b/);
   computerTheme = 'light';
@@ -2431,7 +2434,7 @@ test('STAGE-LOOK-LEGACY-1: legacy snapshot omitting style preserves #s=sketch an
   await page.locator('.look-menu').getByRole('radio', { name: '手绘' }).click();
   await expect(page.locator('.stage')).toHaveClass(/\bsketch\b/);
   // Popover stays open after selecting a theme, so click 跟随设备 directly.
-  await page.locator('.look-menu').getByRole('radio', { name: '跟随设备' }).click();
+  await page.locator('.look-menu').getByRole('radiogroup', { name: '主题' }).getByRole('radio', { name: '跟随设备' }).click();
   await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
   await expect(page.locator('.stage')).not.toHaveClass(/\blight\b/);
 });
@@ -2488,11 +2491,12 @@ test('desktop live monitor and activity column stay aligned with no empty void w
 test('HUB-DISP-5 & LOGO-1: single-device phone top bar shrinks icon buttons to 28px below 360px, carries AppIcon and head favicons without manifest', async ({ page }) => {
   await phone(page, { width: 320, height: 640 });
   const info = await page.evaluate(() => {
-    const widths = ['.stage .awake', '.stage .look-btn', '.stage .share'].map((sel) =>
+    const widths = ['.stage .look-btn', '.stage .share'].map((sel) =>
       Math.round(document.querySelector(sel)!.getBoundingClientRect().width),
     );
     return {
       widths,
+      badgeVisible: getComputedStyle(document.querySelector('.stage header.bar .mode-badge')!).display !== 'none',
       svgIcon: document.querySelector('link[rel="icon"][href="/favicon.svg"]')?.getAttribute('type'),
       pngIcon: document.querySelector('link[rel="icon"][href="/favicon-32.png"]')?.getAttribute('sizes'),
       appleIcon: document.querySelector('link[rel="apple-touch-icon"][href="/apple-touch-icon.png"]') !== null,
@@ -2501,11 +2505,129 @@ test('HUB-DISP-5 & LOGO-1: single-device phone top bar shrinks icon buttons to 2
       overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     };
   });
-  expect(info.widths).toEqual([28, 28, 28]);
+  expect(info.widths).toEqual([28, 28]);
+  expect(info.badgeVisible).toBe(true);
   expect(info.svgIcon).toBe('image/svg+xml');
   expect(info.pngIcon).toBe('32x32');
   expect(info.appleIcon).toBe(true);
   expect(info.hasManifest).toBe(false);
   expect(info.appIconW).toBe(28);
   expect(info.overflow).toBeLessThanOrEqual(1);
+});
+
+test('STYLE-1, STYLE-2, STYLE-3: unified totals band (1000/1240/1440), Hub-identical top bar tiers & order, browser language override with 跟随设备, and 含 N 台设备 wording', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await servePhone(page, PHONE_KEY, {
+    live: resting(),
+    edit: (data) => {
+      for (const d of Object.values(data.dashboards) as { devices?: number }[]) d.devices = 2;
+    },
+  });
+  await page.goto(`/#k=${PHONE_KEY}&l=en`);
+  await expect(page.locator('.stage.desk')).toBeVisible();
+  await page.waitForTimeout(1200);
+
+  // STYLE-3: Web page writes `3 devices` / `含 3 台设备` / `含 3 台設備` (NOT computers/电脑).
+  await expect(page.locator('.hub-totals .devices')).toHaveText('3 devices');
+
+  // STYLE-1: 1440, 1240, 1000 totals alignment (side-by-side <= 1px at 1440/1240, stacked at 1000).
+  for (const width of [1440, 1240, 1000]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForTimeout(250);
+    const m = await page.evaluate(() => {
+      const amount = document.querySelector('.hub-totals .amount')!.getBoundingClientRect();
+      const figs = document.querySelector('.hub-totals .figures')!.getBoundingClientRect();
+      const total = document.querySelector('.hub-totals')!.getBoundingClientRect();
+      const ranges = document.querySelector('.hub-totals .ranges')!.getBoundingClientRect();
+      const tabs = document.querySelector('.hub-totals .tabs')!.getBoundingClientRect();
+      const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
+      const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
+      return {
+        stacked: document.querySelector('.hub-totals')!.classList.contains('stacked'),
+        bottomDiff: Math.abs(amount.bottom - figs.bottom),
+        figsTop: figs.top,
+        amountBottom: amount.bottom,
+        figsWidthDiff: Math.abs(figs.width - total.width),
+        controlsMidDiff: Math.abs((ranges.top + ranges.bottom) / 2 - (tabs.top + tabs.bottom) / 2),
+        trendCardTopDiff: Math.abs(trend.top - card.top),
+      };
+    });
+    if (width >= 1240) {
+      expect(m.stacked, `w=${width} side-by-side`).toBe(false);
+      expect(m.bottomDiff, `w=${width} KPI bottom aligns with amount`).toBeLessThanOrEqual(1);
+    } else {
+      expect(m.stacked, `w=${width} stacked KPIs`).toBe(true);
+      expect(m.figsTop, `w=${width} KPIs below amount`).toBeGreaterThanOrEqual(m.amountBottom - 1);
+      expect(m.figsWidthDiff, `w=${width} full-width KPIs`).toBeLessThanOrEqual(2);
+    }
+    expect(m.controlsMidDiff, `w=${width} ranges & tabs same row`).toBeLessThanOrEqual(1);
+    expect(m.trendCardTopDiff, `w=${width} trend & card top`).toBeLessThanOrEqual(1);
+    expect(await cutWords(page, '.hub-totals'), `w=${width} totals textFits`).toEqual([]);
+  }
+
+  // STYLE-2: Top bar order, button sizes (34px >= 360px, 28px < 360px), and tiers across 1440, 600, 390, 320.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.locator('.stage header.bar')).toHaveAttribute('data-tier', 'wide');
+  const wideBar = await page.evaluate(() => {
+    const live = document.querySelector('.stage header.bar .live')!.getBoundingClientRect();
+    const look = document.querySelector('.stage header.bar .look-btn')!.getBoundingClientRect();
+    const awake = document.querySelector('.stage header.bar .awake')!.getBoundingClientRect();
+    const share = document.querySelector('.stage header.bar .share')!.getBoundingClientRect();
+    return {
+      orderOk: live.right <= look.left && look.right <= awake.left && awake.right <= share.left,
+      sizes: [Math.round(look.width), Math.round(awake.width), Math.round(share.width)],
+    };
+  });
+  expect(wideBar.orderOk).toBe(true);
+  expect(wideBar.sizes).toEqual([34, 34, 34]);
+
+  // 600px (mid): Starmeter + badge with dot, Display (34px) + Share (34px).
+  await page.setViewportSize({ width: 600, height: 844 });
+  await expect(page.locator('.stage header.bar')).toHaveAttribute('data-tier', 'mid');
+  await expect(page.locator('.stage header.bar .hub-word')).toBeVisible();
+  await expect(page.locator('.stage header.bar .mode-badge .badge-dot')).toBeVisible();
+  await expect(page.locator('.stage header.bar .look-btn')).toHaveAttribute('aria-label', 'Display');
+
+  // 390px (narrow >= 360): no Starmeter word, 34px icons.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('.stage header.bar')).toHaveAttribute('data-tier', 'narrow');
+  await expect(page.locator('.stage header.bar .hub-word')).toHaveCount(0);
+  await expect(page.locator('.stage header.bar .mode-badge')).toHaveAttribute('aria-label', /^Last read \d\d:\d\d$/);
+  const w390 = await page.locator('.stage header.bar .look-btn').evaluate((el) => Math.round(el.getBoundingClientRect().width));
+  expect(w390).toBe(34);
+
+  // 320px (< 360): 28px icons, Display menu with all 4 groups fits completely inside 320x640, language switch + reload + 跟随设备!
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.locator('.stage header.bar .look-btn').click();
+  const menu = page.locator('.look-menu.display-menu');
+  await expect(menu).toBeVisible();
+  await expect(menu).toContainText('Theme');
+  await expect(menu).toContainText('Floating particles');
+  await expect(menu).toContainText('Keep the screen on');
+  await expect(menu).toContainText('语言 · Language');
+  const box = (await menu.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(320.5);
+  expect(box.y + box.height).toBeLessThanOrEqual(640.5);
+
+  // Switch to Simplified Chinese inside menu -> immediate UI update + STYLE-3 wording + persists across reload despite `&l=en`!
+  await menu.locator('.lang-choices .look-choice', { hasText: '简体中文' }).click();
+  await expect(page.locator('.hub-totals .stats-title')).toHaveText('统计');
+  await expect(page.locator('.hub-totals .devices')).toHaveText('含 3 台设备');
+  await page.reload();
+  await expect(page.locator('.hub-totals .stats-title')).toHaveText('统计');
+  await expect(page.locator('.hub-totals .devices')).toHaveText('含 3 台设备');
+
+  // Switch to Traditional Chinese -> STYLE-3 wording `含 3 台設備`.
+  await page.locator('.stage header.bar .look-btn').click();
+  await page.locator('.lang-choices .look-choice', { hasText: '繁體中文' }).click();
+  await expect(page.locator('.hub-totals .devices')).toHaveText('含 3 台設備');
+
+  // Click 跟随设备 in language row -> immediately reverts to computer's `&l=en` and stays after reload!
+  await page.locator('.look-lang-row .look-auto').click();
+  await expect(page.locator('.hub-totals .devices')).toHaveText('3 devices');
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await expect(page.locator('.hub-totals .devices')).toHaveText('3 devices');
 });
