@@ -240,7 +240,7 @@
     const frame = requestAnimationFrame(() => {
       const target = curRoute === 'live'
         ? document.querySelector<HTMLElement>('section.plot h2')
-        : document.querySelector<HTMLElement>('.fleet-head h2, .stats-title');
+        : document.querySelector<HTMLElement>('.stats-title, .fleet-head h2');
       if (target) {
         if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
         target.focus({ preventScroll: true });
@@ -404,6 +404,7 @@
         {data}
         now={status.now}
         {stale}
+        reading={!!data && displayedRange !== range}
         choose={(id) => openDevice(id, 'home')}
       />
     </section>

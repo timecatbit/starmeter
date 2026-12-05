@@ -126,6 +126,11 @@
   const layout = $derived<'desk' | 'side' | 'narrow'>(screenW >= 1000 && (sections || screenH >= 600) ? 'desk' : !sections && screenW >= 600 && screenW > screenH * 1.15 ? 'side' : 'narrow');
   const wide = $derived(layout === 'side');
   const desk = $derived(layout === 'desk');
+  /** Hub Home (HUB-ROW-2): totals band -> full-width devices table -> two-column breakdown. */
+  const hubSplit = $derived(!!sections?.fleet && !sections?.deviceHeader);
+  let hubTotalsW = $state(typeof window === 'undefined' ? 1240 : Math.min(1240, window.innerWidth - 80));
+  /** Right column holds 3 KPI figures side-by-side only when each box gets at least 110px (`3*110 + 2*10 = 350`). */
+  const totalsStacked = $derived(!desk || (hubTotalsW - 28) / 2.6 < 350);
   /** Summary on the homepage (主页模块): the estimate, its figures, the trend and the shares; without it, as on the
    *  panel, the figures for a range are the cards and the plans. */
   const summary = $derived(data.showSummary !== false);
@@ -449,7 +454,7 @@
   const hasTiles = $derived(shownRows.some((e) => usageShare(e) === null));
   /** The plans and the tiles in different columns: each its own heading. */
   const apart = $derived(hasPlans && hasTiles && place.plans !== place.tiles);
-  const shape = $derived(`${layout}|${screenW}|${shownRows.map((e) => e.label).join('·')}|${data.providers.length}|${summary}|${showingSessions}|${showingHistory}`);
+  const shape = $derived(`${layout}|${screenW}|${shownRows.map((e) => e.label).join('·')}|${data.providers.length}|${summary}|${showingSessions}|${showingHistory}|${hubSplit}`);
   /** The way to share the blocks out that leaves the columns closest; between ways as close, the one with most at home. */
   function shared(a: number, b: number, sizes: number[], gap: number): Record<Block, Side> {
     let best: { cost: number; sides: Side[] } | null = null;
@@ -528,6 +533,27 @@
     // The columns as tall as what is in them.
     const left = box.querySelector<HTMLElement>('.stats-a')?.offsetHeight ?? 0, right = box.querySelector<HTMLElement>('.stats-b')?.offsetHeight ?? 0;
     if (!measuring) box.classList.remove('measuring');
+
+    if (hubSplit) {
+      // Hub Home breakdown (HUB-ROW-2): totals & ranges sit above the device table, group tabs sit in `.hub-tabs-row`,
+      // so `.trend` starts flush with the first card (zero `--words-top` / `--trend-shift`).
+      put('--words-top', null);
+      put('--words-height', null);
+      put('--row', null);
+      if (opened) return changed;
+      if (!first || !trend || !chart || !list) {
+        trendAs(null, null, null);
+        return changed;
+      }
+      const from = trend.top;
+      const least = trend.height - chart.height + 190;
+      const feet = under ? boxes.map((r) => r.bottom).filter((bottom) => bottom - from >= least - 0.5) : [];
+      const apart = (foot: number) => Math.abs(right - (left - trend.height + (foot - from)));
+      const foot = feet.length ? feet.reduce((best, each) => (apart(each) < apart(best) ? each : best)) : null;
+      const beside = foot === null ? 0 : boxes.filter((r) => r.bottom <= foot + 0.5).length;
+      trendAs(null, foot === null ? null : foot - from, rows.length > beside ? String(Math.min(beside, 8)) : null);
+      return changed;
+    }
 
     // Align the right grouping pills on the exact horizontal row of the left range pills (falling back to the estimate
     // row in SwiftBar single-range mode where no range pills exist).
@@ -937,12 +963,109 @@
           <div class="activity-box">{#if sections?.activity}{@render sections.activity()}{:else}<StageActivity {live} {now} carded={desk} />{/if}</div>
         {/if}
 
+        {#if hubSplit && sections?.statistics}
+          <section class="hub-totals" class:stacked={totalsStacked} class:stale={!!sections.stale} bind:clientWidth={hubTotalsW}>
+            {#if desk && !totalsStacked}
+              <div class="hub-totals-top">
+                <div class="hub-totals-left">
+                  <div class="stats-head">
+                    <span class="stats-title">{sections.statsTitle ?? t('统计')}</span>
+                    {#if sections.statsHead}{@render sections.statsHead()}{/if}
+                  </div>
+                  {#if summary}
+                    <div class="hero hero-words" class:reading>
+                      <div class="hero-label">
+                        <span class="range">{data.rangeLabel}</span>
+                        <span class="sep">·</span>
+                        <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
+                        {#if sections.scopeLabel}<span class="devices">{sections.scopeLabel}</span>{/if}
+                      </div>
+                      <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
+                    </div>
+                  {/if}
+                </div>
+                {#if summary}
+                  <div class="hub-totals-right">
+                    <div class="figures" class:reading>
+                      {#each figures as figure, i (i)}
+                        <div class="figure" style:--order={i}>
+                          <span class="figure-label">{figure.label}</span>
+                          <span class="figure-value"><StageNumber value={figure.value} count={intro} delay={120 + i * 80} /></span>
+                        </div>
+                      {/each}
+                    </div>
+                  </div>
+                {/if}
+              </div>
+              {#if rangeChoices.length > 1}
+                <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
+              {/if}
+            {:else if desk}
+              <div class="stats-head">
+                <span class="stats-title">{sections.statsTitle ?? t('统计')}</span>
+                {#if sections.statsHead}{@render sections.statsHead()}{/if}
+              </div>
+              {#if summary}
+                <div class="hero hero-words" class:reading>
+                  <div class="hero-label">
+                    <span class="range">{data.rangeLabel}</span>
+                    <span class="sep">·</span>
+                    <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
+                    {#if sections.scopeLabel}<span class="devices">{sections.scopeLabel}</span>{/if}
+                  </div>
+                  <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
+                </div>
+                <div class="figures" class:reading>
+                  {#each figures as figure, i (i)}
+                    <div class="figure" style:--order={i}>
+                      <span class="figure-label">{figure.label}</span>
+                      <span class="figure-value"><StageNumber value={figure.value} count={intro} delay={120 + i * 80} /></span>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+              {#if rangeChoices.length > 1}
+                <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
+              {/if}
+            {:else}
+              <div class="stats-head">
+                <span class="stats-title">{sections.statsTitle ?? t('统计')}</span>
+                {#if sections.statsHead}{@render sections.statsHead()}{/if}
+              </div>
+              {#if summary}
+                <div class="hero hero-words" class:reading>
+                  <div class="hero-label">
+                    <span class="range">{data.rangeLabel}</span>
+                    <span class="sep">·</span>
+                    <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
+                    {#if sections.scopeLabel}<span class="devices">{sections.scopeLabel}</span>{/if}
+                  </div>
+                  <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
+                </div>
+              {/if}
+              {#if rangeChoices.length > 1}
+                <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
+              {/if}
+              {#if summary}
+                <div class="figures" class:reading>
+                  {#each figures as figure, i (i)}
+                    <div class="figure" style:--order={i}>
+                      <span class="figure-label">{figure.label}</span>
+                      <span class="figure-value"><StageNumber value={figure.value} count={intro} delay={120 + i * 80} /></span>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            {/if}
+          </section>
+        {/if}
+
         {#if sections?.fleet}
-          <section class="hub-fleet">{@render sections.fleet()}</section>
+          <section class="hub-fleet" class:after-totals={hubSplit && !!sections.statistics}>{@render sections.fleet()}</section>
         {/if}
 
         {#if !sections || sections.statistics}
-        <div class="stats" class:stale={!!sections?.stale} class:history-full={desk && showingHistory} class:empty-only={!!sections?.emptyUsageOnly} bind:this={statsBox}>
+        <div class="stats" class:hub-breakdown={hubSplit} class:stale={!!sections?.stale} class:history-full={desk && showingHistory} class:empty-only={!!sections?.emptyUsageOnly} bind:this={statsBox}>
           {#if desk && showingHistory}
             <div class="history-full-pane">
               <div class="history-full-bar">
@@ -966,37 +1089,46 @@
               {/if}
             </div>
           {:else}
+          {#if hubSplit && desk && tabs.length > 1}
+            <div class="hub-tabs-row">
+              <StagePills options={tabs} chosen={wantedGrouping} label={t('卡片分组')} onpick={pickTab} small />
+            </div>
+          {/if}
           <div class="stats-a" class:placing={!placed}>
             <div class="part figures-part" bind:this={boxes.a}>
-            <div class="stats-head">
-              <span class="stats-title">{sections?.statsTitle ?? t('统计')}</span>
-              {#if sections?.statsHead}{@render sections.statsHead()}{/if}
-            </div>
-            {#if summary}
-              <div class="hero hero-words" class:reading>
-                <div class="hero-label">
-                  <!-- The range these figures are of: while another range picked is read, still this one. -->
-                  <span class="range">{data.rangeLabel}</span>
-                  <span class="sep">·</span>
-                  <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
-                  {#if sections?.scopeLabel}<span class="devices">{sections.scopeLabel}</span>
-                  {:else if data.devices}<span class="devices">{t('含 {n} 台电脑', { n: data.devices + 1 })}</span>{/if}
-                </div>
-                <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
+            {#if !hubSplit}
+              <div class="stats-head">
+                <span class="stats-title">{sections?.statsTitle ?? t('统计')}</span>
+                {#if sections?.statsHead}{@render sections.statsHead()}{/if}
               </div>
-            {/if}
-            {#if rangeChoices.length > 1}
-              <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
-            {/if}
-            {#if summary}
-              <div class="figures" class:reading>
-                {#each figures as figure, i (i)}
-                  <div class="figure" style:--order={i}>
-                    <span class="figure-label">{figure.label}</span>
-                    <span class="figure-value"><StageNumber value={figure.value} count={intro} delay={120 + i * 80} /></span>
+              {#if summary}
+                <div class="hero hero-words" class:reading>
+                  <div class="hero-label">
+                    <!-- The range these figures are of: while another range picked is read, still this one. -->
+                    <span class="range">{data.rangeLabel}</span>
+                    <span class="sep">·</span>
+                    <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
+                    {#if sections?.scopeLabel}<span class="devices">{sections.scopeLabel}</span>
+                    {:else if data.devices}<span class="devices">{t('含 {n} 台电脑', { n: data.devices + 1 })}</span>{/if}
                   </div>
-                {/each}
-              </div>
+                  <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
+                </div>
+              {/if}
+              {#if rangeChoices.length > 1}
+                <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
+              {/if}
+              {#if summary}
+                <div class="figures" class:reading>
+                  {#each figures as figure, i (i)}
+                    <div class="figure" style:--order={i}>
+                      <span class="figure-label">{figure.label}</span>
+                      <span class="figure-value"><StageNumber value={figure.value} count={intro} delay={120 + i * 80} /></span>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            {/if}
+            {#if summary}
               <div class="trend" class:reading>
                 <div class="trend-head"><span>{t('{unit} Token', { unit: data.chartUnit })}</span><span class="span num">{data.chartSpan}</span></div>
                 <div class="trend-chart" bind:clientHeight={trendRoom}>
@@ -1010,11 +1142,13 @@
 
           <div class="stats-b" class:placing={!placed}>
             <div class="part cards" bind:this={boxes.b}>
-            {#if tabs.length > 1}
-              <div class="tabs"><StagePills options={tabs} chosen={showingHistory ? 'history' : showingSessions ? 'sessions' : wantedGrouping} label={t('卡片分组')} onpick={pickTab} small scroll={!desk} /></div>
-            {:else if desk}
-              <!-- A computer's screen with no tabs to show: their row all the same, the cards starting where the figures do. -->
-              <div class="tabs" aria-hidden="true"></div>
+            {#if !hubSplit || !desk}
+              {#if tabs.length > 1}
+                <div class="tabs"><StagePills options={tabs} chosen={showingHistory ? 'history' : showingSessions ? 'sessions' : wantedGrouping} label={t('卡片分组')} onpick={pickTab} small scroll={!desk} /></div>
+              {:else if desk}
+                <!-- A computer's screen with no tabs to show: their row all the same, the cards starting where the figures do. -->
+                <div class="tabs" aria-hidden="true"></div>
+              {/if}
             {/if}
 
             {#if showingHistory}
@@ -1413,8 +1547,23 @@
   }
   .desk .device-head-col > :global(*),
   .desk .device-now-col > :global(*) { flex: 1; display: flex; flex-direction: column; }
+  .hub-totals { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .hub-totals.stale { opacity: 0.68; }
+  .desk .hub-totals { grid-column: 1 / -1; margin-top: 8px; gap: 14px; }
+  .hub-totals-top {
+    display: grid;
+    grid-template-columns: var(--columns);
+    column-gap: 28px;
+    align-items: end;
+    min-width: 0;
+  }
+  .hub-totals-left, .hub-totals-right { display: flex; flex-direction: column; min-width: 0; }
+  .hub-totals-left { gap: 10px; }
   .hub-fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
   .desk .hub-fleet { grid-column: 1 / -1; margin-top: 10px; }
+  .desk .hub-fleet.after-totals { margin-top: 18px; }
+  .desk .stats.hub-breakdown { margin-top: 18px; row-gap: 12px; }
+  .hub-tabs-row { grid-column: 1 / -1; display: flex; justify-content: flex-end; align-items: center; min-height: 32px; }
   .desk .stats.history-full, .desk .stats.empty-only { display: block; }
   .usage-empty-pane { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
   .usage-empty-card {
@@ -1449,6 +1598,7 @@
   /* The cards as tall as what they say, so their edges are the ones the left column lines up with; only those past
      the trend's foot may grow, to even the columns' ends (data-grow: how many stay as they are). */
   .desk .stats:global([data-grow]) .part.cards, .desk .stats:global([data-grow]) .part.cards .list { flex: 1 1 auto; }
+  .desk .stats:global([data-grow="0"]) .list > :global(:is(.card, .session)),
   .desk .stats:global([data-grow="1"]) .list > :global(:is(.card, .session):nth-child(n + 2)),
   .desk .stats:global([data-grow="2"]) .list > :global(:is(.card, .session):nth-child(n + 3)),
   .desk .stats:global([data-grow="3"]) .list > :global(:is(.card, .session):nth-child(n + 4)),
