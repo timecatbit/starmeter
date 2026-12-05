@@ -1,5 +1,12 @@
 import { HubAuthError, readSnapshot, readStatus } from './hubBackend';
+import { LiveFeed, type Part } from './live';
+import { deviceColour, type LiveChartSource } from './liveCurve';
 import type { Entry, Snapshot } from './types';
+
+export type HubRoute = 'home' | 'live' | 'device';
+
+/** Synthetic series ID for legacy devices that report aggregate `output` without per-tool `outputs` (`HUB-CURVE-1`). */
+export const TOTAL_ONLY_ID = '__total__';
 
 const toolNames: Record<string, string> = {
   claude: 'Claude', codex: 'ChatGPT', opencodex: 'OpenCodex', magpie: 'Magpie', cursor: 'Cursor',
@@ -7,17 +14,88 @@ const toolNames: Record<string, string> = {
 };
 export const toolName = (id: string) => toolNames[id] ?? id;
 
+export function osLabel(os: string): string {
+  if (os === 'macos') return 'macOS';
+  if (os === 'linux') return 'Linux';
+  if (os === 'windows') return 'Windows';
+  return os;
+}
+
+/** Human-friendly chip/architecture label (`DESIGN.md` §3.2 / `UX-18`). */
+export function chipLabel(os: string, arch: string, tr: (s: string) => string): string {
+  const a = arch.toLowerCase();
+  if (!a) return '';
+  if (os === 'macos') {
+    if (a === 'aarch64' || a === 'arm64') return tr('Apple 芯片');
+    if (a === 'x86_64' || a === 'amd64') return 'Intel';
+  } else {
+    if (a === 'aarch64' || a === 'arm64') return 'ARM64';
+    if (a === 'x86_64' || a === 'amd64') return 'x64';
+  }
+  return arch;
+}
+
+export function platformLabel(d: Pick<Device, 'os' | 'arch'>, tr: (s: string) => string): string {
+  return [osLabel(d.os), chipLabel(d.os, d.arch, tr)].filter(Boolean).join(' · ');
+}
+
+export function relativeTime(
+  ts: number,
+  now: number,
+  tr: (s: string, vars?: Record<string, string | number>) => string,
+  locale?: string,
+): string {
+  if (!ts || ts <= 0) return '';
+  const age = Math.max(0, now - ts);
+  if (age < 60) return tr('刚刚');
+  if (age < 3600) return tr('{n} 分钟前', { n: Math.floor(age / 60) });
+  if (age < 86400) return tr('{n} 小时前', { n: Math.floor(age / 3600) });
+  if (age < 7 * 86400) return tr('{n} 天前', { n: Math.floor(age / 86400) });
+  return new Date(ts * 1000).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+/** Working status copy omitting `0 个会话` and honoring singular/plural (`UX-29`). */
+export function workingSentence(
+  d: Pick<Device, 'activeTools' | 'runningSessions'>,
+  tr: (s: string, vars?: Record<string, string | number>) => string,
+): string {
+  const tools = d.activeTools.map(toolName).join(' · ');
+  const sessions = Math.max(0, d.runningSessions);
+  if (tools && sessions > 0) return tr('正在用 {tools} · {n} 个会话', { tools, n: sessions });
+  if (tools) return tr('正在用 {tools}', { tools });
+  if (sessions > 0) return tr('正在工作 · {n} 个会话', { n: sessions });
+  return tr('正在工作');
+}
+
+export function liveUnavailableReason(
+  d: Pick<Device, 'live' | 'liveReason'>,
+  liveInterval: number,
+  tr: (s: string) => string,
+): string {
+  if (d.liveReason === 'swiftbar') return tr('SwiftBar 版不支持实时');
+  if (d.live === 'unsupported') return tr('版本较旧，不支持实时');
+  if (liveInterval === 0 || d.liveReason === 'hub_disabled') return tr('Hub 已关闭实时');
+  return tr('这台设备关闭了实时');
+}
+
 export interface Device {
   id: string; name: string; os: string; arch: string; version: string; online: boolean; lastSeen: number; lastUsage: number;
   state: string; runningSessions: number; activeTools: string[]; outputRate: number; next: number;
   live: 'on' | 'starting' | 'standby' | 'off' | 'unsupported'; liveReason?: string;
-  today?: {day: string; start?: number; dayEnd?: number; tokens: number; outputTokens: number; requests: number; costUsd?: number};
+  today?: { day: string; start?: number; dayEnd?: number; tokens: number; outputTokens: number; requests: number; costUsd?: number };
 }
-export interface Point {t: number; device: string; rate: number; tools: Record<string,number>}
-export interface Activity {seq: number; t: number; device: string; name: string; kind: 'online'|'offline'|'working'|'idle'; tools: string[]}
+export interface Point {
+  t: number;
+  device: string;
+  rate: number;
+  tools: Record<string, number>;
+  output?: number;
+  outputs?: Record<string, number>;
+}
+export interface Activity { seq: number; t: number; device: string; name: string; kind: 'online' | 'offline' | 'working' | 'idle'; tools: string[] }
 export interface HubStatus {
   now: number; today?: string; usageVersion: number; heartbeat: number; liveInterval: number; devices: Device[];
-  hubCanDelete: boolean; hubAuthProtected: boolean; samples?: {seq: number; points: Point[]}; events?: Activity[];
+  hubCanDelete: boolean; hubAuthProtected: boolean; samples?: { seq: number; points: Point[] }; events?: Activity[];
 }
 
 export class HubReader {
@@ -30,68 +108,309 @@ export class HubReader {
   statsTrouble = $state(false);
   fetching = $state(false);
   auth = $state<string | null>(null);
+
+  /** Shared 1-minute `LiveFeed` driving both fleet live and device live curves (`HUB-CURVE-1`). */
+  feed = new LiveFeed();
+  feedVersion = $state(0);
+  landings = $state.raw<{ id: string; tokens: number; at: number }[]>([]);
+  readonly runningStarted = new Map<string, number>();
+
   private cursor = 0;
   private viewKey = '';
   private snapshotKey = '';
+  private lastSnapshots = new Map<string, Snapshot>();
+  private freshUntil = 0;
+  private skew = 0;
+  private hasSkew = false;
+  private lastOutput = new Map<string, number>();
+  private prevWorking = new Map<string, boolean>();
+  private prevTools = new Set<string>();
+  private sawPerTool = false;
+
+  clearCache() {
+    this.lastSnapshots.clear();
+    this.snapshotKey = '';
+  }
+
+  private resetFeed() {
+    this.feed = new LiveFeed();
+    this.feed.history = 2 * LiveFeed.window;
+    this.landings = [];
+    this.runningStarted.clear();
+    this.lastOutput.clear();
+    this.prevWorking.clear();
+    this.prevTools.clear();
+    this.sawPerTool = false;
+    this.hasSkew = false;
+    this.feedVersion++;
+  }
+
+  /** Converts a Hub timestamp (seconds) onto the browser clock used by `LiveFeed` / `StageLiveChart`. */
+  private toBrowserMs(serverSec: number): number {
+    return serverSec * 1000 - this.skew;
+  }
+
+  private ingestLive(value: HubStatus, route: HubRoute, device: string, receivedAt: number, reset: boolean) {
+    if (route === 'home') return;
+    const intervalSec = value.liveInterval > 0 ? value.liveInterval : 2;
+    this.feed.intervalMs = Math.max(1_000, intervalSec * 1000);
+    const targetSkew = value.now * 1000 - receivedAt;
+    if (!this.hasSkew || reset || Math.abs(targetSkew - this.skew) > 2_000) {
+      this.skew = targetSkew;
+      this.hasSkew = true;
+    }
+
+    const byId = new Map(value.devices.map((d) => [d.id, d]));
+    const incoming = [...(value.samples?.points ?? [])]
+      .filter((p) => p.t >= value.now - 130 && (route === 'live' || p.device === device))
+      .sort((a, b) => a.t - b.t);
+    const newLandings: { id: string; tokens: number; at: number }[] = [];
+
+    if (route === 'live') {
+      for (const pt of incoming) {
+        const dev = byId.get(pt.device);
+        if (dev && (dev.live === 'unsupported' || dev.live === 'off')) continue;
+        if (pt.output == null) continue;
+        const at = this.toBrowserMs(pt.t);
+        const prev = this.lastOutput.get(pt.device);
+        if (prev !== undefined && pt.output > prev) {
+          newLandings.push({ id: pt.device, tokens: pt.output - prev, at });
+        }
+        this.lastOutput.set(pt.device, pt.output);
+        this.feed.addParts(at, new Map<string, Part>([[pt.device, { tokens: pt.output, output: pt.output, cost: 0 }]]), {
+          perSource: true,
+        });
+      }
+      // Track working transitions so stopped/offline devices drop cleanly to 0 (`LIVE-RATE-1` / `HUB-CURVE-1`).
+      for (const d of value.devices) {
+        const active = d.online && d.state === 'working' && (d.live === 'on' || d.live === 'starting');
+        if (active) {
+          if (!this.runningStarted.has(d.id)) this.runningStarted.set(d.id, receivedAt);
+        } else {
+          this.runningStarted.delete(d.id);
+          if (this.prevWorking.get(d.id)) this.feed.markStopped(receivedAt, d.id);
+        }
+        this.prevWorking.set(d.id, active);
+      }
+    } else if (route === 'device' && device) {
+      const dev = byId.get(device);
+      for (const pt of incoming) {
+        const at = this.toBrowserMs(pt.t);
+        const toolEntries = pt.outputs ? Object.entries(pt.outputs) : [];
+        if (toolEntries.length > 0) {
+          // If this device switched from legacy total-only to per-tool outputs, reset so we don't double-count.
+          if (!this.sawPerTool && this.lastOutput.has(TOTAL_ONLY_ID)) {
+            this.resetFeed();
+            this.feed.intervalMs = Math.max(1_000, intervalSec * 1000);
+            this.skew = targetSkew;
+            this.hasSkew = true;
+          }
+          this.sawPerTool = true;
+          const parts = new Map<string, Part>();
+          for (const [toolId, val] of toolEntries) {
+            parts.set(toolId, { tokens: val, output: val, cost: 0 });
+            const prev = this.lastOutput.get(toolId);
+            if (prev !== undefined && val > prev) {
+              newLandings.push({ id: toolId, tokens: val - prev, at });
+            }
+            this.lastOutput.set(toolId, val);
+          }
+          this.feed.addParts(at, parts, { perSource: true });
+        } else if (pt.output != null && !this.sawPerTool) {
+          const prev = this.lastOutput.get(TOTAL_ONLY_ID);
+          if (prev !== undefined && pt.output > prev) {
+            newLandings.push({ id: TOTAL_ONLY_ID, tokens: pt.output - prev, at });
+          }
+          this.lastOutput.set(TOTAL_ONLY_ID, pt.output);
+          this.feed.addParts(at, new Map<string, Part>([[TOTAL_ONLY_ID, { tokens: pt.output, output: pt.output, cost: 0 }]]), {
+            perSource: true,
+          });
+        }
+      }
+      const isWorking = !!(dev && dev.online && dev.state === 'working');
+      const activeTools = new Set(isWorking ? dev!.activeTools : []);
+      for (const toolId of activeTools) {
+        if (!this.runningStarted.has(toolId)) this.runningStarted.set(toolId, receivedAt);
+      }
+      for (const prevTool of this.prevTools) {
+        if (!activeTools.has(prevTool)) {
+          this.runningStarted.delete(prevTool);
+          this.feed.markStopped(receivedAt, prevTool);
+        }
+      }
+      if (this.prevWorking.get(device) && !isWorking) {
+        this.feed.markStopped(receivedAt, TOTAL_ONLY_ID);
+        for (const toolId of this.lastOutput.keys()) this.feed.markStopped(receivedAt, toolId);
+      }
+      this.prevWorking.set(device, isWorking);
+      this.prevTools = activeTools;
+    }
+
+    if (newLandings.length) this.landings = newLandings;
+    this.feedVersion++;
+  }
+
+  /** Builds the `LiveChartSource` passed into `StageLiveChart` for the Fleet Live page (`#view=live`). */
+  fleetChartSource(status: HubStatus): LiveChartSource {
+    const eligibleIds = new Set(
+      status.devices.filter((d) => d.online && (d.live === 'on' || d.live === 'starting')).map((d) => d.id),
+    );
+    const connected = status.devices.some((d) => d.online && d.live === 'on');
+    const runningIds = new Set(
+      status.devices.filter((d) => d.online && d.state === 'working' && eligibleIds.has(d.id)).map((d) => d.id),
+    );
+    const names = new Map(status.devices.map((d) => [d.id, d.name]));
+    return {
+      feed: this.feed,
+      version: this.feedVersion,
+      working: runningIds.size > 0,
+      ready: () => this.feed.samples.length >= 2 || (connected && this.feed.samples.length >= 1),
+      names,
+      runningIds,
+      runningStarted: this.runningStarted,
+      extraIds: eligibleIds,
+      // UX-28: only online live-capable devices appear in the fleet live curve legend.
+      legendFilter: (id) => eligibleIds.has(id),
+      colour: deviceColour,
+      landings: this.landings,
+    };
+  }
+
+  /** Builds the `LiveChartSource` passed into `StageLiveChart` for a Device page (`#device=<id>`). */
+  deviceChartSource(device: Device): LiveChartSource {
+    const runningIds = new Set(device.online && device.state === 'working' ? device.activeTools : []);
+    const names = new Map<string, string>();
+    for (const toolId of device.activeTools) names.set(toolId, toolName(toolId));
+    for (const s of this.feed.samples) {
+      for (const toolId of Object.keys(s.outputs ?? {})) {
+        if (toolId !== TOTAL_ONLY_ID && !names.has(toolId)) names.set(toolId, toolName(toolId));
+      }
+    }
+    return {
+      feed: this.feed,
+      version: this.feedVersion,
+      working: device.online && device.state === 'working',
+      ready: () => this.feed.samples.length >= 2 || (device.online && device.live === 'on' && this.feed.samples.length >= 1),
+      names,
+      runningIds,
+      runningStarted: this.runningStarted,
+      extraIds: runningIds,
+      // Hide synthetic total-only key so legacy devices without `today.outputs` draw only the total curve (`HUB-CURVE-1`).
+      legendFilter: (id) => id !== TOTAL_ONLY_ID,
+      landings: this.landings.filter((l) => l.id !== TOTAL_ONLY_ID),
+    };
+  }
 
   // Each route / visibility lifetime owns its requests. A slow response from an old route cannot replace the new one.
-  start(live: boolean, device: string, range: string, group: string, fresh: boolean) {
+  start(route: HubRoute, device: string, range: string, group: string, fresh: boolean) {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
     let loading = false;
     let first = true;
-    const key = [live, device].join('/');
+
+    const watch = route === 'live' || route === 'device';
+    const watchDevice = route === 'device' ? device : '';
+    const statsDevice = route === 'device' ? device : '';
+    const wantStats = route === 'home' || route === 'device';
+
+    const key = [route, watchDevice].join('/');
     if (this.viewKey !== key || fresh) {
-      this.cursor = 0; this.points = []; this.events = []; this.viewKey = key;
+      this.cursor = 0;
+      this.points = [];
+      this.events = [];
+      this.viewKey = key;
+      this.resetFeed();
     }
-    const statsRoute = [range, group, device].join('/');
+    const statsRoute = [range, group, statsDevice].join('/');
     // Keep the labelled statistics and their picker in place while switching time ranges.
-    // A different device has a different owner, so its previous figures must disappear immediately.
-    if (this.snapshot?.dashboard && (this.snapshot.dashboard.deviceScope ?? 'all') !== (device || 'all')) this.snapshot = null;
+    // A different device has a different owner, so restore its cached snapshot (if any) or clear immediately.
+    if (this.snapshot?.dashboard && (this.snapshot.dashboard.deviceScope ?? 'all') !== (statsDevice || 'all')) {
+      this.snapshot = wantStats ? (this.lastSnapshots.get(statsRoute) ?? null) : null;
+    } else if (!this.snapshot && wantStats) {
+      this.snapshot = this.lastSnapshots.get(statsRoute) ?? null;
+    }
+
     const denied = (e: unknown) => {
       if (!(e instanceof HubAuthError)) return false;
-      this.auth = e.message; this.snapshot = null; this.status = null; this.snapshotKey = ''; this.events=[]; this.points=[]; return true;
+      this.auth = e.message;
+      this.snapshot = null;
+      this.status = null;
+      this.snapshotKey = '';
+      this.lastSnapshots.clear();
+      this.events = [];
+      this.points = [];
+      this.resetFeed();
+      return true;
     };
+
     const statistics = async (stamp: string) => {
       loading = true;
       try {
-        const value = await readSnapshot(range, group, device, abort.signal);
-        if (!abort.signal.aborted) { this.snapshot = value; this.rangeOptions = value.rangeOptions ?? []; this.snapshotKey = stamp; this.statsTrouble = false; }
+        const value = await readSnapshot(range, group, statsDevice, abort.signal);
+        if (!abort.signal.aborted) {
+          this.snapshot = value;
+          this.lastSnapshots.set(statsRoute, value);
+          this.rangeOptions = value.rangeOptions ?? [];
+          this.snapshotKey = stamp;
+          this.statsTrouble = false;
+        }
       } catch (e) {
         if (!abort.signal.aborted && !denied(e)) this.statsTrouble = true;
-      } finally { loading = false; }
+      } finally {
+        loading = false;
+      }
     };
+
     const poll = async () => {
-      let delay = live ? 2000 : 5000;
+      let delay = watch ? 2000 : 5000;
       try {
-        const value = await readStatus(live, first && fresh, this.cursor, device, abort.signal);
+        const value = await readStatus(watch, first && fresh, this.cursor, watchDevice, abort.signal);
         if (abort.signal.aborted) return;
+        const receivedAt = Date.now();
         const justOpened = first && fresh;
-        first = false; failures = 0; this.trouble = false; this.auth = null;
+        first = false;
+        failures = 0;
+        this.trouble = false;
+        this.auth = null;
         const initial = this.status?.now ?? value.now;
         this.status = value;
         if (justOpened) this.freshUntil = value.now + 20;
-        this.fetching = value.now < this.freshUntil && value.devices.some(d => d.online && value.now-d.lastUsage > 60);
+        // UX-25: devices that have never uploaded usage (`lastUsage === 0`) shouldn't pin the "fetching" notice for 20s.
+        this.fetching = value.now < this.freshUntil
+          && value.devices.some((d) => d.online && d.lastUsage > 0 && value.now - d.lastUsage > 60);
+
+        let reset = false;
         if (value.samples) {
-          if (value.samples.seq < this.cursor || initial > value.now) { this.points=[]; this.events=[]; this.cursor=0; }
-          else {
-            this.cursor=value.samples.seq;
-            this.points=[...this.points.filter(p => p.t >= value.now-300),...value.samples.points];
-            this.events=[...this.events,...(value.events ?? [])].slice(-30);
+          if (value.samples.seq < this.cursor || initial > value.now) {
+            this.points = [];
+            this.events = [];
+            this.cursor = 0;
+            this.resetFeed();
+            reset = true;
+          } else {
+            this.cursor = value.samples.seq;
+            this.points = [...this.points.filter((p) => p.t >= value.now - 300), ...value.samples.points];
+            this.events = [...this.events, ...(value.events ?? [])].slice(-30);
           }
+          this.ingestLive(value, route, watchDevice, receivedAt, reset);
         }
-        const stamp = [statsRoute,value.usageVersion,Math.floor(value.now/3600)].join('/');
-        if (!live && !loading && (!this.snapshot || stamp !== this.snapshotKey || justOpened)) void statistics(stamp);
+
+        const stamp = [statsRoute, value.usageVersion, Math.floor(value.now / 3600)].join('/');
+        if (wantStats && !loading && (!this.snapshot || stamp !== this.snapshotKey || justOpened)) {
+          void statistics(stamp);
+        }
       } catch (e) {
         if (abort.signal.aborted || denied(e)) return;
-        this.trouble=true;
-        delay=[5000,10000,20000,30000][Math.min(failures++,3)];
+        this.trouble = true;
+        delay = [5000, 10000, 20000, 30000][Math.min(failures++, 3)];
       }
-      if (!abort.signal.aborted && this.auth === null) timer=setTimeout(poll,delay);
+      if (!abort.signal.aborted && this.auth === null) timer = setTimeout(poll, delay);
     };
     void poll();
-    return () => {abort.abort(); clearTimeout(timer);};
+    return () => {
+      abort.abort();
+      clearTimeout(timer);
+    };
   }
-  private freshUntil=0;
 }

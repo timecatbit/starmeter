@@ -4,6 +4,7 @@
   let played = false;
   let kept = 0;
   let keptHubRoute: string | undefined;
+  const savedHubScrolls = new Map<string, number>();
   /** The live view's readings and what happened, kept while the share page is on screen (asked for only while this page is). */
   const live = new PhoneLive();
   /** The last turn done said at the top: said once, not again each time 网页版 comes back (from the share page). */
@@ -71,9 +72,15 @@
       activity?: Snippet;
       footer: Snippet;
       route: string;
+      /** When true, restore the previously saved scroll position for `route` (e.g. Back from a device page to Home/Live). */
+      restoreScroll?: boolean;
       statistics: boolean;
       working: boolean;
       scopeLabel?: string;
+      statsTitle?: string;
+      plansTitle?: string;
+      emptyUsage?: string;
+      stale?: boolean;
       /** Stack headline (live chart) and activity sections in full-width rows instead of side-by-side columns. */
       stack?: boolean;
     };
@@ -111,10 +118,37 @@
   const summary = $derived(data.showSummary !== false);
   let scroller: HTMLDivElement | undefined = $state();
   const hubRoute = $derived(sections?.route);
+  const hubRestoreScroll = $derived(!!sections?.restoreScroll);
+  let pendingRestore: { route: string; top: number } | null = null;
   $effect(() => {
-    if (!scroller || !hubRoute || hubRoute === keptHubRoute) return;
+    if (!scroller || !hubRoute) return;
+    if (hubRoute === keptHubRoute) return;
+    const prev = keptHubRoute;
+    if (prev) savedHubScrolls.set(prev, scroller.scrollTop);
     keptHubRoute = hubRoute;
-    kept = scroller.scrollTop = 0;
+    const target = hubRestoreScroll ? (savedHubScrolls.get(hubRoute) ?? 0) : 0;
+    pendingRestore = target > 0 ? { route: hubRoute, top: target } : null;
+    kept = scroller.scrollTop = target;
+    if (target > 0) {
+      const box = scroller;
+      const frame = requestAnimationFrame(() => {
+        if (keptHubRoute === hubRoute) kept = box.scrollTop = target;
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+  });
+  $effect(() => {
+    void data; void placed;
+    if (!scroller || !pendingRestore || pendingRestore.route !== keptHubRoute) return;
+    const target = pendingRestore.top;
+    const box = scroller;
+    const frame = requestAnimationFrame(() => {
+      if (pendingRestore?.route !== keptHubRoute) return;
+      box.scrollTop = target;
+      kept = box.scrollTop;
+      if (Math.abs(box.scrollTop - target) <= 2) pendingRestore = null;
+    });
+    return () => cancelAnimationFrame(frame);
   });
   let raised = $state(false);
   let headline: HTMLElement | undefined = $state();
@@ -739,7 +773,7 @@
         {/if}
 
         {#if !sections || sections.statistics}
-        <div class="stats" class:history-full={desk && showingHistory} bind:this={statsBox}>
+        <div class="stats" class:stale={!!sections?.stale} class:history-full={desk && showingHistory} bind:this={statsBox}>
           {#if desk && showingHistory}
             <div class="history-full-pane">
               <div class="history-full-bar">
@@ -752,7 +786,7 @@
           <div class="stats-a" class:placing={!placed}>
             <div class="part figures-part" bind:this={boxes.a}>
             <div class="stats-head">
-              <span class="stats-title">{t('统计')}</span>
+              <span class="stats-title">{sections?.statsTitle ?? t('统计')}</span>
               {#if sections?.statsHead}{@render sections.statsHead()}{/if}
             </div>
             {#if summary}
@@ -823,7 +857,7 @@
               <div class="part fleet-mobile">{@render sections.fleet()}</div>
             {/if}
             {#if !desk && entries.some((e) => !e.separator && e.label)}
-              <div class="plans-head">{t('订阅与服务')}</div>
+              <div class="plans-head">{sections?.plansTitle ?? t('订阅与服务')}</div>
               <StagePlans {entries} enter={intro} />
             {/if}
           </div>
@@ -835,7 +869,7 @@
         {/if}
         {#snippet providerList()}
           <div class="list" class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
-            {#if !cardList.length}<p class="note center">{t('此时段暂无调用')}</p>{/if}
+            {#if !cardList.length}<p class="note center">{sections?.emptyUsage ?? t('此时段暂无调用')}</p>{/if}
             {#each listed as p, i (p.id)}
               <StageCard {p} part={parts.get(p.id) ?? 0} order={i} enter={entering} open={opened.has(p.id)} glow={glowing.has(p.id)} ontoggle={() => toggleCard(p.id)} />
             {/each}
@@ -860,13 +894,13 @@
           {/if}
           {#if desk && hasPlans && place.plans === side}
             <div class="part fills" bind:this={boxes.plans}>
-              <div class="plans-head">{t(apart ? '订阅' : '订阅与服务')}</div>
+              <div class="plans-head">{apart ? t('订阅') : (sections?.plansTitle ?? t('订阅与服务'))}</div>
               <StagePlans {entries} enter={intro} only="plans" fill />
             </div>
           {/if}
           {#if desk && hasTiles && place.tiles === side}
             <div class="part fills" bind:this={boxes.tiles}>
-              {#if apart || !hasPlans}<div class="plans-head">{t(apart ? '服务' : '订阅与服务')}</div>{/if}
+              {#if apart || !hasPlans}<div class="plans-head">{apart ? t('服务') : (sections?.plansTitle ?? t('订阅与服务'))}</div>{/if}
               <StagePlans {entries} enter={intro} only="tiles" fill />
             </div>
           {/if}
@@ -1077,6 +1111,7 @@
   .rest { margin-top: 18px; }
   .stats, .stats-a, .stats-b { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .stats { margin-top: 10px; }
+  .stats.stale { opacity: 0.68; }
   .stats-head { display: flex; align-items: center; gap: 10px; min-width: 0; margin: 8px 2px -4px; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
   .stats-title { flex: none; }
 
@@ -1554,7 +1589,7 @@
     --lift: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 14px 32px -20px rgba(40, 60, 140, 0.35);
   }
   .stage:is(.frosted, .glass) :is(.trend, .panel, .figure, .turn-done),
-  .stage:is(.frosted, .glass) :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows, .live-kpi)) {
+  .stage:is(.frosted, .glass) :global(:is(.card, .session, .plan, .tile, .feed, .machine, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
     backdrop-filter: var(--pane-blur);
     -webkit-backdrop-filter: var(--pane-blur);
   }
@@ -1594,7 +1629,7 @@
   }
   .stage.sketch .lights, .stage.sketch .sweep { display: none; }
   .stage.sketch :is(.trend, .panel, .figure, .turn-done, .look-menu),
-  .stage.sketch :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows, .live-kpi)) {
+  .stage.sketch :global(:is(.card, .session, .plan, .tile, .feed, .machine, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
     box-shadow: inset 0 0 0 1.3px var(--separator);
     border-radius: 18px 7px 17px 8px / 8px 17px 7px 18px;
   }
@@ -1614,12 +1649,12 @@
   .stage.sketch.frosted { --glass: var(--frost-pane); --pane-blur: blur(10px) saturate(1.15); }
   .stage.sketch.glass { --glass: var(--trace-pane); --pane-blur: blur(1.5px); }
   .stage.sketch.frosted :is(.trend, .panel, .figure, .turn-done),
-  .stage.sketch.frosted :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows, .live-kpi)) {
+  .stage.sketch.frosted :global(:is(.card, .session, .plan, .tile, .feed, .machine, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
     background-image: var(--tooth), var(--mottle);
     background-size: 160px 160px, 320px 320px;
   }
   .stage.sketch.glass :is(.trend, .panel, .figure, .turn-done),
-  .stage.sketch.glass :global(:is(.card, .session, .plan, .tile, .feed, .machine, .detail, .plot-body, .details .rows, .live-kpi)) {
+  .stage.sketch.glass :global(:is(.card, .session, .plan, .tile, .feed, .machine, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
     background-image: var(--sheen), var(--fibres);
     background-size: 100% 100%, 360px 360px;
     box-shadow: inset 0 0 0 1.3px var(--separator), inset 0 1px 0 var(--sheen-edge), var(--sheet-shadow);

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { HubReader } from '../lib/hubStatus.svelte';
+  import { HubReader, type HubRoute } from '../lib/hubStatus.svelte';
   import { acceptHashToken, clearHubToken, deleteHubDevice, hasHubToken, setHubToken } from '../lib/hubBackend';
   import { language, chooseLanguage, NAMES, localize, shown, t } from '../lib/i18n.svelte';
   import { paintEdges } from '../lib/edges';
@@ -10,48 +10,162 @@
   import mark from '../../../../assets/starmeter-mark.svg?url';
   import type { Dashboard } from '../lib/types';
   import HubDevices from './HubDevices.svelte';
-  import HubDevice from './HubDevice.svelte';
+  import HubDeviceHeader from './HubDeviceHeader.svelte';
+  import HubDeviceNow from './HubDeviceNow.svelte';
   import HubLive from './HubLive.svelte';
   import SharePage from './SharePage.svelte';
   import Icon from './Icon.svelte';
 
   const reader = new HubReader();
   let visible = $state(false), resume = $state(0), seenResume = -1;
-  let live = $state(false), device = $state(''), range = $state('today'), group = $state('tool');
+  let route = $state<HubRoute>('home');
+  let deviceId = $state('');
+  let from = $state<'home' | 'live'>('home');
+  let restoreScroll = $state(false);
+  let pushedFrom: 'home' | 'live' | null = null;
+  let lastHash = '';
+  let focusVersion = $state(0);
+  let lastFocusedRoute = '';
+
+  let range = $state('today'), group = $state('tool');
   let password = $state(''), sharing = $state(false), problem = $state('');
+  let confirmRemove = $state(false), removing = $state(false);
+  let notice = $state<{ text: string; at: number } | null>(null);
+
   const snap = $derived(reader.snapshot ? localize(reader.snapshot) : null);
   const data = $derived(snap?.dashboard);
   const rangeOptions = $derived(reader.rangeOptions.map((o) => ({ ...o, label: shown(o.label), checked: o.action?.[1] === range })));
   const status = $derived(reader.status);
   const machines = $derived(status?.devices ?? []);
-  const selected = $derived(machines.find((d) => d.id === device));
-  const scope = $derived(device ? machines.filter((d) => d.id === device) : machines);
-  const showUsage = $derived(!!status && (device ? !!selected :
-    machines.length > 0 || !!data?.providers.some((p) => p.available && p.tokens > 0)));
-  const working = $derived(scope.filter((d) => d.online && d.state === 'working').length);
+  const selected = $derived(route === 'device' ? machines.find((d) => d.id === deviceId) : undefined);
+  const displayName = $derived(selected ? (data?.deviceScope === selected.id && data.deviceName ? data.deviceName : selected.name) : '');
   const fleetWorking = $derived(machines.filter((d) => d.online && d.state === 'working').length);
   const onlineCount = $derived(machines.filter((d) => d.online).length);
+  const working = $derived(
+    route === 'device' ? (selected?.online && selected.state === 'working' ? 1 : 0) : fleetWorking,
+  );
+  const showHomeUsage = $derived(
+    !!status && (machines.length > 0 || !!data?.providers.some((p) => p.available && p.tokens > 0)),
+  );
   const waiting: Dashboard = { date: '', dates: [], providers: [], rangeKey: '', rangeLabel: '', chartUnit: '', chartSpan: '', chartStatus: '' };
   const displayedRange = $derived(data?.rangeKey ?? range);
-  const scopeLabel = $derived(
-    selected ? selected.name : machines.length > 1 ? t('含 {n} 台设备', { n: machines.length }) : undefined,
-  );
-  const hasOverviewTop = $derived(!status || !!device);
+  const homeScopeLabel = $derived(machines.length > 1 ? t('含 {n} 台设备', { n: machines.length }) : undefined);
+  const stale = $derived(reader.trouble);
 
-  function fromHash() {
-    acceptHashToken();
-    const hash = new URLSearchParams(location.hash.slice(1));
-    device = hash.get('device') ?? '';
-    live = hash.get('view') === 'live';
-    sharing = false;
-    problem = '';
+  const emptyDeviceUsage = $derived.by(() => {
+    if (route !== 'device' || !selected) return undefined;
+    if (selected.lastUsage <= 0) return t('这台设备还没上传过用量');
+    const row = data?.deviceList?.find((r) => r.id === selected.id);
+    if (row && row.fresh === false && status) {
+      const days = Math.floor(Math.max(0, status.now - selected.lastUsage) / 86400);
+      if (days >= 1) return t('这台设备的数据停留在 {n} 天前', { n: days });
+    }
+    return undefined;
+  });
+
+  function showNotice(text: string) {
+    const at = Date.now();
+    notice = { text, at };
+    setTimeout(() => {
+      if (notice?.at === at) notice = null;
+    }, 4500);
   }
 
-  function navigate(nextLive: boolean, id = '', replace = false) {
+  function buildHash(nextRoute: HubRoute, id = '', nextFrom: 'home' | 'live' = 'home'): string {
+    const cur = new URLSearchParams(location.hash.slice(1));
+    const next = new URLSearchParams();
+    const l = cur.get('l');
+    if (l) next.set('l', l);
+    if (nextRoute === 'live') {
+      next.set('view', 'live');
+    } else if (nextRoute === 'device' && id) {
+      next.set('device', id);
+      if (nextFrom === 'live') next.set('from', 'live');
+    }
+    const qs = next.toString();
+    return location.pathname + location.search + (qs ? '#' + qs : '');
+  }
+
+  function fromHash(fromPop = false) {
+    acceptHashToken();
+    lastHash = location.hash;
     const hash = new URLSearchParams(location.hash.slice(1));
-    if (nextLive) hash.set('view', 'live'); else hash.delete('view');
-    if (id) hash.set('device', id); else hash.delete('device');
-    history[replace ? 'replaceState' : 'pushState'](null, '', location.pathname + location.search + (hash.size ? '#' + hash : ''));
+    const viewParam = hash.get('view');
+    const devParam = hash.get('device') ?? '';
+
+    // Legacy URL compatibility (`DESIGN.md` §3.1): `#view=live&device=<id>` redirects to `#device=<id>&from=live`.
+    if (viewParam === 'live' && devParam) {
+      const canonical = buildHash('device', devParam, 'live');
+      history.replaceState(null, '', canonical);
+      lastHash = location.hash;
+      route = 'device';
+      deviceId = devParam;
+      from = 'live';
+    } else if (devParam) {
+      route = 'device';
+      deviceId = devParam;
+      from = hash.get('from') === 'live' ? 'live' : 'home';
+    } else if (viewParam === 'live') {
+      route = 'live';
+      deviceId = '';
+      from = 'live';
+    } else {
+      route = 'home';
+      deviceId = '';
+      from = 'home';
+    }
+
+    if (fromPop && route !== 'device') {
+      restoreScroll = true;
+      pushedFrom = null;
+    }
+    sharing = false;
+    confirmRemove = false;
+    problem = '';
+
+    const routeKey = route === 'device' ? `device:${deviceId}` : route;
+    if (route === 'device' && routeKey !== lastFocusedRoute) {
+      lastFocusedRoute = routeKey;
+      focusVersion++;
+    } else if (route !== 'device') {
+      lastFocusedRoute = routeKey;
+    }
+  }
+
+  function goTab(target: 'home' | 'live') {
+    pushedFrom = null;
+    restoreScroll = false;
+    if (route === target) {
+      const scroller = document.querySelector<HTMLElement>('.stage .scroll');
+      if (scroller) scroller.scrollTop = 0;
+      return;
+    }
+    history.pushState(null, '', buildHash(target));
+    fromHash();
+  }
+
+  function openDevice(id: string, source: 'home' | 'live') {
+    pushedFrom = source;
+    restoreScroll = false;
+    history.pushState(null, '', buildHash('device', id, source));
+    fromHash();
+  }
+
+  function switchDevice(id: string) {
+    restoreScroll = false;
+    history.replaceState(null, '', buildHash('device', id, from));
+    fromHash();
+  }
+
+  function goBack() {
+    restoreScroll = true;
+    if (pushedFrom === from) {
+      pushedFrom = null;
+      history.back();
+      return;
+    }
+    pushedFrom = null;
+    history.replaceState(null, '', buildHash(from));
     fromHash();
   }
 
@@ -71,14 +185,27 @@
     resume++;
   }
 
-  async function remove() {
-    if (!selected || !confirm(t('从 Hub 移除设备“{name}”？', { name: selected.name }))) return;
+  async function confirmDeleteDevice() {
+    if (!selected || removing) return;
+    const removedName = displayName || selected.name;
+    const targetFrom = from;
+    removing = true;
+    problem = '';
     try {
       await deleteHubDevice(selected.id);
-      navigate(false);
+      reader.clearCache();
+      confirmRemove = false;
+      pushedFrom = null;
+      restoreScroll = false;
+      history.replaceState(null, '', buildHash(targetFrom));
+      fromHash();
       resume++;
+      showNotice(t('已移除 {name}', { name: removedName }));
     } catch {
+      confirmRemove = false;
       problem = t('删除设备失败，请确认使用的是上报 Key');
+    } finally {
+      removing = false;
     }
   }
 
@@ -89,46 +216,88 @@
     else if (effective === 'light') paintEdges('#DCE3FF', '#F7F6FF', '#EEF0FF');
   });
 
+  $effect(() => {
+    if (typeof document === 'undefined') return;
+    document.title = route === 'device' && displayName ? `${displayName} · Starmeter Hub` : 'Starmeter Hub';
+  });
+
+  $effect(() => {
+    if (!confirmRemove) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !removing) confirmRemove = false;
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  });
+
   onMount(() => {
     fromHash();
     const visibility = () => { visible = !document.hidden; if (visible) resume++; };
-    const route = () => { fromHash(); resume++; };
+    const onHash = () => {
+      if (location.hash === lastHash) return;
+      fromHash(false);
+      resume++;
+    };
+    const onPop = () => { fromHash(true); resume++; };
     visibility();
     document.addEventListener('visibilitychange', visibility);
-    window.addEventListener('hashchange', route);
-    window.addEventListener('popstate', route);
+    window.addEventListener('hashchange', onHash);
+    window.addEventListener('popstate', onPop);
     return () => {
       document.removeEventListener('visibilitychange', visibility);
-      window.removeEventListener('hashchange', route);
-      window.removeEventListener('popstate', route);
+      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener('popstate', onPop);
     };
   });
 
   $effect(() => {
-    const [v, d, r, g, epoch] = [live, device, range, group, resume] as const;
+    const [rt, dev, r, g, epoch] = [route, deviceId, range, group, resume] as const;
     if (!visible) return;
     const fresh = seenResume !== epoch;
     seenResume = epoch;
-    return untrack(() => reader.start(v, d, r, g, fresh));
+    return untrack(() => reader.start(rt, dev, r, g, fresh));
   });
 
   $effect(() => {
-    if (live && status?.liveInterval === 0) navigate(false, device, true);
+    if (status?.liveInterval === 0) {
+      if (route === 'live') {
+        history.replaceState(null, '', buildHash('home'));
+        fromHash();
+      } else if (route === 'device' && from === 'live') {
+        history.replaceState(null, '', buildHash('device', deviceId, 'home'));
+        fromHash();
+      }
+    }
   });
+
+  const stageRoute = $derived(route === 'device' ? `device:${deviceId}` : route);
+  const canShare = $derived(
+    (route === 'home' && !!data) || (route === 'device' && !!selected && !!data),
+  );
 </script>
 
 {#snippet toolbar()}
   <nav aria-label="Starmeter Hub">
-    <button aria-pressed={!live} onclick={() => navigate(false)}>{t('设备')}</button>
+    <button
+      type="button"
+      aria-pressed={route === 'home' || (route === 'device' && from === 'home')}
+      onclick={() => goTab('home')}
+    >{t('设备')}</button>
     {#if status && status.liveInterval > 0}
-      <button aria-pressed={live} onclick={() => navigate(true, device)}>{t('实时')}</button>
+      <button
+        type="button"
+        aria-pressed={route === 'live' || (route === 'device' && from === 'live')}
+        onclick={() => goTab('live')}
+      >{t('实时')}</button>
     {/if}
   </nav>
   {#if status}
     <span class="health" class:bad={reader.trouble || reader.statsTrouble} role="status">
-      <i class:on={!reader.trouble && !reader.statsTrouble && onlineCount > 0}></i>
+      <i class:on={!reader.trouble && !reader.statsTrouble && (route === 'device' || onlineCount > 0)}></i>
       {#if reader.trouble || reader.statsTrouble}
         {t('连不上 Hub · 正在重试')}
+      {:else if route === 'device'}
+        {t('Hub 已连接')}
       {:else}
         Hub · {onlineCount}/{machines.length} {t('在线')}
       {/if}
@@ -140,52 +309,45 @@
       {#each Object.entries(NAMES) as [key, name]}<option value={key}>{name}</option>{/each}
     </select>
   </label>
-  {#if !live && data}
+  {#if canShare}
     <button class="icon share-btn" type="button" onclick={() => (sharing = true)} aria-label={t('分享用量图')}>
       <Icon name="square.and.arrow.up" size={18} />
     </button>
   {/if}
 {/snippet}
 
-{#snippet statsHead()}
-  {#if machines.length > 0}
-    <div class="device-chips" role="group" aria-label={t('查看设备')}>
-      <button type="button" class="chip" aria-pressed={!device} onclick={() => navigate(false)}>
-        {t('全部设备')}
-      </button>
-      {#each machines as d (d.id)}
-        <button type="button" class="chip" aria-pressed={d.id === device} onclick={() => navigate(false, d.id === device ? '' : d.id)}>
-          <i class:on={d.online}></i><span>{d.name}</span>
-        </button>
-      {/each}
+{#snippet topBanner()}
+  {#if notice}
+    <div class="hub-notice" role="status">
+      <span>{notice.text}</span>
+      <button type="button" class="notice-close" aria-label={t('关闭提示')} onclick={() => (notice = null)}>×</button>
     </div>
   {/if}
-{/snippet}
-
-{#snippet overviewTop()}
   {#if !status}
     <div class="health unavailable" class:bad={reader.trouble} role="status">
       <i></i>{t(reader.trouble ? '连不上 Hub · 正在重试' : '正在获取最新数据…')}
     </div>
-  {:else if device && !selected}
+  {:else if route === 'device' && !selected}
     <div class="missing-bar">
-      <button type="button" class="back" onclick={() => navigate(false)}>
-        <Icon name="chevron.left" size={13} />{t('全部设备')}
+      <button type="button" class="back" onclick={goBack}>
+        <Icon name="chevron.left" size={13} />{from === 'live' ? t('实时') : t('设备')}
       </button>
-      <p class="unavailable">{t('找不到这台设备')}</p>
+      <p class="unavailable">{t('找不到这台设备，可能已被移除')}</p>
     </div>
-  {:else if selected}
+  {:else if route === 'device' && selected}
     <div class="selected-top">
-      <button type="button" class="back" onclick={() => navigate(false)}>
-        <Icon name="chevron.left" size={13} />{t('全部设备')}
-      </button>
-      <HubDevice
+      <HubDeviceHeader
         device={selected}
-        live={status.liveInterval > 0}
+        {displayName}
+        devices={machines}
+        {from}
         admin={status.hubCanDelete}
         now={status.now}
-        onlive={() => navigate(true, device)}
-        onremove={remove}
+        {stale}
+        onback={goBack}
+        onswitch={switchDevice}
+        onremove={() => { problem = ''; confirmRemove = true; }}
+        {focusVersion}
       />
       {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     </div>
@@ -193,7 +355,7 @@
 {/snippet}
 
 {#snippet fleet()}
-  {#if status && (!device || selected)}
+  {#if status}
     <section class="fleet">
       <div class="fleet-head">
         <div class="fleet-title">
@@ -209,80 +371,57 @@
       </div>
       <HubDevices
         devices={machines}
-        selectedId={device}
         {data}
         range={displayedRange}
         now={status.now}
-        choose={(id) => navigate(false, id === device ? '' : id)}
+        {stale}
+        choose={(id) => openDevice(id, 'home')}
       />
-      {#if problem && !selected}<p class="problem" role="alert">{problem}</p>{/if}
     </section>
   {/if}
 {/snippet}
 
-{#snippet liveTop()}
-  {#if status && (!device || selected)}
-    <div class="live-top-wrap">
-      {#if machines.length > 0}
-        <div class="device-chips" role="group" aria-label={t('查看设备')}>
-          <button type="button" class="chip" aria-pressed={!device} onclick={() => navigate(true)}>
-            {t('全部设备')}
-          </button>
-          {#each machines as d (d.id)}
-            <button type="button" class="chip" aria-pressed={d.id === device} onclick={() => navigate(true, d.id === device ? '' : d.id)}>
-              <i class:on={d.online}></i><span>{d.name}</span>
-            </button>
-          {/each}
-        </div>
-      {/if}
-      <HubLive
-        {status}
-        {device}
-        points={reader.points}
-        events={reader.events}
-        part="summary"
-        onstats={device ? () => navigate(false, device) : undefined}
-      />
-    </div>
-  {/if}
-{/snippet}
-
-{#snippet headline()}
-  {#if !status}
-    <div class="health unavailable" class:bad={reader.trouble} role="status">
-      <i></i>{t(reader.trouble ? '连不上 Hub · 正在重试' : '正在获取最新数据…')}
-    </div>
-  {:else if !device || selected}
+{#snippet liveHeadline()}
+  {#if status}
     <HubLive
+      {reader}
       {status}
-      {device}
-      points={reader.points}
       events={reader.events}
       part="plot"
-      onback={device ? () => navigate(true) : undefined}
+      {stale}
+      onselect={(id) => openDevice(id, 'live')}
     />
   {/if}
 {/snippet}
 
-{#snippet activity()}
-  {#if status && device && !selected}
-    <p class="unavailable">{t('找不到这台设备')}</p>
-  {:else if status}
+{#snippet liveActivity()}
+  {#if status}
     <HubLive
+      {reader}
       {status}
-      {device}
-      points={reader.points}
       events={reader.events}
       part="list"
-      onselect={(id) => navigate(true, id)}
+      {stale}
+      onselect={(id) => openDevice(id, 'live')}
     />
   {/if}
-  {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+{/snippet}
+
+{#snippet deviceNow()}
+  {#if status && selected}
+    <HubDeviceNow
+      {reader}
+      {status}
+      device={selected}
+      events={reader.events}
+      {stale}
+    />
+  {/if}
 {/snippet}
 
 {#snippet footer()}
   <span>
-    {#if reader.fetching && (!device || selected)}
+    {#if reader.fetching && (route !== 'device' || !!selected)}
       {t('正在获取最新数据…')}
     {:else if status}
       {t('更新时间')} · {new Date(status.now * 1000).toLocaleTimeString(language.current)}
@@ -330,36 +469,77 @@
       grouping={group}
       reading={!!data && displayedRange !== range}
       regrouping={!!data?.grouping && data.grouping !== group}
-      sections={live
+      sections={route === 'live'
         ? {
             toolbar,
-            top: status && (!device || selected) ? liveTop : undefined,
-            headline,
-            activity,
+            top: !status || !!notice ? topBanner : undefined,
+            headline: status ? liveHeadline : undefined,
+            activity: status ? liveActivity : undefined,
             footer,
-            route: JSON.stringify([device, live]),
+            route: stageRoute,
+            restoreScroll,
             working: working > 0,
             statistics: false,
             stack: true,
-            scopeLabel,
+            stale,
           }
-        : {
-            toolbar,
-            top: hasOverviewTop ? overviewTop : undefined,
-            statsHead: machines.length > 0 ? statsHead : undefined,
-            fleet,
-            fleetSize: machines.length,
-            footer,
-            route: JSON.stringify([device, live]),
-            working: working > 0,
-            statistics: showUsage && !!data,
-            scopeLabel,
-          }}
+        : route === 'device'
+          ? {
+              toolbar,
+              top: topBanner,
+              headline: status && selected ? deviceNow : undefined,
+              footer,
+              route: stageRoute,
+              restoreScroll: false,
+              working: working > 0,
+              statistics: !!status && !!selected && !!data,
+              statsTitle: t('用量'),
+              plansTitle: t('这台设备的订阅与服务'),
+              emptyUsage: emptyDeviceUsage,
+              stack: true,
+              stale,
+            }
+          : {
+              toolbar,
+              top: !status || !!notice ? topBanner : undefined,
+              fleet,
+              fleetSize: machines.length,
+              footer,
+              route: stageRoute,
+              restoreScroll,
+              working: working > 0,
+              statistics: showHomeUsage && !!data,
+              scopeLabel: homeScopeLabel,
+              stale,
+            }}
       onrange={(action) => { range = action[1]; }}
       ongroup={(key) => { group = key; }}
       onview={() => {}}
       onshare={() => (sharing = true)}
     />
+  {/if}
+
+  {#if confirmRemove && selected}
+    <div class="confirm-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !removing) confirmRemove = false; }}>
+      <div class="confirm-card" role="dialog" aria-modal="true" aria-labelledby="remove-device-title">
+        <h2 id="remove-device-title">{t('移除设备')}</h2>
+        <p>
+          {#if selected.online}
+            {t('这台设备在线，移除后下次心跳会重新出现。先在那台电脑上断开 Hub，或运行 starmeter agent leave，再移除。')}
+          {:else}
+            {t('从 Hub 移除“{name}”？它的用量记录会一起删除。', { name: displayName })}
+          {/if}
+        </p>
+        <div class="confirm-actions">
+          <button type="button" class="btn-cancel" disabled={removing} onclick={() => (confirmRemove = false)}>
+            {t('取消')}
+          </button>
+          <button type="button" class="btn-danger" disabled={removing} onclick={confirmDeleteDevice}>
+            {selected.online ? t('仍然移除') : t('移除设备')}
+          </button>
+        </div>
+      </div>
+    </div>
   {/if}
 </main>
 
@@ -385,7 +565,7 @@
     background: var(--glass);
     box-shadow: inset 0 0 0 0.5px var(--glass-edge);
   }
-  nav button, .language, .back, .icon, .chip { color: var(--ink-2); font: inherit; cursor: pointer; }
+  nav button, .language, .back, .icon { color: var(--ink-2); font: inherit; cursor: pointer; }
   nav button { border-radius: 100px; padding: 5px 12px; font-size: 12px; transition: background-color 0.2s, color 0.2s; }
   nav button[aria-pressed='true'] {
     background: var(--pill);
@@ -394,10 +574,10 @@
     font-weight: 600;
   }
   :global(.sketch) nav button[aria-pressed='true'] { box-shadow: inset 0 0 0 1.4px var(--coral); }
-  .health, .fleet-head, .fleet-title, .fleet-pill, .back, .icon, .chip { display: flex; align-items: center; }
+  .health, .fleet-head, .fleet-title, .fleet-pill, .back, .icon { display: flex; align-items: center; }
   .health { gap: 6px; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
-  .health i, .fleet-pill i, .chip i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
-  .health i.on, .fleet-pill i.on, .chip i.on { background: var(--good); box-shadow: 0 0 8px color-mix(in srgb, var(--good) 55%, transparent); }
+  .health i, .fleet-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
+  .health i.on, .fleet-pill i.on { background: var(--good); box-shadow: 0 0 8px color-mix(in srgb, var(--good) 55%, transparent); }
   .health.bad { color: var(--warn); }
   .health.bad i { background: var(--warn); box-shadow: none; }
   .language {
@@ -424,41 +604,30 @@
   .share-btn { margin-right: -6px; }
   .hub :global(:focus-visible), .language:focus-within { outline: 2px solid var(--star); outline-offset: 2px; }
 
-  .device-chips {
+  .hub-notice {
     display: flex;
     align-items: center;
-    gap: 6px;
-    flex: 1;
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-    padding: 2px 0;
-  }
-  .device-chips::-webkit-scrollbar { display: none; }
-  .chip {
-    flex: none;
-    gap: 6px;
-    height: 26px;
-    padding: 0 10px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 500;
-    white-space: nowrap;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    border-radius: 16px;
     background: var(--glass);
-    box-shadow: inset 0 0 0 0.5px var(--glass-edge);
-    transition: background-color 0.2s, color 0.2s, box-shadow 0.2s;
-  }
-  .chip:hover { background: var(--glass-strong); color: var(--ink); }
-  .chip[aria-pressed='true'] {
-    background: var(--pill);
-    box-shadow: 0 1px 6px var(--pill-glow);
+    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--good) 45%, var(--glass-edge)), var(--lift);
+    font-size: 13px;
     color: var(--ink);
-    font-weight: 600;
   }
-  :global(.sketch) .chip[aria-pressed='true'] { box-shadow: inset 0 0 0 1.4px var(--coral); }
-  .chip i { width: 6px; height: 6px; }
+  .notice-close {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    color: var(--ink-2);
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .notice-close:hover { background: var(--glass-strong); color: var(--ink); }
 
-  .selected-top, .missing-bar, .live-top-wrap { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .selected-top, .missing-bar { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
   .fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
   .fleet-head { justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; min-height: 30px; margin: 0 2px; }
   .fleet-title { gap: 10px; flex-wrap: wrap; }
@@ -498,6 +667,50 @@
     border-radius: 20px;
   }
   .problem { margin: 0; font-size: 13px; color: var(--warn); }
+
+  .confirm-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    background: rgba(5, 10, 30, 0.56);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+  .confirm-card {
+    width: min(400px, 100%);
+    box-sizing: border-box;
+    padding: 22px 22px 18px;
+    border-radius: 22px;
+    background: light-dark(rgba(255, 255, 255, 0.96), rgba(18, 30, 72, 0.96));
+    box-shadow: inset 0 0 0 0.5px light-dark(rgba(14, 29, 76, 0.14), rgba(255, 255, 255, 0.16)), 0 24px 60px rgba(0, 0, 0, 0.42);
+    color: light-dark(#17264e, #eff4ff);
+  }
+  .confirm-card h2 { margin: 0 0 10px; font-size: 17px; font-weight: 650; }
+  .confirm-card p { margin: 0 0 18px; font-size: 13.5px; line-height: 1.55; opacity: 0.85; }
+  .confirm-actions { display: flex; justify-content: flex-end; gap: 10px; }
+  .confirm-actions button {
+    padding: 8px 16px;
+    border-radius: 999px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: opacity 0.15s, background-color 0.15s;
+  }
+  .confirm-actions button:disabled { opacity: 0.5; cursor: default; }
+  .btn-cancel {
+    color: inherit;
+    background: light-dark(rgba(14, 29, 76, 0.08), rgba(255, 255, 255, 0.1));
+  }
+  .btn-cancel:hover:not(:disabled) { background: light-dark(rgba(14, 29, 76, 0.14), rgba(255, 255, 255, 0.16)); }
+  .btn-danger {
+    color: #fff;
+    background: #d9480f;
+  }
+  .btn-danger:hover:not(:disabled) { filter: brightness(1.08); }
 
   .share-box {
     position: absolute;

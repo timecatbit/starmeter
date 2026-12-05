@@ -1,617 +1,763 @@
 import { expect, test, type Page } from '@playwright/test';
 import demo from '../ui/fixtures/default.json' with { type: 'json' };
 
-async function hub(page: Page, dashboardOverride = (): Record<string, unknown> => ({})) {
+type MockDevice = {
+  id: string;
+  name: string;
+  os: string;
+  arch: string;
+  version: string;
+  online: boolean;
+  lastSeen: number;
+  lastUsage: number;
+  state: string;
+  runningSessions: number;
+  activeTools: string[];
+  outputRate: number;
+  next: number;
+  live: 'on' | 'starting' | 'standby' | 'off' | 'unsupported';
+  liveReason?: string;
+  today?: { day: string; tokens: number; outputTokens: number; requests: number; costUsd?: number };
+  fresh?: boolean;
+};
+
+type MockPoint = {
+  t: number;
+  device: string;
+  rate: number;
+  tools: Record<string, number>;
+  output?: number;
+  outputs?: Record<string, number>;
+};
+
+type MockEvent = {
+  seq: number;
+  t: number;
+  device: string;
+  name: string;
+  kind: 'online' | 'offline' | 'working' | 'idle';
+  tools: string[];
+};
+
+async function hub(page: Page, options?: {
+  devices?: (now: number, todayDay: string) => MockDevice[];
+  points?: (now: number, deviceFilter: string | null) => MockPoint[];
+  events?: (now: number) => MockEvent[];
+  dashboardOverride?: (params: URLSearchParams) => Record<string, unknown>;
+  entriesOverride?: (params: URLSearchParams) => unknown[] | undefined;
+}) {
   const state = {
-    version: 1, interval: 2, live: false, working: false, down: false, password: false, deviceCount: 3, offlineSince: 0, showEvent: false,
-    calls: [] as URLSearchParams[], snapshots: [] as (string | null)[], legacyCalls: 0,
+    version: 1,
+    interval: 2,
+    heartbeat: 10,
+    live: false,
+    working: false,
+    down: false,
+    password: false,
+    canDelete: false,
+    deleteFails: false,
+    deviceCount: 3,
+    seq: 1,
+    calls: [] as URLSearchParams[],
+    snapshots: [] as { range: string | null; group: string | null; device: string | null; etag: string | null }[],
+    deletes: [] as string[],
+    deletedIds: new Set<string>(),
+    customPoints: null as MockPoint[] | null,
+    customEvents: null as MockEvent[] | null,
   };
-  // WebKit's request interceptor rejects all 3xx fulfill calls. Restore the empty 304 at the fetch boundary.
+
+  // WebKit's request interceptor rejects all 3xx fulfill calls. Restore 304 at fetch boundary.
   await page.addInitScript(() => {
-    const fetch = window.fetch.bind(window);
+    const orig = window.fetch.bind(window);
     window.fetch = async (...args) => {
-      const response = await fetch(...args);
-      return response.headers.has('x-fixture-not-modified') ? new Response(null, { status: 304, headers: response.headers }) : response;
+      const response = await orig(...args);
+      return response.headers.has('x-fixture-not-modified')
+        ? new Response(null, { status: 304, headers: response.headers })
+        : response;
     };
   });
+
   await page.route('**/api/v1/**', async (route) => {
-    const url = new URL(route.request().url()), headers = route.request().headers();
-    if (state.password && headers['x-starmeter-token'] !== 'test-password') return route.fulfill({ status: 401, body: '{}' });
+    const url = new URL(route.request().url());
+    const headers = route.request().headers();
+    if (state.password && headers['x-starmeter-token'] !== 'test-password') {
+      return route.fulfill({ status: 401, body: '{}' });
+    }
+    if (route.request().method() === 'DELETE' && url.pathname.includes('/devices/')) {
+      const id = decodeURIComponent(url.pathname.split('/devices/')[1] ?? '');
+      state.deletes.push(id);
+      if (state.deleteFails) return route.fulfill({ status: 403, body: '{}' });
+      state.deletedIds.add(id);
+      state.version++;
+      return route.fulfill({ status: 200, json: { ok: true } });
+    }
     if (url.pathname.endsWith('/status')) {
       state.calls.push(url.searchParams);
       if (state.down) return route.fulfill({ status: 503, body: '{}' });
       const now = Date.now() / 1000;
-      const d = new Date(now * 1000);
-      const todayDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      const devices = Array.from({ length: state.deviceCount }, (_, i) => ['Desktop', 'Legacy', 'Server'][i] ?? 'Device ' + (i + 1)).map((name, i) => ({
-        id: name, name, os: i === 0 ? 'macos' : 'linux', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now,
-        state: state.working ? 'working' : 'idle', runningSessions: state.working ? 1 : 0, activeTools: state.working ? ['claude'] : [], outputRate: 42, next: 2,
-        today: { day: todayDay, tokens: 123456, costUsd: 1.42, requests: 14 }, live: i === 1 ? 'unsupported' : state.live ? 'on' : 'starting',
-      }));
-      if (state.offlineSince) {
-        for (const device of devices) {
-          device.online = false;
-          device.live = 'off';
-          device.lastSeen = state.offlineSince;
-        }
+      const dt = new Date(now * 1000);
+      const todayDay = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      const baseDevices: MockDevice[] = options?.devices
+        ? options.devices(now, todayDay)
+        : Array.from({ length: state.deviceCount }, (_, i) => ['Desktop', 'Legacy', 'Server'][i] ?? `Device ${i + 1}`).map((name, i) => ({
+            id: name,
+            name,
+            os: i === 0 ? 'macos' : 'linux',
+            arch: i === 0 ? 'aarch64' : 'x86_64',
+            version: i === 1 ? '6.0.35' : '6.0.42',
+            online: true,
+            lastSeen: now,
+            lastUsage: now,
+            state: state.working ? 'working' : 'idle',
+            runningSessions: state.working ? 1 : 0,
+            activeTools: state.working ? ['claude'] : [],
+            outputRate: state.working ? 42 : 0,
+            next: state.live ? 2 : 10,
+            today: { day: todayDay, tokens: 123456, outputTokens: 1200, costUsd: 1.42, requests: 14 },
+            live: i === 1 ? 'unsupported' : state.interval === 0 ? 'off' : state.live ? 'on' : 'starting',
+            liveReason: i === 1 ? undefined : state.interval === 0 ? 'hub_disabled' : undefined,
+          }));
+      const devices = baseDevices.filter((d) => !state.deletedIds.has(d.id));
+      const watch = url.searchParams.get('watch') === '1';
+      const devFilter = url.searchParams.get('device');
+      const since = Number(url.searchParams.get('since') ?? 0);
+      let points: MockPoint[] = [];
+      let events: MockEvent[] = [];
+      if (watch) {
+        const rawPoints = state.customPoints
+          ?? (options?.points
+            ? options.points(now, devFilter)
+            : since === 0 && state.live
+              ? [
+                  { t: now - 4, device: 'Desktop', rate: 0, tools: {}, output: 1000, outputs: { claude: 1000 } },
+                  { t: now - 2, device: 'Desktop', rate: 200, tools: { claude: 200 }, output: 1400, outputs: { claude: 1400 } },
+                ]
+              : []);
+        points = rawPoints.filter((p) => !state.deletedIds.has(p.device) && (!devFilter || p.device === devFilter));
+        const rawEvents = state.customEvents
+          ?? (options?.events
+            ? options.events(now)
+            : since === 0
+              ? [{ seq: 1, t: now - 3, device: 'Desktop', name: 'Desktop', kind: 'working', tools: ['claude'] }]
+              : []);
+        events = rawEvents.filter((e) => !state.deletedIds.has(e.device) && (!devFilter || e.device === devFilter));
       }
-      const initialSamples = state.offlineSince && !url.searchParams.has('since');
-      const points = initialSamples ? [{ device: 'Desktop', t: state.offlineSince - 4, rate: 20, tools: { claude: 20 } }] : [];
       return route.fulfill({
         json: {
-          now, devices, heartbeat: 10, liveInterval: state.interval, usageVersion: state.version,
-          ...(url.searchParams.get('watch') === '1'
-            ? { samples: { seq: 1, points }, events: state.showEvent ? [{ seq: 1, t: now, device: 'Desktop', name: 'Desktop', kind: 'online', tools: [] }] : [] }
-            : {}),
-          hubCanDelete: false, hubAuthProtected: state.password,
+          now,
+          today: todayDay,
+          devices,
+          heartbeat: state.heartbeat,
+          liveInterval: state.interval,
+          usageVersion: state.version,
+          ...(watch ? { samples: { seq: state.seq, points }, events } : {}),
+          hubCanDelete: state.canDelete,
+          hubAuthProtected: state.password,
         },
       });
     }
     if (url.pathname.endsWith('/snapshot')) {
-      const etag = '"' + state.version + '"';
-      state.snapshots.push(headers['if-none-match'] ?? null);
-      if (headers['if-none-match'] === etag) return route.fulfill({ status: 200, headers: { etag, 'x-fixture-not-modified': '1' }, body: '' });
+      const etag = `"${state.version}-${url.searchParams.get('device') ?? 'all'}-${url.searchParams.get('range') ?? 'today'}-${url.searchParams.get('group') ?? 'tool'}"`;
+      state.snapshots.push({
+        range: url.searchParams.get('range'),
+        group: url.searchParams.get('group'),
+        device: url.searchParams.get('device'),
+        etag: headers['if-none-match'] ?? null,
+      });
+      if (headers['if-none-match'] === etag) {
+        return route.fulfill({ status: 200, headers: { etag, 'x-fixture-not-modified': '1' }, body: '' });
+      }
+      const devScope = url.searchParams.get('device') ?? 'all';
+      const now = Date.now() / 1000;
+      const dt = new Date(now * 1000);
+      const todayDay = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      const curDevices = (options?.devices ? options.devices(now, todayDay) : []).filter((d) => !state.deletedIds.has(d.id));
+      const matched = curDevices.find((d) => d.id === devScope);
       const noUsage = state.deviceCount === 0 ? { providers: [], cards: [], deviceList: [] } : {};
+      const deviceList = curDevices.length
+        ? curDevices.map((d) => ({
+            id: d.id,
+            name: d.name,
+            online: d.online,
+            fresh: d.fresh ?? true,
+            tokens: d.today?.tokens ?? 0,
+            requests: d.today?.requests ?? 0,
+            costUsd: d.today?.costUsd ?? null,
+            todayHours: Array.from({ length: 24 }, (_, h) => (h === 10 ? 1000 : 0)),
+          }))
+        : undefined;
       return route.fulfill({
         headers: { etag },
         json: {
           ...demo.snapshot,
+          entries: options?.entriesOverride ? (options.entriesOverride(url.searchParams) ?? demo.snapshot.entries) : demo.snapshot.entries,
           theme: 'dark',
           appearance: 'frosted',
           dashboard: {
             ...demo.dashboards.today,
             ...noUsage,
-            ...dashboardOverride(),
+            ...(deviceList ? { deviceList } : {}),
+            ...(matched ? { deviceName: matched.name } : {}),
+            ...(options?.dashboardOverride ? options.dashboardOverride(url.searchParams) : {}),
             rangeKey: url.searchParams.get('range') ?? 'today',
-            deviceScope: url.searchParams.get('device') ?? 'all',
+            grouping: url.searchParams.get('group') ?? 'tool',
+            deviceScope: devScope,
           },
         },
       });
     }
-    state.legacyCalls++;
     return route.fulfill({ status: 404 });
   });
+
   await page.route((url) => url.pathname === '/', async (route) => {
     const res = await route.fetch();
-    await route.fulfill({ response: res, body: (await res.text()).replace('<head>', '<head><meta name="starmeter-hub" content="1">') });
+    await route.fulfill({
+      response: res,
+      body: (await res.text()).replace('<head>', '<head><meta name="starmeter-hub" content="1">'),
+    });
   });
+
   return state;
 }
 
-test('Devices, status polling, conditional snapshots, scoped live and background pause', async ({ page }) => {
+test('two-layer / three-page navigation, purity rules, scroll restore, polling cadence, and background pause', async ({ page }) => {
   const h = await hub(page);
-  await page.clock.install();
-  await page.goto('/#l=en');
-  await expect(page.locator('.machine strong')).toHaveText(['Desktop', 'Legacy', 'Server']);
-  expect(h.calls[0].get('fresh')).toBe('1');
-  await expect(page.getByText('Token/s', { exact: true })).toHaveCount(0);
-  await expect.poll(() => h.snapshots.length).toBe(1);
+  h.live = true;
   h.working = true;
-  await page.clock.runFor(5100);
-  await expect(page.locator('.machine .activity').first()).toContainText('Claude');
-  expect(h.snapshots).toHaveLength(1);
-  h.version++;
-  await page.clock.runFor(5100);
-  await expect.poll(() => h.snapshots.length).toBe(2);
+  await page.clock.install();
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.goto('/#l=zh');
+
+  // 1. Home page (`#`): NO device filter chips beside 统计, NO selected highlight on device rows, friendly chip names.
+  await expect(page.locator('.machine strong')).toHaveText(['Desktop', 'Legacy', 'Server']);
+  await expect(page.locator('.device-chips')).toHaveCount(0);
+  await expect(page.locator('.machine.selected')).toHaveCount(0);
+  await expect(page.locator('.machine .meta').first()).toContainText('Apple 芯片');
+  await expect(page.locator('.machine .meta').nth(2)).toContainText('x64');
+  expect(h.calls[0].get('watch')).toBe('0');
+  expect(h.calls[0].get('fresh')).toBe('1');
+  expect(h.calls[0].has('device')).toBe(false);
+  await expect.poll(() => h.snapshots.length).toBe(1);
+  expect(h.snapshots[0].device).toBeNull();
+  expect(await page.title()).toBe('Starmeter Hub');
+
+  // Scroll Home down, then open Desktop -> `#device=Desktop` at scroll 0.
+  await page.evaluate(() => {
+    const el = document.querySelector<HTMLElement>('.stage .scroll')!;
+    el.scrollTop = 260;
+  });
+  const savedHomeScroll = await page.evaluate(() => document.querySelector<HTMLElement>('.stage .scroll')!.scrollTop);
+  expect(savedHomeScroll).toBeGreaterThan(100);
+
   await page.locator('.machine').first().click();
-  await expect(page).toHaveURL(/device=Desktop/);
-  await expect(page.locator('.machine').first()).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('.mode-badge')).toHaveText('Hub');
-  await page.getByRole('button', { name: 'View this device live' }).click();
-  await expect(page).toHaveURL(/view=live/);
+  await expect(page).toHaveURL(/#l=zh&device=Desktop$|#device=Desktop/);
+  expect(await page.title()).toBe('Desktop · Starmeter Hub');
+  await expect(page.locator('.device-header h1')).toContainText('Desktop');
+  await expect(page.locator('.device-header .back-btn')).toContainText('设备');
+  // Device page purity: NO 查看实时, NO 查看统计, NO fleet list, NO device chips, top bar says Hub 已连接 (not X/Y 在线).
+  await expect(page.locator('.machine')).toHaveCount(0);
+  await expect(page.locator('.device-chips')).toHaveCount(0);
+  await expect(page.getByText('查看设备实时状态')).toHaveCount(0);
+  await expect(page.getByText('查看统计')).toHaveCount(0);
+  await expect(page.locator('header.bar .health')).toContainText('Hub 已连接');
+  await expect(page.locator('header.bar .health')).not.toContainText('在线');
+  // Device page shows 此刻, 用量, 这台设备的订阅与服务, and Share button.
+  await expect(page.locator('.now-section h2')).toHaveText('此刻');
+  await expect(page.locator('.stats-title')).toHaveText('用量');
+  await expect(page.locator('.plans-head').first()).toContainText('这台设备的订阅与服务');
+  await expect(page.locator('.share-btn')).toBeVisible();
+  // Device page polls status with watch=1&device=Desktop and fetches device snapshot.
   await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
   expect(h.calls.at(-1)?.get('device')).toBe('Desktop');
-  h.live = true;
-  await page.clock.runFor(2100);
-  await expect(page.locator('.plot p')).toContainText('2s');
-  await page.reload();
-  await expect(page.locator('.plot')).toBeVisible();
-  await page.getByRole('button', { name: 'Devices', exact: true }).click();
+  await expect.poll(() => h.snapshots.some((s) => s.device === 'Desktop')).toBe(true);
+  expect(await page.evaluate(() => document.querySelector<HTMLElement>('.stage .scroll')!.scrollTop)).toBe(0);
+
+  // Return via ‹ 设备 -> restores Home scroll position and drops watch=1!
+  await page.locator('.device-header .back-btn').click();
+  await expect(page.locator('.machine')).toHaveCount(3);
   await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('0');
-  await page.getByRole('button', { name: 'Live', exact: true }).click();
-  await expect(page.getByText('Older version · live view unavailable')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>('.stage .scroll')!.scrollTop))
+    .toBeGreaterThanOrEqual(savedHomeScroll - 20);
+
+  // 2. Navigate to Fleet Live (`#view=live`): purity rules (no cost, no cumulative tokens, no peak/avg, no share, no range picker, no snapshot request).
+  const snapCountBeforeLive = h.snapshots.length;
+  await page.locator('nav button').nth(1).click();
+  await expect(page).toHaveURL(/view=live/);
+  await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
+  expect(h.calls.at(-1)?.has('device')).toBe(false);
+  await expect(page.locator('.plot h2')).toHaveText('全部设备实时输出');
+  await expect(page.locator('.share-btn')).toHaveCount(0);
+  await expect(page.locator('.ranges')).toHaveCount(0);
+  await expect(page.getByText('今日估算')).toHaveCount(0);
+  await expect(page.getByText('今日 Token')).toHaveCount(0);
+  await expect(page.getByText('5 分钟峰值')).toHaveCount(0);
+  await expect(page.getByText('5 分钟均值')).toHaveCount(0);
+  await expect(page.getByText('查看统计')).toHaveCount(0);
+  // UX-28: Fleet live legend includes only online live-capable devices (Desktop & Server), NOT Legacy (`unsupported`).
+  const legendText = await page.locator('.plot .legend').innerText();
+  expect(legendText).toContain('Desktop');
+  expect(legendText).toContain('Server');
+  expect(legendText).not.toContain('Legacy');
+  await page.clock.runFor(4500);
+  expect(h.snapshots.length).toBe(snapCountBeforeLive);
+
+  // Click device from Fleet Live -> `#device=Desktop&from=live`, Back says ‹ 实时 and returns to Live.
+  await page.locator('.details .list button.row', { hasText: 'Desktop' }).click();
+  await expect(page).toHaveURL(/device=Desktop/);
+  await expect(page).toHaveURL(/from=live/);
+  await expect(page.locator('.device-header .back-btn')).toContainText('实时');
+  await expect(page.locator('nav button').nth(1)).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('.device-header .back-btn').click();
+  await expect(page).toHaveURL(/view=live/);
+  await expect(page.locator('.plot h2')).toHaveText('全部设备实时输出');
+
+  // Click an activity event row -> also opens `#device=Desktop&from=live`!
+  await page.locator('.details .events button.event-btn').first().click();
+  await expect(page).toHaveURL(/device=Desktop/);
+  await expect(page).toHaveURL(/from=live/);
+  await page.locator('.device-header .back-btn').click();
+  await expect(page).toHaveURL(/view=live/);
+
+  // Backgrounding tab pauses polling; returning triggers fresh=1.
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  const count = h.calls.length;
-  await page.clock.runFor(6000);
-  expect(h.calls).toHaveLength(count);
+  const callsWhileHidden = h.calls.length;
+  await page.clock.runFor(6500);
+  expect(h.calls.length).toBe(callsWhileHidden);
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: false });
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await expect.poll(() => h.calls.length).toBeGreaterThan(count);
+  await expect.poll(() => h.calls.length).toBeGreaterThan(callsWhileHidden);
   expect(h.calls.at(-1)?.get('fresh')).toBe('1');
-  expect(h.legacyCalls).toBe(0);
 });
 
-test('returning before the device snapshot arrives restores the fleet chart at the same usage version', async ({ page }) => {
+test('all 11 device page states render accurately', async ({ page }) => {
+  const scenario = { mode: 'working' };
+  const h = await hub(page, {
+    devices: (now, todayDay) => {
+      const base = (overrides: Partial<MockDevice>): MockDevice => ({
+        id: 'dev-1',
+        name: 'MacBook Pro',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 30,
+        state: 'working',
+        runningSessions: 2,
+        activeTools: ['claude', 'codex'],
+        outputRate: 180,
+        next: 2,
+        live: 'on',
+        today: { day: todayDay, tokens: 80_000, outputTokens: 2000, requests: 10, costUsd: 0.9 },
+        fresh: true,
+        ...overrides,
+      });
+      switch (scenario.mode) {
+        case 'working':
+          return [base({})];
+        case 'idle':
+          return [base({ state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0 })];
+        case 'offline':
+          return [base({ online: false, state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, live: 'off', lastSeen: now - 7200 })];
+        case 'starting':
+          return [base({ live: 'starting' })];
+        case 'legacy':
+          return [base({ version: '6.0.30', live: 'unsupported', outputRate: 75 })];
+        case 'swiftbar':
+          return [base({ live: 'unsupported', liveReason: 'swiftbar', outputRate: 0, state: 'idle', runningSessions: 0, activeTools: [] })];
+        case 'off':
+          return [base({ live: 'off', liveReason: 'disabled', outputRate: 0, state: 'idle', runningSessions: 0, activeTools: [] })];
+        case 'hub-off':
+          return [base({ live: 'off', liveReason: 'hub_disabled', outputRate: 0 })];
+        case 'never-uploaded':
+          return [base({ lastUsage: 0, state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0 })];
+        case 'stale':
+          return [base({ online: false, live: 'off', lastSeen: now - 5 * 86400, lastUsage: now - 5 * 86400, fresh: false, state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0 })];
+        case 'dup':
+          return [
+            base({ id: 'dev-1', name: 'MacBook (a1b2c3)' }),
+            base({ id: 'dev-2', name: 'MacBook (d4e5f6)' }),
+          ];
+        default:
+          return [base({})];
+      }
+    },
+    dashboardOverride: () => (scenario.mode === 'never-uploaded' || scenario.mode === 'stale' ? { providers: [], cards: [] } : {}),
+  });
+
+  // 1. Working + live on
+  await page.goto('/#l=zh&device=dev-1');
+  await expect(page.locator('.device-header .status-line')).toContainText('正在用 Claude · ChatGPT · 2 个会话');
+  await expect(page.locator('.now-section canvas')).toBeVisible();
+  await expect(page.locator('.now-section .cadence')).toContainText('实时 · 每 2 秒');
+
+  // 2. Idle + live on
+  scenario.mode = 'idle';
+  await page.goto('/#l=zh&device=dev-1');
+  await page.reload();
+  await expect(page.locator('.device-header .status-line')).toContainText('在线 · 空闲');
+  await expect(page.locator('.now-section canvas')).toBeVisible();
+
+  // 3. Offline: NO chart
+  scenario.mode = 'offline';
+  await page.reload();
+  await expect(page.locator('.device-header .status-line')).toContainText('离线');
+  await expect(page.locator('.now-section canvas')).toHaveCount(0);
+  await expect(page.locator('.now-section .sub-state')).toContainText('上次在线');
+
+  // 4. Starting: NO chart, shows 正在连线…
+  scenario.mode = 'starting';
+  await page.reload();
+  await expect(page.locator('.now-section canvas')).toHaveCount(0);
+  await expect(page.locator('.now-section .primary-state')).toContainText('正在连线…');
+
+  // 5. Legacy (unsupported): NO chart, reason + heartbeat cadence
+  scenario.mode = 'legacy';
+  await page.reload();
+  await expect(page.locator('.now-section canvas')).toHaveCount(0);
+  await expect(page.locator('.now-section .sub-state')).toContainText('版本较旧，不支持实时');
+  await expect(page.locator('.now-section .cadence')).toContainText('状态每 10 秒更新');
+  await expect(page.locator('.now-section .hb-rate')).toContainText('75 Token/s');
+
+  // 6. SwiftBar: NO chart
+  scenario.mode = 'swiftbar';
+  await page.reload();
+  await expect(page.locator('.now-section canvas')).toHaveCount(0);
+  await expect(page.locator('.now-section .sub-state')).toContainText('SwiftBar 版不支持实时');
+
+  // 7. Device live off: NO chart
+  scenario.mode = 'off';
+  await page.reload();
+  await expect(page.locator('.now-section canvas')).toHaveCount(0);
+  await expect(page.locator('.now-section .sub-state')).toContainText('这台设备关闭了实时');
+
+  // 8. Hub live disabled (`liveInterval = 0`): hides 实时 tab, redirects `#view=live` to `#`, device page says Hub 已关闭实时
+  scenario.mode = 'hub-off';
+  h.interval = 0;
+  await page.goto('/#l=zh&view=live');
+  await expect(page).not.toHaveURL(/view=live/);
+  await expect(page.locator('nav button')).toHaveCount(1);
+  await page.goto('/#l=zh&device=dev-1');
+  await expect(page.locator('.now-section canvas')).toHaveCount(0);
+  await expect(page.locator('.now-section .sub-state')).toContainText('Hub 已关闭实时');
+
+  // 9. Never uploaded (`lastUsage = 0`, UX-25: no stuck fetching notice)
+  h.interval = 2;
+  scenario.mode = 'never-uploaded';
+  await page.goto('/#l=zh&device=dev-1');
+  await expect(page.locator('.device-header .meta-line')).toContainText('还没上传过用量');
+  await expect(page.locator('.stats .note')).toContainText('这台设备还没上传过用量');
+  await expect(page.locator('footer.foot')).not.toContainText('正在获取最新数据…');
+
+  // 10. Stale (`fresh = false`, 5 days old)
+  scenario.mode = 'stale';
+  await page.reload();
+  await expect(page.locator('.stats .note')).toContainText('这台设备的数据停留在 5 天前');
+
+  // 11. Duplicate device name disambiguation + Missing device (`#device=ghost`)
+  scenario.mode = 'dup';
+  await page.goto('/#l=zh&device=dev-1');
+  await expect(page.locator('.device-header h1')).toContainText('MacBook (a1b2c3)');
+
+  await page.goto('/#l=zh&device=ghost');
+  await expect(page.locator('.missing-bar .unavailable')).toContainText('找不到这台设备，可能已被移除');
+  await expect(page.locator('.missing-bar .back')).toBeVisible();
+  await expect(page.locator('.now-section')).toHaveCount(0);
+  await expect(page.locator('.stats')).toHaveCount(0);
+  await expect(page.locator('.share-btn')).toHaveCount(0);
+});
+
+test('Hub curve shares LiveFeed math with PhoneLive, handles legacy total-only devices, and obeys 5s speed rule (HUB-CURVE-1)', async ({ page }) => {
+  await hub(page, {
+    devices: (now, todayDay) => [
+      {
+        id: 'legacy-total',
+        name: 'OldNode',
+        os: 'linux',
+        arch: 'x86_64',
+        version: '6.0.40',
+        online: true,
+        lastSeen: now,
+        lastUsage: now,
+        state: 'working',
+        runningSessions: 1,
+        activeTools: [],
+        outputRate: 150,
+        next: 2,
+        live: 'on',
+        today: { day: todayDay, tokens: 20_000, outputTokens: 1500, requests: 2, costUsd: 0.2 },
+      },
+    ],
+    points: (now) => [
+      // Legacy device emits aggregate `output` without per-tool `outputs`.
+      { t: now - 4, device: 'legacy-total', rate: 0, tools: {}, output: 1000 },
+      { t: now - 2, device: 'legacy-total', rate: 200, tools: {}, output: 1400 },
+    ],
+  });
+
+  await page.goto('/#l=zh&device=legacy-total');
+  await expect(page.locator('.now-section canvas')).toBeVisible();
+  // Legacy device without `outputs` draws total curve only and NO fake tool legend!
+  await expect(page.locator('.now-section .legend')).toHaveCount(0);
+  await expect(page.locator('.now-section canvas')).toHaveAttribute('data-lines', '0');
+
+  // Mathematical parity test: identical reading sequence fed to PhoneLive path (`LiveFeed.add`) and Hub path (`LiveFeed.addParts`)
+  // produces identical `smoothRates` on the exact same time grid, plus 5s drop and midnight rollover safety.
+  const parity = await page.evaluate(async () => {
+    const { LiveFeed } = await import('/src/lib/live.ts');
+    const t0 = 1_760_000_000_000;
+    const feedPhone = new LiveFeed();
+    const feedHub = new LiveFeed();
+    feedPhone.intervalMs = 2000;
+    feedHub.intervalMs = 2000;
+
+    const seq = [
+      { dt: 0, claude: 100, codex: 50 },
+      { dt: 2000, claude: 500, codex: 50 },
+      { dt: 4000, claude: 900, codex: 250 },
+      { dt: 6000, claude: 1300, codex: 450 },
+      { dt: 8000, claude: 1300, codex: 450 },
+    ];
+    for (const step of seq) {
+      const at = t0 + step.dt;
+      feedPhone.add({
+        date: '2026-12-05',
+        rangeKey: 'today',
+        rangeLabel: '今天',
+        chartUnit: '小时',
+        chartSpan: '00:00–12:00',
+        dates: ['12:00'],
+        providers: [
+          { id: 'claude', name: 'Claude', available: true, summaryIncluded: true, tokens: step.claude * 5, output: step.claude, requests: 1, cost: 0.01, unpriced: 0, cache: null, models: [], history: [] },
+          { id: 'codex', name: 'ChatGPT', available: true, summaryIncluded: true, tokens: step.codex * 5, output: step.codex, requests: 1, cost: 0.01, unpriced: 0, cache: null, models: [], history: [] },
+        ],
+      } as never, at);
+      feedHub.addParts(
+        at,
+        new Map([
+          ['claude', { tokens: step.claude, output: step.claude, cost: 0 }],
+          ['codex', { tokens: step.codex, output: step.codex, cost: 0 }],
+        ]),
+        { perSource: true },
+      );
+    }
+
+    const grid = Array.from({ length: 16 }, (_, i) => t0 + i * 1000);
+    const phoneSmooth = feedPhone.smoothRates(grid);
+    const hubSmooth = feedHub.smoothRates(grid);
+    const maxDiff = Math.max(...phoneSmooth.map((v, i) => Math.abs(v - hubSmooth[i])));
+
+    // After 6s of no output past the last increment at t0 + 6000, rate returns to 0.
+    const afterSixSecs = feedHub.rate(t0 + 12_000) ?? -1;
+
+    // Midnight rollover (cumulative output drops 1300 -> 10) must NOT create a spike, and subsequent output works normally.
+    feedHub.addParts(t0 + 13_000, new Map([['claude', { tokens: 10, output: 10, cost: 0 }]]), { perSource: true });
+    const afterMidnight = feedHub.rate(t0 + 13_500) ?? -1;
+    feedHub.addParts(t0 + 15_000, new Map([['claude', { tokens: 230, output: 230, cost: 0 }]]), { perSource: true });
+    const afterNextDayOutput = feedHub.rate(t0 + 15_500) ?? -1;
+
+    return { maxDiff, phonePeak: Math.max(...phoneSmooth), afterMidnight, afterSixSecs, afterNextDayOutput };
+  });
+
+  expect(parity.maxDiff).toBeLessThan(1e-9);
+  expect(parity.phonePeak).toBeGreaterThan(200);
+  expect(parity.afterSixSecs).toBe(0);
+  expect(parity.afterMidnight).toBe(0);
+  expect(parity.afterNextDayOutput).toBeCloseTo(220 / 5.5, 1);
+});
+
+test('switcher uses replaceState keeping range/group, legacy hash redirects, language stays on page, and admin remove confirms online vs offline', async ({ page }) => {
+  const h = await hub(page, {
+    devices: (now, todayDay) => [
+      {
+        id: 'mac-online',
+        name: 'MacOnline',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: now,
+        state: 'working',
+        runningSessions: 0,
+        activeTools: ['claude'],
+        outputRate: 50,
+        next: 2,
+        live: 'on',
+        today: { day: todayDay, tokens: 50_000, outputTokens: 1000, requests: 5, costUsd: 0.5 },
+      },
+      {
+        id: 'linux-off',
+        name: 'LinuxOffline',
+        os: 'linux',
+        arch: 'x86_64',
+        version: '6.0.42',
+        online: false,
+        lastSeen: now - 35 * 86400,
+        lastUsage: now - 35 * 86400,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 10,
+        live: 'off',
+        today: { day: todayDay, tokens: 0, outputTokens: 0, requests: 0, costUsd: 0 },
+      },
+    ],
+  });
+  h.canDelete = true;
+
+  // Legacy URL `#view=live&device=mac-online` redirects via replaceState to `#device=mac-online&from=live`.
+  await page.goto('/#l=en&view=live&device=mac-online');
+  await expect(page).toHaveURL(/device=mac-online/);
+  await expect(page).toHaveURL(/from=live/);
+  await expect(page).not.toHaveURL(/view=live/);
+  // UX-29: runningSessions === 0 omits "0 sessions" cleanly!
+  await expect(page.locator('.device-header .status-line')).toHaveText('Using Claude');
+  await expect(page.locator('.device-header .meta-line')).toContainText('Apple silicon');
+
+  // Switch range to Last 7 days and group to Model, then switch device via dropdown: range & group persist, replaceState used.
+  await page.locator('.stats .ranges').getByRole('radio', { name: 'Last 7 days', exact: true }).click();
+  await page.locator('.stats .tabs').getByRole('radio', { name: 'Model', exact: true }).click();
+  await expect(page.locator('.stats .ranges').getByRole('radio', { name: 'Last 7 days', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('.stats .tabs').getByRole('radio', { name: 'Model', exact: true })).toHaveAttribute('aria-checked', 'true');
+
+  const historyLenBefore = await page.evaluate(() => history.length);
+  await page.locator('.switcher-btn').click();
+  await page.locator('.menu [role="option"]', { hasText: 'LinuxOffline' }).click();
+  await expect(page).toHaveURL(/device=linux-off/);
+  expect(await page.evaluate(() => history.length)).toBe(historyLenBefore);
+  await expect(page.locator('.stats .ranges').getByRole('radio', { name: 'Last 7 days', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('.stats .tabs').getByRole('radio', { name: 'Model', exact: true })).toHaveAttribute('aria-checked', 'true');
+
+  // Language switch stays on the exact same device page!
+  await page.locator('.language select').selectOption('zh');
+  await expect(page).toHaveURL(/device=linux-off/);
+  await expect(page).toHaveURL(/l=zh/);
+  await expect(page.locator('.now-section h2')).toHaveText('此刻');
+
+  // Admin remove on ONLINE device shows online warning & 仍然移除.
+  await page.locator('.switcher-btn').click();
+  await page.locator('.menu [role="option"]', { hasText: 'MacOnline' }).click();
+  await page.locator('.more-btn').click();
+  await page.getByRole('menuitem', { name: '移除设备' }).click();
+  await expect(page.locator('.confirm-card')).toContainText('这台设备在线，移除后下次心跳会重新出现');
+  await expect(page.locator('.confirm-card .btn-danger')).toHaveText('仍然移除');
+  await page.locator('.confirm-card .btn-cancel').click();
+  await expect(page.locator('.confirm-card')).toHaveCount(0);
+
+  // Admin remove failure on OFFLINE device shows inline error; retry success navigates back & shows 已移除 notice!
+  await page.locator('.switcher-btn').click();
+  await page.locator('.menu [role="option"]', { hasText: 'LinuxOffline' }).click();
+  await expect(page.locator('.device-header .warn-note')).toContainText('已离线超过 30 天');
+  h.deleteFails = true;
+  await page.locator('.more-btn').click();
+  await page.getByRole('menuitem', { name: '移除设备' }).click();
+  await expect(page.locator('.confirm-card')).toContainText('从 Hub 移除“LinuxOffline”？它的用量记录会一起删除。');
+  await expect(page.locator('.confirm-card .btn-danger')).toHaveText('移除设备');
+  await page.locator('.confirm-card .btn-danger').click();
+  await expect(page.locator('.problem')).toContainText('删除设备失败');
+
+  h.deleteFails = false;
+  await page.locator('.more-btn').click();
+  await page.getByRole('menuitem', { name: '移除设备' }).click();
+  await page.locator('.confirm-card .btn-danger').click();
+  expect(h.deletes).toContain('linux-off');
+  await expect(page).toHaveURL(/view=live/);
+  await expect(page.locator('.hub-notice')).toContainText('已移除 LinuxOffline');
+});
+
+test('authentication gate, hash token stripping, and Hub unreachable dimming (UX-25)', async ({ page }) => {
   const h = await hub(page);
+  h.password = true;
+  await page.goto('/#l=en&device=Desktop&token=test-password');
+  // Token is consumed and stripped from URL while keeping `l=en` and `device=Desktop`.
+  await expect(page).not.toHaveURL(/token=/);
+  await expect(page).toHaveURL(/device=Desktop/);
+  await expect(page).toHaveURL(/l=en/);
+  await expect(page.locator('.device-header h1')).toContainText('Desktop');
+
+  // Sign out returns to login gate; wrong password shows error; right password logs back in.
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.locator('.login input[type="password"]')).toBeVisible();
+  await page.locator('.login input[type="password"]').fill('wrong');
+  await page.locator('.login button').click();
+  await expect(page.locator('.login-error')).toBeVisible();
+  await page.locator('.login input[type="password"]').fill('test-password');
+  await page.locator('.login button').click();
+  await expect(page.locator('.device-header h1')).toContainText('Desktop');
+
+  // Hub becomes unreachable -> keeps old data dimmed, shows red status banner, stops claiming "Just now".
   await page.goto('/#l=en');
-  const chart = page.locator('.trend-chart .chart svg');
-  await expect(chart).toBeVisible();
-  const deviceRequest = page.waitForRequest((req) => {
-    const url = new URL(req.url());
-    return url.pathname === '/api/v1/snapshot' && url.searchParams.has('device');
-  });
-  let resume!: () => void;
-  const hold = new Promise<void>((resolve) => { resume = resolve; });
-  await page.route('**/api/v1/snapshot?**', async (route) => {
-    if (!new URL(route.request().url()).searchParams.has('device')) return route.fallback();
-    await hold;
-    await route.abort().catch(() => {});
-  });
-  try {
-    await page.locator('.machine').first().click();
-    await deviceRequest;
-    await page.locator('button.back').click();
-    await expect(chart).toBeVisible();
-    await expect(page.locator('.hub button.share-btn')).toBeVisible();
-    expect(h.snapshots).toHaveLength(2);
-  } finally {
-    resume();
-  }
+  await expect(page.locator('.machine')).toHaveCount(3);
+  h.down = true;
+  await page.clock.install();
+  await page.clock.runFor(5200);
+  await expect(page.locator('header.bar .health.bad')).toContainText('Hub unreachable');
+  await expect(page.locator('.machines.stale')).toBeVisible();
+  await expect(page.locator('.machine .seen')).toHaveCount(0);
 });
 
-for (const width of [320, 768, 1440]) {
-  test('statistics range pills and live layout stay usable at ' + width, async ({ page }) => {
+for (const width of [320, 390, 768, 1240, 1440]) {
+  test(`three-page layout stays unclipped and balanced at width ${width}`, async ({ page }) => {
     const h = await hub(page);
     h.live = true;
     h.working = true;
-    h.showEvent = true;
-    h.deviceCount = width === 320 ? 6 : 3;
-    await page.setViewportSize({ width, height: 800 });
-    await page.goto('/#l=zh');
-    const ranges = page.locator('.stats .ranges .pills');
-    await expect(ranges).toBeVisible();
-    await expect(ranges.getByRole('radio')).toHaveCount(8);
-    for (const [label, key] of [['近 7 天', '7d'], ['本月', 'month'], ['全部', 'all'], ['今天', 'today']] as const) {
-      const response = page.waitForResponse((res) => {
-        const url = new URL(res.url());
-        return url.pathname === '/api/v1/snapshot' && url.searchParams.get('range') === key;
-      });
-      await ranges.getByRole('radio', { name: label, exact: true }).click();
-      await response;
-      await expect(ranges.getByRole('radio', { name: label, exact: true })).toHaveAttribute('aria-checked', 'true');
-    }
-    if (width >= 1000) {
-      // Desktop matches PhoneStage: estimate above range pills, left range pills aligned with right grouping pills.
-      await expect.poll(async () => page.evaluate(() => {
-        const box = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
-        const words = box('.stage .hero-words');
-        const r = box('.stage .ranges .pills');
-        const tabs = box('.stage .tabs .pills');
-        const figures = box('.stage .figures');
-        const card = box('.stage .stats-b .card');
-        return words.bottom <= r.top
-          && Math.abs((r.top + r.bottom) / 2 - (tabs.top + tabs.bottom) / 2) <= 1
-          && Math.abs(figures.top - card.top) <= 1
-          && Math.abs(figures.bottom - card.bottom) <= 1;
-      })).toBe(true);
-    }
-    await page.locator('nav button').nth(1).click();
-    await expect(page.locator('.live-kpi')).toHaveCount(4);
-    const list = page.locator('.details .list'), events = page.locator('.events');
-    await expect(list.locator('.row')).toHaveCount(h.deviceCount);
-    await expect(events).toBeVisible();
-    // Multi-device Live stacks full-width rows vertically: chart -> device list -> activity at all viewports.
-    const chart = (await page.locator('.plot').boundingBox())!;
-    const devices = (await list.boundingBox())!, activity = (await events.boundingBox())!;
-    expect(Math.abs(chart.width - devices.width)).toBeLessThan(2);
-    expect(Math.abs(chart.width - activity.width)).toBeLessThan(2);
-    expect(devices.y).toBeGreaterThan(chart.y + chart.height);
-    expect(activity.y).toBeGreaterThan(devices.y + devices.height);
-    // Clicking a device row scopes live view to that machine, hides the device list, and shows device banner + active tools.
-    await list.locator('.row').first().click();
-    await expect(page).toHaveURL(/view=live.*device=Desktop|device=Desktop.*view=live/);
-    await expect(list).toHaveCount(0);
-    await expect(page.locator('.device-banner')).toBeVisible();
-    await expect(page.locator('.tools-live')).toBeVisible();
-    await expect(events).toBeVisible();
-    const singleChart = (await page.locator('.plot').boundingBox())!;
-    const singleActivity = (await events.boundingBox())!;
-    expect(Math.abs(singleChart.width - singleActivity.width)).toBeLessThan(2);
-    expect(singleActivity.y).toBeGreaterThan(singleChart.y + singleChart.height);
-    await page.locator('.live-top-wrap .device-chips .chip').first().click();
-    await expect(page).not.toHaveURL(/device=/);
-    await expect(list.locator('.row')).toHaveCount(h.deviceCount);
-    expect(await page.locator('.hub').evaluate((el) => el.scrollWidth <= innerWidth)).toBe(true);
-  });
-}
+    await page.setViewportSize({ width, height: 860 });
 
-test('offline devices keep their last five minutes of samples without showing a current rate', async ({ page }) => {
-  const h = await hub(page);
-  h.deviceCount = 1;
-  h.offlineSince = Math.floor(Date.now() / 1000);
-  await page.goto('/#view=live&l=en');
-  await expect(page.locator('.plot .legend')).toContainText('Desktop');
-  await expect(page.locator('.plot canvas')).toBeVisible();
-  await expect(page.locator('.plot strong .number')).toHaveAttribute('data-value', '—');
-  h.offlineSince -= 310;
-  await page.reload();
-  await expect(page.locator('.details .row').first()).toContainText('Offline');
-  await expect(page.locator('.plot canvas')).toHaveCount(0);
-});
+    for (const [langKey, look] of [
+      ['zh', 'dark'],
+      ['zh-Hant', 'light'],
+      ['en', 'sketch'],
+    ] as const) {
+      await page.addInitScript((theme) => {
+        localStorage.setItem('starmeter.stage.theme', theme);
+      }, look);
 
-test('keeps readings on failure, retries and revalidates unchanged statistics', async ({ page }) => {
-  const h = await hub(page);
-  await page.clock.install();
-  await page.goto('/#l=en');
-  await expect.poll(() => h.snapshots.length).toBe(1);
-  h.down = true;
-  await page.clock.runFor(5100);
-  await expect(page.getByRole('status').first()).toContainText('retrying');
-  await expect(page.locator('.machine')).toHaveCount(3);
-  h.down = false;
-  await page.clock.runFor(5200);
-  await expect(page.locator('.health.bad')).toHaveCount(0);
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  await expect.poll(() => h.snapshots.at(-1)).toBe('"1"');
-});
-
-for (const lang of ['zh', 'zh-Hant', 'en']) for (const width of [360, 1200]) {
-  test('password, disabled live, dark default and theme toggle ' + lang + ' ' + width, async ({ page }) => {
-    const h = await hub(page);
-    h.interval = 0;
-    h.password = true;
-    await page.setViewportSize({ width, height: 780 });
-    await page.goto('/#view=live&l=' + lang);
-    const mark = page.locator('.login-brand img');
-    await expect(mark).toBeVisible();
-    await mark.evaluate(async (el) => { await (el as HTMLImageElement).decode(); });
-    await page.locator('input[type=password]').fill('test-password');
-    await page.locator('form button').click();
-    await expect(page.locator('.machine')).toHaveCount(3);
-    await expect(page.locator('nav button')).toHaveCount(1);
-    const tabName = lang === 'en' ? 'Devices' : lang === 'zh-Hant' ? '設備' : '设备';
-    await expect(page.getByRole('button', { name: tabName, exact: true })).toHaveAttribute('aria-pressed', 'true');
-    // Defaults to midnight starry dark frosted sky matching PhoneStage, with appearance popover for dark/light/sketch + floating particles.
-    await expect(page.locator('.stage')).not.toHaveClass(/\blight\b/);
-    await expect(page.locator('.stage')).toHaveClass(/\bfrosted\b/);
-    await expect(page.locator('.stage .sky canvas')).toHaveCount(1);
-    await page.locator('.look-btn').click();
-    const menu = page.locator('.look-menu');
-    await expect(menu).toBeVisible();
-    await menu.getByRole('radio').nth(1).click();
-    await expect(page.locator('.stage')).toHaveClass(/\blight\b/);
-    await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
-    await menu.getByRole('radio').nth(2).click();
-    await expect(page.locator('.stage')).toHaveClass(/\bsketch\b/);
-    await menu.getByRole('switch').click();
-    await expect(page.locator('.stage .sky canvas')).toHaveCount(0);
-    await menu.getByRole('switch').click();
-    await expect(page.locator('.stage .sky canvas')).toHaveCount(1);
-    await menu.getByRole('radio').nth(0).click();
-    await expect(page.locator('.stage')).not.toHaveClass(/\blight\b/);
-    await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
-    await page.locator('.look-btn').click();
-    await expect(menu).toHaveCount(0);
-    await expect(page.locator('.stats .card').first()).toBeVisible();
-    expect(await page.locator('main').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-    await expect(page).not.toHaveURL(/view=live/);
-  });
-}
-
-for (const count of [0, 1, 2, 6]) {
-  test('fleet grid and unified PhoneStage stats, fleet size ' + count, async ({ page }) => {
-    const state = await hub(page);
-    state.deviceCount = count;
-    await page.setViewportSize({ width: 1200, height: 800 });
-    await page.goto('/#l=en');
-    await expect(page.locator('.fleet')).toBeVisible();
-    await expect(page.locator('.machine')).toHaveCount(count);
-    if (count === 0) {
-      await expect(page.locator('.machines .empty')).toBeVisible();
-      await expect(page.locator('.stats')).toHaveCount(0);
-      return;
-    }
-    await expect(page.locator('.stats .stats-a')).toBeVisible();
-    await expect(page.locator('.stats .stats-b')).toBeVisible();
-    await expect(page.locator('.device-chips .chip')).toHaveCount(count + 1);
-    await expect(page.locator('.stats .fleet')).toBeVisible();
-    // Both columns stay balanced and end on one line regardless of fleet size.
-    const balance = await page.evaluate(() => {
-      const foot = (sel: string) => [...document.querySelectorAll(sel)].map((e) => e.getBoundingClientRect().bottom).reduce((a, b) => Math.max(a, b), 0);
-      return { left: foot('.stage .stats-a > *'), right: foot('.stage .stats-b > *') };
-    });
-    expect(Math.abs(balance.left - balance.right)).toBeLessThanOrEqual(2);
-    // One device per row, stacked vertically with zero horizontal split.
-    const rows = await page.locator('.machine').evaluateAll((els) => els.map((el) => {
-      const r = el.getBoundingClientRect();
-      return { left: Math.round(r.left), top: r.top, bottom: r.bottom, width: r.width };
-    }));
-    expect(new Set(rows.map((r) => r.left)).size).toBe(1);
-    for (let i = 1; i < rows.length; i++) {
-      expect(rows[i].top).toBeGreaterThanOrEqual(rows[i - 1].bottom - 0.5);
-    }
-  });
-}
-
-test('entering device details from a scrolled fleet opens the page at its heading', async ({ page }) => {
-  const state = await hub(page);
-  state.deviceCount = 12;
-  await page.setViewportSize({ width: 390, height: 700 });
-  await page.goto('/');
-  const last = page.locator('.machine').last();
-  await last.scrollIntoViewIfNeeded();
-  expect(await page.locator('.stage .scroll').evaluate((e) => e.scrollTop)).toBeGreaterThan(200);
-  await last.click();
-  await expect(page.locator('.detail')).toBeVisible();
-  await expect.poll(() => page.locator('.stage .scroll').evaluate((e) => e.scrollTop)).toBe(0);
-  await page.locator('.detail button').first().click();
-  await expect(page.locator('.plot')).toBeVisible();
-  await expect.poll(() => page.locator('.stage .scroll').evaluate((e) => e.scrollTop)).toBe(0);
-});
-
-for (const toolCount of [1, 3, 7, 12]) {
-  test('two-column balance adapts cleanly for ' + toolCount + ' tools on desktop', async ({ page }) => {
-    const base = demo.dashboards.today.providers[0];
-    await hub(page, () => ({
-      providers: Array.from({ length: toolCount }, (_, i) => ({
-        ...base,
-        id: 'tool-' + i,
-        name: `Tool ${i + 1}`,
-        available: true,
-        summaryIncluded: true,
-        cost: (toolCount - i) * 1.5,
-        tokens: (toolCount - i) * 1_200_000,
-        requests: (toolCount - i) * 18,
-      })),
-      cards: null,
-      grouping: 'tool',
-    }));
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.setViewportSize({ width: 1360, height: 860 });
-    await page.goto('/#l=en');
-    await expect(page.locator('.stats .card')).toHaveCount(toolCount);
-    await expect(page.locator('.stage .placing')).toHaveCount(0);
-    await expect(page.locator('.stats .fleet .machine')).toHaveCount(3);
-    const seen = await page.evaluate(() => {
-      const foot = (sel: string) => [...document.querySelectorAll(sel)].map((e) => e.getBoundingClientRect().bottom).reduce((a, b) => Math.max(a, b), 0);
-      const box = (sel: string) => document.querySelector(sel)!.getBoundingClientRect();
-      return {
-        left: foot('.stage .stats-a > *'),
-        right: foot('.stage .stats-b > *'),
-        ranges: box('.stage .ranges .pills'),
-        tabs: box('.stage .tabs .pills'),
-        figures: box('.stage .figures'),
-        card: box('.stage .stats-b .card'),
-        overflow: document.querySelector('.hub')!.scrollWidth > innerWidth,
-      };
-    });
-    expect(Math.abs(seen.left - seen.right)).toBeLessThanOrEqual(2);
-    expect(Math.abs((seen.ranges.top + seen.ranges.bottom) / 2 - (seen.tabs.top + seen.tabs.bottom) / 2)).toBeLessThanOrEqual(1);
-    expect(Math.abs(seen.figures.top - seen.card.top)).toBeLessThanOrEqual(1);
-    expect(Math.abs(seen.figures.bottom - seen.card.bottom)).toBeLessThanOrEqual(1);
-    expect(seen.overflow).toBe(false);
-  });
-}
-
-for (const width of [360, 1280]) {
-  test('two-column balance, card expansion and zero overflow at ' + width, async ({ page }) => {
-    await hub(page);
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await page.setViewportSize({ width, height: 820 });
-    await page.goto('/#l=en');
-    await expect(page.locator('.stats .card').first()).toBeVisible();
-    await expect(page.locator('.stage .placing')).toHaveCount(0);
-    await expect(page.locator('.trend-chart .chart svg')).toBeVisible();
-    await page.locator('.stats .card .head').first().click();
-    await expect(page.locator('.stats .card.open .more')).toBeVisible();
-    expect(await page.locator('.hub').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-  });
-}
-
-test('HUB-LIVE-DAY-1, HUB-LIVE-SCOPE-1, HUB-FLEET-COUNT-1 and STAGE-LOOK-CLIP-1 regressions', async ({ page }) => {
-  const now = Date.now() / 1000;
-  const fmt = (sec: number) => {
-    const dt = new Date(sec * 1000);
-    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-  };
-  const todayDay = fmt(now);
-  const yesterdayDay = fmt(now - 86400);
-  const tomorrowDay = fmt(now + 86400);
-
-  let mode: 'live-day' | 'fleet-count' = 'live-day';
-  await page.route('**/api/v1/**', async (route) => {
-    const url = new URL(route.request().url());
-    if (url.pathname.endsWith('/status')) {
-      const scoped = url.searchParams.get('device') ?? '';
-      if (mode === 'live-day') {
-        const devices = [
-          {
-            id: 'desk', name: 'Desk', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now,
-            state: 'working', runningSessions: 1, activeTools: ['claude'], outputRate: 12, next: 2,
-            live: !scoped || scoped === 'desk' ? 'on' : 'standby',
-            today: { day: todayDay, tokens: 100, outputTokens: 20, requests: 10, costUsd: 1 },
-          },
-          {
-            id: 'notebook', name: 'Notebook', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now,
-            state: 'idle', runningSessions: 0, activeTools: [], outputRate: 4, next: 2,
-            live: !scoped || scoped === 'notebook' ? 'on' : 'standby',
-            today: { day: todayDay, tokens: 200, outputTokens: 30, requests: 20, costUsd: 2 },
-          },
-          {
-            id: 'stale', name: 'OldNode', os: 'linux', arch: 'amd64', version: '6.0.39', online: false, lastSeen: now - 86400, lastUsage: now - 86400,
-            state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10,
-            live: 'off',
-            today: { day: yesterdayDay, tokens: 9000, outputTokens: 500, requests: 900, costUsd: 90 },
-          },
-          {
-            id: 'tokyo', name: 'TokyoNode', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now,
-            state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10,
-            live: !scoped || scoped === 'tokyo' ? 'on' : 'standby',
-            today: { day: tomorrowDay, start: now - 3600, dayEnd: now + 82800, tokens: 100, outputTokens: 20, requests: 10, costUsd: 1 },
-          },
-          {
-            id: 'expired-tz', name: 'ExpiredTZ', os: 'linux', arch: 'amd64', version: '6.0.39', online: false, lastSeen: now - 3600, lastUsage: now - 3600,
-            state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10,
-            live: 'off',
-            // 23h DST spring-forward day that ended 700s ago (start + 23h < now < start + 24h) must be excluded.
-            today: { day: todayDay, start: now - 83500, dayEnd: now - 700, tokens: 5000, outputTokens: 300, requests: 500, costUsd: 50 },
-          },
-          {
-            id: 'dst-25h', name: 'FallBack25h', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now,
-            state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10,
-            live: !scoped || scoped === 'dst-25h' ? 'on' : 'standby',
-            // 25h DST fall-back day at 24h30m (now > start + 24h, now < start + 25h) must still count as today!
-            today: { day: yesterdayDay, start: now - 88200, dayEnd: now + 1800, tokens: 100, outputTokens: 20, requests: 10, costUsd: 1 },
-          },
-        ];
-        return route.fulfill({
-          json: {
-            now, today: todayDay, heartbeat: 10, liveInterval: 2, usageVersion: 1, hubCanDelete: false, hubAuthProtected: false,
-            devices,
-            ...(url.searchParams.get('watch') === '1' ? { samples: { seq: 1, points: [] }, events: [] } : {}),
-          },
-        });
+      // Home page
+      await page.goto(`/#l=${langKey}`);
+      await expect(page.locator('.machine')).toHaveCount(3);
+      const homeOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(homeOverflow, `home overflow ${width} ${langKey}`).toBeLessThanOrEqual(1);
+      if (width >= 1000) {
+        await expect.poll(async () => page.evaluate(() => {
+          const a = document.querySelector('.stats-a')!.getBoundingClientRect();
+          const b = document.querySelector('.stats-b')!.getBoundingClientRect();
+          return Math.abs(a.bottom - b.bottom);
+        })).toBeLessThanOrEqual(4);
       }
-      const devices = [
-        { id: 'desk', name: 'Desk', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now, state: 'working', runningSessions: 1, activeTools: ['claude'], outputRate: 10, next: 10, live: 'standby', today: { day: todayDay, tokens: 100, outputTokens: 20, requests: 10, costUsd: 1 } },
-        { id: 'box', name: 'Box', os: 'linux', arch: 'amd64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now, state: 'working', runningSessions: 1, activeTools: ['claude'], outputRate: 10, next: 10, live: 'standby', today: { day: todayDay, tokens: 100, outputTokens: 20, requests: 10, costUsd: 1 } },
-        { id: 'idle-mac', name: 'IdleMac', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now, state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10, live: 'standby', today: { day: todayDay, tokens: 50, outputTokens: 10, requests: 5, costUsd: 0.5 } },
-      ];
-      return route.fulfill({ json: { now, today: todayDay, heartbeat: 10, liveInterval: 2, usageVersion: 1, hubCanDelete: false, hubAuthProtected: false, devices } });
-    }
-    if (url.pathname.endsWith('/snapshot')) {
-      return route.fulfill({
-        headers: { etag: '"1"' },
-        json: { ...demo.snapshot, theme: 'dark', appearance: 'frosted', dashboard: { ...demo.dashboards.today, rangeKey: 'today', deviceScope: url.searchParams.get('device') ?? 'all' } },
-      });
-    }
-    return route.fulfill({ status: 404 });
-  });
-  await page.route((u) => u.pathname === '/', async (route) => {
-    const res = await route.fetch();
-    await route.fulfill({ response: res, body: (await res.text()).replace('<head>', '<head><meta name="starmeter-hub" content="1">') });
-  });
 
-  // 1. HUB-LIVE-DAY-1: Combined live KPIs include same-day + cross-timezone + 25h DST fall-back ($5, 500 tokens, 50 requests),
-  // while excluding yesterday's offline device ($90) and a 23h DST spring-forward expired window ($50).
-  await page.setViewportSize({ width: 1280, height: 820 });
-  await page.goto('/#view=live&l=zh');
-  await expect(page.locator('.live-kpi').nth(2)).toContainText('$5.00');
-  await expect(page.locator('.live-kpi').nth(3)).toContainText('500');
-  await expect(page.locator('.live-kpi').nth(3)).toContainText('50 请求');
-  await expect(page.locator('.details .row').nth(2)).not.toContainText('今天');
-  await expect(page.locator('.details .row').nth(3)).toContainText('今天');
-  await expect(page.locator('.details .row').nth(4)).not.toContainText('今天');
-  await expect(page.locator('.details .row').nth(5)).toContainText('今天');
-  // Scoping to the cross-timezone online device hides device list and shows its $1 / 100 tokens.
-  await page.locator('.details .row').nth(3).click();
-  await expect(page.locator('.details .list')).toHaveCount(0);
-  await expect(page.locator('.live-kpi').nth(2)).toContainText('$1.00');
-  await expect(page.locator('.live-kpi').nth(3)).toContainText('100');
-  // Switching via top device chips to yesterday's offline device or expired cross-tz window shows — instead of stale totals.
-  await page.locator('.device-chips .chip', { hasText: 'OldNode' }).click();
-  await expect(page.locator('.live-kpi').nth(2)).toContainText('—');
-  await expect(page.locator('.live-kpi').nth(3)).toContainText('—');
-  await page.locator('.device-chips .chip', { hasText: 'ExpiredTZ' }).click();
-  await expect(page.locator('.live-kpi').nth(2)).toContainText('—');
-  await expect(page.locator('.live-kpi').nth(3)).toContainText('—');
+      // Live page
+      await page.goto(`/#l=${langKey}&view=live`);
+      await expect(page.locator('section.plot canvas')).toBeVisible();
+      const liveOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(liveOverflow, `live overflow ${width} ${langKey}`).toBeLessThanOrEqual(1);
+      const plotBox = (await page.locator('section.plot').boundingBox())!;
+      const listBox = (await page.locator('.details .list').boundingBox())!;
+      const evBox = (await page.locator('.details .events').boundingBox())!;
+      expect(listBox.y).toBeGreaterThanOrEqual(plotBox.y + plotBox.height - 2);
+      expect(evBox.y).toBeGreaterThanOrEqual(listBox.y + listBox.height - 2);
 
-  // 2. HUB-LIVE-SCOPE-1: Directly opening #view=live&device=desk hides the device list, shows Desk banner + stats shortcut,
-  // and switching to Notebook via chips accelerates Notebook to 4 Token/s without claiming it disabled live.
-  await page.goto('/#view=live&device=desk&l=zh');
-  await expect(page.locator('.details .list')).toHaveCount(0);
-  await expect(page.locator('.device-banner')).toContainText('Desk');
-  await expect(page.locator('.device-banner .banner-stats')).toContainText('查看统计');
-  await page.locator('.device-chips .chip', { hasText: 'Notebook' }).click();
-  await expect(page.locator('.device-banner')).toContainText('Notebook');
-  await expect(page.locator('.device-banner')).not.toContainText('这台设备关闭了实时');
-  await expect(page.locator('.live-kpi').first()).toContainText('4');
-
-  // 3. HUB-FLEET-COUNT-1: Fleet heading working count always reflects all visible rows, even when a working or idle device is selected.
-  mode = 'fleet-count';
-  await page.goto('/#l=zh');
-  await expect(page.locator('.fleet-head')).toContainText('2 台设备正在用 AI');
-  await page.locator('.machine').first().click();
-  await expect(page.locator('.fleet-head')).toContainText('2 台设备正在用 AI');
-  await page.locator('.machine').nth(2).click();
-  await expect(page.locator('.fleet-head')).toContainText('2 台设备正在用 AI');
-
-  // 4. STAGE-LOOK-CLIP-1: Appearance popover stays strictly inside viewport on mobile (320-430px & rotated, zh & en).
-  for (const [lang, width, height] of [['zh', 320, 740], ['zh', 390, 844], ['en', 414, 896], ['en', 430, 932], ['zh', 844, 390]] as const) {
-    await page.setViewportSize({ width, height });
-    await page.goto('/#l=' + lang);
-    await page.locator('.look-btn').click();
-    const menu = page.locator('.look-menu');
-    await expect(menu).toBeVisible();
-    const box = (await menu.boundingBox())!;
-    expect(box.x, `${lang} ${width}x${height} left`).toBeGreaterThanOrEqual(7);
-    expect(box.x + box.width, `${lang} ${width}x${height} right`).toBeLessThanOrEqual(width - 7);
-    await page.keyboard.press('Escape');
-  }
-});
-
-test('HUB-LIVE-CHART-READINGS-1: raw peak, full-window average with zeros, and offline 4-minute-ago x-position', async ({ page }) => {
-  const now = Math.floor(Date.now() / 1000);
-  const d = new Date(now * 1000);
-  const todayDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  let mode: 'spike' | 'offline' = 'spike';
-
-  await page.route('**/api/v1/**', async (route) => {
-    const url = new URL(route.request().url());
-    if (url.pathname.endsWith('/status')) {
-      if (mode === 'spike') {
-        // 151 samples every 2s across 5 minutes; only the middle point is 100 Token/s, all other 150 points are 0.
-        const points = Array.from({ length: 151 }, (_, i) => ({
-          t: now - 300 + i * 2,
-          device: 'desk',
-          rate: i === 75 ? 100 : 0,
-          tools: { claude: i === 75 ? 100 : 0 },
-        }));
-        return route.fulfill({
-          json: {
-            now, today: todayDay, heartbeat: 10, liveInterval: 2, usageVersion: 1, hubCanDelete: false, hubAuthProtected: false,
-            devices: [{
-              id: 'desk', name: 'Desk', os: 'macos', arch: 'arm64', version: '6.0.39', online: true, lastSeen: now, lastUsage: now,
-              state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 2, live: 'on',
-              today: { day: todayDay, start: now - 3600, dayEnd: now + 82800, tokens: 100, outputTokens: 20, requests: 1, costUsd: 1 },
-            }],
-            samples: { seq: 1, points },
-            events: [],
-          },
-        });
+      // Device page
+      await page.goto(`/#l=${langKey}&device=Desktop`);
+      await expect(page.locator('.device-header h1')).toContainText('Desktop');
+      await expect(page.locator('.now-section canvas')).toBeVisible();
+      const devOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(devOverflow, `device overflow ${width} ${langKey}`).toBeLessThanOrEqual(1);
+      if (width >= 1000) {
+        await expect.poll(async () => page.evaluate(() => {
+          const a = document.querySelector('.stats-a')!.getBoundingClientRect();
+          const b = document.querySelector('.stats-b')!.getBoundingClientRect();
+          return Math.abs(a.bottom - b.bottom);
+        })).toBeLessThanOrEqual(4);
       }
-      // Offline device with a single sample 4 minutes ago (t = now - 240 -> 20% of the 5-minute timeline).
-      return route.fulfill({
-        json: {
-          now, today: todayDay, heartbeat: 10, liveInterval: 2, usageVersion: 1, hubCanDelete: false, hubAuthProtected: false,
-          devices: [{
-            id: 'desk', name: 'Desk', os: 'macos', arch: 'arm64', version: '6.0.39', online: false, lastSeen: now - 240, lastUsage: now - 240,
-            state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10, live: 'off',
-            today: { day: todayDay, start: now - 3600, dayEnd: now + 82800, tokens: 100, outputTokens: 20, requests: 1, costUsd: 1 },
-          }],
-          samples: { seq: 1, points: [{ t: now - 240, device: 'desk', rate: 20, tools: { claude: 20 } }] },
-          events: [],
-        },
-      });
+      // Only run all 3 themes on representative widths (390 & 1240) to keep CI fast while testing every width.
+      if (width !== 390 && width !== 1240) break;
     }
-    return route.fulfill({ status: 404 });
   });
-  await page.route((u) => u.pathname === '/', async (route) => {
-    const res = await route.fetch();
-    await route.fulfill({ response: res, body: (await res.text()).replace('<head>', '<head><meta name="starmeter-hub" content="1">') });
-  });
-
-  // 1. 151-point single 100 Token/s spike: raw peak = 100, full-window average = 0.67 (never 75 / 40).
-  await page.setViewportSize({ width: 1120, height: 860 });
-  await page.goto('/#view=live&l=zh');
-  const chips = page.locator('.plot-meta .meta-chip');
-  await expect(chips.nth(0)).toContainText('100');
-  await expect(chips.nth(1)).toContainText('0.67');
-
-  // 2. Offline device with single sample 4 minutes ago: plotted dot lands at ~1/5 of the 5-minute x-axis (not at right edge).
-  mode = 'offline';
-  await page.reload();
-  const canvas = page.locator('.plot canvas');
-  await expect(canvas).toBeVisible();
-  await expect.poll(async () => {
-    const raw = await canvas.getAttribute('data-end');
-    if (!raw) return null;
-    const [ex, , w] = raw.split(',').map(Number);
-    return w > 0 ? ex / (w - 10) : null;
-  }).toBeCloseTo(0.2, 1);
-});
+}

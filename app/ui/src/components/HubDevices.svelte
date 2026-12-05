@@ -1,64 +1,57 @@
 <script lang="ts">
   import { money, tokens } from '../lib/format';
   import { language, t } from '../lib/i18n.svelte';
-  import { toolName, type Device } from '../lib/hubStatus.svelte';
+  import { platformLabel, relativeTime, workingSentence, type Device } from '../lib/hubStatus.svelte';
   import type { Dashboard } from '../lib/types';
 
-  let { devices, selectedId = '', data, range, now, choose }: {
+  let { devices, data, range, now, stale = false, choose }: {
     devices: Device[];
-    selectedId?: string;
     data?: Dashboard | null;
     range: string;
     now: number;
+    stale?: boolean;
     choose: (id: string) => void;
   } = $props();
 
   const byId = $derived(new Map(data?.deviceList?.map((row) => [row.id, row])));
 
   function seen(device: Device) {
-    const elapsed = Math.max(0, now - device.lastSeen);
-    if (device.online) return elapsed < 60 ? t('刚刚') : t('{n} 分钟前', { n: Math.floor(elapsed / 60) });
-    return new Date(device.lastSeen * 1000).toLocaleString(language.current, {
-      ...(elapsed > 86400 ? ({ month: 'short', day: 'numeric' } as const) : {}),
-      hour: '2-digit',
-      minute: '2-digit',
-    });
+    if (stale) return '';
+    return relativeTime(device.lastSeen, now, t, language.current);
   }
 </script>
 
-<div class="machines">
+<div class="machines" class:stale>
   {#each devices as d (d.id)}
     {@const stats = byId.get(d.id)}
     {@const usage = range === 'today' && d.online && d.today ? d.today : stats}
     {@const hours = stats?.todayHours ?? []}
-    {@const active = d.id === selectedId}
     {@const working = d.online && d.state === 'working'}
+    {@const plat = platformLabel(d, t)}
     <button
       type="button"
       class="machine"
       class:offline={!d.online}
-      class:working
-      class:selected={active}
-      aria-pressed={active}
+      class:working={working && !stale}
       onclick={() => choose(d.id)}
     >
       <span class="identity">
         <span class="name">
-          <i class:on={d.online} class:working></i>
+          <i class:on={d.online && !stale} class:working={working && !stale} aria-hidden="true"></i>
           <strong>{d.name}</strong>
         </span>
-        <span class="meta">{[d.os === 'macos' ? 'macOS' : d.os, d.arch].filter(Boolean).join(' · ')}</span>
+        {#if plat}<span class="meta">{plat}</span>{/if}
       </span>
 
       <span class="state">
         <span class="activity">
           {d.online
             ? working
-              ? t('正在用 {tools} · {n} 个会话', { tools: d.activeTools.map(toolName).join(' · ') || 'AI', n: d.runningSessions })
+              ? workingSentence(d, t)
               : t('空闲')
             : t('离线')}
         </span>
-        <span class="seen">{seen(d)}</span>
+        {#if seen(d)}<span class="seen">{seen(d)}</span>{/if}
       </span>
 
       <span class="cost num">{money(usage?.costUsd)}</span>
@@ -95,6 +88,7 @@
     gap: 10px;
     min-width: 0;
   }
+  .machines.stale { opacity: 0.68; }
 
   .machine {
     display: grid;
@@ -119,12 +113,7 @@
     box-shadow: inset 0 0 0 0.5px var(--line), var(--lift);
   }
   .machine:active { transform: scale(0.995); }
-  .machine.selected {
-    background: color-mix(in srgb, var(--star) 12%, var(--glass-strong));
-    box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--star) 70%, transparent), 0 0 22px -10px var(--halo), var(--lift);
-  }
   .machine.offline { opacity: 0.78; }
-  .machine.offline.selected { opacity: 1; }
 
   .identity { grid-area: identity; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
   .name { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -153,8 +142,7 @@
   .zero { opacity: 0.24; }
 
   .go { grid-area: go; color: var(--ink-3); font-size: 20px; text-align: right; line-height: 1; transition: color 0.2s, transform 0.2s; }
-  .machine:hover .go, .machine.selected .go { color: var(--ink); }
-  .machine.selected .go { color: var(--star); }
+  .machine:hover .go { color: var(--ink); }
 
   .empty {
     padding: 20px 22px;
