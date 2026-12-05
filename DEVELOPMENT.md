@@ -1460,3 +1460,42 @@ Hub 的链接里没有口令，加 manifest 没有网页版那种丢口令的问
 - Hub 开了访问密码时，登录页品牌行有 GitHub 图标，中英文排版整齐。
 - 在 app 目录跑 `npm run check` 和 `npx playwright test tests/hub.spec.ts tests/phoneStage.spec.ts tests/textFits.spec.ts`，全部通过。
 - 每个改动单独提交到 main，提交信息不加 AI 署名。做完在 GITHUB-1 这一行填「待复审」、提交号和自测结果，并注明网页版和 Hub 的顶栏变了，README 和官网截图可能要重拍（由 Claude 转告网站会话）。
+
+## Cursor 改名为 Grok Build（2026-12-05，用户要求）
+
+用户：「cursor 改名了，你帮我看看有哪些需要改的地方，都写到文档里，我让 gemini 改。」2026 年 11 月 30 日，Cursor 改名为 Grok Build（[官方公告](https://grok.com/news/cursor-is-now-grok-build)、[论坛公告](https://forum.cursor.com/t/cursor-is-now-grok-build/179623)）。Claude 读了官方页面，并在本机核对了已升级的 App（3.33.23）和几个公开地址，结论如下（「本机」是在这台 Mac 上看到的，「官方」出自上面两个页面和 docs.grok.com/build）：
+
+| 项目 | 改名后 | 依据 |
+| --- | --- | --- |
+| 产品名 | Grok Build；图标仍是 Cursor 的图标 | 官方；App 的 product.json 里 `nameDisplay` 为 "Grok Build" |
+| macOS App | 原地升级的仍是 `/Applications/Cursor.app`（Info.plist 里名字还是 Cursor，Bundle ID 不变 `com.todesktop.230313mzl4w4u92`）。新下载的安装包叫 `GrokBuild-darwin-arm64.dmg`，App 名是 `Grok Build.app` | 本机 product.json 的 `darwinAppBundleName`；`cursor.com/api/download` 返回的下载地址 |
+| Windows、Linux | 安装程序 `GrokBuildSetup` / `GrokBuildUserSetup`，Windows 目录名仍是 `cursor`；Linux 可执行文件 `grokbuild` | 本机 product.json（`win32DirName`、`linuxExecutableName`）；没有 Windows、Linux 实机核对 |
+| App 装进终端的命令 | `grok-build`（原来是 `cursor`） | 本机 product.json 的 `cliCommandName` |
+| 数据目录 | 不变：`~/Library/Application Support/Cursor/User/globalStorage/state.vscdb`（登录仍在 `cursorAuth/accessToken`）、`~/.cursor`；新增 `~/.grok/agent-host-daemon`（新的代理窗口的会话） | 本机只看了在不在；官方说迁移只读旧文件 |
+| 钥匙串 | 原地升级后仍是「Cursor Safe Storage」，没有「Grok Build Safe Storage」 | 本机只查了条目在不在 |
+| 账户与服务器 | 登录仍指向 `api2.cursor.sh`；`cursor.com/api/usage-summary`（未登录返回 401）和 `cursor.com/dashboard` 还在。官方另有「合并账户」：合并后套餐、账单在 `grok.com/dashboard`，套餐改为 X Subscription 的 Plus、Premium、Super、Ultra | 本机；docs.grok.com/x-subscription/unify-accounts |
+| 新命令行 | `grok`（2.x，合并了 Grok CLI 和 Cursor CLI），安装 `curl -fsSL https://x.ai/cli/unified/install.sh \| bash`（Windows `irm https://x.ai/cli/unified/install.ps1 \| iex`），更新 `grok update`，最新版本号在 `https://x.ai/cli/unified/latest`（纯文本，现在是 2.0.13），配置在 `~/.grok/config.toml` | 官方 docs.grok.com/build/whats-new；本机读了安装脚本和 latest |
+| 旧命令行 | `cursor-agent`、`agent` 照常能用（本机 2026.11.13），`cursor.com/install` 仍发 `downloads.cursor.com/lab/<日期-提交>` 的版本；`cursor-agent update --channel grok` 会换成新命令行（之后 `--version` 是 2.x），`--channel cursor` 换回 | 官方；本机 |
+| 状态页 | `status.cursor.com` 301 跳到 `status.x.ai`，摘要接口跳到 `https://status.x.ai/api/compat/summary.json`，页名仍叫 Cursor，部件改叫「IDE」「Grok Build: Dashboard」等 | 本机 curl |
+| 下载页 | `https://grok.com/product/download`（`cursor.com/downloads` 还能跳到 `cursor.com/download`） | 官方；本机 curl |
+
+内部 ID 一律不改：模块 `cursor`、`cursor-subscription`、更新产品 `cursor`、`cursor-cli`，设置项 `cursorUsage`、`cursorKeychain`，动作 `set-cursor-usage`、`set-cursor-keychain`，缓存名、历史来源 `cursor`、Hub 心跳里的 `activeTools` 值 `cursor`、命令行 `--json` 的键。用户保存的设置、缓存、历史库和其他电脑上的旧版本都按这些 ID 认，改了就对不上。只改用户看得到的名字和找文件、查版本的地方。
+
+| 编号 | 状态 | 问题与验收 |
+| --- | --- | --- |
+| GB-1 | 待处理 · P2 · 用户要求 | **界面上的名字改为 Grok Build。** 工具卡、主页模块网格、设置页、订阅行、提醒（「Cursor 订阅」）、服务状态、历史的来源列、Hub 的设备状态和工具列表、网页版、分享图、命令行文字和表格、桌面小组件说明里的 Cursor，都改为 Grok Build；英文同样写 Grok Build，繁体由转换器生成。过渡期在它的设置页第一行加一句「原名 Cursor，2026 年 11 月 30 日改名」（英文「Formerly Cursor, renamed on November 30, 2026」），首次检测提示、新手指引（`Guide.svelte`）里的列举也改。提示文字跟着改：「Cursor 登录已过期，请打开 Cursor 重新登录」→「Grok Build 登录已过期，请打开 Grok Build 重新登录」；「Cursor 桌面版」「Cursor CLI」→「Grok Build 桌面版」「Cursor CLI」（旧命令行官方仍叫 Cursor CLI，不改）；「来源 · Cursor 账户（cursor.com）」→「来源 · Grok Build 账户（cursor.com）」（接口仍在 cursor.com）；「打开 Cursor」→「打开 Grok Build」。钥匙串条目名照实际读到的写（见 GB-2）。图标不换，官方保留了 Cursor 的图标。验收：中文、繁体、英文下全局搜不到作为产品名的「Cursor」（「Cursor CLI」、钥匙串条目名、`cursor.com` 地址、内部 ID 除外）；「Grok Build」比「Cursor」长，工具卡、历史表格的来源列、分享图十种风格、Hub 设备行、窄终端的命令行表格、小组件都不截断、不换行（用 textFits 的方法检查，分享图逐张看）；Rust 与 Python 对照（`lib/swiftbar_*.py`）一致，夹具用 `make-fixtures.mjs` 重新生成。 |
+| GB-2 | 待处理 · P2 | **新装的 Grok Build 找不到。** 新下载的 App 叫 `Grok Build.app`，Linux 命令叫 `grokbuild`，App 装进终端的命令叫 `grok-build`；现在只认 `Cursor.app` 和 `cursor-agent`。改：自动检测（`discovery.rs:82`、`lib/swiftbar_discovery.py:51`）、更新检查的 App 列表（`update_products.rs:89` 的 `apps: &["Cursor"]`、`lib/swiftbar_update_channels.py:26`）和「打开 Grok Build」都同时认 `Cursor.app` 与 `Grok Build.app`（/Applications 和 ~/Applications），命令认 `cursor-agent`、`grok-build`、`grokbuild`。钥匙串先找「Cursor Safe Storage」，没有再找「Grok Build Safe Storage」，界面写实际找到的那个名字（`cursor.rs:188`、`module_rows.rs:607`、`panel_snapshot.rs:535` 及 Python 对应处）。数据目录先用原来的 `Cursor` 目录，不存在时再找同级的 `Grok Build` 目录（`cursor.rs` 的 `app_root`，三个平台都要）。后两条在新装的 App 上还没有实机核对：本机的 product.json 里数据目录名仍是 `.cursor`、简称仍是 Cursor，大概率不变，所以只做兜底。验收：用临时 HOME 分别放 `Cursor.app`、`Grok Build.app`（空壳加 Info.plist 即可）和只有 `Grok Build` 数据目录的情况，检测、版本读取、打开链接、读登录都能找到；两个都在时只出一行。 |
+| GB-3 | 待处理 · P2 | **工具更新页：下载页、新命令行、换了渠道的旧命令行。** ① App 一行：最新版本仍从 `cursor.com/api/download` 读（实测返回 3.33.23，正常），名字改为 Grok Build，「下载页」改为 `https://grok.com/product/download`。② 新增一行「Grok Build CLI」：命令 `grok`，只在装了时出现（`always: false`），本机版本用 `grok --version`，最新版本读 `https://x.ai/cli/unified/latest`（纯文本 X.Y.Z），有新版时运行 `grok update`，渠道写「官方安装」，安装说明链接 `https://docs.grok.com/build/whats-new`。排在 Grok Build 那一行后面、Cursor CLI 前面，Rust（`update_products.rs`、`updates.rs`）与 Python（`swiftbar_update_channels.py`）同改，产品缓存的版本号加一。③「Cursor CLI」一行：用户用 `cursor-agent update --channel grok` 换成新命令行后，`cursor-agent --version` 会是 2.x，现在会拿它和 `2026.12.04-…` 这种日期版本比较；这时不再按 Cursor CLI 比较，改在 Grok Build CLI 那一行显示（或这一行写「已换成 Grok Build CLI」并不提示更新），绝不能提示「更新」到旧渠道。验收：单测覆盖 latest 的解析、2.x 的旧命令行不提示更新、`grok` 不在时不出这一行；对照测试两侧一致。 |
+| GB-4 | 待处理 · P3 | **服务状态页换地址。** `background.rs:24` 和 `lib/swiftbar_status.py:14` 改为 `https://status.x.ai/api/compat/summary.json`，打开链接改为 `https://status.x.ai`，显示名 Grok Build。现在靠跟随 301 跳转还能读到，但多一跳，以后旧地址可能不再跳。部件名前面的「Grok Build: 」去掉再显示（卡片上已经写着 Grok Build），例如「Grok Build: Dashboard」写成「Dashboard」。注意这个状态页还包含「Grok Bot」「Origin」「Third-party Model Providers」等部件，只要它们出问题，Grok Build 卡片也会标出来；先按整页的状态处理，不做过滤。验收：对照测试用两个地址的样本都能读，部件名去掉前缀。 |
+| GB-5 | 待处理 · P2 · 需要用户用自己的账号实测 | **合并账户后用量和套餐可能读不到或写错。** Grok Build 卡片和订阅行读的是 `cursor.com/api/dashboard/get-filtered-usage-events` 和 `cursor.com/api/usage-summary`（`cursor.rs:41-46`）。官方提供把 Cursor 账户和 Grok 账户合并，合并后套餐、账单在 `grok.com/dashboard`，套餐名变成 Plus、Premium、Super、Ultra；没说这两个接口会不会变。Claude 不能用用户的账号去试（这台 Mac 上的登录还指向 `api2.cursor.sh`）。请用户在面板里打开 Grok Build 卡片看一次：能读到就不用改代码；读不到或套餐名不对，把面板显示的提示告诉 Claude，再定怎么改。先做两件不依赖实测的事：套餐名不认识时照原样显示，不要藏起或写成「免费」；订阅行的「打开账户」链接，在确认合并后的账户也能用 `cursor.com/dashboard` 之前保持不变。另外，合并后「Grok」订阅（grok.com）和「Grok Build」订阅可能是同一份套餐，两行会重复，等实测后再决定是否合并显示。新命令行 `grok` 的登录存在哪里还不知道（本机没装）；只用新命令行、没有桌面 App 的人，现在读不到登录，等确认位置后再补。 |
+
+### 任务说明：Cursor 改名（交给 Gemini）
+
+先读 CLAUDE.md、AGENTS.md（添加工具、更新检查的约定）和本节。按 GB-1 到 GB-4 做，各自单独提交；GB-5 只做表里写的两件不依赖实测的事，其余等用户实测结果。
+
+- 不改内部 ID（见上文），不改 `cursor.svg` 图标文件名。
+- Rust 和 Python 对照一起改，`tests/test_cursor.py`、`tests/test_engine.py`、`tests/test_updates.py`、`tests/test_status.py` 和 `app/tests/panel.spec.ts`、`phoneStage.spec.ts` 里按旧名字写的断言跟着改；夹具重新生成。
+- AGENTS.md 里讲 Cursor 的地方改名；README 和官网不改（另有会话负责，做完由 Claude 转告），CHANGELOG 记一条。
+- 不新增依赖，不请求 cursor.com 以外的接口来读用量。
+- 在 app 目录跑 `npm run check` 和 `npx playwright test tests/panel.spec.ts tests/phoneStage.spec.ts tests/hub.spec.ts tests/textFits.spec.ts`；在仓库根目录跑 `cargo test --workspace` 和 `python3 -m unittest tests.test_cursor tests.test_engine tests.test_updates tests.test_status`。全部通过。
+- 做完在 GB-1 到 GB-5 各行填「待复审」、提交号和自测结果，并注明工具名变了，README 和官网截图可能要重拍。
