@@ -14,19 +14,40 @@ import type { Dashboard, Entry, ProviderUsage, Snapshot } from './types';
 
 export type Language = 'zh' | 'zh-Hant' | 'en';
 const KEY = 'starmeter.language';
+const STAGE_LANG_KEY = 'starmeter.stage.lang';
 const known = (value: string | null): value is Language => value === 'zh' || value === 'zh-Hant' || value === 'en';
 /** Each language by its own name, as the choices show it whatever the language shown. */
 export const NAMES: Record<Language, string> = { zh: '简体中文', 'zh-Hant': '繁體中文', en: 'English' };
 
+function isHubPage(): boolean {
+  return typeof document !== 'undefined' && !!document.querySelector('meta[name="starmeter-hub"]');
+}
+
+/** The language passed by the host computer in the URL fragment (`&l=`), or Simplified Chinese if none. */
+export function computerLanguage(): Language {
+  try {
+    const asked = typeof location === 'undefined' ? null : new URLSearchParams(location.hash.slice(1)).get('l');
+    if (known(asked)) return asked;
+    const kept = typeof localStorage !== 'undefined' ? localStorage.getItem(KEY) : null;
+    if (known(kept)) return kept;
+  } catch {}
+  return 'zh';
+}
+
 function stored(): Language {
   try {
+    // On single-device 网页版 (not Hub), an explicit browser language override takes precedence over the computer's `&l=`.
+    if (!isHubPage() && typeof localStorage !== 'undefined') {
+      const stagePicked = localStorage.getItem(STAGE_LANG_KEY);
+      if (known(stagePicked)) return stagePicked;
+    }
     // A phone opened from 在手机上看 starts in the computer's language (…&l=en in the address's fragment).
     const asked = typeof location === 'undefined' ? null : new URLSearchParams(location.hash.slice(1)).get('l');
     if (known(asked)) return asked;
     const kept = typeof localStorage !== 'undefined' ? localStorage.getItem(KEY) : null;
     if (known(kept)) return kept;
     // On self-hosted Hub, follow the browser's preferred language when no explicit language was chosen (`HUB-18`).
-    if (typeof document !== 'undefined' && document.querySelector('meta[name="starmeter-hub"]')) {
+    if (isHubPage()) {
       const nav = (typeof navigator !== 'undefined' ? navigator.language : '').toLowerCase();
       if (nav.startsWith('en')) return 'en';
       if (nav.includes('hant') || nav.includes('tw') || nav.includes('hk') || nav.includes('mo')) return 'zh-Hant';
@@ -46,6 +67,12 @@ function markPage() {
   if (typeof document !== 'undefined') document.documentElement.lang = { zh: 'zh-Hans', 'zh-Hant': 'zh-Hant', en: 'en' }[language.current];
 }
 markPage();
+
+/** Switch the rendered language in this browser tab without overwriting the desktop panel's language preference. */
+export function applyStageLanguage(next: Language) {
+  language.current = next;
+  markPage();
+}
 
 export function chooseLanguage(next: string) {
   language.current = known(next) ? next : 'zh';
