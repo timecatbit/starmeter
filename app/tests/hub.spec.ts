@@ -1932,7 +1932,7 @@ test('HUB-BAR-1 & LOGO-1: single-row adaptive top bar, tier boundaries (439/440,
       const br = bar.getBoundingClientRect();
       const badge = bar.querySelector<HTMLElement>('.mode-badge')!;
       const badgeRect = badge.getBoundingClientRect();
-      const items = [...bar.querySelectorAll<HTMLElement>('nav, .hub-lang, .look-btn, .awake, .share-btn, .mode-badge')]
+      const items = [...bar.querySelectorAll<HTMLElement>('nav, .hub-lang, .look-btn, .awake, .share-btn, .github-link, .mode-badge')]
         .filter((el) => getComputedStyle(el).display !== 'none');
       const centers = items.map((el) => {
         const r = el.getBoundingClientRect();
@@ -2096,4 +2096,151 @@ test('HUB-DISP-1, HUB-DISP-2, HUB-DISP-4, HUB-DISP-6: asOf locale/1h rule, Live 
   expect(pairMetrics.cardTopDiff).toBeLessThanOrEqual(1);
   expect(pairMetrics.bottomDiff).toBeLessThanOrEqual(2);
   expect(pairMetrics.wrapperBackdrop).toBe('none');
+});
+
+test('GITHUB-1: wide top-bar icon, narrow Display menu row, login page link, security attrs, popup target, and theme color', async ({ page, context }) => {
+  test.setTimeout(120_000);
+  const h = await hub(page);
+  h.live = true;
+  h.working = true;
+
+  await context.route('https://github.com/**', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: 'ok' }));
+
+  // 1. Wide widths (1440, 1024, 760): rightmost 34px GitHub icon aligned with Share (<= 1px), fixed across Home/Live/Device.
+  for (const width of [1440, 1024, 760]) {
+    await page.setViewportSize({ width, height: 860 });
+    await page.goto('/#l=zh');
+    await expect(page.locator('.device-row')).toHaveCount(3);
+    await expect(page.locator('header.bar')).toHaveAttribute('data-tier', 'wide');
+
+    const gh = page.locator('header.bar a.github-link');
+    await expect(gh).toBeVisible();
+    await expect(gh).toHaveAttribute('href', 'https://github.com/timecatbit/starmeter');
+    await expect(gh).toHaveAttribute('target', '_blank');
+    await expect(gh).toHaveAttribute('rel', /noopener/);
+    await expect(gh).toHaveAttribute('rel', /noreferrer/);
+    await expect(gh).toHaveAttribute('referrerpolicy', 'no-referrer');
+    await expect(gh).toHaveAttribute('aria-label', '在 GitHub 上查看 Starmeter（新窗口打开）');
+
+    const metrics = await page.evaluate(() => {
+      const share = document.querySelector<HTMLElement>('header.bar .share-btn')!.getBoundingClientRect();
+      const link = document.querySelector<HTMLElement>('header.bar a.github-link')!.getBoundingClientRect();
+      const bar = document.querySelector<HTMLElement>('header.bar')!.getBoundingClientRect();
+      return {
+        w: Math.round(link.width),
+        h: Math.round(link.height),
+        topDiff: Math.abs(link.top - share.top),
+        afterShare: link.left >= share.right,
+        barH: bar.height,
+      };
+    });
+    expect([metrics.w, metrics.h]).toEqual([34, 34]);
+    expect(metrics.topDiff, `w=${width} top alignment with share`).toBeLessThanOrEqual(1);
+    expect(metrics.afterShare, `w=${width} GitHub is rightmost after share`).toBe(true);
+    expect(metrics.barH).toBeLessThanOrEqual(74);
+
+    // Wide Appearance menu must NOT repeat the GitHub row.
+    await page.locator('header.bar .look-btn').click();
+    await expect(page.locator('.look-menu .look-github-link')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+  }
+
+  // Home -> Live -> Device keeps both nav and GitHub icon X position fixed!
+  await page.setViewportSize({ width: 1440, height: 860 });
+  await page.goto('/#l=zh');
+  await expect(page.locator('.device-row')).toHaveCount(3);
+  const homePos = await page.evaluate(() => ({
+    navX: document.querySelector('header.bar nav')!.getBoundingClientRect().x,
+    ghX: document.querySelector('header.bar a.github-link')!.getBoundingClientRect().x,
+  }));
+  await page.locator('header.bar nav button').nth(1).click();
+  await expect(page.locator('.plot h2')).toBeVisible();
+  const livePos = await page.evaluate(() => ({
+    navX: document.querySelector('header.bar nav')!.getBoundingClientRect().x,
+    ghX: document.querySelector('header.bar a.github-link')!.getBoundingClientRect().x,
+  }));
+  await page.locator('.details .list a.device-row').first().click();
+  await expect(page.locator('.device-header h1')).toBeVisible();
+  const devPos = await page.evaluate(() => ({
+    navX: document.querySelector('header.bar nav')!.getBoundingClientRect().x,
+    ghX: document.querySelector('header.bar a.github-link')!.getBoundingClientRect().x,
+  }));
+  expect(Math.abs(homePos.navX - livePos.navX)).toBeLessThanOrEqual(1);
+  expect(Math.abs(homePos.navX - devPos.navX)).toBeLessThanOrEqual(1);
+  expect(Math.abs(homePos.ghX - livePos.ghX)).toBeLessThanOrEqual(1);
+  expect(Math.abs(homePos.ghX - devPos.ghX)).toBeLessThanOrEqual(1);
+
+  // Clicking opens a new window to the repository URL (intercepted offline).
+  const [popup] = await Promise.all([
+    context.waitForEvent('page'),
+    page.locator('header.bar a.github-link').click(),
+  ]);
+  await popup.waitForLoadState('domcontentloaded');
+  expect(popup.url()).toBe('https://github.com/timecatbit/starmeter');
+  await popup.close();
+
+  // Dark / Light / Sketch icon color matches adjacent share button, and sketch never applies wobble filter to GitHubMark.
+  for (const theme of ['dark', 'light', 'sketch'] as const) {
+    await page.evaluate((t) => localStorage.setItem('starmeter.stage.theme', t), theme);
+    await page.reload();
+    await expect(page.locator('header.bar a.github-link')).toBeVisible();
+    await expect.poll(async () => page.evaluate(() => {
+      const gh = getComputedStyle(document.querySelector('header.bar a.github-link')!).color;
+      const share = getComputedStyle(document.querySelector('header.bar .share-btn')!).color;
+      return gh === share;
+    }), { message: `theme=${theme} matches share color` }).toBe(true);
+    const filter = await page.locator('header.bar a.github-link svg').evaluate((el) => getComputedStyle(el).filter);
+    expect(filter, `theme=${theme} no wobble filter`).toBe('none');
+  }
+  await page.evaluate(() => localStorage.setItem('starmeter.stage.theme', 'dark'));
+
+  // 2. Narrow / Mid widths (759, 600, 440, 390, 320): no top-bar GitHub icon; Display menu last row fits 320px in zh/zh-Hant/en.
+  for (const width of [759, 600, 440, 390, 320]) {
+    await page.setViewportSize({ width, height: 640 });
+    await page.goto('/#l=zh');
+    await expect(page.locator('.device-row')).toHaveCount(3);
+    await expect(page.locator('header.bar')).toHaveAttribute('data-tier', width < 440 ? 'narrow' : 'mid');
+    await expect(page.locator('header.bar a.github-link')).toHaveCount(0);
+  }
+  for (const [langKey, visibleText, labelText] of [
+    ['zh', '在 GitHub 上查看 Starmeter', '在 GitHub 上查看 Starmeter（新窗口打开）'],
+    ['zh-Hant', '在 GitHub 上查看 Starmeter', '在 GitHub 上查看 Starmeter（新窗口打開）'],
+    ['en', 'View Starmeter on GitHub', 'View Starmeter on GitHub (opens in a new window)'],
+  ] as const) {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.goto(`/#l=${langKey}`);
+    await page.reload();
+    await expect(page.locator('.device-row')).toHaveCount(3);
+    await page.locator('header.bar .look-btn').click();
+    const menu = page.locator('.look-menu.display-menu');
+    await expect(menu).toBeVisible();
+    const row = menu.locator('.look-github-link');
+    await expect(row).toBeVisible();
+    await expect(row.locator('.look-github-text')).toHaveText(visibleText);
+    await expect(row).toHaveAttribute('aria-label', labelText);
+    const box = (await menu.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(320.5);
+    expect(box.y + box.height).toBeLessThanOrEqual(640.5);
+    expect(await cutWords(page, '.look-menu.display-menu'), `320 ${langKey} menu textFits`).toEqual([]);
+    await page.keyboard.press('Escape');
+  }
+
+  // 3. Hub password login page: 28px GitHub icon sits cleanly left of language select in zh and en.
+  h.password = true;
+  for (const langKey of ['zh', 'en'] as const) {
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await page.goto(`/#l=${langKey}`);
+    const loginGh = page.locator('.login-brand a.login-github');
+    await expect(loginGh).toBeVisible();
+    await expect(loginGh).toHaveAttribute('href', 'https://github.com/timecatbit/starmeter');
+    await expect(loginGh).toHaveAttribute('referrerpolicy', 'no-referrer');
+    const lm = await page.evaluate(() => {
+      const gh = document.querySelector('.login-brand a.login-github')!.getBoundingClientRect();
+      const sel = document.querySelector('.login-brand select')!.getBoundingClientRect();
+      return { w: Math.round(gh.width), h: Math.round(gh.height), leftOfSelect: gh.right <= sel.left + 1 };
+    });
+    expect([lm.w, lm.h]).toEqual([28, 28]);
+    expect(lm.leftOfSelect).toBe(true);
+  }
 });

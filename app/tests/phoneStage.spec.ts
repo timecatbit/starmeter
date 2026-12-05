@@ -2631,3 +2631,58 @@ test('STYLE-1, STYLE-2, STYLE-3: unified totals band (1000/1240/1440), Hub-ident
   await page.reload();
   await expect(page.locator('.hub-totals .devices')).toHaveText('3 devices');
 });
+
+test('GITHUB-1: single-device web page places GitHub icon rightmost on wide bar and in Display menu on narrow bar', async ({ page, context }) => {
+  test.setTimeout(90_000);
+  await context.route('https://github.com/**', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: 'ok' }));
+  await servePhone(page, PHONE_KEY, { live: resting() });
+
+  // Wide bar widths on desktop Web Page (1440, 1024): GitHub icon (34px) sits rightmost after Share, aligned top <= 1px, absent from wide menu.
+  for (const width of [1440, 1024]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(`/#k=${PHONE_KEY}&l=zh`);
+    await expect(page.locator('.stage header.bar')).toHaveAttribute('data-tier', 'wide');
+    const gh = page.locator('.stage header.bar a.github-link');
+    await expect(gh).toBeVisible();
+    await expect(gh).toHaveAttribute('href', 'https://github.com/timecatbit/starmeter');
+    await expect(gh).toHaveAttribute('target', '_blank');
+    await expect(gh).toHaveAttribute('rel', /noopener/);
+    await expect(gh).toHaveAttribute('rel', /noreferrer/);
+    await expect(gh).toHaveAttribute('referrerpolicy', 'no-referrer');
+    const m = await page.evaluate(() => {
+      const share = document.querySelector('.stage header.bar .share')!.getBoundingClientRect();
+      const link = document.querySelector('.stage header.bar a.github-link')!.getBoundingClientRect();
+      return { w: Math.round(link.width), h: Math.round(link.height), topDiff: Math.abs(link.top - share.top), afterShare: link.left >= share.right };
+    });
+    expect([m.w, m.h]).toEqual([34, 34]);
+    expect(m.topDiff).toBeLessThanOrEqual(1);
+    expect(m.afterShare).toBe(true);
+    await page.locator('.stage header.bar .look-btn').click();
+    await expect(page.locator('.look-menu .look-github-link')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+  }
+
+  // Clicking opens new window to repository URL.
+  const [popup] = await Promise.all([
+    context.waitForEvent('page'),
+    page.locator('.stage header.bar a.github-link').click(),
+  ]);
+  await popup.waitForLoadState('domcontentloaded');
+  expect(popup.url()).toBe('https://github.com/timecatbit/starmeter');
+  await popup.close();
+
+  // Narrow / Mid widths (759, 600, 440, 390, 320): no top-bar GitHub icon; Display menu last row fits 320x640 cleanly!
+  for (const [width, height] of [[759, 844], [600, 844], [440, 844], [390, 844], [320, 640]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(page.locator('.stage header.bar')).toHaveAttribute('data-tier', width < 440 ? 'narrow' : 'mid');
+    await expect(page.locator('.stage header.bar a.github-link')).toHaveCount(0);
+  }
+  await page.locator('.stage header.bar .look-btn').click();
+  const menu = page.locator('.look-menu.display-menu');
+  await expect(menu.locator('.look-github-link .look-github-text')).toHaveText('在 GitHub 上查看 Starmeter');
+  const box = (await menu.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(320.5);
+  expect(box.y + box.height).toBeLessThanOrEqual(640.5);
+  expect(await cutWords(page, '.look-menu.display-menu')).toEqual([]);
+});
