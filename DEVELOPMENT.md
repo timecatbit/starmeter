@@ -1179,7 +1179,7 @@ Hub 导航与相关提示统一称为「设备」，繁体为「設備」，英�
 
 | 编号 | 状态 | 问题与验收 |
 | --- | --- | --- |
-| LOGO-1 | 待处理 · P2 · 用户要求 | **网页版和 Hub 网页上看不到 App 图标。** 两者用的是同一份 `app/ui/index.html`（网页版由电脑上的手机查看服务提供，经局域网、Tailscale、Cloudflare 链接或自有域名打开；Hub 把它内嵌在 `starmeter-hub` 里）。这份页面没有标签页图标、没有添加到主屏幕用的图标，浏览器标签页上是默认图标，iPhone 添加到主屏幕时只是一张页面截图。页面里顶栏左上角是白色的点阵星标，不是 App 那个深蓝圆角方块、中间点阵星的图标（`app/src-tauri/icons/icon.png`，官网用的 `docs/images/starmeter.svg`）。官网 `docs/` 已经有标签页图标和大图标，不用改。验收见任务说明。 |
+| LOGO-1 | 待处理 · P2 · 用户要求 | **网页版和 Hub 网页上看不到 App 图标。** 两者用的是同一份 `app/ui/index.html`（网页版由电脑上的手机查看服务提供，经局域网、Tailscale、Cloudflare 链接或自有域名打开；Hub 把它内嵌在 `starmeter-hub` 里）。这份页面没有标签页图标、没有添加到主屏幕用的图标，浏览器标签页上是默认图标，iPhone 添加到主屏幕时只是一张页面截图。页面里顶栏左上角是白色的点阵星标，不是 App 那个深蓝圆角方块、中间点阵星的图标（`app/src-tauri/icons/icon.png`，官网用的 `docs/images/starmeter.svg`）。官网 `docs/` 已经有标签页图标和大图标，不用改。用户另外决定：Hub 加上 Web App Manifest（网页版不加，原因见任务说明）。验收见任务说明。 |
 
 ### 任务说明：加上 App 图标（交给 Gemini）
 
@@ -1195,14 +1195,35 @@ Hub 导航与相关提示统一称为「设备」，繁体为「設備」，英�
   - `<link rel="icon" href="/favicon.svg" type="image/svg+xml">`
   - `<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">`
   - `<link rel="apple-touch-icon" href="/apple-touch-icon.png">`
-  - `<meta name="apple-mobile-web-app-title" content="Starmeter">`；Hub 页面挂载时把它改成「Starmeter Hub」（与标签页标题一致）。如果真机上发现 iOS 不认挂载后改的值，再改为由 Hub 服务端在返回 `index.html` 时写好。
+  - `<meta name="apple-mobile-web-app-title" content="Starmeter">`。Hub 由服务端在返回 `index.html` 时把它换成「Starmeter Hub」（`crates/hub/src/main.rs` 的 `serve_index` 已经在往 head 里写 `starmeter-hub` 标记，在同一处改），不靠页面挂载后再改，iOS 添加时读的就是对的名字。
 - **网页版不加 Web App Manifest。** manifest 是告诉手机「这个网页 App 叫什么、用什么图标、从哪个地址打开」的一个文件。网页版的链接里带着口令（`#k=`），而 # 后面的部分不会发到电脑，manifest 里的起始地址对所有人都一样，带不上各人的口令；从主屏幕打开时走这个地址，口令就丢了，打开是「链接不完整」。不加 manifest 时，手机记下的应该是添加时打开着的完整地址，口令还在（要在真机上确认，见验收）。
 - **iOS 26 起，任何网页添加到主屏幕后默认都以网页 App 打开**（全屏，没有 Safari 的地址栏和底部按钮），不需要 manifest；用户添加时可以关掉「作为网页 App 打开」。所以加不加 manifest，用户的 iPhone 上都可能全屏打开这两个网页，要按全屏的样子验收（见验收）。
 - 从主屏幕打开的网页 App 和 Safari 各存各的设置：Hub 的访问密码、主题、语言在网页 App 里要重新设一次。这是系统的做法，不用处理，但测试时别当成问题。
 - 这些图标不含隐私，不需要口令或 Hub 访问密码也能取到（和页面的 JS、CSS 一样）。
 - 桌面 App 的面板也用这份 `index.html`，多出这几行没有影响。
 
-#### 二、页面里看得到的图标
+#### 二、Hub 加上 Web App Manifest（用户决定）
+
+Hub 的链接里没有口令，加 manifest 没有网页版那种丢口令的问题。加了以后，安卓手机和电脑上的 Chrome、Edge 能把 Hub 像 App 一样「安装」，从主屏幕或程序坞打开时固定从 Hub 首页开始，名字和图标也是对的。
+
+- 只给 Hub 加。`index.html` 是网页版和 Hub 共用的，所以 manifest 的链接由 Hub 服务端在 `serve_index` 里写进 head：`<link rel="manifest" href="/manifest.webmanifest">`。网页版的页面里不能出现这条链接。
+- Hub 服务端新增 `GET /manifest.webmanifest`，类型 `application/manifest+json`，可以缓存（和其他静态文件一样），不需要访问密码。内容：
+  - `name`、`short_name`：「Starmeter Hub」；
+  - `id`、`start_url`、`scope`：`/`；
+  - `display`：`standalone`；
+  - `background_color`：`#050A24`（夜空底色），`theme_color`：`#1F3A7A`（夜空顶色）；
+  - `icons`：`/icon-192.png`（192×192）、`/icon-512.png`（512×512），`purpose` 为 `any`；另加 `/icon-maskable-512.png`（512×512，`purpose: maskable`，图案缩在中间约 80% 的安全区内，四周铺满深蓝，安卓切成圆形、方圆形都不会切到星）。
+  - 不写 `lang` 和描述以外的东西；`description` 写一句「多台电脑的 AI 用量与实时状态」（英文环境的浏览器照样显示这句中文也可以接受，不做多语言 manifest）。
+- 三个 PNG 放在 `app/ui/public/`，由同一个 App 图标图案导出（和第一部分的图标一样，提交导出后的文件）。网页版也会带上这几个文件，但不引用，没有影响。
+- **不加 service worker。** Chrome 现在安装不再要求它；加了反而会缓存旧页面、旧数据，Hub 的状态每几秒都在变，升级后也可能一直显示旧版。
+- 安装只在 https 下可用（例如反代后的域名）。局域网 http 打开的 Hub 没有「安装」入口，这是浏览器的规定，不用处理。
+- 全屏打开时（安卓按 `standalone`，iPhone 在 iOS 26 默认也是全屏）：
+  - 顶部状态栏要看得清：深色、浅色、手绘三种主题在真机或模拟器上各看一次。iPhone 上如果要让夜空铺到状态栏下面，可以给 Hub 加 `<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">`（也由 `serve_index` 写入），但浅色和手绘主题下状态栏的白字要看得清，看不清就不加；
+  - 没有浏览器的返回按钮，所有页面都要能用页面里的按钮回去（顶栏标签、设备页的「‹ 设备」「‹ 实时」）；
+  - 安卓的系统返回手势：在设备页按返回回到列表，在首页按返回退出，和现在浏览器里的后退一样（沿用 pushState、replaceState 的约定）。
+- 安装后的 App 和浏览器各存各的设置：开了访问密码的 Hub 要在 App 里重新输一次密码，主题、语言也要重新选。这是系统的做法。
+
+#### 三、页面里看得到的图标
 
 - **顶栏左上角**：白色点阵星标换成 App 图标的小号版：圆角方块、深蓝渐变、中间白色点阵星，图案与 `favicon.svg` 相同。网页版和 Hub 共用 `PhoneStage.svelte` 的顶栏，改一处，两边都变。
   - 用内联 SVG，不用 `<img>`：「读取中」时点阵一圈圈闪动的动画（`.mark.reading`）照旧作用在白色的点上。
@@ -1214,29 +1235,33 @@ Hub 导航与相关提示统一称为「设备」，繁体为「設備」，英�
   - 网页版「等电脑读到用量」的等待页（`StageWaiting.svelte`）：标题上方的点阵星标换成 App 图标，56 像素，原有的闪动动画作用在白色的点上。
 - 分享图、桌面 App 的面板不改。
 
-#### 三、代码往哪改
+#### 四、代码往哪改
 
-- `app/ui/public/`：三个图标文件。
+- `app/ui/public/`：`favicon.svg`、`favicon-32.png`、`apple-touch-icon.png`，以及 Hub manifest 用的 `icon-192.png`、`icon-512.png`、`icon-maskable-512.png`。
+- `crates/hub/src/main.rs`：`serve_index` 写入 manifest 链接、Hub 的主屏幕名字（必要时加状态栏样式）；新增 `/manifest.webmanifest`。
 - `app/ui/index.html`：head 里的几行。
 - `PhoneStage.svelte`：顶栏的图标。
-- `HubPage.svelte`：挂载时改主屏幕名字；登录页品牌行的图标。
+- `HubPage.svelte`：登录页品牌行的图标。
 - `App.svelte`（网页版的出错页）和 `StageWaiting.svelte`（等待页）：大图标。
 - 顶栏、登录页、出错页、等待页用同一个图标组件（例如 `AppIcon.svelte`，参数是尺寸和是否在读取），不要各画一份。
 
-#### 四、不要做
+#### 五、不要做
 
-- 网页版不加 manifest（原因见上）。Hub 要不要加 manifest，等用户决定后另行登记。
+- 网页版不加 manifest（原因见上），Hub 只加 manifest，不加 service worker。
 - 不改官网 `docs/`，不改 README（另有会话负责）。
 - 不改桌面 App 的面板和分享图。
 - 不新增依赖。导出 PNG 可以用 macOS 自带的 `sips`、`qlmanage`，或者用 Playwright 截图；提交的是导出后的文件，构建时不再生成。
 
-#### 五、验收
+#### 六、验收
 
 - 用网页版（局域网链接）和 Hub 各开一次：浏览器标签页显示 App 图标；在 iPhone 上「添加到主屏幕」，图标是 App 图标，名字分别是「Starmeter」和「Starmeter Hub」。
 - iOS 26 上按默认（作为网页 App 打开）从主屏幕点开：网页版口令还在，能直接打开，不出现「链接不完整」；如果口令丢了，记下现象，另外登记，不要改成把口令放进 `?k=` 查询参数（会进到反代和 Cloudflare 的日志）。全屏时顶部状态栏和底部横条的位置排版正常，没有内容被盖住，没有 Safari 的按钮也能在各页之间来回（Hub 设备页有自己的返回按钮）。
 - `/favicon.svg`、`/favicon-32.png`、`/apple-touch-icon.png` 在手机查看服务和 Hub 上都返回 200，类型分别是 `image/svg+xml` 和 `image/png`，不带口令也能取到。
+- Hub 的首页 HTML 里有 `<link rel="manifest" href="/manifest.webmanifest">`，主屏幕名字是「Starmeter Hub」；网页版（手机查看服务）的首页 HTML 里没有 manifest 链接。`/manifest.webmanifest` 返回上面写的内容，类型 `application/manifest+json`，里面的图标都取得到。
+- 在 https 的 Hub 上用桌面 Chrome 打开：地址栏出现「安装」，开发者工具的 Application → Manifest 没有报错，可安装；装好后打开是 Hub 首页，标题、图标正确。安卓真机能装就装一次，看全屏时的状态栏、返回手势；没有真机就写明没测。
+- 开了访问密码的 Hub 装成 App 后，首次打开是登录页，输入密码后正常使用。
 - 顶栏左上角是 App 图标小号版：深色、浅色、手绘，中文、繁体、英文，320–1440 宽都完整，不被裁；HUB-BAR-1 的一行仍放得下；读取中时点阵照旧闪动。
 - 登录页品牌行、两种出错页和等待页都是 App 图标，中英文排版整齐。
-- 在 `hub.spec.ts`、`phoneStage.spec.ts` 里检查 head 里的三条图标链接和顶栏的图标；Rust 测试检查两个服务都能取到这三个文件。
+- 在 `hub.spec.ts`、`phoneStage.spec.ts` 里检查 head 里的三条图标链接和顶栏的图标；Rust 测试检查两个服务都能取到这三个文件，Hub 的首页有 manifest 链接、网页版的没有，`/manifest.webmanifest` 的内容和类型正确。
 - 在 app 目录跑 `npm run check` 和 `npx playwright test tests/hub.spec.ts tests/phoneStage.spec.ts tests/textFits.spec.ts`；在仓库根目录跑 `cargo test -p starmeter-hub -p starmeter-app`。全部通过。
 - 每个改动单独提交到 main，提交信息不加 AI 署名。做完在 LOGO-1 这一行填「待复审」、提交号和自测结果，并注明顶栏图标变了，README 和官网截图里的网页版可能要重拍（由 Claude 转告网站会话）。
