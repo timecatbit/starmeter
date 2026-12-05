@@ -179,6 +179,7 @@
   .device-header {
     display: flex;
     flex-direction: column;
+    flex: 1;
     gap: 14px;
     padding: 16px 20px 18px;
     border-radius: 24px;
@@ -301,6 +302,7 @@
   .item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .identity { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  :global(.desk) .identity { margin-block: auto; padding-bottom: 10px; }
   h1 {
     margin: 0;
     display: flex;

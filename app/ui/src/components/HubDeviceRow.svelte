@@ -56,15 +56,15 @@
       const seen = formatRowOfflineTime(device.lastSeen, now, language.current);
       return seen ? t('上次在线 {time}', { time: seen }) : '';
     }
-    if (mode === 'live') {
-      if (device.live === 'unsupported' || device.live === 'off') {
-        return liveUnavailableReason(device, liveInterval, t);
-      }
-      if (device.live === 'starting') return t('正在连线…');
-      return working ? workingDetail(device, t) : '';
-    }
+    if (mode === 'live' && device.live === 'starting') return t('正在连线…');
     return working ? workingDetail(device, t) : '';
   });
+
+  const unavailableText = $derived(
+    mode === 'live' && device.online && (device.live === 'unsupported' || device.live === 'off')
+      ? liveUnavailableReason(device, liveInterval, t)
+      : '',
+  );
 
   const hasToday = $derived(device.today != null);
   const costText = $derived(hasToday ? money(device.today?.costUsd) : '—');
@@ -74,9 +74,9 @@
   const homeRateNum = $derived(
     device.online && device.outputRate > 0 ? formatOutputRate(device.outputRate) : null,
   );
-  const mobileMetaLine = $derived([plat, detailText].filter(Boolean).join(' · '));
+  const mobileMetaLine = $derived([plat, detailText, unavailableText].filter(Boolean).join(' · '));
 
-  const statusSummary = $derived(detailText ? `${pillText} · ${detailText}` : pillText);
+  const statusSummary = $derived([pillText, detailText, unavailableText].filter(Boolean).join(' · '));
   const ariaLabel = $derived(
     mode === 'home'
       ? t('{name}，{status}，今天 {cost}，{tokens}', {
@@ -162,6 +162,7 @@
         class:offline={pillKind === 'offline' || stale}
       >{pillText}</span>
       {#if detailText}<span class="status-detail" title={detailText}>{detailText}</span>{/if}
+      {#if unavailableText}<span class="status-reason" title={unavailableText}>{unavailableText}</span>{/if}
     </span>
 
     {#if mode === 'home'}
@@ -354,10 +355,21 @@
   .status-detail {
     display: block;
     min-width: 0;
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     font-size: 12.5px;
     line-height: 1.35;
     color: var(--ink-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .status-reason {
+    display: block;
+    min-width: 0;
+    flex: 0 1 auto;
+    font-size: 11.5px;
+    line-height: 1.35;
+    color: var(--ink-3);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

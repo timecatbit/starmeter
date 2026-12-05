@@ -95,6 +95,24 @@
     parts.push(t('{on}/{total} 在线', { on: onlineCount, total: devices.length }));
     return parts.join(' · ');
   });
+
+  /** Actionable empty-state explanation when no device can stream live (`HUB-DISP-2`). */
+  const noLiveGuidance = $derived.by(() => {
+    const online = devices.filter((d) => d.online);
+    if (online.length === 0) return t('设备都离线');
+    if (online.every((d) => d.liveReason === 'swiftbar')) {
+      return t('SwiftBar 版不支持实时，改用独立版 App 或命令行 starmeter agent 后可以在这里看实时输出。');
+    }
+    if (online.every((d) => d.live === 'unsupported' && d.liveReason !== 'swiftbar')) {
+      return t('在线设备的 Starmeter 版本较旧，升级到最新版本后可以在这里看实时输出。');
+    }
+    if (online.every((d) => d.live === 'off')) {
+      return t('在线设备关闭了实时查看，在那台电脑的“设置 → Hub”打开后可以在这里看实时输出。');
+    }
+    return t('在线设备目前都未开启或不支持实时查看。改用独立版 App、升级版本，或在“设置 → Hub”打开实时查看。');
+  });
+
+  const hasLiveChart = $derived(eligible.length > 0 || reader.feed.samples.length > 0);
 </script>
 
 {#if part === 'plot'}
@@ -109,20 +127,20 @@
         <div class="heading-left">
           <h2 tabindex="-1">{t('全部设备实时输出')}</h2>
         </div>
-        <p class:connected={connected.length > 0 && !stale}>
-          <i aria-hidden="true"></i>
-          {#if connected.length > 0}
-            {t('实时 · 每 {n} 秒', { n: status.liveInterval })}
-          {:else if eligible.length > 0}
-            {t('正在连线 {n} 台设备…', { n: eligible.length })}
-          {:else}
-            {t('暂无可实时查看的设备')}
-          {/if}
-        </p>
+        {#if connected.length > 0 || eligible.length > 0}
+          <p class:connected={connected.length > 0 && !stale}>
+            <i aria-hidden="true"></i>
+            {#if connected.length > 0}
+              {t('实时 · 每 {n} 秒', { n: status.liveInterval })}
+            {:else}
+              {t('正在连线 {n} 台设备…', { n: eligible.length })}
+            {/if}
+          </p>
+        {/if}
       </header>
 
-      <div class="plot-body" class:plot-empty={!eligible.length && reader.feed.samples.length === 0}>
-        {#if eligible.length || reader.feed.samples.length > 0}
+      {#if hasLiveChart}
+        <div class="plot-body">
           <div class="metric-head">
             <div class="metric-left">
               <div class="metric">
@@ -137,10 +155,13 @@
           <div class="chart-wrap">
             <StageLiveChart source={chartSource} height={240} />
           </div>
-        {:else}
-          <div class="waiting-note">{t('暂无可实时查看的设备')}</div>
-        {/if}
-      </div>
+        </div>
+      {:else}
+        <div class="empty-card live-unavailable-card">
+          <b>{t('暂时没有能实时查看的设备')}</b>
+          <p>{noLiveGuidance}</p>
+        </div>
+      {/if}
     </section>
   {/if}
 {:else if devices.length > 0}
@@ -288,8 +309,6 @@
     padding: clamp(16px, 2.2vw, 22px);
     border-radius: 26px;
   }
-  .plot-empty { justify-content: center; align-items: center; }
-  .waiting-note { margin: auto 0; padding: 24px 0; text-align: center; font-size: 13px; color: var(--ink-2); }
 
   .metric-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 8px 20px; }
   .metric-left { display: flex; flex-direction: column; gap: 4px; min-width: 0; }

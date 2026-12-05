@@ -130,13 +130,17 @@
       </div>
     {:else if device.online}
       <div class="status-box">
-        <p class="primary-state" class:working>
-          {working ? workingSentence(device, t) : t('在线 · 空闲')}
+        <p class="primary-state">
+          {unavailableReason}
           {#if device.outputRate > 0.5}
             <span class="hb-rate num">· {rateText(device.outputRate)} Token/s</span>
           {/if}
         </p>
-        <p class="sub-state">{unavailableReason} · {t('状态每 {n} 秒更新', { n: status.heartbeat || 10 })}</p>
+        <p class="sub-state">
+          {device.liveReason === 'swiftbar'
+            ? t('状态随 SwiftBar 刷新上报，几分钟一次')
+            : t('状态每 {n} 秒更新', { n: status.heartbeat || 10 })}
+        </p>
       </div>
     {:else}
       <div class="status-box">
@@ -174,7 +178,7 @@
 </section>
 
 <style>
-  .now-section { display: flex; flex-direction: column; width: 100%; min-width: 0; }
+  .now-section { display: flex; flex-direction: column; width: 100%; min-width: 0; flex: 1; }
   .now-section.stale { opacity: 0.68; }
 
   .section-head {
@@ -209,6 +213,7 @@
   .now-card {
     display: flex;
     flex-direction: column;
+    flex: 1;
     gap: 14px;
     padding: clamp(16px, 2.2vw, 22px);
     border-radius: 24px;
