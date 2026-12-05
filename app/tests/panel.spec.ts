@@ -483,10 +483,10 @@ test('a request a gateway counts adds to the live line, however long its prompt 
   });
   expect(seen.carried).toBe(true);
   expect(seen.added).toBe(9000);
-  expect(seen.rate).toBeCloseTo(10 / 15, 5);
+  expect(seen.rate).toBeCloseTo(10 / 5.5, 5);
 });
 
-test('Token/s holds steady over the 15s window before stepping cleanly and formats integers below 1K', async ({ page }) => {
+test('Token/s holds steady over the 5s step-hold window before dropping cleanly and formats integers below 1K', async ({ page }) => {
   await open(page);
   const rates = await page.evaluate(async () => {
     const { backend } = await import('/src/lib/backend.ts');
@@ -495,17 +495,17 @@ test('Token/s holds steady over the 15s window before stepping cleanly and forma
     const out = (by: number) => ({ ...today, providers: today.providers.map((p) => (p.id === 'claude' ? { ...p, output: p.output + by, tokens: p.tokens + by * 50 } : p)) });
     const feed = new LiveFeed(), t = Date.now();
     feed.add(today, t);
-    // Two seconds after pinning, a request that wrote 3,000 tokens is logged at once -> 3000 / 15s = 200 Token/s over 15s.
-    feed.add(out(3000), t + 2000);
-    // Holds steady across [2000, 15000] (rolling average over the 15s window) and drops cleanly to 0 at t + 17000.
+    // Two seconds after pinning, a request that wrote 2,200 tokens is logged at once -> 2200 / 5.5s = 400 Token/s.
+    feed.add(out(2200), t + 2000);
+    // Holds steady across [2000, 7500) (5.5s hold at 2s cadence) and drops cleanly to 0 by +6s.
     return {
-      series: [feed.rate(t + 2000) ?? 0, feed.rate(t + 8000) ?? 0, feed.rate(t + 15000) ?? 0, feed.rate(t + 17000) ?? 0],
+      series: [feed.rate(t + 2000) ?? 0, feed.rate(t + 4000) ?? 0, feed.rate(t + 7000) ?? 0, feed.rate(t + 8000) ?? 0],
       formatted: [rateText(0), rateText(0.4), rateText(0.6), rateText(3.4), rateText(9.8), rateText(999.6), rateText(1240)],
     };
   });
-  expect(Math.round(rates.series[0])).toBe(200);
-  expect(Math.round(rates.series[1])).toBe(200);
-  expect(Math.round(rates.series[2])).toBe(200);
+  expect(Math.round(rates.series[0])).toBe(400);
+  expect(Math.round(rates.series[1])).toBe(400);
+  expect(Math.round(rates.series[2])).toBe(400);
   expect(rates.series[3]).toBe(0);
   expect(rates.formatted).toEqual(['0', '0', '1', '3', '10', '1K', '1.2K']);
 });
@@ -519,7 +519,7 @@ test('LiveFeed.markStopped drops rate to 0 within 2s while preserving earlier hi
     const out = (by: number) => ({ ...today, providers: today.providers.map((p) => (p.id === 'claude' ? { ...p, output: p.output + by, tokens: p.tokens + by * 50 } : p)) });
     const feed = new LiveFeed(), t = Date.now();
     feed.add(today, t);
-    feed.add(out(3000), t + 2000);
+    feed.add(out(2200), t + 2000);
     // Session stops at t + 4000: historical peak at t + 2000 remains, rate glides to 0 immediately after stop.
     feed.markStopped(t + 4000, 'claude');
     feed.markStopped(t + 4000);
@@ -530,10 +530,10 @@ test('LiveFeed.markStopped drops rate to 0 within 2s while preserving earlier hi
       toolRaw: feed.rateSeries(times, 'claude'),
     };
   });
-  expect(Math.round(result.raw[0] ?? 0)).toBe(200);
+  expect(Math.round(result.raw[0] ?? 0)).toBe(400);
   expect(result.raw[1]).toBe(0);
   expect(result.toolRaw[1]).toBe(0);
-  expect(result.smooth[3]).toBeLessThan(20);
+  expect(result.smooth[3]).toBeLessThan(35);
 });
 
 test('会话 sits beside the groupings: running first, what each cost in the range, five shown and the rest behind 查看更多', async ({ page }) => {
@@ -3496,7 +3496,7 @@ test('FOLD-1: 订阅, API and 服务 fold independently with persistent state, a
   await expect(plans).toHaveAttribute('aria-expanded', 'false');
 });
 
-test('PERF-10: LiveFeed.smoothRates reacts immediately on landing, holds smoothly over 15s, and glides down cleanly', async ({ page }) => {
+test('PERF-10: LiveFeed.smoothRates reacts immediately on landing, holds smoothly over 5s, and glides down cleanly', async ({ page }) => {
   await open(page);
   const result = await page.evaluate(async () => {
     const { LiveFeed } = await import('/src/lib/live.ts');
@@ -3507,49 +3507,49 @@ test('PERF-10: LiveFeed.smoothRates reacts immediately on landing, holds smoothl
       dates: ['09:00', '10:00'],
     };
     const t0 = 1_700_000_000_000;
-    // Steady baseline for 60s, then a sudden 3000-token output burst lands at t0 + 60_000 (= 200 Token/s over 15s).
+    // Steady baseline for 60s, then a sudden 1,100-token output burst lands at t0 + 60_000 (= 200 Token/s over 5.5s hold).
     for (let s = 0; s < 60; s += 2) feed.add(base as never, t0 + s * 1000);
-    const burst = { ...base, providers: [{ ...base.providers[0], tokens: 4000, output: 4000, requests: 2 }] };
+    const burst = { ...base, providers: [{ ...base.providers[0], tokens: 2100, output: 2100, requests: 2 }] };
     feed.add(burst as never, t0 + 60_000);
     // Right at landing (t = t0 + 60_000): leading edge jumps immediately (>= 60% of raw peak).
     const timesAtLand = Array.from({ length: 61 }, (_, i) => t0 + i * 1000);
     const smoothedAtLand = feed.smoothRates(timesAtLand);
     const atLand = smoothedAtLand.at(-1)!;
-    // Headline rate holds steady across the 15s window (t + 350ms, t + 10s) and drops to 0 at +15s.
+    // Headline rate holds steady across the 5.5s hold (t + 350ms, t + 5s) and drops to 0 by +6s.
     const headlineAt350 = feed.rate(t0 + 60_350)!;
-    const headlineAt10s = feed.rate(t0 + 70_000)!;
-    const headlineAt15s = feed.rate(t0 + 75_000)!;
+    const headlineAt5s = feed.rate(t0 + 65_000)!;
+    const headlineAt6s = feed.rate(t0 + 66_000)!;
     feed.add(burst as never, t0 + 62_000);
-    const times = Array.from({ length: 91 }, (_, i) => t0 + i * 1000);
+    const times = Array.from({ length: 81 }, (_, i) => t0 + i * 1000);
     const smoothed = feed.smoothRates(times);
     const raw60 = feed.rateSeries([t0 + 60_000])[0] ?? 0;
     const at1s = smoothed[61];
     const at3s = smoothed[63];
-    const at18s = smoothed[78];
+    const at9s = smoothed[69];
+    const at11s = smoothed[71];
     const at20s = smoothed[80];
-    const at30s = smoothed[90];
-    const solo = feed.rate(t0 + 90_000)!;
-    // Fractional tail smoothness check on the release glide after +15s (t0 + 75_000..78_000).
-    const tailTimes = [t0 + 75_000, t0 + 76_000, t0 + 77_000, t0 + 77_120, t0 + 78_000];
+    const solo = feed.rate(t0 + 80_000)!;
+    // Fractional tail smoothness check on the release glide after +5.5s (t0 + 66_000..69_000).
+    const tailTimes = [t0 + 66_000, t0 + 67_000, t0 + 68_000, t0 + 68_120, t0 + 69_000];
     const tail = feed.smoothRates(tailTimes);
     const prevSlope = Math.abs(tail[2] - tail[1]);
     const fracSlope = Math.abs((tail[3] - tail[2]) / 0.12);
     const nextSlope = Math.abs((tail[4] - tail[3]) / 0.88);
-    return { raw60, atLand, headlineAt350, headlineAt10s, headlineAt15s, at1s, at3s, at18s, at20s, at30s, solo, minVal: Math.min(...smoothed), prevSlope, fracSlope, nextSlope };
+    return { raw60, atLand, headlineAt350, headlineAt5s, headlineAt6s, at1s, at3s, at9s, at11s, at20s, solo, minVal: Math.min(...smoothed), prevSlope, fracSlope, nextSlope };
   });
   expect(result.raw60).toBeCloseTo(200, 1);
   // Immediate onset: >= 60% of raw peak visible at landing (t=0), full plateau across +1s..+3s.
   expect(result.atLand / result.raw60).toBeGreaterThanOrEqual(0.6);
   expect(result.at1s / result.raw60).toBeGreaterThanOrEqual(0.9);
   expect(result.at3s / result.raw60).toBeGreaterThanOrEqual(0.95);
-  // Headline rate stays rock steady across the 15s hold and steps to 0 at +15s.
+  // Headline rate stays rock steady across the 5.5s hold and drops to 0 by +6s.
   expect(result.headlineAt350).toBeCloseTo(200, 1);
-  expect(result.headlineAt10s).toBeCloseTo(200, 1);
-  expect(result.headlineAt15s).toBe(0);
-  // Smooth release glide after the 15s hold: down below 40 by +18s and near 0 by +20s.
-  expect(result.at18s).toBeLessThan(40);
-  expect(result.at20s).toBeLessThan(10);
-  expect(result.at30s).toBe(0);
+  expect(result.headlineAt5s).toBeCloseTo(200, 1);
+  expect(result.headlineAt6s).toBe(0);
+  // Smooth release glide after the hold: down below 40 by +9s and near 0 by +11s.
+  expect(result.at9s).toBeLessThan(40);
+  expect(result.at11s).toBeLessThan(10);
+  expect(result.at20s).toBe(0);
   expect(result.solo).toBe(0);
   expect(result.minVal).toBeGreaterThanOrEqual(0);
   // Smooth release without shelf/cliff kink across fractional timestamps.

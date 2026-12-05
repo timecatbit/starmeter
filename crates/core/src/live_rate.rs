@@ -1,25 +1,32 @@
-//! 15-second sliding window output rate & 60-second recent tool activity calculator shared by the CLI agent
-//! (`starmeter agent`) and the desktop Hub heartbeat thread (`crates/core/src/hub_sync.rs`).
+//! Output Token/s & 60-second recent tool activity calculator shared by the CLI agent (`starmeter agent`) and
+//! the desktop Hub heartbeat thread (`crates/core/src/hub_sync.rs`).
 //!
-//! Design (`crates/hub/DESIGN.md` §5.1, §6.2):
-//! - Rate is computed at the source from local cumulative today output tokens per tool.
-//! - Window: `(latest - oldest_within_15s) / elapsed_secs`, keeping samples from the last 20 seconds.
-//! - If elapsed span is `< 2.0s`, reuse the previous rate (unless idle >= 15s, in which case 0).
+//! Design (`crates/hub/DESIGN.md` §5.1, §6.2; `LIVE-RATE-1`):
+//! - Rate is computed at the source from local cumulative today output tokens per tool using the same 5-second
+//!   step-hold rule as `LiveFeed` (`app/ui/src/lib/live.ts`):
+//!   - Hold duration = `max(5.0s, 2 * read_interval + 1.5s)` (5.5s at 2s live reads; longer at slow normal reads).
+//!   - First output burst after silence spreads over `hold_secs`; continuous output streams divide each delta by
+//!     the elapsed span since the previous output reading so steady streams report exact Token/s without oscillation.
+//!   - Large single-tick turn-end batch flushes (`> 3,000` tokens) spread over `clamp(delta / 250, hold_secs, 60s)`
+//!     so a completed thinking turn never spikes to thousands of Token/s.
 //! - Midnight rollover (`day` changes) clears the window; cumulative decrease (log cleared/pruned) resets the
 //!   baseline and reports 0 for that tick rather than a bogus negative or huge delta.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
-const WINDOW_SECS: f64 = 15.0;
-const RETAIN_SECS: f64 = 20.0;
-const MIN_SPAN_SECS: f64 = 2.0;
+const HOLD_MIN_SECS: f64 = 5.0;
+const DEFAULT_INTERVAL_SECS: f64 = 2.0;
+const BATCH_FLUSH_TOKENS: f64 = 3_000.0;
+const BATCH_FLUSH_BASE_RATE: f64 = 250.0;
+const MAX_BATCH_SECS: f64 = 60.0;
 const RECENT_ACTIVE_SECS: f64 = 60.0;
 
-#[derive(Clone, Debug)]
-struct Sample {
-    at: f64,
-    tools: BTreeMap<String, i64>,
-    total: i64,
+#[derive(Clone, Debug, Default)]
+struct ToolTrack {
+    last_total: i64,
+    last_output_at: Option<f64>,
+    rate: f64,
+    expires_at: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -29,13 +36,25 @@ pub struct RateSnapshot {
     pub recent_tools: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct RateWindow {
     day: String,
-    samples: VecDeque<Sample>,
+    last_read_at: Option<f64>,
+    interval_secs: f64,
+    tools: BTreeMap<String, ToolTrack>,
     last_increase: BTreeMap<String, f64>,
-    last_rate: f64,
-    last_tool_rates: BTreeMap<String, f64>,
+}
+
+impl Default for RateWindow {
+    fn default() -> Self {
+        Self {
+            day: String::new(),
+            last_read_at: None,
+            interval_secs: DEFAULT_INTERVAL_SECS,
+            tools: BTreeMap::new(),
+            last_increase: BTreeMap::new(),
+        }
+    }
 }
 
 fn round1(v: f64) -> f64 {
@@ -48,14 +67,19 @@ impl RateWindow {
     }
 
     pub fn clear(&mut self) {
-        self.samples.clear();
+        self.last_read_at = None;
+        self.interval_secs = DEFAULT_INTERVAL_SECS;
+        self.tools.clear();
         self.last_increase.clear();
-        self.last_rate = 0.0;
-        self.last_tool_rates.clear();
     }
 
-    /// Records a local reading of today's cumulative output tokens per tool and returns the updated 15s rate
-    /// plus the list of tools that saw an output increase within the last 60 seconds.
+    /// Effective hold duration in seconds: `max(5.0, 2 * interval + 1.5)` (`LIVE-RATE-1` / `LIVE-HOLD-1`).
+    pub fn hold_secs(&self) -> f64 {
+        (2.0 * self.interval_secs + 1.5).max(HOLD_MIN_SECS)
+    }
+
+    /// Records a local reading of today's cumulative output tokens per tool and returns the updated step-held
+    /// rate plus the list of tools that saw an output increase within the last 60 seconds.
     pub fn record(&mut self, now: f64, day: &str, tool_outputs: BTreeMap<String, i64>) -> RateSnapshot {
         if !now.is_finite() {
             return self.snapshot(now);
@@ -64,90 +88,83 @@ impl RateWindow {
             self.day = day.to_string();
             self.clear();
         }
-        let total: i64 = tool_outputs.values().copied().filter(|&v| v > 0).sum();
 
-        // Check against the most recent sample on the same day.
-        if let Some(prev) = self.samples.back() {
-            // Clock went backwards: keep monotonic time by resetting sample buffer.
-            if now < prev.at {
-                self.samples.clear();
-                self.last_rate = 0.0;
-                self.last_tool_rates.clear();
-            } else {
-                let mut decreased = total < prev.total;
-                if !decreased {
-                    for (tool, &prev_v) in &prev.tools {
-                        let cur_v = tool_outputs.get(tool).copied().unwrap_or(0);
-                        if cur_v < prev_v {
-                            decreased = true;
-                            break;
-                        }
-                    }
-                }
-                if decreased {
-                    // Cumulative dropped (logs deleted/rotated): do not compute a rate for this tick and restart window.
-                    self.samples.clear();
-                    self.samples.push_back(Sample { at: now, tools: tool_outputs, total });
-                    self.last_rate = 0.0;
-                    self.last_tool_rates.clear();
-                    return self.snapshot(now);
-                }
-                for (tool, &cur_v) in &tool_outputs {
-                    let prev_v = prev.tools.get(tool).copied().unwrap_or(0);
-                    if cur_v > prev_v {
-                        self.last_increase.insert(tool.clone(), now);
-                    }
+        // First reading on this day or monotonic clock jump backward: record baseline with 0 rate.
+        let Some(prev_read) = self.last_read_at else {
+            self.reset_baseline(now, tool_outputs);
+            return self.snapshot(now);
+        };
+        if now < prev_read {
+            self.clear();
+            self.reset_baseline(now, tool_outputs);
+            return self.snapshot(now);
+        }
+
+        // Cumulative drop on any tool (logs pruned/rotated): restart baseline and report 0 for this tick.
+        let prev_sum: i64 = self.tools.values().map(|t| t.last_total).sum();
+        let cur_sum: i64 = tool_outputs.values().copied().filter(|&v| v > 0).sum();
+        let mut decreased = cur_sum < prev_sum;
+        if !decreased {
+            for (tool, track) in &self.tools {
+                let cur_v = tool_outputs.get(tool).copied().unwrap_or(0).max(0);
+                if cur_v < track.last_total {
+                    decreased = true;
+                    break;
                 }
             }
         }
-
-        self.samples.push_back(Sample { at: now, tools: tool_outputs, total });
-        while self.samples.len() > 1 && self.samples.front().is_some_and(|s| now - s.at > RETAIN_SECS) {
-            self.samples.pop_front();
+        if decreased {
+            self.tools.clear();
+            self.reset_baseline(now, tool_outputs);
+            return self.snapshot(now);
         }
-        self.last_increase.retain(|_, &mut t| now >= t && now - t <= RECENT_ACTIVE_SECS);
 
-        self.recompute(now);
+        let dt = now - prev_read;
+        if dt >= 0.5 {
+            self.interval_secs = dt.clamp(1.0, 60.0);
+        }
+        let hold = self.hold_secs();
+        let min_span = (self.interval_secs * 0.75).max(1.0);
+
+        for (tool, raw_v) in tool_outputs {
+            let cur_v = raw_v.max(0);
+            let track = self.tools.entry(tool.clone()).or_default();
+            let delta = (cur_v - track.last_total).max(0);
+            track.last_total = cur_v;
+            if delta > 0 {
+                self.last_increase.insert(tool, now);
+                let delta_f = delta as f64;
+                let rate = if delta_f > BATCH_FLUSH_TOKENS {
+                    let batch_secs = (delta_f / BATCH_FLUSH_BASE_RATE).clamp(hold, MAX_BATCH_SECS);
+                    delta_f / batch_secs
+                } else if let Some(prev_out_at) = track.last_output_at
+                    && now - prev_out_at <= hold
+                {
+                    let span = (now - prev_out_at).max(min_span);
+                    delta_f / span
+                } else {
+                    delta_f / hold
+                };
+                track.last_output_at = Some(now);
+                track.rate = rate;
+                track.expires_at = now + hold;
+            }
+        }
+
+        self.last_read_at = Some(now);
+        self.last_increase.retain(|_, &mut t| now >= t && now - t <= RECENT_ACTIVE_SECS);
         self.snapshot(now)
     }
 
-    fn recompute(&mut self, now: f64) {
-        let Some(latest) = self.samples.back() else {
-            self.last_rate = 0.0;
-            self.last_tool_rates.clear();
-            return;
-        };
-
-        // Pick the earliest sample within the 15-second window [now - 15s, now].
-        let cutoff = now - WINDOW_SECS;
-        let anchor = self.samples.iter().find(|s| s.at >= cutoff).unwrap_or(latest);
-        let span = latest.at - anchor.at;
-        if span < MIN_SPAN_SECS {
-            // If nothing has increased in the last 15 seconds, return 0 rather than sticking at a stale rate.
-            let any_recent = self.last_increase.values().any(|&t| now >= t && now - t < WINDOW_SECS);
-            if !any_recent {
-                self.last_rate = 0.0;
-                self.last_tool_rates.clear();
-            }
-            return;
+    fn reset_baseline(&mut self, now: f64, tool_outputs: BTreeMap<String, i64>) {
+        self.last_read_at = Some(now);
+        for (tool, raw_v) in tool_outputs {
+            self.tools
+                .insert(tool, ToolTrack { last_total: raw_v.max(0), last_output_at: None, rate: 0.0, expires_at: 0.0 });
         }
-
-        let total_delta = (latest.total - anchor.total).max(0) as f64;
-        self.last_rate = round1(total_delta / span);
-
-        let mut per_tool = BTreeMap::new();
-        for (tool, &cur_v) in &latest.tools {
-            let old_v = anchor.tools.get(tool).copied().unwrap_or(0);
-            let delta = (cur_v - old_v).max(0) as f64;
-            let rate = round1(delta / span);
-            if rate > 0.0 {
-                per_tool.insert(tool.clone(), rate);
-            }
-        }
-        self.last_tool_rates = per_tool;
     }
 
-    /// Returns the latest computed rate & 60-second recently active tools at `now`.
+    /// Returns the active step-held output rate & 60-second recently active tools at `now`.
     pub fn snapshot(&self, now: f64) -> RateSnapshot {
         let mut recent_tools: Vec<String> = self
             .last_increase
@@ -156,13 +173,23 @@ impl RateWindow {
             .map(|(k, _)| k.clone())
             .collect();
         recent_tools.sort();
-        // If no sample arrived for > 15s, rate decays to 0 cleanly even without a new record().
-        let stale = self.samples.back().is_none_or(|s| now - s.at >= WINDOW_SECS);
-        if stale {
-            RateSnapshot { output_rate: 0.0, tool_rates: BTreeMap::new(), recent_tools }
-        } else {
-            RateSnapshot { output_rate: self.last_rate, tool_rates: self.last_tool_rates.clone(), recent_tools }
+
+        if !now.is_finite() {
+            return RateSnapshot { output_rate: 0.0, tool_rates: BTreeMap::new(), recent_tools };
         }
+
+        let mut total_rate = 0.0;
+        let mut tool_rates = BTreeMap::new();
+        for (tool, track) in &self.tools {
+            if track.rate > 0.0 && now < track.expires_at {
+                total_rate += track.rate;
+                let rounded = round1(track.rate);
+                if rounded > 0.0 {
+                    tool_rates.insert(tool.clone(), rounded);
+                }
+            }
+        }
+        RateSnapshot { output_rate: round1(total_rate), tool_rates, recent_tools }
     }
 }
 
@@ -175,48 +202,40 @@ mod tests {
     }
 
     #[test]
-    fn steady_output_measures_accurate_rate() {
+    fn steady_output_measures_accurate_rate_and_first_burst_appears_immediately() {
         let mut win = RateWindow::new();
         let s0 = win.record(100.0, "2026-12-03", tools(&[("claude", 1000), ("codex", 500)]));
         assert_eq!(s0.output_rate, 0.0);
         assert!(s0.recent_tools.is_empty(), "initial read must not mark prior daily usage as currently active");
 
+        // First burst after silence at 2s cadence (hold = 5.5s): appears immediately on the next reading.
         let s1 = win.record(102.0, "2026-12-03", tools(&[("claude", 1200), ("codex", 600)]));
-        assert_eq!(s1.output_rate, 150.0);
-        assert_eq!(s1.tool_rates.get("claude"), Some(&100.0));
-        assert_eq!(s1.tool_rates.get("codex"), Some(&50.0));
+        assert!((s1.output_rate - round1(300.0 / 5.5)).abs() < 0.2, "got {}", s1.output_rate);
         assert_eq!(s1.recent_tools, vec!["claude", "codex"]);
 
-        let s2 = win.record(110.0, "2026-12-03", tools(&[("claude", 2000), ("codex", 1000)]));
+        // Continuous steady output (200 tok/2s = 100 tok/s claude, 100 tok/2s = 50 tok/s codex) -> exact 150 tok/s.
+        let s2 = win.record(104.0, "2026-12-03", tools(&[("claude", 1400), ("codex", 700)]));
         assert_eq!(s2.output_rate, 150.0);
         assert_eq!(s2.tool_rates.get("claude"), Some(&100.0));
         assert_eq!(s2.tool_rates.get("codex"), Some(&50.0));
+
+        let s3 = win.record(106.0, "2026-12-03", tools(&[("claude", 1600), ("codex", 800)]));
+        assert_eq!(s3.output_rate, 150.0);
     }
 
     #[test]
-    fn sudden_burst_averages_and_decays_cleanly() {
+    fn stops_and_returns_to_zero_within_hold_duration() {
         let mut win = RateWindow::new();
         win.record(0.0, "2026-12-03", tools(&[("claude", 0)]));
-        let burst = win.record(2.0, "2026-12-03", tools(&[("claude", 3000)]));
-        assert_eq!(burst.output_rate, 1500.0);
-
-        let mid = win.record(12.0, "2026-12-03", tools(&[("claude", 3000)]));
-        assert_eq!(mid.output_rate, 250.0);
-    }
-
-    #[test]
-    fn stops_and_returns_to_zero_within_15_seconds() {
-        let mut win = RateWindow::new();
-        win.record(0.0, "2026-12-03", tools(&[("claude", 0)]));
-        win.record(2.0, "2026-12-03", tools(&[("claude", 400)]));
-        for t in [4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0] {
-            win.record(t, "2026-12-03", tools(&[("claude", 400)]));
-        }
-        // At t=17.0, 15s window is [2.0..17.0] where output stayed flat at 400 -> 0.0 tok/s!
-        let done = win.record(17.0, "2026-12-03", tools(&[("claude", 400)]));
+        let burst = win.record(2.0, "2026-12-03", tools(&[("claude", 400)]));
+        assert!(burst.output_rate > 0.0);
+        // At 2s cadence, hold = max(5.0, 2*2 + 1.5) = 5.5s -> active at t=7.0, expired to 0 by t=7.6 (< 6s after t=2.0).
+        assert!(win.record(4.0, "2026-12-03", tools(&[("claude", 400)])).output_rate > 0.0);
+        assert!(win.record(6.0, "2026-12-03", tools(&[("claude", 400)])).output_rate > 0.0);
+        let done = win.record(8.0, "2026-12-03", tools(&[("claude", 400)]));
         assert_eq!(done.output_rate, 0.0);
         assert!(done.tool_rates.is_empty());
-        // Still considered recently active within 60s (17 - 2 = 15 <= 60).
+        // Still recently active within 60s.
         assert_eq!(done.recent_tools, vec!["claude"]);
         // Past 60s, no longer recently active.
         let idle = win.record(63.0, "2026-12-03", tools(&[("claude", 400)]));
@@ -224,35 +243,36 @@ mod tests {
     }
 
     #[test]
-    fn sub_two_second_span_keeps_previous_rate() {
+    fn large_batch_flush_is_capped_instead_of_spiking_to_thousands() {
         let mut win = RateWindow::new();
         win.record(0.0, "2026-12-03", tools(&[("claude", 0)]));
-        let s1 = win.record(2.0, "2026-12-03", tools(&[("claude", 200)]));
-        assert_eq!(s1.output_rate, 100.0);
+        win.record(2.0, "2026-12-03", tools(&[("claude", 200)]));
+        let flush = win.record(4.0, "2026-12-03", tools(&[("claude", 15_200)]));
+        assert!(flush.output_rate >= 200.0 && flush.output_rate <= 300.0, "got {}", flush.output_rate);
+        // Returns to 0 after hold duration (5.5s).
+        assert_eq!(win.snapshot(10.0).output_rate, 0.0);
+    }
 
-        // Next reading arrives only 0.5s later while the oldest sample in [now-15s] is still 0.0 -> span = 2.5s.
-        let s2 = win.record(2.5, "2026-12-03", tools(&[("claude", 250)]));
-        assert_eq!(s2.output_rate, 100.0);
-
-        // Force a fresh short window (< 2s span) right after a recent increase: keeps previous rate.
-        let mut win2 = RateWindow::new();
-        win2.record(0.0, "2026-12-03", tools(&[("claude", 0)]));
-        win2.record(2.0, "2026-12-03", tools(&[("claude", 200)]));
-        // Jump ahead by 14.5s so cutoff = 1.5s; only sample at 2.0 and 16.5 remain -> span = 14.5s.
-        // Now simulate a tick only 1.0s after 2.0 when earlier sample dropped out:
-        win2.samples.pop_front(); // leaves only t=2.0
-        let kept = win2.record(3.0, "2026-12-03", tools(&[("claude", 300)]));
-        assert_eq!(kept.output_rate, 100.0, "span < 2s should keep previous rate");
+    #[test]
+    fn slow_five_second_cadence_holds_across_skipped_beat() {
+        let mut win = RateWindow::new();
+        win.record(0.0, "2026-12-03", tools(&[("claude", 0)]));
+        win.record(5.0, "2026-12-03", tools(&[("claude", 100)]));
+        let steady = win.record(10.0, "2026-12-03", tools(&[("claude", 200)]));
+        assert_eq!(steady.output_rate, 20.0);
+        // Hold = 2*5 + 1.5 = 11.5s: still holds 20.0 at t=20.0 (skipped 15s beat).
+        assert_eq!(win.snapshot(20.0).output_rate, 20.0);
+        assert_eq!(win.snapshot(22.0).output_rate, 0.0);
     }
 
     #[test]
     fn midnight_day_change_resets_window() {
         let mut win = RateWindow::new();
         win.record(100.0, "2026-12-03", tools(&[("claude", 1000)]));
-        let active = win.record(104.0, "2026-12-03", tools(&[("claude", 1400)]));
-        assert_eq!(active.output_rate, 100.0);
+        let active = win.record(102.0, "2026-12-03", tools(&[("claude", 1400)]));
+        assert!(active.output_rate > 0.0);
 
-        let next_day = win.record(106.0, "2026-12-04", tools(&[("claude", 50)]));
+        let next_day = win.record(104.0, "2026-12-04", tools(&[("claude", 50)]));
         assert_eq!(next_day.output_rate, 0.0);
         assert!(next_day.recent_tools.is_empty());
     }
@@ -261,14 +281,15 @@ mod tests {
     fn cumulative_decrease_does_not_produce_rate_spike() {
         let mut win = RateWindow::new();
         win.record(100.0, "2026-12-03", tools(&[("claude", 5000)]));
-        win.record(104.0, "2026-12-03", tools(&[("claude", 5400)]));
+        win.record(102.0, "2026-12-03", tools(&[("claude", 5400)]));
         // Log file pruned: cumulative drops from 5400 to 1000.
-        let dropped = win.record(106.0, "2026-12-03", tools(&[("claude", 1000)]));
+        let dropped = win.record(104.0, "2026-12-03", tools(&[("claude", 1000)]));
         assert_eq!(dropped.output_rate, 0.0);
         assert!(dropped.tool_rates.is_empty());
 
         // Subsequent real increase computes normally from the new 1000 baseline.
-        let recovered = win.record(110.0, "2026-12-03", tools(&[("claude", 1400)]));
+        win.record(106.0, "2026-12-03", tools(&[("claude", 1200)]));
+        let recovered = win.record(108.0, "2026-12-03", tools(&[("claude", 1400)]));
         assert_eq!(recovered.output_rate, 100.0);
     }
 }

@@ -493,7 +493,7 @@ test('stickyRateCeiling rises for taller peaks, locks while winding down, gently
   expect(res.afterFlat).toBe(4);
 });
 
-test('large turn-end batch flushes never spike to 5000+ Token/s, 15s hold bridges tool pauses, and fast steady streams stay exact', async ({ page }) => {
+test('large turn-end batch flushes never spike to 5000+ Token/s, 5s hold drops cleanly by +6s, and fast steady streams stay exact', async ({ page }) => {
   await open(page);
   const res = await page.evaluate(async () => {
     const liveModPath = '/src/lib/live.ts';
@@ -517,26 +517,38 @@ test('large turn-end batch flushes never spike to 5000+ Token/s, 15s hold bridge
     burst.add(dash(15_200), t0 + 4_000);
     const burstPeak = burst.rate(t0 + 5_000) ?? 0;
 
-    // 2) Single 1,500-token reply holds steady at ~100 Token/s past 10s (15s rolling window, not 5s drop).
+    // 2) Single 1,100-token reply holds steady at 200 Token/s across the 5.5s hold and drops to 0 by +6s.
     const single = new LiveFeed();
     single.add(dash(0), t0);
     single.add(dash(0), t0 + 8_000);
-    single.add(dash(1_500), t0 + 10_000);
+    single.add(dash(1_100), t0 + 10_000);
     const at12s = single.rate(t0 + 12_000) ?? 0;
-    const at20s = single.rate(t0 + 20_000) ?? 0;
-    const at26s = single.rate(t0 + 26_000) ?? 0;
+    const at15s = single.rate(t0 + 15_000) ?? 0;
+    const at16s = single.rate(t0 + 16_000) ?? 0;
 
-    // 3) Fast steady 300 tok/s stream (600 tokens every 2s) stays exact at 300 tok/s.
+    // 3) Fast steady 300 tok/s stream (600 tokens every 2s) stays exact at 300 tok/s without overlap oscillation.
     const fast = new LiveFeed();
     for (let k = 0; k <= 10; k++) fast.add(dash(k * 600), t0 + k * 2_000);
     const fastRate = fast.rate(t0 + 20_000) ?? 0;
+    const fastMid = fast.rate(t0 + 19_000) ?? 0;
 
-    return { burstPeak, at12s, at20s, at26s, fastRate };
+    // 4) 5s polling cadence uses max(5s, 2*5s + 1.5s) = 11.5s hold so a 5s beat + jitter never flashes 0.
+    const slow = new LiveFeed();
+    slow.intervalMs = 5_000;
+    slow.add(dash(0), t0);
+    slow.add(dash(1_000), t0 + 5_000);
+    const slowAt11s = slow.rate(t0 + 11_000) ?? 0;
+    const slowAt17s = slow.rate(t0 + 17_000) ?? 0;
+
+    return { burstPeak, at12s, at15s, at16s, fastRate, fastMid, slowAt11s, slowAt17s };
   });
   expect(res.burstPeak).toBeGreaterThan(200);
   expect(res.burstPeak).toBeLessThan(500);
-  expect(res.at12s).toBeCloseTo(100, 0);
-  expect(res.at20s).toBeCloseTo(100, 0);
-  expect(res.at26s).toBe(0);
+  expect(res.at12s).toBeCloseTo(200, 0);
+  expect(res.at15s).toBeCloseTo(200, 0);
+  expect(res.at16s).toBe(0);
   expect(res.fastRate).toBeCloseTo(300, 0);
+  expect(res.fastMid).toBeCloseTo(300, 0);
+  expect(res.slowAt11s).toBeGreaterThan(80);
+  expect(res.slowAt17s).toBe(0);
 });
