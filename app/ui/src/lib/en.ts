@@ -29,6 +29,17 @@ export const phrases: Record<string, string> = {
   '已离线超过 30 天': 'Offline for over 30 days',
   '实时 · 每 {n} 秒': 'Live · every {n}s',
   '暂无可实时查看的设备': 'No devices available for live view',
+  '暂时没有能实时查看的设备': 'No devices available for live view',
+  '设备都离线': 'All devices are offline.',
+  'SwiftBar 版不支持实时，改用独立版 App 或命令行 starmeter agent 后可以在这里看实时输出。':
+    'SwiftBar does not support live view. Switch to the standalone app or run starmeter agent to view live output here.',
+  '在线设备的 Starmeter 版本较旧，升级到最新版本后可以在这里看实时输出。':
+    'Online devices are running an older version of Starmeter. Update to the latest version to view live output here.',
+  '在线设备关闭了实时查看，在那台电脑的“设置 → Hub”打开后可以在这里看实时输出。':
+    'Live view is turned off on online devices. Enable it in Settings → Hub on that computer to view live output here.',
+  '在线设备目前都未开启或不支持实时查看。改用独立版 App、升级版本，或在“设置 → Hub”打开实时查看。':
+    'No online devices support or have enabled live view. Use the standalone app, update Starmeter, or turn on live view in Settings → Hub.',
+  '状态随 SwiftBar 刷新上报，几分钟一次': 'Status updates with SwiftBar refreshes, every few minutes',
   '正在连线 {n} 台设备…': 'Connecting to {n} devices…',
   '正在连线 {n} 台设备…|1': 'Connecting to {n} device…',
   '近 5 分钟输出速度': 'Output speed over the last 5 minutes',
@@ -536,6 +547,7 @@ export const rules: Rule[] = [
   [/^(本周|本周期|5 小时) (\d+(?:\.\d+)?%)$/, (m, tr) => `${tr(m[1])} ${m[2]}`],
   [/^截至 (.+)$/, (m) => `as of ${m[1]}`],
   [/^(\d+) 个账户$/, (m) => `${m[1]} accounts`],
+  [/^(\d+) 个 Key$/, (m) => `${m[1]} ${plural(m[1], 'key', 'keys')}`],
   [/^(\d+) 台电脑$/, (m) => `${m[1]} ${plural(m[1], 'computer', 'computers')}`],
   [/^全部 (\d+) 台电脑（合并）$/, (m) => `All ${m[1]} computers (combined)`],
   [/^(.+)（本机）$/, (m) => `${m[1]} (this device)`],

@@ -1,7 +1,8 @@
 // The unified web UI's backend when served by a self-hosted Starmeter Hub (`<meta name="starmeter-hub" content="1">`).
 // Talks to `/api/v1/snapshot` and `/api/v1/status` with `X-Starmeter-Token` (matching HUB-3 / HUB-9 security rules:
 // `#token=` in the URL hash is saved to localStorage and cleared immediately from history; never sent in query params).
-import type { Dashboard, Snapshot } from './types';
+import type { Dashboard, Entry, Snapshot } from './types';
+import type { Language } from './i18n.svelte';
 
 const STORAGE_KEY = 'starmeter.hub.token';
 
@@ -64,7 +65,49 @@ export function clearHubToken() {
   setHubToken('');
 }
 
-/** Formats Hub hourly chart buckets & updated timestamp into the viewer's own browser timezone (`HUB-12`). */
+/** Formats Hub `asOf` timestamp by page language (`HUB-DISP-1`): omits readings <= 1h old; older readings use
+ *  24h Chinese (`12月5日 14:57`) or 12h English (`Dec 5, 2:57 PM`). `StagePlans` wraps this with `截至 {time}`. */
+export function formatHubAsOf(asOf: number, nowSec: number, lang: Language): string | undefined {
+  if (!asOf || asOf <= 0) return undefined;
+  if (nowSec - asOf <= 3600) return undefined;
+  const dt = new Date(asOf * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (lang === 'en') {
+    const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const h24 = dt.getHours();
+    const h12 = h24 % 12 || 12;
+    const ampm = h24 >= 12 ? 'PM' : 'AM';
+    return `${MONTHS[dt.getMonth()]} ${dt.getDate()}, ${h12}:${pad(dt.getMinutes())} ${ampm}`;
+  }
+  return `${dt.getMonth() + 1}月${dt.getDate()}日 ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+}
+
+/** Rewrites multi-key API balance suffixes `¥223.30 (2)` -> `¥223.30 · 2 个 Key` on Hub only (`HUB-DISP-6`). */
+export function clarifyHubKeyCount(value: string | undefined): string | undefined {
+  if (!value) return value;
+  return value.replace(/\s+\((\d+)\)$/, ' · $1 个 Key');
+}
+
+/** Applies Hub-only entry display rules before localization (`HUB-DISP-6`). */
+export function prepareHubSnapshot(raw: Snapshot): Snapshot {
+  return {
+    ...raw,
+    entries: raw.entries.map((row) => ({
+      ...row,
+      value: clarifyHubKeyCount(row.value),
+      detail: row.asOf ? undefined : row.detail,
+    })),
+  };
+}
+
+/** Attaches language-aware `asOf` detail strings after localization (`HUB-DISP-1`). */
+export function applyHubEntryTimes(entries: Entry[], nowSec: number, lang: Language): Entry[] {
+  return entries.map((row) => {
+    if (!row.asOf || !row.value) return row;
+    const formatted = formatHubAsOf(row.asOf, nowSec, lang);
+    return { ...row, detail: formatted };
+  });
+}
 function localizeHubDashboard(d: Dashboard | null | undefined): Dashboard | null | undefined {
   if (!d) return d;
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -125,13 +168,7 @@ export async function readSnapshot(range: string, group: string, device: string,
     if (result.status === 304 && saved) return saved.value;
     const raw: Snapshot = await result.json();
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    const entries = raw.entries.map(row => {
-      if (!row.asOf || !row.value) return row;
-      const stamp = new Date(row.asOf*1000);
-      const shown = stamp.toLocaleString(undefined, {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
-      return {...row, detail: shown};
-    });
-    const value = {...raw,entries,dashboard: localizeHubDashboard(raw.dashboard)};
+    const value = { ...raw, dashboard: localizeHubDashboard(raw.dashboard) };
     if (snapshots.size >= 32) snapshots.delete(snapshots.keys().next().value!);
     snapshots.set(path,{etag: result.headers.get('etag') ?? '', value});
     return value;
