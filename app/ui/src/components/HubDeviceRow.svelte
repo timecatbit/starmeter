@@ -72,8 +72,15 @@
       : '',
   );
 
-  const hasRangeData = $derived(rangeStats != null && rangeStats.fresh !== false);
-  const excludedTitle = $derived(!hasRangeData ? t('这台设备的数据过期，未计入') : undefined);
+  const neverUploaded = $derived(device.lastUsage <= 0);
+  const hasRangeData = $derived(!neverUploaded && rangeStats != null && rangeStats.fresh !== false);
+  const excludedTitle = $derived(
+    neverUploaded
+      ? t('这台设备还没上传过用量')
+      : !hasRangeData
+        ? t('这台设备的数据过期，未计入')
+        : undefined,
+  );
   const costText = $derived(
     hasRangeData
       ? rangeStats?.costUsd != null
