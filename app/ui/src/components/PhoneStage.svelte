@@ -35,14 +35,14 @@
   import { currency, grouped, summaryPart, tokens } from '../lib/format';
   import { summaryProviders } from '../lib/chart';
   import { usageShare } from '../lib/detail';
-  import { language, NAMES, t } from '../lib/i18n.svelte';
+  import { language, NAMES, t, type Language } from '../lib/i18n.svelte';
   import { rateText } from '../lib/live';
   import { closeList, listOpen, openList, sessionOpen, toggleSession } from '../lib/expanded.svelte';
   import { panel } from '../lib/ui.svelte';
   import { paintEdges } from '../lib/edges';
   import { ScreenLock } from '../lib/screenLock';
   import { style } from '../lib/style.svelte';
-  import { setStageDrift, setStageTheme, stageLook } from '../lib/stageLook.svelte';
+  import { setStageDrift, setStageLanguage, setStageTheme, stageLook } from '../lib/stageLook.svelte';
   import type { Dashboard, Entry } from '../lib/types';
   import AppIcon from './AppIcon.svelte';
   import Icon from './Icon.svelte';
@@ -420,6 +420,22 @@
   }
   const wantedGrouping = $derived(grouping ?? data.grouping ?? 'tool');
   const showingHistory = $derived(view === 'history');
+  /** Show the shared totals band (STYLE-1) on Web Page, Hub Home, and Hub Device Page whenever normal stats are shown. */
+  const showTotals = $derived((!sections || !!sections.statistics) && !sections?.emptyUsageOnly && !(desk && showingHistory));
+  const webTrouble = $derived(live.trouble || !!problem);
+  const webTone = $derived<'ok' | 'idle' | 'bad'>(webTrouble ? 'bad' : working ? 'ok' : 'idle');
+  const webShortStatus = $derived(live.trouble ? t('连不上电脑') : working ? t('实时') : lastRead);
+  const webFullStatus = $derived(
+    problem
+      ? t(problem)
+      : live.trouble
+        ? t('连不上电脑')
+        : working
+          ? t('实时')
+          : lastRead
+            ? t('最后读到 {time}', { time: lastRead })
+            : t('正在读取…'),
+  );
   const showingSessions = $derived(!showingHistory && !!sessions && (view === 'sessions' || !data.providers.length));
   const tabs = $derived([...(data.providers.length ? data.groupings ?? [] : []).map((g) => ({ value: g.key, label: g.label })),
     ...(sessions ? [{ value: 'sessions', label: t('会话') }] : []),
@@ -471,17 +487,11 @@
     }
     return Object.fromEntries(BLOCKS.map((key, i) => [key, best!.sides[i]])) as Record<Block, Side>;
   }
-  // The capsules' edges across the two columns (用户：我是说胶囊没对齐……主要影响美观的就是一个个胶囊): the three figures
-  // stand beside the first card, as tall as it and on its line; the trend starts on the line of what follows that card
-  // and ends on a card's foot; the cards' tabs stand beside the range's estimate, over the cards. Measured from the
-  // page (a card is as tall as what it says) with nothing grown, and written as the layout's own variables: nothing
-  // is drawn again for it.
-  //   With something under the trend in its column (the shares, plans or tiles: they even the columns' ends) and
-  //   cards enough beside it: the trend ends on a card's foot (`snap`), of those that leave its chart its least the
-  //   one that leaves the columns closest in height; the cards past that foot may grow (`grow`).
-  //   Alone in its column, or with too few cards beside it, it grows to even the columns as before, the cards after
-  //   the first growing if theirs is the shorter.
-  const VARIABLES = ['--words-top', '--words-height', '--row', '--trend-shift', '--trend-height'];
+  // Unified breakdown alignment (STYLE-1, HUB-ROW-2, HUB-ROW-3): totals & controls stand above `.stats`, so `.trend`
+  // starts flush with the first card in `.stats-b`. With something under the trend (shares/plans/tiles) and cards tall
+  // enough beside it, snap the trend's foot to the card bottom leaving the two columns closest; keep the first card at
+  // its natural height (`beside >= 1`) so a single tool card never stretches into empty space.
+  const VARIABLES = ['--trend-height'];
   function align(): boolean {
     const box = statsBox;
     if (!box) return false;
@@ -497,87 +507,47 @@
       if (value === null) delete box.dataset[name]; else box.dataset[name] = value;
       changed = true;
     };
-    const trendAs = (shift: number | null, height: number | null, grow: string | null) => {
-      put('--trend-shift', shift);
+    const trendAs = (height: number | null, grow: string | null) => {
       put('--trend-height', height);
       mark('snap', height === null ? null : '');
       mark('grow', grow);
     };
     if (!desk || showingHistory) {
       for (const name of VARIABLES) put(name, null);
-      trendAs(null, null, null);
+      trendAs(null, null);
       return changed;
     }
     // As each is of itself: the columns not stretched, no card grown (read at once, nothing drawn in between).
     const measuring = box.classList.contains('measuring');
     box.classList.add('measuring');
-    // Where each is laid out, from the figures' top (the layout's own places: a card still rising in, scaled and
-    // moved by its entrance, is measured where it will stand).
-    const top = 0;
     const metric = (element: HTMLElement) => {
       let from = 0;
       for (let node: HTMLElement | null = element; node && node !== box; node = node.offsetParent as HTMLElement | null) from += node.offsetTop;
       return { top: from, bottom: from + element.offsetHeight, height: element.offsetHeight };
     };
     const rect = (selector: string) => { const element = box.querySelector<HTMLElement>(selector); return element ? metric(element) : null; };
-    const alignRow = rect('.stats-a .ranges') ?? rect('.stats-a .hero-words');
     const rows = [...box.querySelectorAll<HTMLElement>('.stats-b .list > :is(.card, .session)')];
     const opened = rows.some((row) => row.classList.contains('open'));
     const boxes = rows.map(metric);
     const first = boxes[0] ?? null;
-    const figures = rect('.stats-a .figures'), trend = rect('.stats-a .trend'), chart = rect('.stats-a .trend-chart'), list = rect('.stats-b .list');
-    const after = first ? [...box.querySelectorAll<HTMLElement>('.stats-b :is(.card, .session, .panel, .plan, .tile)')]
-      .map(metric).filter((r) => r.top >= first.bottom - 0.5) : [];
-    const gap = parseFloat(getComputedStyle(box.querySelector('.stats-a .figures-part') ?? box).rowGap) || 16;
+    const trend = rect('.stats-a .trend'), chart = rect('.stats-a .trend-chart'), list = rect('.stats-b .list');
     const under = !!box.querySelector('.stats-a > :is(.shares, .part.fills)');
     // The columns as tall as what is in them.
     const left = box.querySelector<HTMLElement>('.stats-a')?.offsetHeight ?? 0, right = box.querySelector<HTMLElement>('.stats-b')?.offsetHeight ?? 0;
     if (!measuring) box.classList.remove('measuring');
 
-    if (hubSplit) {
-      // Hub Home breakdown (HUB-ROW-2): totals & ranges sit above the device table, group tabs sit in `.hub-tabs-row`,
-      // so `.trend` starts flush with the first card (zero `--words-top` / `--trend-shift`).
-      put('--words-top', null);
-      put('--words-height', null);
-      put('--row', null);
-      if (opened) return changed;
-      if (!first || !trend || !chart || !list) {
-        trendAs(null, null, null);
-        return changed;
-      }
-      const from = trend.top;
-      const least = trend.height - chart.height + 190;
-      const feet = under ? boxes.map((r) => r.bottom).filter((bottom) => bottom - from >= least - 0.5) : [];
-      const apart = (foot: number) => Math.abs(right - (left - trend.height + (foot - from)));
-      const foot = feet.length ? feet.reduce((best, each) => (apart(each) < apart(best) ? each : best)) : null;
-      const beside = foot === null ? 0 : boxes.filter((r) => r.bottom <= foot + 0.5).length;
-      trendAs(null, foot === null ? null : foot - from, rows.length > beside ? String(Math.min(beside, 8)) : null);
-      return changed;
-    }
-
-    // Align the right grouping pills on the exact horizontal row of the left range pills (falling back to the estimate
-    // row in SwiftBar single-range mode where no range pills exist).
-    put('--words-top', alignRow ? alignRow.top - top : null);
-    put('--words-height', alignRow ? alignRow.height : null);
-    // With a card opened, the cards' closed heights aren't there to read: the rest as it was.
     if (opened) return changed;
-    put('--row', first ? first.height : null);
-    if (!first || !figures || !trend || !chart || !list) {
-      trendAs(null, null, null);
+    if (!first || !trend || !chart || !list) {
+      trendAs(null, null);
       return changed;
     }
-    // The trend's top: on the line of what follows the first card (its own place is under the figures, the gap on).
-    const next = after.length ? Math.min(...after.map((r) => r.top)) : null;
-    const own = figures.top + Math.max(figures.height, first.height) + gap;
-    const shift = next === null ? null : next - own;
-    const from = next ?? own;
+    const from = trend.top;
     const least = trend.height - chart.height + 190;
-    // The cards' feet it could end on, and how far apart each would leave the columns.
-    const feet = under ? boxes.slice(1).map((r) => r.bottom).filter((bottom) => bottom - from >= least - 0.5) : [];
+    const feet = under ? boxes.map((r) => r.bottom).filter((bottom) => bottom - from >= least - 0.5) : [];
     const apart = (foot: number) => Math.abs(right - (left - trend.height + (foot - from)));
     const foot = feet.length ? feet.reduce((best, each) => (apart(each) < apart(best) ? each : best)) : null;
-    const beside = foot === null ? 1 : boxes.filter((r) => r.bottom <= foot + 0.5).length;
-    trendAs(shift, foot === null ? null : foot - from, rows.length > beside ? String(Math.min(beside, 8)) : null);
+    const beside = foot === null ? 1 : Math.max(1, boxes.filter((r) => r.bottom <= foot + 0.5).length);
+    trendAs(foot === null ? null : foot - from, rows.length > beside ? String(Math.min(beside, 8)) : null);
     return changed;
   }
   /** Measured again over the next frames, until three in a row change nothing (what one measure moves, the next sees). */
@@ -728,7 +698,7 @@
   {/if}
   <div class="scroll" bind:this={scroller} {onscroll}>
     <div class="frame">
-      <header class="bar" class:raised={!wide && raised} bind:clientWidth={barWidth} data-tier={sections?.hubBar ? barTier : undefined}>
+      <header class="bar" class:raised={!wide && raised} bind:clientWidth={barWidth} data-tier={barTier}>
         {#if sections?.hubBar}
           {@const hb = sections.hubBar}
           <span class="brand hub-brand">
@@ -868,67 +838,149 @@
           </div>
           {#if notice}{#key notice.at}<p class="notice" class:long={notice.long} role="status">{notice.text}</p>{/key}{/if}
         {:else}
-        <span class="brand">
-          <AppIcon size={desk ? 34 : 28} reading={reading || live.trouble} class="mark" />
-          <span class="titles">
-            <span class="word" class:away={!sections && headlineAway && !!compact}>
-              <span>Starmeter</span><span class="mode-badge">{sections ? 'Hub' : t('单机')}</span>
-            </span>
-            <span class="compact num" class:shown={!sections && headlineAway && !!compact} aria-hidden={!headlineAway}>{compact}<span class="compact-range">{working ? t('正在工作') : compactRange}</span></span>
+          <span class="brand" class:hub-brand={!(!sections && headlineAway && !!compact && !webTrouble)}>
+            <AppIcon size={desk ? 34 : 28} reading={reading || live.trouble} class="mark" />
+            {#if !sections && headlineAway && !!compact && !webTrouble}
+              <span class="titles">
+                <span class="compact num shown">{compact}<span class="compact-range">{working ? t('正在工作') : compactRange}</span></span>
+              </span>
+            {:else}
+              {#if barTier !== 'narrow'}
+                <span class="hub-word">Starmeter</span>
+              {/if}
+              <span
+                class="mode-badge"
+                class:with-dot={!sections && barTier !== 'wide'}
+                class:bad={!sections && webTrouble}
+                title={!sections && barTier !== 'wide' ? webFullStatus : undefined}
+                aria-label={!sections && barTier !== 'wide' ? webFullStatus : undefined}
+              >
+                {#if !sections && barTier !== 'wide'}
+                  <i class="badge-dot {webTone}" aria-hidden="true"></i>
+                {/if}
+                {sections ? 'Hub' : t('单机')}
+              </span>
+            {/if}
           </span>
-        </span>
-        <button class="awake" class:on={awake} class:unoffered={!lockable} aria-pressed={awake} aria-label={t('保持亮屏')}
-          title={!lockable ? unoffered() : awake ? t('屏幕保持常亮，点按恢复自动锁屏') : t('保持亮屏：屏幕不自动锁定')}
-          onclick={() => holdScreen(!awake)}>
-          <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4" /><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" /></svg>
-        </button>
-        <div class="look-wrap" bind:this={lookWrap}>
-          <button type="button" class="look-btn" class:open={lookOpen} bind:this={lookBtn} aria-label={t('外观')} title={t('外观')}
-            aria-expanded={lookOpen} aria-haspopup="dialog" onclick={() => (lookOpen = !lookOpen)}>
-            <svg width="17" height="17" viewBox="0 0 20 20" class:light={!panel.dark && !sketch} aria-hidden="true">
-              <circle cx="10" cy="10" r="6.5" />
-              <path d="M10 3.5a6.5 6.5 0 0 1 0 13Z" />
-            </svg>
-          </button>
-          {#if lookOpen}
-            <div class="look-menu" bind:this={lookMenuEl} role="dialog" aria-label={t('外观')}
-              style:top={lookPos ? `${lookPos.top}px` : undefined}
-              style:left={lookPos ? `${lookPos.left}px` : undefined}>
-              <div class="look-row" role="radiogroup" aria-label={t('主题')}>
-                <div class="look-head">
-                  <span class="look-label">{t('主题')}</span>
+          <div class="hub-bar-right">
+            {#if sections?.toolbar}
+              {@render sections.toolbar()}
+            {:else if barTier === 'wide'}
+              <span class="live" class:trouble={webTrouble} title={webFullStatus} role="status">
+                {#key live.version}<span class="live-dot" aria-hidden="true"></span>{/key}
+                <span class="num">{webShortStatus}</span>
+              </span>
+            {/if}
+            <div class="look-wrap" bind:this={lookWrap}>
+              <button
+                type="button"
+                class="look-btn hub-icon-btn"
+                class:open={lookOpen}
+                bind:this={lookBtn}
+                aria-label={barTier === 'wide' ? t('外观') : t('显示')}
+                title={barTier === 'wide' ? t('外观') : t('显示')}
+                aria-expanded={lookOpen}
+                aria-haspopup="dialog"
+                onclick={() => (lookOpen = !lookOpen)}
+              >
+                {#if barTier === 'wide'}
+                  <svg width="17" height="17" viewBox="0 0 20 20" class:light={!panel.dark && !sketch} aria-hidden="true">
+                    <circle cx="10" cy="10" r="6.5" />
+                    <path d="M10 3.5a6.5 6.5 0 0 1 0 13Z" />
+                  </svg>
+                {:else}
+                  <svg class="sliders-svg" width="17" height="17" viewBox="0 0 20 20" aria-hidden="true">
+                    <path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13" />
+                    <circle cx="7" cy="5.5" r="1.7" />
+                    <circle cx="13" cy="10" r="1.7" />
+                    <circle cx="8.5" cy="14.5" r="1.7" />
+                  </svg>
+                {/if}
+              </button>
+              {#if lookOpen}
+                <div
+                  class="look-menu"
+                  class:display-menu={barTier !== 'wide'}
+                  bind:this={lookMenuEl}
+                  role="dialog"
+                  aria-label={barTier === 'wide' ? t('外观') : t('显示')}
+                  style:top={lookPos ? `${lookPos.top}px` : undefined}
+                  style:left={lookPos ? `${lookPos.left}px` : undefined}
+                >
+                  <div class="look-row" role="radiogroup" aria-label={t('主题')}>
+                    <div class="look-head">
+                      <span class="look-label">{t('主题')}</span>
+                      {#if !sections}
+                        <button type="button" class="look-auto" role="radio" aria-checked={stageLook.theme === 'auto'}
+                          onclick={() => setStageTheme('auto')}>{t('跟随设备')}</button>
+                      {/if}
+                    </div>
+                    <div class="look-choices">
+                      {#each [['dark', '深色'], ['light', '浅色'], ['sketch', '手绘']] as const as [key, label] (key)}
+                        <button type="button" class="look-choice" role="radio"
+                          aria-checked={sections ? activeTheme === key : stageLook.theme === key}
+                          onclick={() => setStageTheme(key)}>{t(label)}</button>
+                      {/each}
+                    </div>
+                  </div>
+                  <div class="look-row look-toggle-row">
+                    <span class="look-label">{t('漂浮物')}</span>
+                    <button type="button" class="look-switch" class:on={stageLook.drift} role="switch"
+                      aria-checked={stageLook.drift} aria-label={t('漂浮物')}
+                      onclick={() => setStageDrift(!stageLook.drift)}>
+                      <span></span>
+                    </button>
+                  </div>
+                  {#if barTier !== 'wide'}
+                    <div class="look-row look-awake-row">
+                      {#if lockable}
+                        <div class="look-toggle-inner">
+                          <span class="look-label">{t('保持亮屏')}</span>
+                          <button type="button" class="look-switch" class:on={awake} role="switch"
+                            aria-checked={awake} aria-label={t('保持亮屏')}
+                            onclick={() => holdScreen(!awake)}>
+                            <span></span>
+                          </button>
+                        </div>
+                      {:else}
+                        <span class="look-label">{t('保持亮屏')}</span>
+                        <p class="look-note">{unoffered()}</p>
+                      {/if}
+                    </div>
+                  {/if}
                   {#if !sections}
-                    <button type="button" class="look-auto" role="radio" aria-checked={stageLook.theme === 'auto'}
-                      onclick={() => setStageTheme('auto')}>{t('跟随设备')}</button>
+                    <div class="look-row look-lang-row" role="radiogroup" aria-label="语言 · Language">
+                      <div class="look-head">
+                        <span class="look-label">语言 · Language</span>
+                        <button type="button" class="look-auto" role="radio" aria-checked={stageLook.language === 'auto'}
+                          onclick={() => setStageLanguage('auto')}>{t('跟随设备')}</button>
+                      </div>
+                      <div class="look-choices lang-choices">
+                        {#each Object.entries(NAMES) as [key, name] (key)}
+                          <button type="button" class="look-choice" role="radio"
+                            aria-checked={stageLook.language === key}
+                            onclick={() => setStageLanguage(key as Language)}>{name}</button>
+                        {/each}
+                      </div>
+                    </div>
                   {/if}
                 </div>
-                <div class="look-choices">
-                  {#each [['dark', '深色'], ['light', '浅色'], ['sketch', '手绘']] as const as [key, label] (key)}
-                    <button type="button" class="look-choice" role="radio"
-                      aria-checked={sections ? activeTheme === key : stageLook.theme === key}
-                      onclick={() => setStageTheme(key)}>{t(label)}</button>
-                  {/each}
-                </div>
-              </div>
-              <div class="look-row look-toggle-row">
-                <span class="look-label">{t('漂浮物')}</span>
-                <button type="button" class="look-switch" class:on={stageLook.drift} role="switch"
-                  aria-checked={stageLook.drift} aria-label={t('漂浮物')}
-                  onclick={() => setStageDrift(!stageLook.drift)}>
-                  <span></span>
-                </button>
-              </div>
+              {/if}
             </div>
-          {/if}
-        </div>
-        {#if notice}{#key notice.at}<p class="notice" class:long={notice.long} role="status">{notice.text}</p>{/key}{/if}
-        {#if sections?.toolbar}{@render sections.toolbar()}{:else}
-        <span class="live" class:trouble={live.trouble || !!problem} title={problem ?? ''}>
-          {#key live.version}<span class="live-dot" aria-hidden="true"></span>{/key}
-          <span class="num">{live.trouble ? t('连不上电脑') : working ? t('实时') : lastRead}</span>
-        </span>
-        <button class="share" onclick={onshare} aria-label={t('分享用量图')}><Icon name="square.and.arrow.up" size={18} /></button>
-        {/if}
+            {#if barTier === 'wide'}
+              <button class="awake hub-icon-btn" class:on={awake} class:unoffered={!lockable} aria-pressed={awake} aria-label={t('保持亮屏')}
+                title={!lockable ? unoffered() : awake ? t('屏幕保持常亮，点按恢复自动锁屏') : t('保持亮屏：屏幕不自动锁定')}
+                onclick={() => holdScreen(!awake)}>
+                <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4" /><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" /></svg>
+              </button>
+            {/if}
+            {#if !sections?.toolbar}
+              <button class="share hub-icon-btn share-btn" type="button" onclick={onshare} aria-label={t('分享用量图')}>
+                <Icon name="square.and.arrow.up" size={18} />
+              </button>
+            {/if}
+          </div>
+          {#if notice}{#key notice.at}<p class="notice" class:long={notice.long} role="status">{notice.text}</p>{/key}{/if}
         {/if}
       </header>
 
@@ -936,6 +988,11 @@
         <div class="hub-offline-bar" role="status">
           <i aria-hidden="true"></i>
           <span>{sections.hubBar.statusText}</span>
+        </div>
+      {:else if !sections && barTier !== 'wide' && webTrouble}
+        <div class="hub-offline-bar" role="status">
+          <i aria-hidden="true"></i>
+          <span>{problem ? t(problem) : t('连不上电脑')}</span>
         </div>
       {/if}
 
@@ -963,99 +1020,89 @@
           <div class="activity-box">{#if sections?.activity}{@render sections.activity()}{:else}<StageActivity {live} {now} carded={desk} />{/if}</div>
         {/if}
 
-        {#if hubSplit && sections?.statistics}
-          <section class="hub-totals" class:stacked={totalsStacked} class:stale={!!sections.stale} bind:clientWidth={hubTotalsW}>
+        {#snippet statsHeader()}
+          <div class="stats-head">
+            <span class="stats-title">{sections?.statsTitle ?? t('统计')}</span>
+            {#if sections?.statsHead}{@render sections.statsHead()}{/if}
+          </div>
+        {/snippet}
+        {#snippet heroWords()}
+          {#if summary}
+            <div class="hero hero-words" class:reading>
+              <div class="hero-label">
+                <!-- The range these figures are of: while another range picked is read, still this one. -->
+                <span class="range">{data.rangeLabel}</span>
+                <span class="sep">·</span>
+                <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
+                {#if sections?.scopeLabel}<span class="devices">{sections.scopeLabel}</span>
+                {:else if data.devices}<span class="devices">{t('含 {n} 台设备', { n: data.devices + 1 })}</span>{/if}
+              </div>
+              <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
+            </div>
+          {/if}
+        {/snippet}
+        {#snippet kpiFigures()}
+          {#if summary}
+            <div class="figures" class:reading>
+              {#each figures as figure, i (i)}
+                <div class="figure" style:--order={i}>
+                  <span class="figure-label">{figure.label}</span>
+                  <span class="figure-value"><StageNumber value={figure.value} count={intro} delay={120 + i * 80} /></span>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        {/snippet}
+        {#snippet rangeBar()}
+          {#if rangeChoices.length > 1}
+            <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
+          {/if}
+        {/snippet}
+        {#snippet groupTabs()}
+          {#if tabs.length > 1}
+            <div class="tabs"><StagePills options={tabs} chosen={showingHistory ? 'history' : showingSessions ? 'sessions' : wantedGrouping} label={t('卡片分组')} onpick={pickTab} small scroll={!desk} /></div>
+          {/if}
+        {/snippet}
+
+        {#if showTotals}
+          <section class="hub-totals" class:hub-home-totals={hubSplit} class:stacked={totalsStacked} class:stale={!!sections?.stale} bind:clientWidth={hubTotalsW}>
             {#if desk && !totalsStacked}
               <div class="hub-totals-top">
                 <div class="hub-totals-left">
-                  <div class="stats-head">
-                    <span class="stats-title">{sections.statsTitle ?? t('统计')}</span>
-                    {#if sections.statsHead}{@render sections.statsHead()}{/if}
-                  </div>
-                  {#if summary}
-                    <div class="hero hero-words" class:reading>
-                      <div class="hero-label">
-                        <span class="range">{data.rangeLabel}</span>
-                        <span class="sep">·</span>
-                        <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
-                        {#if sections.scopeLabel}<span class="devices">{sections.scopeLabel}</span>{/if}
-                      </div>
-                      <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
-                    </div>
-                  {/if}
+                  {@render statsHeader()}
+                  {@render heroWords()}
                 </div>
                 {#if summary}
                   <div class="hub-totals-right">
-                    <div class="figures" class:reading>
-                      {#each figures as figure, i (i)}
-                        <div class="figure" style:--order={i}>
-                          <span class="figure-label">{figure.label}</span>
-                          <span class="figure-value"><StageNumber value={figure.value} count={intro} delay={120 + i * 80} /></span>
-                        </div>
-                      {/each}
-                    </div>
+                    {@render kpiFigures()}
                   </div>
                 {/if}
               </div>
-              {#if rangeChoices.length > 1}
-                <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
+              {#if hubSplit}
+                {@render rangeBar()}
+              {:else if rangeChoices.length > 1 || tabs.length > 1}
+                <div class="totals-controls">
+                  {#if rangeChoices.length > 1}{@render rangeBar()}{:else}<div class="ranges-spacer"></div>{/if}
+                  {@render groupTabs()}
+                </div>
               {/if}
             {:else if desk}
-              <div class="stats-head">
-                <span class="stats-title">{sections.statsTitle ?? t('统计')}</span>
-                {#if sections.statsHead}{@render sections.statsHead()}{/if}
-              </div>
-              {#if summary}
-                <div class="hero hero-words" class:reading>
-                  <div class="hero-label">
-                    <span class="range">{data.rangeLabel}</span>
-                    <span class="sep">·</span>
-                    <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
-                    {#if sections.scopeLabel}<span class="devices">{sections.scopeLabel}</span>{/if}
-                  </div>
-                  <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
+              {@render statsHeader()}
+              {@render heroWords()}
+              {@render kpiFigures()}
+              {#if hubSplit}
+                {@render rangeBar()}
+              {:else if rangeChoices.length > 1 || tabs.length > 1}
+                <div class="totals-controls">
+                  {#if rangeChoices.length > 1}{@render rangeBar()}{:else}<div class="ranges-spacer"></div>{/if}
+                  {@render groupTabs()}
                 </div>
-                <div class="figures" class:reading>
-                  {#each figures as figure, i (i)}
-                    <div class="figure" style:--order={i}>
-                      <span class="figure-label">{figure.label}</span>
-                      <span class="figure-value"><StageNumber value={figure.value} count={intro} delay={120 + i * 80} /></span>
-                    </div>
-                  {/each}
-                </div>
-              {/if}
-              {#if rangeChoices.length > 1}
-                <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
               {/if}
             {:else}
-              <div class="stats-head">
-                <span class="stats-title">{sections.statsTitle ?? t('统计')}</span>
-                {#if sections.statsHead}{@render sections.statsHead()}{/if}
-              </div>
-              {#if summary}
-                <div class="hero hero-words" class:reading>
-                  <div class="hero-label">
-                    <span class="range">{data.rangeLabel}</span>
-                    <span class="sep">·</span>
-                    <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
-                    {#if sections.scopeLabel}<span class="devices">{sections.scopeLabel}</span>{/if}
-                  </div>
-                  <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
-                </div>
-              {/if}
-              {#if rangeChoices.length > 1}
-                <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
-              {/if}
-              {#if summary}
-                <div class="figures" class:reading>
-                  {#each figures as figure, i (i)}
-                    <div class="figure" style:--order={i}>
-                      <span class="figure-label">{figure.label}</span>
-                      <span class="figure-value"><StageNumber value={figure.value} count={intro} delay={120 + i * 80} /></span>
-                    </div>
-                  {/each}
-                </div>
-              {/if}
+              {@render statsHeader()}
+              {@render heroWords()}
+              {@render rangeBar()}
+              {@render kpiFigures()}
             {/if}
           </section>
         {/if}
@@ -1095,60 +1142,23 @@
             </div>
           {/if}
           <div class="stats-a" class:placing={!placed}>
-            <div class="part figures-part" bind:this={boxes.a}>
-            {#if !hubSplit}
-              <div class="stats-head">
-                <span class="stats-title">{sections?.statsTitle ?? t('统计')}</span>
-                {#if sections?.statsHead}{@render sections.statsHead()}{/if}
-              </div>
-              {#if summary}
-                <div class="hero hero-words" class:reading>
-                  <div class="hero-label">
-                    <!-- The range these figures are of: while another range picked is read, still this one. -->
-                    <span class="range">{data.rangeLabel}</span>
-                    <span class="sep">·</span>
-                    <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
-                    {#if sections?.scopeLabel}<span class="devices">{sections.scopeLabel}</span>
-                    {:else if data.devices}<span class="devices">{t('含 {n} 台电脑', { n: data.devices + 1 })}</span>{/if}
-                  </div>
-                  <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
-                </div>
-              {/if}
-              {#if rangeChoices.length > 1}
-                <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
-              {/if}
-              {#if summary}
-                <div class="figures" class:reading>
-                  {#each figures as figure, i (i)}
-                    <div class="figure" style:--order={i}>
-                      <span class="figure-label">{figure.label}</span>
-                      <span class="figure-value"><StageNumber value={figure.value} count={intro} delay={120 + i * 80} /></span>
-                    </div>
-                  {/each}
-                </div>
-              {/if}
-            {/if}
             {#if summary}
-              <div class="trend" class:reading>
-                <div class="trend-head"><span>{t('{unit} Token', { unit: data.chartUnit })}</span><span class="span num">{data.chartSpan}</span></div>
-                <div class="trend-chart" bind:clientHeight={trendRoom}>
-                  <StageChart {data} height={desk ? Math.max(190, trendRoom) : 156} draw={intro} />
+              <div class="part figures-part" bind:this={boxes.a}>
+                <div class="trend" class:reading>
+                  <div class="trend-head"><span>{t('{unit} Token', { unit: data.chartUnit })}</span><span class="span num">{data.chartSpan}</span></div>
+                  <div class="trend-chart" bind:clientHeight={trendRoom}>
+                    <StageChart {data} height={desk ? Math.max(190, trendRoom) : 156} draw={intro} />
+                  </div>
                 </div>
               </div>
             {/if}
-            </div>
             {@render blocks('left')}
           </div>
 
           <div class="stats-b" class:placing={!placed}>
             <div class="part cards" bind:this={boxes.b}>
-            {#if !hubSplit || !desk}
-              {#if tabs.length > 1}
-                <div class="tabs"><StagePills options={tabs} chosen={showingHistory ? 'history' : showingSessions ? 'sessions' : wantedGrouping} label={t('卡片分组')} onpick={pickTab} small scroll={!desk} /></div>
-              {:else if desk}
-                <!-- A computer's screen with no tabs to show: their row all the same, the cards starting where the figures do. -->
-                <div class="tabs" aria-hidden="true"></div>
-              {/if}
+            {#if !desk}
+              {@render groupTabs()}
             {/if}
 
             {#if showingHistory}
@@ -1515,7 +1525,8 @@
   .hub-stack.side .rest { overflow: visible; padding: 0; margin-top: 18px; }
   /* The two columns as tall as each other: the shorter one's blocks grow into what is left (the trend's chart most, then
      the plans and the tiles, the shares' ring, the cards), so both end on one line. */
-  .desk .stats { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: var(--columns); column-gap: 28px; align-items: stretch; margin-top: 22px; }
+  .desk .stats { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: var(--columns); column-gap: 28px; align-items: stretch; margin-top: 12px; }
+  .desk .stats.history-full, .desk .stats.empty-only { margin-top: 22px; }
   .hub-mode.narrow .frame { max-width: 960px; box-sizing: border-box; }
   .hub-mode.narrow .rest { margin-top: 8px; }
   .hub-offline-bar {
@@ -1549,7 +1560,8 @@
   .desk .device-now-col > :global(*) { flex: 1; display: flex; flex-direction: column; }
   .hub-totals { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
   .hub-totals.stale { opacity: 0.68; }
-  .desk .hub-totals { grid-column: 1 / -1; margin-top: 8px; gap: 14px; }
+  .desk .hub-totals { grid-column: 1 / -1; margin-top: 22px; gap: 14px; }
+  .desk .hub-totals.hub-home-totals { margin-top: 8px; }
   .hub-totals-top {
     display: grid;
     grid-template-columns: var(--columns);
@@ -1559,6 +1571,16 @@
   }
   .hub-totals-left, .hub-totals-right { display: flex; flex-direction: column; min-width: 0; }
   .hub-totals-left { gap: 10px; }
+  .totals-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-width: 0;
+  }
+  .totals-controls .ranges { flex: 1 1 auto; min-width: 0; }
+  .totals-controls .ranges-spacer { flex: 1 1 auto; min-width: 0; }
+  .totals-controls .tabs { flex: none; margin-top: 0; height: auto; justify-content: flex-end; }
   .hub-fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
   .desk .hub-fleet { grid-column: 1 / -1; margin-top: 10px; }
   .desk .hub-fleet.after-totals { margin-top: 18px; }
@@ -1585,8 +1607,7 @@
   .part { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .placing { visibility: hidden; }
   .desk .part.figures-part { flex: 6 1 auto; }
-  /* The trend's top on the line of what follows the first card beside it (the script's measure). */
-  .desk .trend { flex: 1 1 auto; display: flex; flex-direction: column; margin-top: var(--trend-shift, 0px); }
+  .desk .trend { flex: 1 1 auto; display: flex; flex-direction: column; }
   /* Ending on a card's foot: as tall as the script found, the column's other blocks evening the ends. */
   .desk .stats:global([data-snap]) .part.figures-part { flex: 0 0 auto; }
   .desk .stats:global([data-snap]) .trend { flex: 0 0 auto; height: var(--trend-height); box-sizing: border-box; }
@@ -1598,7 +1619,6 @@
   /* The cards as tall as what they say, so their edges are the ones the left column lines up with; only those past
      the trend's foot may grow, to even the columns' ends (data-grow: how many stay as they are). */
   .desk .stats:global([data-grow]) .part.cards, .desk .stats:global([data-grow]) .part.cards .list { flex: 1 1 auto; }
-  .desk .stats:global([data-grow="0"]) .list > :global(:is(.card, .session)),
   .desk .stats:global([data-grow="1"]) .list > :global(:is(.card, .session):nth-child(n + 2)),
   .desk .stats:global([data-grow="2"]) .list > :global(:is(.card, .session):nth-child(n + 3)),
   .desk .stats:global([data-grow="3"]) .list > :global(:is(.card, .session):nth-child(n + 4)),
@@ -1730,8 +1750,8 @@
   .stage:not(.working) .live-dot { background: var(--ink-3); }
   .awake, .look-btn, .share {
     flex: none;
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
     border-radius: 50%;
     display: flex;
     align-items: center;
@@ -1776,19 +1796,13 @@
   .look-toggle-inner { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .look-note { margin: 0; font-size: 11px; line-height: 1.45; color: var(--ink-3); }
   .lang-choices .look-choice { font-size: 11.5px; padding: 0 6px; }
-  /* HUB-DISP-5: placed after base 36px icon button rule so narrow single-device phone screens shrink icons cleanly. */
-  @media (max-width: 375px) {
-    .stage:not(.hub-mode) .bar { gap: 4px; padding-left: 14px; padding-right: 14px; }
-    .stage:not(.hub-mode) .brand { gap: 6px; }
-    .stage:not(.hub-mode) .word { font-size: 17px; gap: 5px; }
+  /* HUB-DISP-5 & STYLE-2: both Web Page and Hub shrink top-bar icon buttons from 34px to 28px below 360px. */
+  @media (max-width: 359px) {
+    .awake,
+    .look-btn,
+    .share,
+    .share-slot { width: 28px; height: 28px; }
     .stage:not(.hub-mode) .compact { font-size: 15px; }
-    .stage:not(.hub-mode) .live { gap: 4px; font-size: 11.5px; }
-    .stage:not(.hub-mode) .awake,
-    .stage:not(.hub-mode) .look-btn,
-    .stage:not(.hub-mode) .share { width: 28px; height: 28px; }
-  }
-  @media (max-width: 360px) {
-    .stage:not(.hub-mode) .mode-badge,
     .stage:not(.hub-mode) .compact-range { display: none; }
   }
   .look-row { display: flex; flex-direction: column; gap: 7px; }
@@ -1966,11 +1980,9 @@
   .desk .ranges, .desk .tabs { display: flex; align-items: center; }
   .desk .ranges { height: 38px; }
   .desk .ranges > :global(*) { flex: 1; min-width: 0; }
-  /* Align right grouping pills horizontally with the left range pills (or with the estimate in SwiftBar single-range
-     mode) so left options & right options sit on one level bar, and the 3 KPI tiles start level with the first card. */
-  .desk .tabs { justify-content: flex-end; margin-top: var(--words-top, 118px); height: var(--words-height, 38px); }
+  .desk .tabs { justify-content: flex-end; margin-top: 0; height: 38px; }
   .desk .figures { margin-top: 0; }
-  .desk .figure { box-sizing: border-box; min-height: var(--row, 0px); display: flex; flex-direction: column; justify-content: center; }
+  .desk .figure { box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; }
   .note { margin: -6px 0 0; font-size: 11.5px; color: var(--ink-3); text-align: center; }
   .note.center { margin: 8px 0; }
   .list { display: flex; flex-direction: column; gap: 10px; transition: opacity 0.3s; }
