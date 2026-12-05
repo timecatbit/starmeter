@@ -43,8 +43,10 @@
   import { ScreenLock } from '../lib/screenLock';
   import { style } from '../lib/style.svelte';
   import { setStageDrift, setStageLanguage, setStageTheme, stageLook } from '../lib/stageLook.svelte';
+  import { PROJECT_URL } from '../lib/project';
   import type { Dashboard, Entry } from '../lib/types';
   import AppIcon from './AppIcon.svelte';
+  import GitHubMark from './GitHubMark.svelte';
   import Icon from './Icon.svelte';
   import StageActivity from './StageActivity.svelte';
   import StageCard from './StageCard.svelte';
@@ -698,6 +700,41 @@
   {/if}
   <div class="scroll" bind:this={scroller} {onscroll}>
     <div class="frame">
+      {#snippet githubBarLink()}
+        {#if barTier === 'wide'}
+          <a
+            class="github-link hub-icon-btn"
+            href={PROJECT_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            referrerpolicy="no-referrer"
+            aria-label={t('在 GitHub 上查看 Starmeter（新窗口打开）')}
+            title={t('在 GitHub 上查看 Starmeter（新窗口打开）')}
+          >
+            <GitHubMark size={18} />
+          </a>
+        {/if}
+      {/snippet}
+      {#snippet githubMenuRow()}
+        {#if barTier !== 'wide'}
+          <div class="look-row look-github-row">
+            <a
+              class="look-github-link"
+              href={PROJECT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              referrerpolicy="no-referrer"
+              aria-label={t('在 GitHub 上查看 Starmeter（新窗口打开）')}
+              title={t('在 GitHub 上查看 Starmeter（新窗口打开）')}
+              onclick={() => (lookOpen = false)}
+            >
+              <GitHubMark size={16} />
+              <span class="look-github-text">{t('在 GitHub 上查看 Starmeter')}</span>
+              <span class="look-github-ext" aria-hidden="true">↗</span>
+            </a>
+          </div>
+        {/if}
+      {/snippet}
       <header class="bar" class:raised={!wide && raised} bind:clientWidth={barWidth} data-tier={barTier}>
         {#if sections?.hubBar}
           {@const hb = sections.hubBar}
@@ -818,6 +855,7 @@
                       </div>
                     </div>
                   {/if}
+                  {@render githubMenuRow()}
                 </div>
               {/if}
             </div>
@@ -835,6 +873,7 @@
             {:else}
               <span class="share-slot" aria-hidden="true"></span>
             {/if}
+            {@render githubBarLink()}
           </div>
           {#if notice}{#key notice.at}<p class="notice" class:long={notice.long} role="status">{notice.text}</p>{/key}{/if}
         {:else}
@@ -964,6 +1003,7 @@
                       </div>
                     </div>
                   {/if}
+                  {@render githubMenuRow()}
                 </div>
               {/if}
             </div>
@@ -978,6 +1018,7 @@
               <button class="share hub-icon-btn share-btn" type="button" onclick={onshare} aria-label={t('分享用量图')}>
                 <Icon name="square.and.arrow.up" size={18} />
               </button>
+              {@render githubBarLink()}
             {/if}
           </div>
           {#if notice}{#key notice.at}<p class="notice" class:long={notice.long} role="status">{notice.text}</p>{/key}{/if}
@@ -1748,7 +1789,7 @@
   @keyframes blink { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 80%, transparent); transform: scale(1.5); } to { box-shadow: 0 0 0 6px transparent; transform: scale(1); } }
   .trouble .live-dot { background: var(--warn); animation: none; }
   .stage:not(.working) .live-dot { background: var(--ink-3); }
-  .awake, .look-btn, .share {
+  .awake, .look-btn, .share, .github-link {
     flex: none;
     width: 34px;
     height: 34px;
@@ -1757,6 +1798,7 @@
     align-items: center;
     justify-content: center;
     color: var(--ink);
+    text-decoration: none;
     cursor: pointer;
     transition: background-color 0.2s, transform 0.2s, color 0.2s;
   }
@@ -1792,7 +1834,25 @@
     color: var(--ink);
   }
   .look-menu.display-menu { min-width: min(268px, calc(100vw - 16px)); }
-  .look-awake-row, .look-lang-row { padding-top: 8px; border-top: 1px solid var(--line-faint); }
+  .look-awake-row, .look-lang-row, .look-github-row { padding-top: 8px; border-top: 1px solid var(--line-faint); }
+  .look-github-link {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 6px;
+    margin: -3px -6px;
+    border-radius: 10px;
+    color: var(--ink);
+    text-decoration: none;
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1.3;
+    transition: background-color 0.15s;
+  }
+  .look-github-link:hover { background: var(--glass-strong); }
+  .look-github-link:focus-visible { outline: 2px solid var(--star); outline-offset: 2px; }
+  .look-github-text { flex: 1; min-width: 0; white-space: nowrap; }
+  .look-github-ext { flex: none; font-size: 12px; color: var(--ink-3); }
   .look-toggle-inner { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .look-note { margin: 0; font-size: 11px; line-height: 1.45; color: var(--ink-3); }
   .lang-choices .look-choice { font-size: 11.5px; padding: 0 6px; }
@@ -1882,9 +1942,9 @@
     transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
   }
   .look-switch.on span { transform: translateX(16px); }
-  .awake:active, .look-btn:active, .share:active { background: var(--glass-strong); transform: scale(0.92); }
+  .awake:active, .look-btn:active, .share:active, .github-link:active { background: var(--glass-strong); transform: scale(0.92); }
   @media (hover: hover) {
-    .awake:hover, .look-btn:hover, .share:hover { background: var(--glass-strong); }
+    .awake:hover, .look-btn:hover, .share:hover, .github-link:hover { background: var(--glass-strong); }
   }
   .share { margin-right: -6px; }
   .awake svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }

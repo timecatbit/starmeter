@@ -4,11 +4,13 @@
   import { acceptHashToken, applyHubEntryTimes, clearHubToken, deleteHubDevice, hasHubToken, prepareHubSnapshot, setHubToken } from '../lib/hubBackend';
   import { language, chooseLanguage, NAMES, localize, shown, t } from '../lib/i18n.svelte';
   import { paintEdges } from '../lib/edges';
+  import { PROJECT_URL } from '../lib/project';
   import { applyStageTheme, stageLook } from '../lib/stageLook.svelte';
   import { panel } from '../lib/ui.svelte';
   import PhoneStage from './PhoneStage.svelte';
   import type { Dashboard } from '../lib/types';
   import AppIcon from './AppIcon.svelte';
+  import GitHubMark from './GitHubMark.svelte';
   import HubDevices from './HubDevices.svelte';
   import HubDeviceHeader from './HubDeviceHeader.svelte';
   import HubDeviceNow from './HubDeviceNow.svelte';
@@ -470,9 +472,22 @@
       <form class="login" onsubmit={(e) => { e.preventDefault(); if (password.trim()) resetAuth(password.trim()); }}>
         <div class="login-brand">
           <span><AppIcon size={32} />Starmeter Hub</span>
-          <select aria-label={t('切换语言')} value={language.current} onchange={(e) => lang(e.currentTarget.value)}>
-            {#each Object.entries(NAMES) as [key, name]}<option value={key}>{name}</option>{/each}
-          </select>
+          <div class="login-brand-actions">
+            <a
+              class="login-github"
+              href={PROJECT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              referrerpolicy="no-referrer"
+              aria-label={t('在 GitHub 上查看 Starmeter（新窗口打开）')}
+              title={t('在 GitHub 上查看 Starmeter（新窗口打开）')}
+            >
+              <GitHubMark size={16} />
+            </a>
+            <select aria-label={t('切换语言')} value={language.current} onchange={(e) => lang(e.currentTarget.value)}>
+              {#each Object.entries(NAMES) as [key, name]}<option value={key}>{name}</option>{/each}
+            </select>
+          </div>
         </div>
         <h1>{t('输入访问密码')}</h1>
         <p>{t('此 Hub 开启了访问密码，请输入密码查看看板。')}</p>
@@ -485,7 +500,7 @@
     <div class="share-box">
       <SharePage
         dashboard={shareDashboard}
-        project={snap.project ?? { name: 'Starmeter', url: 'https://github.com/timecatbit/starmeter' }}
+        project={snap.project ?? { name: 'Starmeter', url: PROJECT_URL }}
         {rangeOptions}
         onrange={(action) => { range = action[1]; }}
         onback={() => (sharing = false)}
@@ -801,7 +816,22 @@
     color: rgba(240, 244, 255, 0.96);
   }
   .login-brand span { display: flex; gap: 10px; align-items: center; }
-  .login-brand { display: flex; align-items: center; justify-content: space-between; font: 650 18px var(--rounded); }
+  .login-brand { display: flex; align-items: center; justify-content: space-between; gap: 10px; font: 650 18px var(--rounded); }
+  .login-brand-actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+  .login-github {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(240, 244, 255, 0.78);
+    text-decoration: none;
+    transition: background-color 0.2s, color 0.2s;
+    flex: none;
+  }
+  .login-github:hover { background: rgba(255, 255, 255, 0.12); color: rgba(240, 244, 255, 0.98); }
+  .login-github:focus-visible { outline: 2px solid var(--star); outline-offset: 2px; }
   .login-brand select {
     padding: 3px 8px;
     border-radius: 8px;
