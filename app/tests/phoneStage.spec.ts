@@ -2484,3 +2484,28 @@ test('desktop live monitor and activity column stay aligned with no empty void w
   expect(seen.minCardHeight).toBeGreaterThanOrEqual(70);
   expect(seen.feedHeight).toBeGreaterThanOrEqual(110);
 });
+
+test('HUB-DISP-5 & LOGO-1: single-device phone top bar shrinks icon buttons to 28px below 360px, carries AppIcon and head favicons without manifest', async ({ page }) => {
+  await phone(page, { width: 320, height: 640 });
+  const info = await page.evaluate(() => {
+    const widths = ['.stage .awake', '.stage .look-btn', '.stage .share'].map((sel) =>
+      Math.round(document.querySelector(sel)!.getBoundingClientRect().width),
+    );
+    return {
+      widths,
+      svgIcon: document.querySelector('link[rel="icon"][href="/favicon.svg"]')?.getAttribute('type'),
+      pngIcon: document.querySelector('link[rel="icon"][href="/favicon-32.png"]')?.getAttribute('sizes'),
+      appleIcon: document.querySelector('link[rel="apple-touch-icon"][href="/apple-touch-icon.png"]') !== null,
+      hasManifest: document.querySelector('link[rel="manifest"]') !== null,
+      appIconW: Math.round(document.querySelector('.stage header.bar svg.app-icon')?.getBoundingClientRect().width ?? 0),
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  });
+  expect(info.widths).toEqual([28, 28, 28]);
+  expect(info.svgIcon).toBe('image/svg+xml');
+  expect(info.pngIcon).toBe('32x32');
+  expect(info.appleIcon).toBe(true);
+  expect(info.hasManifest).toBe(false);
+  expect(info.appIconW).toBe(28);
+  expect(info.overflow).toBeLessThanOrEqual(1);
+});

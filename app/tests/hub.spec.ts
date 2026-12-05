@@ -261,8 +261,7 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   await expect(page.locator('.device-chips')).toHaveCount(0);
   await expect(page.getByText('查看设备实时状态')).toHaveCount(0);
   await expect(page.getByText('查看统计')).toHaveCount(0);
-  await expect(page.locator('header.bar .health')).toContainText('Hub 已连接');
-  await expect(page.locator('header.bar .health')).not.toContainText('在线');
+  await expect(page.locator('header.bar .mode-badge')).toHaveAttribute('aria-label', 'Hub 已连接');
   // Device page shows 此刻, 用量, 这台设备的订阅与服务, and Share button.
   await expect(page.locator('.now-section h2')).toHaveText('此刻');
   await expect(page.locator('.stats-title')).toHaveText('用量');
@@ -426,25 +425,28 @@ test('all 11 device page states render accurately', async ({ page }) => {
   await expect(page.locator('.now-section canvas')).toHaveCount(0);
   await expect(page.locator('.now-section .primary-state')).toContainText('正在连线…');
 
-  // 5. Legacy (unsupported): NO chart, reason + heartbeat cadence on the small line below heartbeat status
+  // 5. Legacy (unsupported): NO chart, does NOT repeat status sentence (HUB-DISP-3), shows reason + heartbeat cadence
   scenario.mode = 'legacy';
   await page.reload();
   await expect(page.locator('.now-section canvas')).toHaveCount(0);
-  await expect(page.locator('.now-section .sub-state')).toContainText('版本较旧，不支持实时');
+  await expect(page.locator('.now-section .primary-state')).toContainText('版本较旧，不支持实时');
+  await expect(page.locator('.now-section .primary-state')).not.toContainText('正在用');
   await expect(page.locator('.now-section .sub-state')).toContainText('状态每 10 秒更新');
   await expect(page.locator('.now-section .hb-rate')).toContainText('75 Token/s');
 
-  // 6. SwiftBar: NO chart
+  // 6. SwiftBar: NO chart, SwiftBar cadence text (HUB-DISP-3)
   scenario.mode = 'swiftbar';
   await page.reload();
   await expect(page.locator('.now-section canvas')).toHaveCount(0);
-  await expect(page.locator('.now-section .sub-state')).toContainText('SwiftBar 版不支持实时');
+  await expect(page.locator('.now-section .primary-state')).toContainText('SwiftBar 版不支持实时');
+  await expect(page.locator('.now-section .sub-state')).toContainText('状态随 SwiftBar 刷新上报，几分钟一次');
 
   // 7. Device live off: NO chart
   scenario.mode = 'off';
   await page.reload();
   await expect(page.locator('.now-section canvas')).toHaveCount(0);
-  await expect(page.locator('.now-section .sub-state')).toContainText('这台设备关闭了实时');
+  await expect(page.locator('.now-section .primary-state')).toContainText('这台设备关闭了实时');
+  await expect(page.locator('.now-section .sub-state')).toContainText('状态每 10 秒更新');
 
   // 8. Hub live disabled (`liveInterval = 0`): hides 实时 tab, redirects `#view=live` to `#`, device page says Hub 已关闭实时
   scenario.mode = 'hub-off';
@@ -454,7 +456,7 @@ test('all 11 device page states render accurately', async ({ page }) => {
   await expect(page.locator('nav button')).toHaveCount(1);
   await page.goto('/#l=zh&device=dev-1');
   await expect(page.locator('.now-section canvas')).toHaveCount(0);
-  await expect(page.locator('.now-section .sub-state')).toContainText('Hub 已关闭实时');
+  await expect(page.locator('.now-section .primary-state')).toContainText('Hub 已关闭实时');
 
   // 9. Never uploaded (`lastUsage = 0`, UX-25 & HUB-NAV-5: reason directly under 用量, no empty figures/trend/ranges/share)
   h.interval = 2;
@@ -664,10 +666,12 @@ test('switcher uses replaceState keeping range/group, legacy hash redirects, lan
   await expect(page.locator('.stats .tabs').getByRole('radio', { name: 'Model', exact: true })).toHaveAttribute('aria-checked', 'true');
 
   // Language switch stays on the exact same device page!
-  await page.locator('.language select').selectOption('zh');
+  await page.locator('header.bar .look-btn').click();
+  await page.locator('.lang-choices .look-choice', { hasText: '简体中文' }).click();
   await expect(page).toHaveURL(/device=linux-off/);
   await expect(page).toHaveURL(/l=zh/);
   await expect(page.locator('.now-section h2')).toHaveText('此刻');
+  await page.keyboard.press('Escape');
 
   // Admin remove on ONLINE device shows online warning & 仍然移除.
   await page.locator('.switcher-btn').click();
@@ -721,12 +725,13 @@ test('authentication gate, hash token stripping, and Hub unreachable dimming (UX
   await expect(page.locator('.device-header h1')).toContainText('Desktop');
 
   // Hub becomes unreachable -> keeps old data dimmed, shows red status banner, stops claiming "Just now" or live pills.
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/#l=en');
   await expect(page.locator('.device-row')).toHaveCount(3);
   h.down = true;
   await page.clock.install();
   await page.clock.runFor(5200);
-  await expect(page.locator('header.bar .health.bad')).toContainText('Hub unreachable');
+  await expect(page.locator('header.bar .hub-health.bad')).toContainText('Hub unreachable');
   await expect(page.locator('.fleet-wrap.stale')).toBeVisible();
   await expect(page.getByText('Just now')).toHaveCount(0);
 });
@@ -992,14 +997,19 @@ test('HUB-TEST-1: password auth, disabled live, dark default, and look switcher 
   await expect(page.locator('.device-row')).toHaveCount(3);
 
   // Switch looks via toolbar menu (dark -> light -> sketch -> dark) across languages and widths.
-  for (const [width, langKey, lightLabel, sketchLabel, darkLabel] of [
-    [390, 'zh', '浅色', '手绘', '深色'],
-    [768, 'zh-Hant', '淺色', '手繪', '深色'],
-    [1280, 'en', 'Light', 'Sketch', 'Dark'],
+  for (const [width, langKey, langLabel, lightLabel, sketchLabel, darkLabel] of [
+    [390, 'zh', '简体中文', '浅色', '手绘', '深色'],
+    [768, 'zh-Hant', '繁體中文', '淺色', '手繪', '深色'],
+    [1280, 'en', 'English', 'Light', 'Sketch', 'Dark'],
   ] as const) {
     await page.setViewportSize({ width, height: 844 });
-    await page.locator('.language select').selectOption(langKey);
-    await page.locator('.look-btn').click();
+    if (width >= 760) {
+      await page.locator('.hub-lang select').selectOption(langKey);
+      await page.locator('.look-btn').click();
+    } else {
+      await page.locator('.look-btn').click();
+      await page.locator('.lang-choices .look-choice', { hasText: langLabel }).click();
+    }
     await page.locator('.look-choice', { hasText: lightLabel }).click();
     await expect(page.locator('.stage.light')).toBeVisible();
     await page.locator('.look-choice', { hasText: sketchLabel }).click();
@@ -1390,7 +1400,7 @@ test('HUB-ROW-1: all device row states, range independence, heading pill, and sh
   await expect(liveWork.locator('.col-cost')).toHaveCount(0);
   await expect(liveWork.locator('.col-tokens')).toHaveCount(0);
   const liveLegacy = page.locator('.details .live-table a.device-row[href="#device=dev-legacy&from=live"]');
-  await expect(liveLegacy.locator('.status-detail')).toContainText('版本较旧，不支持实时');
+  await expect(liveLegacy.locator('.status-reason')).toContainText('版本较旧，不支持实时');
 });
 
 test('HUB-ROW-1: textFits check across zh/zh-Hant/en, 7 widths (320..1440), and dark/light/sketch themes', async ({ page }) => {
@@ -1489,4 +1499,231 @@ test('HUB-ROW-1: textFits check across zh/zh-Hant/en, 7 widths (320..1440), and 
     for (const line of clipped) problems.push(`${width} ${langKey} ${theme} (home fleet): ${line}`);
   }
   expect(problems).toEqual([]);
+});
+
+test('HUB-BAR-1 & LOGO-1: single-row adaptive top bar, tier boundaries (439/440, 759/760), fixed nav position, Display menu at 320px, offline banner, and App icons', async ({ page }) => {
+  test.setTimeout(120_000);
+  const h = await hub(page);
+  h.live = true;
+  h.working = true;
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh');
+  await expect(page.locator('.device-row')).toHaveCount(3);
+
+  // LOGO-1: head carries all 3 icon links, top bar carries inline AppIcon SVG (34px on desktop, 28px on mobile).
+  const headLinks = await page.evaluate(() => ({
+    svg: document.querySelector('link[rel="icon"][href="/favicon.svg"]')?.getAttribute('type'),
+    png32: document.querySelector('link[rel="icon"][href="/favicon-32.png"]')?.getAttribute('sizes'),
+    apple: document.querySelector('link[rel="apple-touch-icon"][href="/apple-touch-icon.png"]') !== null,
+    appIconW: document.querySelector('header.bar svg.app-icon')?.getBoundingClientRect().width ?? 0,
+  }));
+  expect(headLinks.svg).toBe('image/svg+xml');
+  expect(headLinks.png32).toBe('32x32');
+  expect(headLinks.apple).toBe(true);
+  expect(Math.round(headLinks.appIconW)).toBe(34);
+
+  // Exact tier boundaries: 439 vs 440, 759 vs 760.
+  await page.setViewportSize({ width: 439, height: 800 });
+  await expect(page.locator('header.bar')).toHaveAttribute('data-tier', 'narrow');
+  await expect(page.locator('header.bar .hub-word')).toHaveCount(0);
+  await expect(page.locator('header.bar .mode-badge .badge-dot')).toBeVisible();
+  await expect(page.locator('header.bar .hub-lang')).toHaveCount(0);
+  await expect(page.locator('header.bar .look-btn')).toHaveAttribute('aria-label', '显示');
+
+  await page.setViewportSize({ width: 440, height: 800 });
+  await expect(page.locator('header.bar')).toHaveAttribute('data-tier', 'mid');
+  await expect(page.locator('header.bar .hub-word')).toBeVisible();
+  await expect(page.locator('header.bar .mode-badge .badge-dot')).toBeVisible();
+  await expect(page.locator('header.bar .hub-lang')).toHaveCount(0);
+
+  await page.setViewportSize({ width: 759, height: 800 });
+  await expect(page.locator('header.bar')).toHaveAttribute('data-tier', 'mid');
+  await expect(page.locator('header.bar .hub-lang')).toHaveCount(0);
+
+  await page.setViewportSize({ width: 760, height: 800 });
+  await expect(page.locator('header.bar')).toHaveAttribute('data-tier', 'wide');
+  await expect(page.locator('header.bar .hub-lang')).toBeVisible();
+  await expect(page.locator('header.bar .hub-health')).toBeVisible();
+  await expect(page.locator('header.bar .look-btn')).toHaveAttribute('aria-label', '外观');
+
+  // Check single-row top bar + unclipped Hub badge across widths, languages, pages, before & after scroll.
+  for (const [width, langKey] of [
+    [320, 'en'],
+    [360, 'zh'],
+    [375, 'zh-Hant'],
+    [390, 'zh'],
+    [414, 'en'],
+    [430, 'zh'],
+    [480, 'en'],
+    [600, 'zh'],
+    [768, 'en'],
+    [1024, 'zh'],
+    [1440, 'en'],
+  ] as const) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(`/#l=${langKey}`);
+    await expect(page.locator('.device-row')).toHaveCount(3);
+    if (width >= 1000) await expect(page.locator('.stage.desk')).toBeVisible();
+    const barCheck = await page.evaluate(() => {
+      const bar = document.querySelector<HTMLElement>('header.bar')!;
+      const br = bar.getBoundingClientRect();
+      const badge = bar.querySelector<HTMLElement>('.mode-badge')!;
+      const badgeRect = badge.getBoundingClientRect();
+      const items = [...bar.querySelectorAll<HTMLElement>('nav, .hub-lang, .look-btn, .awake, .share-btn, .mode-badge')]
+        .filter((el) => getComputedStyle(el).display !== 'none');
+      const centers = items.map((el) => {
+        const r = el.getBoundingClientRect();
+        return r.top + r.height / 2;
+      });
+      const maxCenterDiff = Math.max(...centers) - Math.min(...centers);
+      const maxRight = Math.max(...items.map((el) => el.getBoundingClientRect().right));
+      return {
+        height: br.height,
+        maxCenterDiff,
+        overflowRight: maxRight - window.innerWidth,
+        badgeWhole: badge.scrollWidth <= badge.clientWidth + 1 && badgeRect.width >= 30 && badgeRect.right <= window.innerWidth + 1,
+        iconW: Math.round(bar.querySelector('svg.app-icon')?.getBoundingClientRect().width ?? 0),
+      };
+    });
+    expect(barCheck.height, `bar height w=${width} ${langKey}`).toBeLessThanOrEqual(74);
+    expect(barCheck.maxCenterDiff, `single-row center alignment w=${width} ${langKey}`).toBeLessThanOrEqual(2);
+    expect(barCheck.overflowRight, `bar right overflow w=${width} ${langKey}`).toBeLessThanOrEqual(1);
+    expect(barCheck.badgeWhole, `Hub badge unclipped w=${width} ${langKey}`).toBe(true);
+    expect(barCheck.iconW, `AppIcon size w=${width}`).toBe(width >= 1000 ? 34 : 28);
+  }
+
+  // Switching Home -> Live -> Device keeps `[设备 | 实时]` left position unchanged at both 390px and 1440px!
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/#l=zh');
+    await expect(page.locator('.device-row')).toHaveCount(3);
+    const homeNavX = (await page.locator('header.bar nav').boundingBox())!.x;
+    await page.locator('header.bar nav button').nth(1).click();
+    await expect(page.locator('.plot h2')).toBeVisible();
+    const liveNavX = (await page.locator('header.bar nav').boundingBox())!.x;
+    await page.locator('.details .list a.device-row').first().click();
+    await expect(page.locator('.device-header h1')).toBeVisible();
+    const devNavX = (await page.locator('header.bar nav').boundingBox())!.x;
+    expect(Math.abs(homeNavX - liveNavX), `nav X Home vs Live w=${width}`).toBeLessThanOrEqual(1);
+    expect(Math.abs(homeNavX - devNavX), `nav X Home vs Device w=${width}`).toBeLessThanOrEqual(1);
+  }
+
+  // Display menu at 320px fits completely inside viewport, holds all 4 groups, and switches language persistently.
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto('/#l=zh');
+  await expect(page.locator('.device-row')).toHaveCount(3);
+  await page.locator('header.bar .look-btn').click();
+  const menu = page.locator('.look-menu.display-menu');
+  await expect(menu).toBeVisible();
+  await expect(menu).toContainText('主题');
+  await expect(menu).toContainText('漂浮物');
+  await expect(menu).toContainText('保持亮屏');
+  await expect(menu).toContainText('语言 · Language');
+  const menuBox = (await menu.boundingBox())!;
+  expect(menuBox.x).toBeGreaterThanOrEqual(0);
+  expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(320.5);
+  expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(640.5);
+
+  await menu.locator('.lang-choices .look-choice', { hasText: 'English' }).click();
+  await expect(page.locator('.fleet-head h2')).toHaveText('Devices');
+  await page.reload();
+  await expect(page.locator('.fleet-head h2')).toHaveText('Devices');
+
+  // Narrow disconnected Hub shows orange dot on Hub badge + `.hub-offline-bar` warning, disappears on reconnect!
+  await page.clock.install();
+  await page.reload();
+  await expect(page.locator('.fleet-head h2')).toHaveText('Devices');
+  h.down = true;
+  await page.clock.runFor(5500);
+  await expect(page.locator('header.bar .badge-dot.bad')).toBeVisible();
+  await expect(page.locator('.hub-offline-bar')).toContainText('Hub unreachable');
+  h.down = false;
+  await page.clock.runFor(5500);
+  await expect(page.locator('.hub-offline-bar')).toHaveCount(0);
+});
+
+test('HUB-DISP-1, HUB-DISP-2, HUB-DISP-4, HUB-DISP-6: asOf locale/1h rule, Live empty guidance + working non-live row, desktop device pair alignment, and multi-key label', async ({ page }) => {
+  const nowSec = Date.now() / 1000;
+  await hub(page, {
+    devices: (now, todayDay) => [
+      {
+        id: 'swift-mac',
+        name: 'SwiftBar Mac',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 30,
+        state: 'working',
+        runningSessions: 2,
+        activeTools: ['claude', 'gemini'],
+        outputRate: 30,
+        next: 10,
+        live: 'unsupported',
+        liveReason: 'swiftbar',
+        today: { day: todayDay, tokens: 80_000, outputTokens: 1200, requests: 9, costUsd: 0.9 },
+      },
+    ],
+    entriesOverride: () => [
+      {
+        label: 'DeepSeek API',
+        value: '余额 ¥223.30 (2)',
+        asOf: Math.floor(nowSec - 300), // 5 min ago -> <= 1h -> must NOT show 截至!
+        children: [],
+      },
+      {
+        label: 'Kimi API',
+        value: '余额 ¥50.00',
+        asOf: Math.floor(nowSec - 7200), // 2h ago -> > 1h -> MUST show localized 截至!
+        children: [],
+      },
+    ],
+  });
+
+  // HUB-DISP-1 & HUB-DISP-6 on Home in zh and en.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh');
+  const dsTile = page.locator('.tile', { hasText: 'DeepSeek API' });
+  await expect(dsTile.locator('.tile-value')).toHaveText('余额 ¥223.30 · 2 个 Key');
+  await expect(dsTile.locator('.plan-detail')).toHaveCount(0);
+  const kimiTile = page.locator('.tile', { hasText: 'Kimi API' });
+  await expect(kimiTile.locator('.plan-detail')).toHaveText(/^截至 \d+月\d+日 \d{2}:\d{2}$/);
+
+  await page.locator('.hub-lang select').selectOption('en');
+  await expect(dsTile.locator('.tile-value')).toHaveText('Balance ¥223.30 · 2 keys');
+  await expect(kimiTile.locator('.plan-detail')).toHaveText(/^As of [A-Z][a-z]{2} \d+, \d+:\d{2}\s?(AM|PM)$/);
+
+  // HUB-DISP-2 on Live page: compact guidance card (no big empty chart box), no duplicate heading text, non-live working row keeps working pill & tools!
+  await page.locator('header.bar nav button').nth(1).click();
+  await expect(page.locator('.plot-body')).toHaveCount(0);
+  await expect(page.locator('.live-unavailable-card')).toContainText('No devices available for live view');
+  await expect(page.locator('.live-unavailable-card')).toContainText('SwiftBar does not support live view');
+  await expect(page.locator('.plot-heading p')).toHaveCount(0);
+  const swiftRow = page.locator('.details .live-table a.device-row[href="#device=swift-mac&from=live"]');
+  await expect(swiftRow.locator('.status-pill')).toHaveText('Working');
+  await expect(swiftRow.locator('.status-detail')).toHaveText('Claude · Gemini · 2 sessions');
+  await expect(swiftRow.locator('.status-reason')).toContainText('SwiftBar');
+
+  // HUB-DISP-4 on Desktop Device page: HubDeviceHeader & HubDeviceNow side-by-side matching .stats columns and bottom-aligned!
+  await swiftRow.click();
+  await expect(page.locator('.hub-device-pair .device-header')).toBeVisible();
+  await expect(page.locator('.hub-device-pair .now-section')).toBeVisible();
+  const pairMetrics = await page.evaluate(() => {
+    const head = document.querySelector('.hub-device-pair .device-header')!.getBoundingClientRect();
+    const nowSecEl = document.querySelector('.hub-device-pair .now-section')!.getBoundingClientRect();
+    const statsA = document.querySelector('.stats-a')!.getBoundingClientRect();
+    const statsB = document.querySelector('.stats-b')!.getBoundingClientRect();
+    return {
+      sideBySide: nowSecEl.left > head.right,
+      leftAlignDiff: Math.abs(head.left - statsA.left),
+      rightAlignDiff: Math.abs(nowSecEl.right - statsB.right),
+      bottomDiff: Math.abs(head.bottom - nowSecEl.bottom),
+    };
+  });
+  expect(pairMetrics.sideBySide).toBe(true);
+  expect(pairMetrics.leftAlignDiff).toBeLessThanOrEqual(2);
+  expect(pairMetrics.rightAlignDiff).toBeLessThanOrEqual(2);
+  expect(pairMetrics.bottomDiff).toBeLessThanOrEqual(2);
 });
