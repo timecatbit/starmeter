@@ -169,10 +169,39 @@ async function hub(page: Page, options?: {
         return route.fulfill({ status: 200, headers: { etag, 'x-fixture-not-modified': '1' }, body: '' });
       }
       const devScope = url.searchParams.get('device') ?? 'all';
+      const reqRange = url.searchParams.get('range') ?? 'today';
+      const RANGE_LABELS: Record<string, string> = {
+        today: '今天',
+        yesterday: '昨天',
+        '24h': '近 24 小时',
+        '7d': '近 7 天',
+        '30d': '近 30 天',
+        week: '本周',
+        month: '本月',
+        all: '全部',
+      };
       const now = Date.now() / 1000;
       const dt = new Date(now * 1000);
       const todayDay = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-      const curDevices = (options?.devices ? options.devices(now, todayDay) : []).filter((d) => !state.deletedIds.has(d.id));
+      const defaultDevices: MockDevice[] = Array.from({ length: state.deviceCount }, (_, i) => ['Desktop', 'Legacy', 'Server'][i] ?? `Device ${i + 1}`).map((name, i) => ({
+        id: name,
+        name,
+        os: i === 0 ? 'macos' : 'linux',
+        arch: i === 0 ? 'aarch64' : 'x86_64',
+        version: i === 1 ? '6.0.35' : '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: now,
+        state: state.working ? 'working' : 'idle',
+        runningSessions: state.working ? 1 : 0,
+        activeTools: state.working ? ['claude'] : [],
+        outputRate: state.working ? 42 : 0,
+        next: state.live ? 2 : 10,
+        today: { day: todayDay, tokens: 123456, outputTokens: 1200, costUsd: 1.42, requests: 14 },
+        live: i === 1 ? 'unsupported' : state.interval === 0 ? 'off' : state.live ? 'on' : 'starting',
+        liveReason: i === 1 ? undefined : state.interval === 0 ? 'hub_disabled' : undefined,
+      }));
+      const curDevices = (options?.devices ? options.devices(now, todayDay) : defaultDevices).filter((d) => !state.deletedIds.has(d.id));
       const matched = curDevices.find((d) => d.id === devScope);
       const noUsage = state.deviceCount === 0 ? { providers: [], cards: [], deviceList: [] } : {};
       const deviceList = curDevices.length
@@ -196,11 +225,12 @@ async function hub(page: Page, options?: {
           appearance: 'frosted',
           dashboard: {
             ...demo.dashboards.today,
+            rangeLabel: RANGE_LABELS[reqRange] ?? demo.dashboards.today.rangeLabel,
             ...noUsage,
             ...(deviceList ? { deviceList } : {}),
             ...(matched ? { deviceName: matched.name } : {}),
             ...(options?.dashboardOverride ? options.dashboardOverride(url.searchParams) : {}),
-            rangeKey: url.searchParams.get('range') ?? 'today',
+            rangeKey: reqRange,
             grouping: url.searchParams.get('group') ?? 'tool',
             deviceScope: devScope,
           },
@@ -969,6 +999,13 @@ test('HUB-TEST-1: desktop two-column bottom edges stay aligned across 1, 3, 6, a
         const b = document.querySelector('.stats-b')!.getBoundingClientRect();
         return Math.abs(a.bottom - b.bottom);
       })).toBeLessThanOrEqual(4);
+      if (hash === '/#l=zh') {
+        await expect.poll(async () => page.evaluate(() => {
+          const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
+          const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
+          return Math.abs(trend.top - card.top);
+        }), { message: `HUB-ROW-2 trend/card top alignment count=${count}` }).toBeLessThanOrEqual(1);
+      }
 
       // Expanding a tool card stays inside viewport without horizontal overflow.
       await page.locator('.stats-b .card .head').first().click();
@@ -1022,7 +1059,7 @@ test('HUB-TEST-1: password auth, disabled live, dark default, and look switcher 
   }
 });
 
-test('HUB-ROW-1: full-width table above stats, first-screen visibility, column alignment across 1/3/10/24 devices, and collapse persistence', async ({ page }) => {
+test('HUB-ROW-1 & HUB-ROW-2: totals -> full-width table -> breakdown, first-screen visibility, column alignment across 1/3/4/10/24 devices, and collapse persistence', async ({ page }) => {
   const h = await hub(page, {
     devices: (now, todayDay) => Array.from({ length: h.deviceCount }, (_, i) => ({
       id: `dev-${String(i + 1).padStart(2, '0')}`,
@@ -1043,9 +1080,9 @@ test('HUB-ROW-1: full-width table above stats, first-screen visibility, column a
     })),
   });
 
-  // 1. Desktop 1440x900: Devices visible on first screen, full-width above .stats, columns aligned within <= 1px for 1, 3, 10, 24.
+  // 1. Desktop 1440x900: Totals -> Ranges -> Devices -> Breakdown, full-width, columns aligned within <= 1px for 1, 3, 4, 10, 24.
   await page.setViewportSize({ width: 1440, height: 900 });
-  for (const count of [1, 3, 10, 24]) {
+  for (const count of [1, 3, 4, 10, 24]) {
     h.deviceCount = count;
     await page.goto('/#l=zh');
     await page.reload();
@@ -1053,22 +1090,39 @@ test('HUB-ROW-1: full-width table above stats, first-screen visibility, column a
     await expect(page.locator('.fleet-table a.device-row')).toHaveCount(expectedShown);
     await expect(page.locator('.fleet-head-row')).toHaveAttribute('aria-hidden', 'true');
 
-    // First-screen & full-width placement BEFORE .stats.
+    // HUB-ROW-2 order: .hub-totals -> .hub-fleet -> .stats.hub-breakdown, full width.
     const layoutInfo = await page.evaluate(() => {
+      const totals = document.querySelector('.hub-totals')!.getBoundingClientRect();
+      const ranges = document.querySelector('.hub-totals .ranges')!.getBoundingClientRect();
       const fleet = document.querySelector('.hub-fleet')!.getBoundingClientRect();
-      const stats = document.querySelector('.stats')!.getBoundingClientRect();
+      const stats = document.querySelector('.stats.hub-breakdown')!.getBoundingClientRect();
       const table = document.querySelector('.fleet-table')!.getBoundingClientRect();
+      const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
+      const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
+      const rows = [...document.querySelectorAll('.fleet-table a.device-row')].map((r) => r.getBoundingClientRect());
       return {
+        totalsBottom: totals.bottom,
+        rangesBottom: ranges.bottom,
         fleetTop: fleet.top,
         fleetBottom: fleet.bottom,
         statsTop: stats.top,
         tableWidth: table.width,
         statsWidth: stats.width,
+        trendTop: trend.top,
+        cardTop: card.top,
+        lastRowBottom: rows.at(-1)?.bottom ?? 0,
       };
     });
-    expect(layoutInfo.fleetTop, `count=${count} first screen top`).toBeLessThan(900);
-    expect(layoutInfo.fleetBottom, `count=${count} fleet above stats`).toBeLessThanOrEqual(layoutInfo.statsTop + 1);
+    expect(layoutInfo.totalsBottom, `count=${count} totals above fleet`).toBeLessThanOrEqual(layoutInfo.fleetTop + 1);
+    expect(layoutInfo.fleetTop - layoutInfo.rangesBottom, `count=${count} spacing between ranges and fleet`).toBeGreaterThanOrEqual(14);
+    expect(layoutInfo.fleetBottom, `count=${count} fleet above breakdown`).toBeLessThanOrEqual(layoutInfo.statsTop + 1);
     expect(Math.abs(layoutInfo.tableWidth - layoutInfo.statsWidth), `count=${count} full width`).toBeLessThanOrEqual(2);
+    if (count === 4) {
+      // HUB-ROW-2 §5: on 1440x900 first screen, all 4 devices AND top of trend & tool card are visible.
+      expect(layoutInfo.lastRowBottom, '4 devices fit in first screen').toBeLessThan(900);
+      expect(layoutInfo.trendTop, 'trend top peeks into first screen').toBeLessThan(900);
+      expect(layoutInfo.cardTop, 'card top peeks into first screen').toBeLessThan(900);
+    }
 
     // Column left/right edge alignment between header and EVERY row <= 1px.
     const maxEdgeDiff = await page.evaluate(() => {
@@ -1127,7 +1181,7 @@ test('HUB-ROW-1: full-width table above stats, first-screen visibility, column a
     }
   }
 
-  // 2. Mobile 390x844: Devices visible on first screen above .stats, folds past 5, no header, 8px gap cards.
+  // 2. Mobile 390x844: Amount, ranges, 3 KPI boxes on first screen, devices directly below (folds past 5, no header, 8px gap).
   h.deviceCount = 8;
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
@@ -1135,22 +1189,34 @@ test('HUB-ROW-1: full-width table above stats, first-screen visibility, column a
   await expect(page.locator('.fleet-cards a.device-row.compact')).toHaveCount(5);
   await expect(page.locator('.fleet-more')).toHaveText('查看全部 8 台 · 1 台在工作');
   const mobileBox = await page.evaluate(() => {
+    const amount = document.querySelector('.hub-totals .amount')!.getBoundingClientRect();
+    const ranges = document.querySelector('.hub-totals .ranges')!.getBoundingClientRect();
+    const figures = document.querySelector('.hub-totals .figures')!.getBoundingClientRect();
     const fleet = document.querySelector('.hub-fleet')!.getBoundingClientRect();
-    const stats = document.querySelector('.stats')!.getBoundingClientRect();
+    const stats = document.querySelector('.stats.hub-breakdown')!.getBoundingClientRect();
     const cards = [...document.querySelectorAll('.fleet-cards a.device-row.compact')].map((el) => el.getBoundingClientRect());
     return {
+      amountBottom: amount.bottom,
+      rangesTop: ranges.top,
+      rangesBottom: ranges.bottom,
+      figuresTop: figures.top,
+      figuresBottom: figures.bottom,
       fleetTop: fleet.top,
       fleetBottom: fleet.bottom,
       statsTop: stats.top,
       gap: cards[1].top - cards[0].bottom,
     };
   });
+  expect(mobileBox.amountBottom).toBeLessThanOrEqual(mobileBox.rangesTop + 1);
+  expect(mobileBox.rangesBottom).toBeLessThanOrEqual(mobileBox.figuresTop + 1);
+  expect(mobileBox.figuresBottom).toBeLessThanOrEqual(mobileBox.fleetTop + 1);
+  expect(mobileBox.figuresBottom).toBeLessThan(844);
   expect(mobileBox.fleetTop).toBeLessThan(844);
   expect(mobileBox.fleetBottom).toBeLessThanOrEqual(mobileBox.statsTop + 1);
   expect(Math.abs(mobileBox.gap - 8)).toBeLessThanOrEqual(1);
 });
 
-test('HUB-ROW-1: all device row states, range independence, heading pill, and shared Live rows', async ({ page }) => {
+test('HUB-ROW-1 & HUB-ROW-2: all device row states, range-synced figures, excluded tooltips, heading pill, and shared Live rows', async ({ page }) => {
   const longName = 'MacBook-Pro-M4-Max-Engineering-Build-Workstation-Ultra-Long-Name';
   const h = await hub(page, {
     devices: (now, todayDay) => [
@@ -1335,17 +1401,24 @@ test('HUB-ROW-1: all device row states, range independence, heading pill, and sh
   await expect(offTodayRow.locator('.status-pill')).toHaveText('离线');
   await expect(offTodayRow.locator('.status-detail')).toContainText('上次在线');
   await expect(offTodayRow.locator('.col-rate')).toHaveText('—');
+  // Offline old (`fresh: false`) shows `—` across all 3 columns with excluded hover tooltip.
   const offOldRow = page.locator('a.device-row[href="#device=dev-off-old"]');
   await expect(offOldRow.locator('.status-detail')).toHaveText(/上次在线 .*\d+.*:/);
   await expect(offOldRow.locator('.col-cost')).toHaveText('—');
   await expect(offOldRow.locator('.col-tokens')).toHaveText('—');
   await expect(offOldRow.locator('.col-req')).toHaveText('—');
+  await expect(offOldRow.locator('.col-cost')).toHaveAttribute('title', '这台设备的数据过期，未计入');
+  await expect(offOldRow.locator('.col-tokens')).toHaveAttribute('title', '这台设备的数据过期，未计入');
+  await expect(offOldRow.locator('.col-req')).toHaveAttribute('title', '这台设备的数据过期，未计入');
 
-  // Legacy (no `today`) and never-uploaded (`lastUsage = 0`) show `—` for today figures.
+  // Fresh device with 0 usage shows `$0.00`, `0`, `0` (not `—`); never-uploaded (`fresh: false`) shows `—`.
   const legacyRow = page.locator('a.device-row[href="#device=dev-legacy"]');
-  await expect(legacyRow.locator('.col-cost')).toHaveText('—');
-  await expect(legacyRow.locator('.col-tokens')).toHaveText('—');
-  await expect(legacyRow.locator('.col-req')).toHaveText('—');
+  await expect(legacyRow.locator('.col-cost')).toHaveText('$0.00');
+  await expect(legacyRow.locator('.col-tokens')).toHaveText('0');
+  await expect(legacyRow.locator('.col-req')).toHaveText('0');
+  const dup2Row = page.locator('a.device-row[href="#device=dev-dup-2"]');
+  await expect(dup2Row.locator('.col-cost')).toHaveText('—');
+  await expect(dup2Row.locator('.col-cost')).toHaveAttribute('title', '这台设备的数据过期，未计入');
 
   // Duplicate names use snapshot disambiguated names (`MacBook (a1b2c3)` & `MacBook (d4e5f6)`).
   await expect(page.locator('a.device-row[href="#device=dev-dup-1"] .dev-name')).toHaveText('MacBook (a1b2c3)');
@@ -1361,9 +1434,23 @@ test('HUB-ROW-1: all device row states, range independence, heading pill, and sh
   expect(longStyle.ellipsis).toBe('ellipsis');
   expect(longStyle.overflow).toBe('hidden');
 
-  // Switching statistics range to `近 7 天` leaves device rows' Today figures UNCHANGED!
-  await page.locator('.stats .ranges').getByRole('radio', { name: '近 7 天', exact: true }).click();
-  await expect(page.locator('.stats .ranges').getByRole('radio', { name: '近 7 天', exact: true })).toHaveAttribute('aria-checked', 'true');
+  // HUB-ROW-2: Switching range to `近 7 天` updates cost column header + device figures from deviceList,
+  // while keeping status pill, `此刻` rate, and `今天每小时` unchanged!
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天');
+  await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
+  await page.locator('.hub-totals .ranges').getByRole('radio', { name: '近 7 天', exact: true }).click();
+  await expect(page.locator('.hub-totals .ranges').getByRole('radio', { name: '近 7 天', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('近 7 天');
+  await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
+  await expect(workRow.locator('.col-cost')).toHaveText('$99.99');
+  await expect(workRow.locator('.col-tokens')).toHaveText('10.00M');
+  await expect(workRow.locator('.col-req')).toHaveText('999');
+  await expect(workRow.locator('.status-pill')).toHaveText('工作中');
+  await expect(workRow.locator('.col-rate')).toHaveText('12.8 Token/s');
+
+  // Switch back to `今天` -> restores today header & figures.
+  await page.locator('.hub-totals .ranges').getByRole('radio', { name: '今天', exact: true }).click();
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天');
   await expect(workRow.locator('.col-cost')).toHaveText('$4.56');
   await expect(workRow.locator('.col-tokens')).toHaveText('321.0K');
   await expect(workRow.locator('.col-req')).toHaveText('28');
@@ -1403,7 +1490,217 @@ test('HUB-ROW-1: all device row states, range independence, heading pill, and sh
   await expect(liveLegacy.locator('.status-reason')).toContainText('版本较旧，不支持实时');
 });
 
-test('HUB-ROW-1: textFits check across zh/zh-Hant/en, 7 widths (320..1440), and dark/light/sketch themes', async ({ page }) => {
+test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tabs, trend/card top alignment, and atomic range switching', async ({ page }) => {
+  const baseProvider = demo.dashboards.today.providers[0];
+  await hub(page, {
+    devices: (now, todayDay) => [
+      {
+        id: 'dev-a',
+        name: 'Studio Mac',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 10,
+        state: 'working',
+        runningSessions: 2,
+        activeTools: ['claude'],
+        outputRate: 45.2,
+        next: 10,
+        live: 'on',
+        today: { day: todayDay, tokens: 200_000, outputTokens: 4000, requests: 20, costUsd: 2.50 },
+      },
+      {
+        id: 'dev-b',
+        name: 'Build Linux',
+        os: 'linux',
+        arch: 'x86_64',
+        version: '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 20,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 10,
+        live: 'on',
+        today: { day: todayDay, tokens: 100_000, outputTokens: 2000, requests: 10, costUsd: 1.50 },
+      },
+      {
+        id: 'dev-c',
+        name: 'Stale Box',
+        os: 'linux',
+        arch: 'x86_64',
+        version: '6.0.42',
+        online: false,
+        lastSeen: now - 4 * 86400,
+        lastUsage: now - 4 * 86400,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 10,
+        live: 'off',
+        fresh: false,
+      },
+    ],
+    dashboardOverride: (params) => {
+      const r = params.get('range') ?? 'today';
+      const is7d = r === '7d';
+      const totalTokens = is7d ? 3_000_000 : 300_000;
+      const totalReqs = is7d ? 300 : 30;
+      const totalCost = is7d ? 40.00 : 4.00;
+      return {
+        rangeLabel: is7d ? '近 7 天' : '今天',
+        providers: [
+          {
+            ...baseProvider,
+            tokens: totalTokens,
+            requests: totalReqs,
+            cost: totalCost,
+            available: true,
+            summaryIncluded: true,
+          },
+        ],
+        deviceList: [
+          { id: 'dev-a', name: 'Studio Mac', online: true, fresh: true, tokens: is7d ? 2_000_000 : 200_000, requests: is7d ? 200 : 20, costUsd: is7d ? 25.00 : 2.50, todayHours: Array.from({ length: 24 }, (_, idx) => (idx === 10 ? 2000 : 0)) },
+          { id: 'dev-b', name: 'Build Linux', online: true, fresh: true, tokens: is7d ? 1_000_000 : 100_000, requests: is7d ? 100 : 10, costUsd: is7d ? 15.00 : 1.50, todayHours: Array.from({ length: 24 }, (_, idx) => (idx === 11 ? 1000 : 0)) },
+          { id: 'dev-c', name: 'Stale Box', online: false, fresh: false, tokens: 0, requests: 0, costUsd: null, todayHours: [] },
+        ],
+      };
+    },
+  });
+
+  // 1. Totals alignment at 1440, 1240, and 1000 (stacked KPIs when right col < 350px).
+  for (const width of [1440, 1240, 1000]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/#l=zh');
+    await expect(page.locator('.fleet-table a.device-row')).toHaveCount(3);
+    const m = await page.evaluate(() => {
+      const amount = document.querySelector('.hub-totals .amount')!.getBoundingClientRect();
+      const figs = document.querySelector('.hub-totals .figures')!.getBoundingClientRect();
+      const statsA = document.querySelector('.stats-a')!.getBoundingClientRect();
+      const statsB = document.querySelector('.stats-b')!.getBoundingClientRect();
+      const tabs = document.querySelector('.hub-tabs-row .pills')!.getBoundingClientRect();
+      const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
+      const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
+      const stacked = document.querySelector('.hub-totals')!.classList.contains('stacked');
+      return {
+        stacked,
+        bottomDiff: Math.abs(amount.bottom - figs.bottom),
+        figsTop: figs.top,
+        amountBottom: amount.bottom,
+        figsWidth: figs.width,
+        totalWidth: document.querySelector('.hub-totals')!.getBoundingClientRect().width,
+        tabsRightDiff: Math.abs(tabs.right - statsB.right),
+        tabsAboveRightCol: tabs.left >= statsB.left - 1,
+        trendCardTopDiff: Math.abs(trend.top - card.top),
+        rightColMatch: Math.abs(figs.right - statsB.right),
+        leftColMatch: Math.abs(amount.left - statsA.left),
+      };
+    });
+    if (width >= 1240) {
+      expect(m.stacked, `w=${width} side-by-side`).toBe(false);
+      expect(m.bottomDiff, `w=${width} KPI bottom aligns with amount bottom <= 1px`).toBeLessThanOrEqual(1);
+      expect(m.rightColMatch, `w=${width} KPI aligns with right column`).toBeLessThanOrEqual(2);
+    } else {
+      // 1000px: right col = (920 - 28) / 2.6 = 343.1 < 350 -> stacked below amount full width!
+      expect(m.stacked, `w=${width} stacks KPIs`).toBe(true);
+      expect(m.figsTop, `w=${width} KPIs below amount`).toBeGreaterThanOrEqual(m.amountBottom - 1);
+      expect(Math.abs(m.figsWidth - m.totalWidth), `w=${width} KPIs full width`).toBeLessThanOrEqual(2);
+    }
+    expect(m.tabsRightDiff, `w=${width} tabs right-aligned with right column`).toBeLessThanOrEqual(2);
+    expect(m.tabsAboveRightCol, `w=${width} tabs sit over right column`).toBe(true);
+    // Wait for `.card.enter` 0.5s rise animation to settle before measuring `getBoundingClientRect().top`.
+    await expect.poll(async () => page.evaluate(() => {
+      const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
+      const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
+      return Math.abs(trend.top - card.top);
+    }), { message: `w=${width} trend top aligns with card top <= 1px` }).toBeLessThanOrEqual(1);
+    const clippedTotals = await cutWords(page, '.hub-totals');
+    expect(clippedTotals, `w=${width} no clipped words in totals`).toEqual([]);
+  }
+
+  // 2. Atomic range switch (`今天` -> `近 7 天` -> `今天`): frame-by-frame check that totals & device table NEVER desync!
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh');
+  await expect(page.locator('.hub-totals .amount .number')).toHaveAttribute('data-value', '$4.00');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天');
+  await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost')).toHaveText('$2.50');
+  await expect(page.locator('a.device-row[href="#device=dev-b"] .col-cost')).toHaveText('$1.50');
+  await expect(page.locator('a.device-row[href="#device=dev-c"] .col-cost')).toHaveText('—');
+  await expect(page.locator('a.device-row[href="#device=dev-c"] .col-cost')).toHaveAttribute('title', '这台设备的数据过期，未计入');
+
+  // Install a DOM observer checking every frame during range transitions for any split frame!
+  await page.evaluate(() => {
+    (window as unknown as { __desyncFrames: string[] }).__desyncFrames = [];
+    const check = () => {
+      const topRange = document.querySelector('.hub-totals .hero-label .range')?.textContent?.trim();
+      const headRange = document.querySelector('.fleet-head-row .col-cost')?.textContent?.trim();
+      const topAmount = document.querySelector<HTMLElement>('.hub-totals .amount .number')?.dataset.value?.trim();
+      const devACost = document.querySelector('a.device-row[href="#device=dev-a"] .col-cost')?.textContent?.trim();
+      if (topRange && headRange && topRange !== headRange) {
+        (window as unknown as { __desyncFrames: string[] }).__desyncFrames.push(`range mismatch: top=${topRange} head=${headRange}`);
+      }
+      if ((topAmount === '$40.00' && devACost === '$2.50') || (topAmount === '$4.00' && devACost === '$25.00')) {
+        (window as unknown as { __desyncFrames: string[] }).__desyncFrames.push(`value mismatch: top=${topAmount} devA=${devACost}`);
+      }
+      requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
+  });
+
+  // Hold the 7d snapshot request so we can inspect the in-flight `.reading` state on BOTH totals and device table.
+  let release7d!: () => void;
+  const hold7d = new Promise<void>((r) => { release7d = r; });
+  let intercepted7d = false;
+  await page.route('**/api/v1/snapshot?**', async (route) => {
+    const u = new URL(route.request().url());
+    if (!intercepted7d && u.searchParams.get('range') === '7d') {
+      intercepted7d = true;
+      await hold7d;
+    }
+    await route.fallback();
+  });
+
+  await page.locator('.hub-totals .ranges').getByRole('radio', { name: '近 7 天', exact: true }).click();
+  await expect.poll(() => intercepted7d).toBe(true);
+  // While loading: BOTH totals and device rows dim with `.reading` and BOTH still show `今天`!
+  await expect(page.locator('.hub-totals .hero-words.reading')).toBeVisible();
+  await expect(page.locator('.fleet-head-row .col-cost.reading')).toBeVisible();
+  await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost.reading')).toBeVisible();
+  await expect(page.locator('.hub-totals .hero-label .range')).toHaveText('今天');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天');
+  await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost')).toHaveText('$2.50');
+
+  release7d();
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('近 7 天');
+  await expect(page.locator('.hub-totals .amount .number')).toHaveAttribute('data-value', '$40.00');
+  await expect(page.locator('.hub-totals .figures .figure-value .number').first()).toHaveAttribute('data-value', '3.00M');
+  await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost')).toHaveText('$25.00');
+  await expect(page.locator('a.device-row[href="#device=dev-a"] .col-tokens')).toHaveText('2.00M');
+  await expect(page.locator('a.device-row[href="#device=dev-a"] .col-req')).toHaveText('200');
+  await expect(page.locator('a.device-row[href="#device=dev-b"] .col-cost')).toHaveText('$15.00');
+  await expect(page.locator('a.device-row[href="#device=dev-b"] .col-tokens')).toHaveText('1.00M');
+  await expect(page.locator('a.device-row[href="#device=dev-b"] .col-req')).toHaveText('100');
+  // Status & live rate & today spark column stay intact!
+  await expect(page.locator('a.device-row[href="#device=dev-a"] .status-pill')).toHaveText('工作中');
+  await expect(page.locator('a.device-row[href="#device=dev-a"] .col-rate')).toHaveText('45.2 Token/s');
+  await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
+
+  // Switch back to `今天` and verify atomic switch back.
+  await page.locator('.hub-totals .ranges').getByRole('radio', { name: '今天', exact: true }).click();
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天');
+  await expect(page.locator('.hub-totals .amount .number')).toHaveAttribute('data-value', '$4.00');
+  await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost')).toHaveText('$2.50');
+
+  const desyncFrames = await page.evaluate(() => (window as unknown as { __desyncFrames: string[] }).__desyncFrames);
+  expect(desyncFrames).toEqual([]);
+});
+
+test('HUB-ROW-1 & HUB-ROW-2: textFits check across zh/zh-Hant/en, 7 widths (320..1440), and dark/light/sketch themes', async ({ page }) => {
   test.setTimeout(180_000);
   const h = await hub(page, {
     devices: (now, todayDay) => [
@@ -1472,8 +1769,9 @@ test('HUB-ROW-1: textFits check across zh/zh-Hant/en, 7 widths (320..1440), and 
     [768, 'zh', 'dark'],
     [768, 'zh-Hant', 'sketch'],
     [768, 'en', 'light'],
-    [880, 'zh', 'dark'],
-    [880, 'en', 'light'],
+    [1000, 'zh', 'dark'],
+    [1000, 'zh-Hant', 'light'],
+    [1000, 'en', 'sketch'],
     [1240, 'zh', 'dark'],
     [1240, 'zh-Hant', 'light'],
     [1240, 'en', 'sketch'],
@@ -1495,6 +1793,8 @@ test('HUB-ROW-1: textFits check across zh/zh-Hant/en, 7 widths (320..1440), and 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     if (overflow > 1) problems.push(`${width} ${langKey} ${theme}: horizontal overflow ${overflow}px`);
 
+    const clippedTotals = await cutWords(page, '.hub-totals');
+    for (const line of clippedTotals) problems.push(`${width} ${langKey} ${theme} (home totals): ${line}`);
     const clipped = await cutWords(page, '.hub-fleet');
     for (const line of clipped) problems.push(`${width} ${langKey} ${theme} (home fleet): ${line}`);
   }
@@ -1564,6 +1864,8 @@ test('HUB-BAR-1 & LOGO-1: single-row adaptive top bar, tier boundaries (439/440,
     await page.setViewportSize({ width, height: 844 });
     await page.goto(`/#l=${langKey}`);
     await expect(page.locator('.device-row')).toHaveCount(3);
+    const expectedTier = width < 440 ? 'narrow' : width < 760 ? 'mid' : 'wide';
+    await expect(page.locator('header.bar')).toHaveAttribute('data-tier', expectedTier);
     if (width >= 1000) await expect(page.locator('.stage.desk')).toBeVisible();
     const barCheck = await page.evaluate(() => {
       const bar = document.querySelector<HTMLElement>('header.bar')!;
