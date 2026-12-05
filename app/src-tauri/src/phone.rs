@@ -2789,6 +2789,31 @@ mod tests {
     }
 
     #[test]
+    fn logo1_phone_index_has_icons_no_manifest_and_public_icon_assets_exist() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui");
+        let index = std::fs::read_to_string(root.join("index.html")).expect("read app/ui/index.html");
+        let rendered = super::with_look(&index, &serde_json::json!({"theme": "dark", "style": "standard"}));
+        assert!(rendered.contains(r#"<link rel="icon" href="/favicon.svg" type="image/svg+xml" />"#));
+        assert!(rendered.contains(r#"<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />"#));
+        assert!(rendered.contains(r#"<link rel="apple-touch-icon" href="/apple-touch-icon.png" />"#));
+        assert!(rendered.contains(r#"<meta name="apple-mobile-web-app-title" content="Starmeter" />"#));
+        // Phone web view must NOT carry a Web App Manifest (its auth key lives in `#k=`, LOGO-1).
+        assert!(!rendered.contains("manifest.webmanifest"));
+        assert!(!rendered.contains("rel=\"manifest\""));
+
+        // Verify the icon files exist in public/ and are cacheable (not forced no-store like index.html).
+        for (name, magic) in [
+            ("favicon.svg", b"<svg" as &[u8]),
+            ("favicon-32.png", b"\x89PNG"),
+            ("apple-touch-icon.png", b"\x89PNG"),
+        ] {
+            let bytes = std::fs::read(root.join("public").join(name)).expect(name);
+            assert!(bytes.starts_with(magic), "{name} should have expected header");
+            assert!(!super::fresh_asset(name), "{name} should be cacheable");
+        }
+    }
+
+    #[test]
     fn the_key_in_full_and_nothing_less() {
         assert!(same("ab12", "ab12"));
         assert!(!same("ab1", "ab12"));

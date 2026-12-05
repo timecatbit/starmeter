@@ -4,7 +4,6 @@
   import { onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import { backend, inTauri, keyless, onPhone, shell } from './lib/backend';
-  import Icon from './components/Icon.svelte';
   import { automatic, entryKey, isModule, keepsPanelOpen, opening, passive, sessionsEntry, without } from './lib/detail';
   import { currency } from './lib/format';
   import { PanelInteraction } from './lib/interaction';
@@ -27,6 +26,7 @@
   import PhonePage from './components/PhonePage.svelte';
   import PhoneStage from './components/PhoneStage.svelte';
   import StageWaiting from './components/StageWaiting.svelte';
+  import AppIcon from './components/AppIcon.svelte';
   import HomePage from './components/HomePage.svelte';
   import { foldSection, unfoldSection } from './lib/expanded.svelte';
   import InlineAsk from './components/InlineAsk.svelte';
@@ -1010,7 +1010,7 @@
     <!-- A phone/Hub link that can't open the panel: why, and where the right one comes from, in the panel's place. -->
     <div class="phone-gate" role="status">
       <div>
-        <span class="gate-glyph"><Icon name={'iphone'} size={30} /></span>
+        <span class="gate-glyph"><AppIcon size={56} /></span>
         <h1 class="gate-title">{t(keyless ? '链接不完整' : '链接打不开')}</h1>
         <p class="gate-detail">{t(keyless ? '手机查看的链接要带上 # 后面的口令。请在电脑的“网络访问 → 单设备”里扫码，或点二维码下的链接复制。' : phoneProblem ?? '')}</p>
       </div>
@@ -1136,6 +1136,7 @@
     position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
     padding: 0 32px calc(40px + env(safe-area-inset-bottom)); text-align: center; color: var(--secondary);
   }
+  .gate-glyph { display: inline-flex; justify-content: center; margin-bottom: 6px; }
   .gate-title { margin: 6px 0 0; font-size: 18px; font-weight: 600; color: var(--label); }
   .gate-detail { margin: 0; max-width: 320px; font-size: 14px; line-height: 1.55; }
   .window.phone::after { display: none; }

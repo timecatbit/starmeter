@@ -7,9 +7,8 @@
   import { t } from '../lib/i18n.svelte';
   import { style } from '../lib/style.svelte';
   import { panel } from '../lib/ui.svelte';
+  import AppIcon from './AppIcon.svelte';
 
-  const DOTS: [number, number, number][] = [[12, 2.67, 1.58], [7.33, 7.33, 0.95], [12, 7.33, 2.15], [16.67, 7.33, 0.95], [2.67, 12, 1.58], [7.33, 12, 2.15],
-    [12, 12, 2.15], [16.67, 12, 2.15], [21.33, 12, 1.58], [7.33, 16.67, 0.95], [12, 16.67, 2.15], [16.67, 16.67, 0.95], [12, 21.33, 1.58]];
   const sketch = $derived(style.current === 'sketch');
   let box: HTMLDivElement | undefined = $state();
   $effect(() => {
@@ -25,9 +24,7 @@
 </script>
 
 <div class="waiting" class:light={!panel.dark} class:sketch class:still={panel.reduceMotion} bind:this={box} role="status">
-  <svg class="mark" viewBox="0 0 24 24" width="44" height="44" aria-hidden="true">
-    {#each DOTS as [cx, cy, r], i (i)}<circle {cx} {cy} {r} style:--d={Math.hypot(cx - 12, cy - 12) / 4.67} />{/each}
-  </svg>
+  <AppIcon size={56} reading={true} class="mark" />
   <p class="title">{t('等电脑读到用量')}</p>
   <p class="body">{t('电脑上的 Starmeter 还没有今天的数字（SwiftBar 插件还没写入，或主页上还没有勾选工具）。一读到，这里就是实时用量。')}</p>
 </div>
@@ -69,10 +66,6 @@
     background-image: var(--grain), var(--glow), var(--shade), radial-gradient(circle, var(--dots) 0.75px, transparent 1.1px);
     background-size: 180px 180px, 100% 100%, 100% 100%, 15px 15px;
   }
-  .mark { fill: var(--ink); opacity: 0.85; }
-  .mark circle { transform-box: fill-box; transform-origin: center; animation: breathe 1.6s ease-in-out infinite; animation-delay: calc(var(--d) * 0.16s); }
-  .still .mark circle { animation: none; }
-  @keyframes breathe { 0%, 100% { opacity: 1; transform: scale(1); } 45% { opacity: 0.3; transform: scale(0.6); } }
   .title { margin: 6px 0 0; font-size: 17px; font-weight: 600; }
   .body { margin: 0; max-width: 30em; font-size: 13px; line-height: 1.55; color: var(--ink-2); }
 </style>

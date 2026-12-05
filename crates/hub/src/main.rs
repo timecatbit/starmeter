@@ -30,12 +30,32 @@ use starmeter_core::runtime::{self, now};
 use starmeter_core::webdav::stable_payload_digest;
 use store::{HeartbeatInput, HubStore, UsageInput};
 
-const FALLBACK_HTML: &str = "<!doctype html><meta charset=\"utf-8\"><title>Starmeter Hub</title>\
+const FALLBACK_HTML: &str = "<!doctype html><head><meta charset=\"utf-8\"><title>Starmeter Hub</title>\
+<meta name=\"apple-mobile-web-app-title\" content=\"Starmeter Hub\" />\
+<meta name=\"starmeter-hub\" content=\"1\" />\
+<link rel=\"manifest\" href=\"/manifest.webmanifest\" /></head>\
 <body style=\"font-family:system-ui;background:#0a1236;color:#e8eeff;padding:48px;max-width:600px;margin:auto\">\
 <h1>Starmeter Hub</h1>\
 <p>The unified Starmeter Web UI was not bundled into this binary. Build the frontend first \
 (<code>npm --prefix app run build</code>) and rebuild <code>starmeter-hub</code>, or use the official Docker image \
 <code>ghcr.io/timecatbit/starmeter-hub:latest</code>.</p></body>";
+
+const HUB_MANIFEST_JSON: &str = r##"{
+  "name": "Starmeter Hub",
+  "short_name": "Starmeter Hub",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#050A24",
+  "theme_color": "#1F3A7A",
+  "description": "多台电脑的 AI 用量与实时状态",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}"##;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 4 << 20;
 const MAX_CONCURRENT_CONNS: usize = 128;
@@ -390,16 +410,29 @@ fn write_response(stream: &mut TcpStream, status: u16, reason: &str, content_typ
     write_response_with_cache(stream, status, reason, content_type, "no-store", body);
 }
 
+fn hub_index_html(raw: &str) -> String {
+    let titled = raw
+        .replace(
+            "<meta name=\"apple-mobile-web-app-title\" content=\"Starmeter\" />",
+            "<meta name=\"apple-mobile-web-app-title\" content=\"Starmeter Hub\" />",
+        )
+        .replace(
+            "<meta name=\"apple-mobile-web-app-title\" content=\"Starmeter\">",
+            "<meta name=\"apple-mobile-web-app-title\" content=\"Starmeter Hub\">",
+        );
+    let inject = "    <meta name=\"starmeter-hub\" content=\"1\" />\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />\n  </head>";
+    if titled.contains("</head>") {
+        titled.replacen("</head>", inject, 1)
+    } else {
+        format!(
+            "<meta name=\"starmeter-hub\" content=\"1\" />\n<link rel=\"manifest\" href=\"/manifest.webmanifest\" />\n{titled}"
+        )
+    }
+}
+
 fn serve_index(stream: &mut TcpStream) {
     let html = match assets::ui_asset("/index.html") {
-        Some((_, bytes)) => {
-            let text = String::from_utf8_lossy(bytes);
-            if text.contains("</head>") {
-                text.replacen("</head>", "    <meta name=\"starmeter-hub\" content=\"1\" />\n  </head>", 1)
-            } else {
-                format!("<meta name=\"starmeter-hub\" content=\"1\" />\n{text}")
-            }
-        }
+        Some((_, bytes)) => hub_index_html(&String::from_utf8_lossy(bytes)),
         None => FALLBACK_HTML.to_string(),
     };
     write_response_with_cache(stream, 200, "OK", "text/html; charset=utf-8", "no-cache", html.as_bytes());
@@ -482,6 +515,16 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
     match (head.method.as_str(), head.path.as_str()) {
         ("GET", "/") | ("GET", "/index.html") => {
             serve_index(&mut stream);
+        }
+        ("GET", "/manifest.webmanifest") => {
+            write_response_with_cache(
+                &mut stream,
+                200,
+                "OK",
+                "application/manifest+json; charset=utf-8",
+                "public, max-age=3600",
+                HUB_MANIFEST_JSON.as_bytes(),
+            );
         }
         ("GET", "/healthz") => {
             write_json(
@@ -896,6 +939,8 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             if let Some((mime, bytes)) = assets::ui_asset(path) {
                 let cache = if path.starts_with("/assets/") || path.starts_with("/fonts/") {
                     "public, max-age=31536000, immutable"
+                } else if path.starts_with("/favicon") || path.starts_with("/icon-") || path == "/apple-touch-icon.png" {
+                    "public, max-age=86400"
                 } else {
                     "no-cache"
                 };
@@ -2726,5 +2771,89 @@ mod tests {
         // When watch=0, samples are still omitted.
         let st_no_watch = live.status(false, false, None, None, false, false, 1_004.0);
         assert!(st_no_watch.get("samples").is_none());
+    }
+
+    #[test]
+    fn logo1_hub_serves_manifest_and_app_icons_without_auth() {
+        // Verify hub_index_html transforms the shared index.html cleanly.
+        let sample_index = r#"<!doctype html><head><title>Starmeter</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<meta name="apple-mobile-web-app-title" content="Starmeter" />
+</head><body></body>"#;
+        let transformed = hub_index_html(sample_index);
+        assert!(transformed.contains(r#"<meta name="apple-mobile-web-app-title" content="Starmeter Hub" />"#));
+        assert!(transformed.contains(r#"<link rel="manifest" href="/manifest.webmanifest" />"#));
+        assert!(transformed.contains(r#"<meta name="starmeter-hub" content="1" />"#));
+
+        // Spin up an authenticated Hub server (with view_token set) and confirm icons + manifest require no auth.
+        let dir = std::env::temp_dir().join(format!("starmeter-hub-logo1-{}", runtime::random_hex(6)));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = HubStore::open(&dir).unwrap();
+        let state = Arc::new(ServerState {
+            live: Mutex::new(LiveState::new(10, 2, Vec::new())),
+            store,
+            agent_token: "agent-secret-token-123456".to_string(),
+            view_token: Some("view-secret-password".to_string()),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state_bg = Arc::clone(&state);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let s = Arc::clone(&state_bg);
+                std::thread::spawn(move || handle(&s, stream));
+            }
+        });
+
+        let get_raw = |path: &str| -> (u16, String, Vec<u8>) {
+            let mut conn = TcpStream::connect(addr).unwrap();
+            let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            conn.write_all(req.as_bytes()).unwrap();
+            let mut raw = Vec::new();
+            conn.read_to_end(&mut raw).unwrap();
+            let split = find_header_end(&raw).expect("http header end");
+            let head = String::from_utf8_lossy(&raw[..split.0]).into_owned();
+            let status = head.lines().next().unwrap().split_whitespace().nth(1).unwrap().parse::<u16>().unwrap();
+            (status, head, raw[split.1..].to_vec())
+        };
+
+        // GET / injects manifest & Starmeter Hub title even when view_token is set.
+        let (st, head, body) = get_raw("/");
+        assert_eq!(st, 200);
+        assert!(head.to_ascii_lowercase().contains("text/html"));
+        let html = String::from_utf8_lossy(&body);
+        assert!(html.contains(r#"<link rel="manifest" href="/manifest.webmanifest" />"#));
+        assert!(html.contains(r#"content="Starmeter Hub""#));
+
+        // GET /manifest.webmanifest returns 200 application/manifest+json with valid JSON and all 3 icons.
+        let (st, head, body) = get_raw("/manifest.webmanifest");
+        assert_eq!(st, 200);
+        assert!(head.to_ascii_lowercase().contains("application/manifest+json"));
+        let parsed = Json::parse(&body).expect("manifest json");
+        assert_eq!(parsed.get("name").and_then(Json::as_str), Some("Starmeter Hub"));
+        assert_eq!(parsed.get("short_name").and_then(Json::as_str), Some("Starmeter Hub"));
+        assert_eq!(parsed.get("display").and_then(Json::as_str), Some("standalone"));
+        assert_eq!(parsed.get("background_color").and_then(Json::as_str), Some("#050A24"));
+        assert_eq!(parsed.get("theme_color").and_then(Json::as_str), Some("#1F3A7A"));
+        let icons = parsed.get("icons").and_then(Json::as_array).expect("manifest icons");
+        assert_eq!(icons.len(), 3);
+
+        // When frontend dist was built into this binary, every icon file resolves 200 with exact MIME type without auth.
+        if assets::ui_asset("/index.html").is_some() {
+            for (path, mime, magic) in [
+                ("/favicon.svg", "image/svg+xml", b"<svg" as &[u8]),
+                ("/favicon-32.png", "image/png", b"\x89PNG"),
+                ("/apple-touch-icon.png", "image/png", b"\x89PNG"),
+                ("/icon-192.png", "image/png", b"\x89PNG"),
+                ("/icon-512.png", "image/png", b"\x89PNG"),
+                ("/icon-maskable-512.png", "image/png", b"\x89PNG"),
+            ] {
+                let (st, head, body) = get_raw(path);
+                assert_eq!(st, 200, "expected 200 for {path}");
+                assert!(head.to_ascii_lowercase().contains(mime), "expected {mime} for {path}, got {head}");
+                assert!(body.starts_with(magic), "expected valid payload for {path}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
