@@ -1,5 +1,5 @@
 import { HubAuthError, readSnapshot, readStatus } from './hubBackend';
-import { LiveFeed, type Part } from './live';
+import { compact, LiveFeed, type Part } from './live';
 import { deviceColour, type LiveChartSource } from './liveCurve';
 import type { Entry, Snapshot } from './types';
 
@@ -49,6 +49,51 @@ export function formatOfflineTime(ts: number, locale?: string): string {
     minute: '2-digit',
     hour12: false,
   });
+}
+
+/** Offline time for device table rows (`HUB-ROW-1`): `HH:MM` when on the same local day, else date + `HH:MM`. */
+export function formatRowOfflineTime(ts: number, now: number, locale?: string): string {
+  if (!ts || ts <= 0) return '';
+  const dt = new Date(ts * 1000);
+  const ref = new Date(now * 1000);
+  const sameDay = dt.getFullYear() === ref.getFullYear()
+    && dt.getMonth() === ref.getMonth()
+    && dt.getDate() === ref.getDate();
+  if (sameDay) {
+    return dt.toLocaleTimeString(locale, {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+  }
+  return formatOfflineTime(ts, locale);
+}
+
+/** Device-reported output speed formatted for table rows (`HUB-ROW-1`, e.g. `12.8`, `42`, `1.2K`). */
+export function formatOutputRate(rate: number): string {
+  const clamped = Math.max(0, rate);
+  if (clamped >= 1000) return compact(Math.round(clamped / 100) * 100);
+  const rounded = Math.round(clamped * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+/** Working follow-up text beside the `工作中` pill (`HUB-ROW-1`): omits `正在用` and omits `0 个会话`. */
+export function workingDetail(
+  d: Pick<Device, 'activeTools' | 'runningSessions'>,
+  tr: (s: string, vars?: Record<string, string | number>) => string,
+): string {
+  const tools = d.activeTools.map(toolName).join(' · ');
+  const sessions = Math.max(0, d.runningSessions);
+  if (tools && sessions > 0) return tr('{tools} · {n} 个会话', { tools, n: sessions });
+  if (tools) return tools;
+  if (sessions > 0) return tr('{n} 个会话', { n: sessions });
+  return '';
+}
+
+/** Canonical href for opening a device page in the same tab or a new tab (`HUB-ROW-1`). */
+export function deviceHref(id: string, fromLive = false): string {
+  const encoded = encodeURIComponent(id);
+  return fromLive ? `#device=${encoded}&from=live` : `#device=${encoded}`;
 }
 
 export function relativeTime(

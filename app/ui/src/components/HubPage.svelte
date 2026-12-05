@@ -390,19 +390,19 @@
       <div class="fleet-head">
         <div class="fleet-title">
           <h2>{t('设备')}</h2>
-          {#if fleetWorking > 0}
-            <span class="fleet-pill active">
-              <i class="on"></i>{t('{n} 台设备正在用 AI', { n: fleetWorking })}
+          {#if machines.length > 0}
+            <span class="fleet-pill num" class:active={fleetWorking > 0 && !stale}>
+              <i class:on={onlineCount > 0 && !stale} class:working={fleetWorking > 0 && !stale} aria-hidden="true"></i>
+              {fleetWorking > 0
+                ? t('{w} 工作中 · {on}/{total} 在线', { w: fleetWorking, on: onlineCount, total: machines.length })
+                : t('{on}/{total} 在线', { on: onlineCount, total: machines.length })}
             </span>
-          {:else if machines.length > 0}
-            <span class="fleet-pill">{t('全部 {n} 台', { n: machines.length })}</span>
           {/if}
         </div>
       </div>
       <HubDevices
         devices={machines}
         {data}
-        range={displayedRange}
         now={status.now}
         {stale}
         choose={(id) => openDevice(id, 'home')}
@@ -535,7 +535,6 @@
               toolbar,
               top: !status || !!notice ? topBanner : undefined,
               fleet,
-              fleetSize: machines.length,
               footer,
               route: stageRoute,
               restoreScroll,
@@ -610,6 +609,11 @@
   .health { gap: 6px; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
   .health i, .fleet-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
   .health i.on, .fleet-pill i.on { background: var(--good); box-shadow: 0 0 8px color-mix(in srgb, var(--good) 55%, transparent); }
+  .fleet-pill i.working { animation: hub-pulse 2s ease-in-out infinite; }
+  @keyframes hub-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 65%, transparent); }
+    50% { box-shadow: 0 0 0 5px transparent; }
+  }
   .health.bad { color: var(--warn); }
   .health.bad i { background: var(--warn); box-shadow: none; }
   .language {

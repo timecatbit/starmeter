@@ -1,0 +1,546 @@
+<script lang="ts">
+  import { money, tokens } from '../lib/format';
+  import { language, t } from '../lib/i18n.svelte';
+  import { rateText } from '../lib/live';
+  import {
+    formatOutputRate,
+    formatRowOfflineTime,
+    liveUnavailableReason,
+    platformLabel,
+    workingDetail,
+    type Device,
+  } from '../lib/hubStatus.svelte';
+
+  let {
+    device,
+    displayName,
+    mode,
+    now,
+    stale = false,
+    compact = false,
+    href,
+    todayHours = [],
+    liveInterval = 2,
+    liveRate = 0,
+    sharePct = 0,
+    onselect,
+  }: {
+    device: Device;
+    displayName: string;
+    mode: 'home' | 'live';
+    now: number;
+    stale?: boolean;
+    compact?: boolean;
+    href: string;
+    todayHours?: number[];
+    liveInterval?: number;
+    liveRate?: number;
+    sharePct?: number;
+    onselect?: (id: string) => void;
+  } = $props();
+
+  const working = $derived(device.online && device.state === 'working');
+  const liveReady = $derived(mode === 'live' && device.online && device.live === 'on');
+  const plat = $derived(platformLabel(device, t));
+
+  const pillKind = $derived<'working' | 'online' | 'offline'>(
+    !device.online ? 'offline' : working ? 'working' : 'online',
+  );
+  const pillText = $derived(
+    pillKind === 'working' ? t('工作中') : pillKind === 'online' ? t('在线') : t('离线'),
+  );
+
+  const detailText = $derived.by(() => {
+    if (!device.online) {
+      if (stale) return '';
+      const seen = formatRowOfflineTime(device.lastSeen, now, language.current);
+      return seen ? t('上次在线 {time}', { time: seen }) : '';
+    }
+    if (mode === 'live') {
+      if (device.live === 'unsupported' || device.live === 'off') {
+        return liveUnavailableReason(device, liveInterval, t);
+      }
+      if (device.live === 'starting') return t('正在连线…');
+      return working ? workingDetail(device, t) : '';
+    }
+    return working ? workingDetail(device, t) : '';
+  });
+
+  const hasToday = $derived(device.today != null);
+  const costText = $derived(hasToday ? money(device.today?.costUsd) : '—');
+  const tokensText = $derived(hasToday ? tokens(device.today!.tokens) : '—');
+  const requestsText = $derived(hasToday ? device.today!.requests.toLocaleString('en-US') : '—');
+
+  const homeRateNum = $derived(
+    device.online && device.outputRate > 0 ? formatOutputRate(device.outputRate) : null,
+  );
+  const mobileMetaLine = $derived([plat, detailText].filter(Boolean).join(' · '));
+
+  const statusSummary = $derived(detailText ? `${pillText} · ${detailText}` : pillText);
+  const ariaLabel = $derived(
+    mode === 'home'
+      ? t('{name}，{status}，今天 {cost}，{tokens}', {
+          name: displayName,
+          status: statusSummary,
+          cost: costText,
+          tokens: hasToday ? t('{n} Token', { n: tokensText }) : '—',
+        })
+      : t('{name}，{status}', { name: displayName, status: statusSummary }),
+  );
+
+  function handleClick(event: MouseEvent) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    onselect?.(device.id);
+  }
+</script>
+
+<a
+  {href}
+  class="device-row"
+  class:home={mode === 'home'}
+  class:live={mode === 'live'}
+  class:compact
+  class:offline={!device.online}
+  class:working={working && !stale}
+  aria-label={ariaLabel}
+  onclick={handleClick}
+>
+  {#if compact}
+    <span class="mob-top">
+      <span class="mob-ident">
+        <i class="dot" class:on={device.online && !stale} class:working={working && !stale} aria-hidden="true"></i>
+        <strong class="dev-name" title={displayName}>{displayName}</strong>
+        <span
+          class="status-pill"
+          class:working={pillKind === 'working' && !stale}
+          class:online={pillKind === 'online' && !stale}
+          class:offline={pillKind === 'offline' || stale}
+        >{pillText}</span>
+      </span>
+      <span class="mob-end">
+        {#if mode === 'home'}
+          <span class="mob-cost num">{costText}</span>
+        {:else if liveReady}
+          <span class="mob-live-rate num"><b>{rateText(liveRate)}</b>{' '}<span class="unit">Token/s</span></span>
+        {:else}
+          <span class="muted num">—</span>
+        {/if}
+        <span class="go" aria-hidden="true">›</span>
+      </span>
+    </span>
+    <span class="mob-sub">
+      <span class="mob-left" title={mobileMetaLine}>{mobileMetaLine}</span>
+      {#if mode === 'home'}
+        <span class="mob-right num">
+          {#if working && homeRateNum !== null}
+            <span class="mob-rate">{homeRateNum}{' '}<span class="unit">Token/s</span></span>
+            <span class="sep" aria-hidden="true">·</span>
+            <span>{tokensText}</span>
+          {:else}
+            <span>{hasToday ? t('{n} Token', { n: tokensText }) : '—'}</span>
+          {/if}
+        </span>
+      {:else if liveReady && sharePct > 0}
+        <span class="mini-bar mob-bar" aria-hidden="true"><i style:width="{Math.max(8, sharePct)}%"></i></span>
+      {/if}
+    </span>
+  {:else}
+    <span class="col-device">
+      <span class="dev-head">
+        <i class="dot" class:on={device.online && !stale} class:working={working && !stale} aria-hidden="true"></i>
+        <strong class="dev-name" title={displayName}>{displayName}</strong>
+      </span>
+      {#if plat}<span class="dev-meta" title={plat}>{plat}</span>{/if}
+    </span>
+
+    <span class="col-status">
+      <span
+        class="status-pill"
+        class:working={pillKind === 'working' && !stale}
+        class:online={pillKind === 'online' && !stale}
+        class:offline={pillKind === 'offline' || stale}
+      >{pillText}</span>
+      {#if detailText}<span class="status-detail" title={detailText}>{detailText}</span>{/if}
+    </span>
+
+    {#if mode === 'home'}
+      <span class="col-rate num">
+        {#if !device.online}
+          <span class="muted">—</span>
+        {:else if homeRateNum !== null}
+          <span class="rate-val">{homeRateNum}</span>{' '}<span class="unit">Token/s</span>
+        {:else}
+          <span class="zero-val">0</span>
+        {/if}
+      </span>
+
+      <span class="col-cost num" class:muted={!hasToday}>{costText}</span>
+      <span class="col-tokens num" class:muted={!hasToday}>{tokensText}</span>
+      <span class="col-req num" class:muted={!hasToday}>{requestsText}</span>
+
+      <span class="col-spark">
+        {#if todayHours.length}
+          {@const peak = Math.max(1, ...todayHours)}
+          <svg viewBox="0 0 120 24" preserveAspectRatio="none" role="img" aria-label={t('今天每小时的 Token 用量')}>
+            <title>{t('今天每小时的 Token 用量')}</title>
+            {#each todayHours as amount, hour}
+              {@const height = amount > 0 ? Math.max(2.5, (20 * amount) / peak) : 1.2}
+              <rect x={hour * 5} y={23 - height} width="3.6" {height} rx="1.2" class:zero={amount === 0} />
+            {/each}
+          </svg>
+        {/if}
+      </span>
+    {:else}
+      <span class="col-live-rate num">
+        {#if liveReady}
+          <span class="live-rate-text"><b class="rate-val">{rateText(liveRate)}</b>{' '}<span class="unit">Token/s</span></span>
+          {#if sharePct > 0}
+            <span class="mini-bar" aria-hidden="true"><i style:width="{Math.max(8, sharePct)}%"></i></span>
+          {/if}
+        {:else}
+          <span class="muted">—</span>
+        {/if}
+      </span>
+    {/if}
+
+    <span class="col-go go" aria-hidden="true">›</span>
+  {/if}
+</a>
+
+<style>
+  .device-row {
+    display: grid;
+    grid-template-columns: var(--fleet-cols);
+    align-items: center;
+    column-gap: var(--fleet-gap, 14px);
+    width: 100%;
+    box-sizing: border-box;
+    padding: 12px var(--fleet-px, 16px);
+    color: var(--ink);
+    text-decoration: none;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.18s ease, box-shadow 0.18s ease;
+  }
+  .device-row:not(.compact) {
+    border-top: 1px solid var(--line-faint);
+  }
+  .device-row:not(.compact):first-child {
+    border-top: none;
+  }
+  .device-row.working {
+    background: color-mix(in srgb, var(--star) 9%, transparent);
+  }
+  .device-row:hover {
+    background: var(--glass-strong);
+  }
+  .device-row.working:hover {
+    background: color-mix(in srgb, var(--star) 14%, transparent);
+  }
+  .device-row:focus-visible {
+    outline: 2px solid var(--star);
+    outline-offset: -2px;
+  }
+  .device-row.offline {
+    opacity: 0.78;
+  }
+
+  /* Mobile standalone card (< 640px) */
+  .device-row.compact {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 12px 13px;
+    border-radius: 18px;
+    background: var(--glass);
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
+  }
+  .device-row.compact.working {
+    background: color-mix(in srgb, var(--star) 11%, var(--glass));
+    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--star) 38%, var(--glass-edge)), var(--lift);
+  }
+  .device-row.compact:hover {
+    background: var(--glass-strong);
+    box-shadow: inset 0 0 0 0.5px var(--line), var(--lift);
+  }
+  .device-row.compact:focus-visible {
+    outline-offset: 2px;
+  }
+
+  /* Shared identity & status primitives */
+  .col-device {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .dev-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--ink-3);
+  }
+  .dot.on {
+    background: var(--good);
+    box-shadow: 0 0 7px color-mix(in srgb, var(--good) 58%, transparent);
+  }
+  .dot.working {
+    animation: pulse 2s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 65%, transparent); }
+    50% { box-shadow: 0 0 0 5px transparent; }
+  }
+  .dev-name {
+    display: block;
+    min-width: 0;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dev-meta {
+    display: block;
+    padding-left: 15px;
+    min-width: 0;
+    font-size: 11.5px;
+    line-height: 1.3;
+    color: var(--ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .col-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .status-pill {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.35;
+    white-space: nowrap;
+    color: var(--ink-2);
+    background: color-mix(in srgb, var(--ink) 8%, transparent);
+  }
+  .status-pill.working {
+    color: var(--star);
+    background: color-mix(in srgb, var(--star) 18%, transparent);
+  }
+  .status-pill.online {
+    color: var(--good);
+    background: color-mix(in srgb, var(--good) 15%, transparent);
+  }
+  .status-detail {
+    display: block;
+    min-width: 0;
+    flex: 1 1 auto;
+    font-size: 12.5px;
+    line-height: 1.35;
+    color: var(--ink-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .device-row.working .status-detail {
+    color: var(--ink);
+  }
+
+  /* Numeric & chart columns */
+  .col-rate, .col-cost, .col-tokens, .col-req, .col-live-rate {
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .col-rate {
+    font-size: 13px;
+    color: var(--ink);
+  }
+  .rate-val {
+    font: 600 13.5px/1.2 var(--rounded);
+    color: var(--ink);
+  }
+  .device-row.working .rate-val {
+    color: var(--star);
+  }
+  .unit {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .zero-val {
+    font: 500 13px/1.2 var(--rounded);
+    color: var(--ink-3);
+  }
+  .col-cost {
+    font: 600 14.5px/1.2 var(--rounded);
+    color: var(--ink);
+  }
+  .col-tokens {
+    font: 600 13.5px/1.2 var(--rounded);
+    color: var(--ink);
+  }
+  .col-req {
+    font: 500 13px/1.2 var(--rounded);
+    color: var(--ink-2);
+  }
+  .muted {
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+
+  .col-spark {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+  .col-spark svg {
+    display: block;
+    width: 100%;
+    height: 22px;
+    color: color-mix(in srgb, var(--star) 60%, var(--ink-2));
+  }
+  .col-spark rect {
+    fill: currentColor;
+    opacity: 0.78;
+  }
+  .col-spark .zero {
+    opacity: 0.24;
+  }
+
+  /* Live mode rate + mini share bar */
+  .col-live-rate {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+  .live-rate-text {
+    white-space: nowrap;
+  }
+  .mini-bar {
+    display: block;
+    width: 72px;
+    height: 3px;
+    border-radius: 99px;
+    background: color-mix(in srgb, var(--ink) 12%, transparent);
+    overflow: hidden;
+  }
+  .mini-bar i {
+    display: block;
+    height: 100%;
+    border-radius: 99px;
+    background: var(--star);
+  }
+
+  .go {
+    color: var(--ink-3);
+    font-size: 19px;
+    line-height: 1;
+    text-align: right;
+    transition: color 0.18s ease;
+  }
+  .device-row:hover .go {
+    color: var(--ink);
+  }
+
+  /* Mobile 2-row card internals */
+  .mob-top, .mob-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+  }
+  .mob-ident {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .mob-end {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .mob-cost {
+    font: 600 14.5px/1.2 var(--rounded);
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .mob-live-rate {
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  .mob-live-rate b {
+    font: 600 13.5px/1.2 var(--rounded);
+    color: var(--ink);
+  }
+  .device-row.working .mob-live-rate b {
+    color: var(--star);
+  }
+  .mob-left {
+    display: block;
+    min-width: 0;
+    flex: 1 1 auto;
+    padding-left: 14px;
+    font-size: 11.5px;
+    line-height: 1.35;
+    color: var(--ink-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mob-right {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    flex: none;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: var(--rounded);
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .mob-rate {
+    color: var(--star);
+  }
+  .mob-right .sep {
+    opacity: 0.45;
+  }
+  .mob-bar {
+    flex: none;
+    width: 56px;
+  }
+
+  /* Medium tablet container: drop 请求 and 今天每小时 */
+  @container hub-fleet (max-width: 879px) {
+    .device-row.home:not(.compact) .col-req,
+    .device-row.home:not(.compact) .col-spark {
+      display: none;
+    }
+  }
+</style>

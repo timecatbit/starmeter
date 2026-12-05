@@ -67,7 +67,6 @@
       top?: Snippet;
       statsHead?: Snippet;
       fleet?: Snippet;
-      fleetSize?: number;
       headline?: Snippet;
       activity?: Snippet;
       footer: Snippet;
@@ -416,10 +415,10 @@
   // first), so the two end on one line, and go on doing so as a card opens. Placed when the screen or what there is to
   // place changes, not as a card opens or a grouping is picked (nothing moves under the pointer); hidden till placed.
   type Side = 'left' | 'right';
-  const BLOCKS = ['fleet', 'shares', 'plans', 'tiles'] as const;
+  const BLOCKS = ['shares', 'plans', 'tiles'] as const;
   type Block = (typeof BLOCKS)[number];
-  /** Where each goes when it makes no difference: devices and shares prefer the wider left column; plans and tiles the right. */
-  const HOME: Record<Block, Side> = { fleet: 'left', shares: 'left', plans: 'right', tiles: 'right' };
+  /** Where each goes when it makes no difference: shares prefer the wider left column; plans and tiles the right. */
+  const HOME: Record<Block, Side> = { shares: 'left', plans: 'right', tiles: 'right' };
   let place = $state<Record<Block, Side>>({ ...HOME });
   let placed = $state(false);
   let statsBox: HTMLDivElement | undefined = $state();
@@ -432,7 +431,7 @@
   const hasTiles = $derived(shownRows.some((e) => usageShare(e) === null));
   /** The plans and the tiles in different columns: each its own heading. */
   const apart = $derived(hasPlans && hasTiles && place.plans !== place.tiles);
-  const shape = $derived(`${layout}|${screenW}|${shownRows.map((e) => e.label).join('·')}|${data.providers.length}|${summary}|${showingSessions}|${showingHistory}|${sections?.fleetSize ?? 0}`);
+  const shape = $derived(`${layout}|${screenW}|${shownRows.map((e) => e.label).join('·')}|${data.providers.length}|${summary}|${showingSessions}|${showingHistory}`);
   /** The way to share the blocks out that leaves the columns closest; between ways as close, the one with most at home. */
   function shared(a: number, b: number, sizes: number[], gap: number): Record<Block, Side> {
     let best: { cost: number; sides: Side[] } | null = null;
@@ -504,7 +503,7 @@
     const boxes = rows.map(metric);
     const first = boxes[0] ?? null;
     const figures = rect('.stats-a .figures'), trend = rect('.stats-a .trend'), chart = rect('.stats-a .trend-chart'), list = rect('.stats-b .list');
-    const after = first ? [...box.querySelectorAll<HTMLElement>('.stats-b :is(.card, .session, .panel, .plan, .tile, .machine)')]
+    const after = first ? [...box.querySelectorAll<HTMLElement>('.stats-b :is(.card, .session, .panel, .plan, .tile)')]
       .map(metric).filter((r) => r.top >= first.bottom - 0.5) : [];
     const gap = parseFloat(getComputedStyle(box.querySelector('.stats-a .figures-part') ?? box).rowGap) || 16;
     const under = !!box.querySelector('.stats-a > :is(.shares, .part.fills)');
@@ -656,7 +655,7 @@
 
 <svelte:window bind:innerWidth={screenW} bind:innerHeight={screenH} />
 
-<div class="stage {layout} {pane}" class:light={!panel.dark} class:sketch class:wide class:hub-stack={!!sections?.stack} class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
+<div class="stage {layout} {pane}" class:hub-mode={!!sections} class:light={!panel.dark} class:sketch class:wide class:hub-stack={!!sections?.stack} class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
   style:--visible-h={visible ? `${visible}px` : null}
   style:--vp-top={effectiveTopInset ? `${effectiveTopInset}px` : null}>
   <div class="sky" aria-hidden="true">
@@ -776,6 +775,10 @@
           <div class="activity-box">{#if sections?.activity}{@render sections.activity()}{:else}<StageActivity {live} {now} carded={desk} />{/if}</div>
         {/if}
 
+        {#if sections?.fleet}
+          <section class="hub-fleet">{@render sections.fleet()}</section>
+        {/if}
+
         {#if !sections || sections.statistics}
         <div class="stats" class:stale={!!sections?.stale} class:history-full={desk && showingHistory} class:empty-only={!!sections?.emptyUsageOnly} bind:this={statsBox}>
           {#if desk && showingHistory}
@@ -871,9 +874,6 @@
 
             </div>
             {@render blocks('right')}
-            {#if !desk && sections?.fleet}
-              <div class="part fleet-mobile">{@render sections.fleet()}</div>
-            {/if}
             {#if !desk && entries.some((e) => !e.separator && e.label)}
               <div class="plans-head">{sections?.plansTitle ?? t('订阅与服务')}</div>
               <StagePlans {entries} enter={intro} />
@@ -881,9 +881,6 @@
           </div>
           {/if}
         </div>
-        {/if}
-        {#if sections?.fleet && !sections.statistics}
-          <section class="hub-fleet">{@render sections.fleet()}</section>
         {/if}
         {#snippet providerList()}
           <div class="list" class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
@@ -898,12 +895,7 @@
           </div>
         {/snippet}
         {#snippet blocks(side: Side)}
-          <!-- A column's blocks, in one order in either: devices (Hub), the shares, the plans, the tiles. -->
-          {#if desk && sections?.fleet && place.fleet === side}
-            <div class="part fills fleet-part" bind:this={boxes.fleet}>
-              {@render sections.fleet()}
-            </div>
-          {/if}
+          <!-- A column's blocks, in one order in either: the shares, the plans, the tiles. -->
           {#if summary && place.shares === side && counted.some((p) => p.available && p.tokens > 0)}
             <div class="panel shares" class:reading bind:this={boxes.shares}>
               <div class="panel-head"><span>{t('工具占比')}</span><span class="quiet">{t('按 Token')}</span></div>
@@ -1228,12 +1220,12 @@
   /* The two columns as tall as each other: the shorter one's blocks grow into what is left (the trend's chart most, then
      the plans and the tiles, the shares' ring, the cards), so both end on one line. */
   .desk .stats { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: var(--columns); column-gap: 28px; align-items: stretch; margin-top: 22px; }
+  .hub-mode.narrow .frame { max-width: 960px; box-sizing: border-box; }
+  .hub-mode.narrow .rest { margin-top: 8px; }
   .hub-top { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin-top: 6px; }
   .desk .hub-top { grid-column: 1 / -1; margin-bottom: 14px; }
-  .hub-fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin-top: 12px; }
-  .desk .hub-fleet { grid-column: 1 / -1; margin-top: 12px; }
-  .fleet-part { flex: 1 0 auto !important; }
-  .fleet-mobile { margin-top: 4px; }
+  .hub-fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .desk .hub-fleet { grid-column: 1 / -1; margin-top: 10px; }
   .desk .stats.history-full, .desk .stats.empty-only { display: block; }
   .usage-empty-pane { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
   .usage-empty-card {
@@ -1618,7 +1610,7 @@
     --lift: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 14px 32px -20px rgba(40, 60, 140, 0.35);
   }
   .stage:is(.frosted, .glass) :is(.trend, .panel, .figure, .turn-done, .usage-empty-card),
-  .stage:is(.frosted, .glass) :global(:is(.card, .session, .plan, .tile, .feed, .machine, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
+  .stage:is(.frosted, .glass) :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
     backdrop-filter: var(--pane-blur);
     -webkit-backdrop-filter: var(--pane-blur);
   }
@@ -1658,7 +1650,7 @@
   }
   .stage.sketch .lights, .stage.sketch .sweep { display: none; }
   .stage.sketch :is(.trend, .panel, .figure, .turn-done, .look-menu, .usage-empty-card),
-  .stage.sketch :global(:is(.card, .session, .plan, .tile, .feed, .machine, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
+  .stage.sketch :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
     box-shadow: inset 0 0 0 1.3px var(--separator);
     border-radius: 18px 7px 17px 8px / 8px 17px 7px 18px;
   }
@@ -1678,12 +1670,12 @@
   .stage.sketch.frosted { --glass: var(--frost-pane); --pane-blur: blur(10px) saturate(1.15); }
   .stage.sketch.glass { --glass: var(--trace-pane); --pane-blur: blur(1.5px); }
   .stage.sketch.frosted :is(.trend, .panel, .figure, .turn-done, .usage-empty-card),
-  .stage.sketch.frosted :global(:is(.card, .session, .plan, .tile, .feed, .machine, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
+  .stage.sketch.frosted :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
     background-image: var(--tooth), var(--mottle);
     background-size: 160px 160px, 320px 320px;
   }
   .stage.sketch.glass :is(.trend, .panel, .figure, .turn-done, .usage-empty-card),
-  .stage.sketch.glass :global(:is(.card, .session, .plan, .tile, .feed, .machine, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
+  .stage.sketch.glass :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-header, .now-card, .confirm-card, .plot-body, .details .rows)) {
     background-image: var(--sheen), var(--fibres);
     background-size: 100% 100%, 360px 360px;
     box-shadow: inset 0 0 0 1.3px var(--separator), inset 0 1px 0 var(--sheen-edge), var(--sheet-shadow);

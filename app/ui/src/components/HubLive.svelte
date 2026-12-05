@@ -3,16 +3,14 @@
   import { language, t } from '../lib/i18n.svelte';
   import { rateText } from '../lib/live';
   import {
-    formatOfflineTime,
-    liveUnavailableReason,
-    platformLabel,
+    deviceHref,
     toolName,
-    workingSentence,
     type Activity,
     type Device,
     type HubReader,
     type HubStatus,
   } from '../lib/hubStatus.svelte';
+  import HubDeviceRow from './HubDeviceRow.svelte';
   import StageLiveChart from './StageLiveChart.svelte';
   import StageNumber from './StageNumber.svelte';
 
@@ -33,6 +31,9 @@
   } = $props();
 
   let clock = $state(Date.now());
+  let boxWidth = $state(typeof window === 'undefined' ? 1200 : window.innerWidth);
+  const compact = $derived(boxWidth > 0 && boxWidth < 640);
+
   onMount(() => {
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') clock = Date.now();
@@ -94,19 +95,6 @@
     parts.push(t('{on}/{total} 在线', { on: onlineCount, total: devices.length }));
     return parts.join(' · ');
   });
-
-  function rowStatusText(d: Device): string {
-    if (!d.online) {
-      const seen = formatOfflineTime(d.lastSeen, language.current);
-      return seen ? t('离线 · 上次在线 {time}', { time: seen }) : t('离线');
-    }
-    if (d.live === 'unsupported' || d.live === 'off') {
-      return liveUnavailableReason(d, status.liveInterval, t);
-    }
-    if (d.live === 'starting') return t('正在连线…');
-    if (d.state === 'working') return workingSentence(d, t);
-    return t('空闲');
-  }
 </script>
 
 {#if part === 'plot'}
@@ -166,41 +154,56 @@
             : t('{on}/{total} 在线', { on: onlineCount, total: devices.length })}
         </span>
       </header>
-      <div class="rows">
-        {#each orderedDevices as d (d.id)}
-          {@const liveReady = d.online && d.live === 'on'}
-          {@const working = d.online && d.state === 'working'}
-          {@const devRate = deviceRate(d)}
-          {@const sharePct = liveReady && (totalRate ?? 0) > 0.5 ? Math.min(100, Math.round((devRate / (totalRate ?? 1)) * 100)) : 0}
-          {@const plat = platformLabel(d, t)}
-          <button
-            type="button"
-            class="row"
-            class:offline={!d.online}
-            onclick={() => onselect?.(d.id)}
-          >
-            <div class="identity">
-              <div class="identity-top">
-                <b><i class:on={d.online && !stale} class:working={working && !stale} aria-hidden="true"></i>{d.name}</b>
-                {#if plat}
-                  <span class="plat">{plat}</span>
-                {/if}
-              </div>
-              <small>{rowStatusText(d)}</small>
+      <div class="live-fleet-wrap" bind:clientWidth={boxWidth}>
+        {#if compact}
+          <div class="fleet-cards">
+            {#each orderedDevices as d (d.id)}
+              {@const liveReady = d.online && d.live === 'on'}
+              {@const devRate = deviceRate(d)}
+              {@const sharePct = liveReady && (totalRate ?? 0) > 0.5 ? Math.min(100, Math.round((devRate / (totalRate ?? 1)) * 100)) : 0}
+              <HubDeviceRow
+                device={d}
+                displayName={d.name}
+                mode="live"
+                now={status.now}
+                {stale}
+                compact={true}
+                href={deviceHref(d.id, true)}
+                liveInterval={status.liveInterval}
+                liveRate={devRate}
+                {sharePct}
+                {onselect}
+              />
+            {/each}
+          </div>
+        {:else}
+          <div class="fleet-table live-table">
+            <div class="fleet-head-row" aria-hidden="true">
+              <span class="col-device">{t('设备')}</span>
+              <span class="col-status">{t('状态')}</span>
+              <span class="col-live-rate num">{t('此刻')}</span>
+              <span class="col-go"></span>
             </div>
-            <div class="readings">
-              {#if liveReady}
-                <div class="rate-col">
-                  <b class="num">{rateText(devRate)} <small>Token/s</small></b>
-                  {#if sharePct > 0}
-                    <div class="mini-bar" aria-hidden="true"><i style:width="{Math.max(8, sharePct)}%"></i></div>
-                  {/if}
-                </div>
-              {/if}
-              <span class="go" aria-hidden="true">›</span>
-            </div>
-          </button>
-        {/each}
+            {#each orderedDevices as d (d.id)}
+              {@const liveReady = d.online && d.live === 'on'}
+              {@const devRate = deviceRate(d)}
+              {@const sharePct = liveReady && (totalRate ?? 0) > 0.5 ? Math.min(100, Math.round((devRate / (totalRate ?? 1)) * 100)) : 0}
+              <HubDeviceRow
+                device={d}
+                displayName={d.name}
+                mode="live"
+                now={status.now}
+                {stale}
+                compact={false}
+                href={deviceHref(d.id, true)}
+                liveInterval={status.liveInterval}
+                liveRate={devRate}
+                {sharePct}
+                {onselect}
+              />
+            {/each}
+          </div>
+        {/if}
       </div>
     </section>
 
@@ -244,7 +247,7 @@
   }
   .empty-card p { color: var(--ink-2); line-height: 1.55; margin: 6px 0 0; }
 
-  .plot, .details, .identity, .readings { min-width: 0; }
+  .plot, .details { min-width: 0; }
   .plot.stale, .details.stale { opacity: 0.68; }
   .plot { display: flex; flex-direction: column; width: 100%; }
 
@@ -272,7 +275,7 @@
   .plot-heading p i { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); flex: none; }
   .plot-heading p.connected i { background: var(--good); box-shadow: 0 0 7px color-mix(in srgb, var(--good) 58%, transparent); }
 
-  .plot-body, .rows {
+  .plot-body, .rows, .fleet-table {
     background: var(--glass);
     border-radius: 22px;
     box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
@@ -298,15 +301,53 @@
     filter: drop-shadow(0 0 14px var(--halo));
   }
   .metric strong.unknown { color: var(--ink-3); filter: none; }
-  .metric span, .row small, time { color: var(--ink-2); font-size: 12px; }
+  .metric span, time { color: var(--ink-2); font-size: 12px; }
   .metric-sub { margin: 0; font-size: 13px; color: var(--ink-2); }
   .chart-wrap { width: 100%; min-width: 0; }
 
   .details { display: flex; flex-direction: column; gap: 20px; width: 100%; }
   .details > section { display: flex; flex-direction: column; width: 100%; min-width: 0; }
-  .rows { padding: 4px clamp(14px, 2vw, 20px); }
 
-  .row, .event {
+  .live-fleet-wrap {
+    container: hub-fleet / inline-size;
+    min-width: 0;
+  }
+  .live-table {
+    --fleet-cols: minmax(0, 1.05fr) minmax(0, 1.35fr) 128px 14px;
+    --fleet-gap: clamp(10px, 1.4cqi, 16px);
+    --fleet-px: clamp(14px, 1.5cqi, 18px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    min-width: 0;
+  }
+  .fleet-head-row {
+    display: grid;
+    grid-template-columns: var(--fleet-cols);
+    align-items: center;
+    column-gap: var(--fleet-gap);
+    width: 100%;
+    box-sizing: border-box;
+    padding: 9px var(--fleet-px) 8px;
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--ink-3);
+    user-select: none;
+    pointer-events: none;
+  }
+  .fleet-head-row > span { white-space: nowrap; }
+  .fleet-head-row .col-live-rate { text-align: right; }
+
+  .fleet-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .rows { padding: 4px clamp(14px, 2vw, 20px); }
+  .event {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
@@ -320,7 +361,7 @@
     padding: 12px 0;
     overflow-wrap: anywhere;
   }
-  button.row, button.event-btn {
+  button.event-btn {
     cursor: pointer;
     margin: 0 -10px;
     width: calc(100% + 20px);
@@ -328,39 +369,10 @@
     border-radius: 12px;
     transition: background-color 0.18s;
   }
-  button.row:hover, button.event-btn:hover { background: var(--glass-strong); }
-  button.row.offline { opacity: 0.78; }
+  button.event-btn:hover { background: var(--glass-strong); }
 
-  .identity-top { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
-  .identity b { display: inline-flex; align-items: center; gap: 7px; }
-  .identity b i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
-  .identity b i.on { background: var(--good); box-shadow: 0 0 6px color-mix(in srgb, var(--good) 58%, transparent); }
-  .identity b i.working { animation: pulse 2s ease-in-out infinite; }
-  @keyframes pulse {
-    0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 65%, transparent); }
-    50% { box-shadow: 0 0 0 5px transparent; }
-  }
-  .plat {
-    font-size: 11px;
-    color: var(--ink-3);
-    padding: 1px 7px;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--ink) 6%, transparent);
-  }
-  .identity { display: grid; gap: 3px; }
-  .readings { display: inline-flex; align-items: center; gap: 12px; text-align: end; }
-  .rate-col { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-  .rate-col b small { font-weight: 500; color: var(--ink-2); }
-  .mini-bar {
-    width: 72px;
-    height: 3px;
-    border-radius: 99px;
-    background: color-mix(in srgb, var(--ink) 12%, transparent);
-    overflow: hidden;
-  }
-  .mini-bar i { display: block; height: 100%; border-radius: 99px; background: var(--star); }
   .go { color: var(--ink-3); font-size: 18px; line-height: 1; transition: color 0.18s; }
-  button.row:hover .go, button.event-btn:hover .go { color: var(--ink); }
+  button.event-btn:hover .go { color: var(--ink); }
 
   .event-text { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
   .event-right { display: inline-flex; align-items: center; gap: 10px; flex: none; }
@@ -369,7 +381,7 @@
   .ev-dot.working { background: var(--star); }
   .ev-dot.offline { background: var(--warn); }
 
-  .row + .row, .event + .event { border-top: 1px solid var(--line-faint); }
+  .event + .event { border-top: 1px solid var(--line-faint); }
   .event time { white-space: nowrap; }
   .quiet-empty { margin: 0; padding: 18px 0; font-size: 12.5px; color: var(--ink-3); }
 </style>
