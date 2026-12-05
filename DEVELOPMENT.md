@@ -1407,7 +1407,7 @@ Hub 的链接里没有口令，加 manifest 没有网页版那种丢口令的问
 
 | 编号 | 状态 | 问题与验收 |
 | --- | --- | --- |
-| GITHUB-1 | 待处理 · P3 · 用户要求 | **网页版和 Hub 网页上没有通往项目 GitHub 的入口。** 宽屏在顶栏最右边加 GitHub 图标，窄屏在「显示」菜单最后一行加「在 GitHub 上查看 Starmeter」，Hub 访问密码登录页的品牌行也加一个。链接是项目仓库，新窗口打开，不带 Referer。验收见任务说明。 |
+| GITHUB-1 | 待复审（Gemini，2026-12-05，`f5e6ec8` / `e86ec2e` / `e215982`） | **网页版和 Hub 网页上没有通往项目 GitHub 的入口。** 已新增共享常量 `PROJECT_URL`（`app/ui/src/lib/project.ts`，并替换 `App.svelte`、`HubPage.svelte` 两处写死地址）、单色 Octicons 图标组件 `GitHubMark.svelte` 及 `en.ts` 词条（`f5e6ec8`）；宽屏（`barTier === 'wide'`）在 Hub（含实时页 `.share-slot` 后留位）与网页版顶栏最右侧加入 34px 圆形 GitHub 链接（18px 图标，外观菜单不重复），窄屏/中屏（`barTier !== 'wide'`）顶栏不放、收进「显示」菜单最末行（顶部分隔线 + 16px 图标 +「在 GitHub 上查看 Starmeter」+ `↗`），Hub 访问密码登录页 `.login-brand` 语言选择框左侧加入 28px GitHub 图标链接，均带 `target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"` 且手绘模式不套抖动滤镜（`e86ec2e`）；补充 `tests/hub.spec.ts` 与 `tests/phoneStage.spec.ts` 验收测试（`e215982`）。自测：`cd app && npm run check` 0 错误 0 警告、`npm run build` 通过、`cargo test -p starmeter-engine cli::english` 5/5 通过、`npx playwright test tests/hub.spec.ts tests/phoneStage.spec.ts tests/textFits.spec.ts` 122/122 全部通过，已人工查验 5 张 WebKit 2× 截图（Hub 宽屏、Hub 登录页、网页版宽屏、网页版与 Hub 390px 显示菜单）。**注：网页版和 Hub 的顶栏变了，README 和官网截图可能要重拍（请 Claude 转告网站会话）。** |
 
 ### 任务说明：顶栏加 GitHub 链接（交给 Gemini）
 
