@@ -452,22 +452,36 @@ test('all 11 device page states render accurately', async ({ page }) => {
   await expect(page.locator('.now-section canvas')).toHaveCount(0);
   await expect(page.locator('.now-section .sub-state')).toContainText('Hub 已关闭实时');
 
-  // 9. Never uploaded (`lastUsage = 0`, UX-25: no stuck fetching notice)
+  // 9. Never uploaded (`lastUsage = 0`, UX-25 & HUB-NAV-5: reason directly under 用量, no empty figures/trend/ranges/share)
   h.interval = 2;
   scenario.mode = 'never-uploaded';
   await page.goto('/#l=zh&device=dev-1');
   await expect(page.locator('.device-header .meta-line')).toContainText('还没上传过用量');
-  await expect(page.locator('.stats .note')).toContainText('这台设备还没上传过用量');
+  await expect(page.locator('.stats .usage-empty-card')).toContainText('这台设备还没上传过用量');
+  await expect(page.locator('.stats .hero-words')).toHaveCount(0);
+  await expect(page.locator('.stats .figures')).toHaveCount(0);
+  await expect(page.locator('.stats .trend')).toHaveCount(0);
+  await expect(page.locator('.stats .ranges')).toHaveCount(0);
+  await expect(page.locator('.share-btn')).toHaveCount(0);
   await expect(page.locator('footer.foot')).not.toContainText('正在获取最新数据…');
 
-  // 10. Stale (`fresh = false`, 5 days old) & Empty range (`这台设备在今天没有调用`)
+  // 10. Stale (`fresh = false`, 5 days old) & Empty range (`这台设备在今天没有调用`): HUB-NAV-5 keeps range pills, hides empty KPIs/trend/share
   scenario.mode = 'stale';
   await page.reload();
-  await expect(page.locator('.stats .note')).toContainText('这台设备 5 天前最后同步，今天的数据未计入');
+  await expect(page.locator('.stats .usage-empty-card')).toContainText('这台设备 5 天前最后同步，今天的数据未计入');
+  await expect(page.locator('.stats .hero-words')).toHaveCount(0);
+  await expect(page.locator('.stats .figures')).toHaveCount(0);
+  await expect(page.locator('.stats .trend')).toHaveCount(0);
+  await expect(page.locator('.stats .ranges')).toBeVisible();
+  await expect(page.locator('.share-btn')).toHaveCount(0);
 
   scenario.mode = 'empty-range';
   await page.reload();
-  await expect(page.locator('.stats .note')).toContainText('这台设备在今天没有调用');
+  await expect(page.locator('.stats .usage-empty-card')).toContainText('这台设备在今天没有调用');
+  await expect(page.locator('.stats .hero-words')).toHaveCount(0);
+  await expect(page.locator('.stats .figures')).toHaveCount(0);
+  await expect(page.locator('.stats .trend')).toHaveCount(0);
+  await expect(page.locator('.share-btn')).toHaveCount(0);
 
   // 11. Duplicate device name disambiguation + Missing device (`#device=ghost`)
   scenario.mode = 'dup';
@@ -771,3 +785,198 @@ for (const width of [320, 390, 768, 1240, 1440]) {
     }
   });
 }
+
+test('HUB-NAV-4: device share picture includes disambiguated deviceName while Home share picture stays unchanged', async ({ page }) => {
+  await hub(page, {
+    devices: (now, todayDay) => [
+      {
+        id: 'dev-a',
+        name: 'MacBook (a1b2c3)',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: now,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 2,
+        live: 'on',
+        today: { day: todayDay, tokens: 90_000, outputTokens: 1500, requests: 8, costUsd: 1.1 },
+      },
+      {
+        id: 'dev-b',
+        name: 'MacBook (d4e5f6)',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.42',
+        online: true,
+        lastSeen: now,
+        lastUsage: now,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 2,
+        live: 'on',
+        today: { day: todayDay, tokens: 40_000, outputTokens: 500, requests: 4, costUsd: 0.4 },
+      },
+    ],
+  });
+
+  // Device page share sheet & poster include `MacBook (a1b2c3)`.
+  await page.goto('/#l=zh&device=dev-a');
+  await expect(page.locator('.device-header h1')).toContainText('MacBook (a1b2c3)');
+  await page.locator('.share-btn').click();
+  await expect(page.locator('.share-page .title')).toContainText('MacBook (a1b2c3)');
+  await expect(page.locator('.share-page .sheet')).toHaveAttribute('data-device', 'MacBook (a1b2c3)');
+  await expect(page.locator('.share-page img')).toBeVisible();
+
+  // Verify poster model & rendered PNG difference between device share and Home (all-devices) share.
+  const posterCheck = await page.evaluate(async () => {
+    const { poster } = await import('/src/lib/sharePoster.ts');
+    const { renderPicture } = await import('/src/lib/share.ts');
+    const resAll = await fetch('/api/v1/snapshot?range=today&group=tool');
+    const snapAll = await resAll.json();
+    const resDev = await fetch('/api/v1/snapshot?range=today&group=tool&device=dev-a');
+    const snapDev = await resDev.json();
+    const pAll = await poster(snapAll.dashboard, '#fff');
+    const pDev = await poster(snapDev.dashboard, '#fff');
+    const proj = { name: 'Starmeter', url: 'https://github.com/timecatbit/starmeter' };
+    const picAll = await renderPicture('card', snapAll.dashboard, proj, true, 3);
+    const picDev = await renderPicture('card', snapDev.dashboard, proj, true, 3);
+    const bytesEqual = !!picAll && !!picDev
+      && picAll.png.length === picDev.png.length
+      && picAll.png.every((b: number, i: number) => b === picDev.png[i]);
+    return {
+      allLabel: pAll.costLabel,
+      allDevice: pAll.deviceName ?? '',
+      devLabel: pDev.costLabel,
+      devDevice: pDev.deviceName ?? '',
+      bytesEqual,
+    };
+  });
+  expect(posterCheck.allDevice).toBe('');
+  expect(posterCheck.allLabel).not.toContain('MacBook');
+  expect(posterCheck.devDevice).toBe('MacBook (a1b2c3)');
+  expect(posterCheck.devLabel).toContain('MacBook (a1b2c3)');
+  expect(posterCheck.bytesEqual).toBe(false);
+
+  // Home share sheet stays unchanged (no device badge).
+  await page.locator('.share-page .back button').click();
+  await page.locator('.device-header .back-btn').click();
+  await expect(page.locator('.machine')).toHaveCount(2);
+  await page.locator('.share-btn').click();
+  await expect(page.locator('.share-page .sheet')).toHaveAttribute('data-device', '');
+  await expect(page.locator('.share-page .title')).not.toContainText('MacBook');
+});
+
+test('HUB-TEST-1: returning to Home before a slow device snapshot arrives restores the cached Home chart cleanly', async ({ page }) => {
+  await hub(page);
+  await page.goto('/#l=en');
+  const chart = page.locator('.trend-chart .chart svg');
+  await expect(chart).toBeVisible();
+
+  const deviceRequest = page.waitForRequest((req) => {
+    const url = new URL(req.url());
+    return url.pathname === '/api/v1/snapshot' && url.searchParams.has('device');
+  });
+  let release!: () => void;
+  const hold = new Promise<void>((r) => { release = r; });
+  await page.route('**/api/v1/snapshot?**', async (route) => {
+    if (!new URL(route.request().url()).searchParams.has('device')) return route.fallback();
+    await hold;
+    await route.abort().catch(() => {});
+  });
+  try {
+    await page.locator('.machine').first().click();
+    await deviceRequest;
+    await page.locator('.device-header .back-btn').click();
+    await expect(chart).toBeVisible();
+    await expect(page.locator('.share-btn')).toBeVisible();
+  } finally {
+    release();
+  }
+});
+
+test('HUB-TEST-1: desktop two-column bottom edges stay aligned across 1, 3, 6, and 10 tools and after expanding cards', async ({ page }) => {
+  const toolCounts = { count: 1 };
+  const templateProviders = demo.dashboards.today.providers;
+  await hub(page, {
+    dashboardOverride: () => ({
+      providers: Array.from({ length: toolCounts.count }, (_, i) => {
+        const base = templateProviders[i % templateProviders.length];
+        return {
+          ...base,
+          id: i < templateProviders.length ? base.id : `extra-${i}`,
+          name: i < templateProviders.length ? base.name : `Tool ${i + 1}`,
+          tokens: Math.max(1000, base.tokens - i * 100),
+          cost: Math.max(0.1, (base.cost ?? 1) - i * 0.05),
+          available: true,
+          summaryIncluded: true,
+        };
+      }),
+    }),
+  });
+  await page.setViewportSize({ width: 1280, height: 860 });
+
+  for (const count of [1, 3, 6, 10]) {
+    toolCounts.count = count;
+    for (const hash of ['/#l=zh', '/#l=zh&device=Desktop']) {
+      await page.goto(hash);
+      await page.reload();
+      await expect(page.locator('.stats-b .card')).toHaveCount(count);
+      await expect.poll(async () => page.evaluate(() => {
+        const a = document.querySelector('.stats-a')!.getBoundingClientRect();
+        const b = document.querySelector('.stats-b')!.getBoundingClientRect();
+        return Math.abs(a.bottom - b.bottom);
+      })).toBeLessThanOrEqual(4);
+
+      // Expanding a tool card stays inside viewport without horizontal overflow.
+      await page.locator('.stats-b .card .head').first().click();
+      await expect(page.locator('.stats-b .card.open')).toHaveCount(1);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(overflow, `card expand overflow count=${count} ${hash}`).toBeLessThanOrEqual(1);
+    }
+  }
+});
+
+test('HUB-TEST-1: password auth, disabled live, dark default, and look switcher work across zh/zh-Hant/en and narrow/wide viewports', async ({ page }) => {
+  const h = await hub(page);
+  h.password = true;
+  h.interval = 0;
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#l=zh');
+  // Login screen shown when Hub requires password.
+  await expect(page.locator('.login input[type="password"]')).toBeVisible();
+  await page.locator('.login input[type="password"]').fill('test-password');
+  await page.locator('.login button').click();
+
+  // Default Hub look is dark; Live tab hidden because liveInterval === 0.
+  await expect(page.locator('.hub.night')).toBeVisible();
+  await expect(page.locator('nav button')).toHaveCount(1);
+  await expect(page.locator('.machine')).toHaveCount(3);
+
+  // Switch looks via toolbar menu (dark -> light -> sketch -> dark) across languages and widths.
+  for (const [width, langKey, lightLabel, sketchLabel, darkLabel] of [
+    [390, 'zh', '浅色', '手绘', '深色'],
+    [768, 'zh-Hant', '淺色', '手繪', '深色'],
+    [1280, 'en', 'Light', 'Sketch', 'Dark'],
+  ] as const) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.locator('.language select').selectOption(langKey);
+    await page.locator('.look-btn').click();
+    await page.locator('.look-choice', { hasText: lightLabel }).click();
+    await expect(page.locator('.stage.light')).toBeVisible();
+    await page.locator('.look-choice', { hasText: sketchLabel }).click();
+    await expect(page.locator('.stage.sketch')).toBeVisible();
+    await page.locator('.look-choice', { hasText: darkLabel }).click();
+    await expect(page.locator('.hub.night')).toBeVisible();
+    await page.keyboard.press('Escape');
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, `auth+look overflow ${width} ${langKey}`).toBeLessThanOrEqual(1);
+  }
+});
