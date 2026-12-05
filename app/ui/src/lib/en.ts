@@ -22,6 +22,8 @@ export const phrases: Record<string, string> = {
   '{name}，{status}，今天 {cost}，{tokens}': '{name}, {status}, today {cost}, {tokens}',
   '{name}，{status}，{range} {cost}，{tokens}': '{name}, {status}, {range} {cost}, {tokens}',
   '{name}，{status}': '{name}, {status}',
+  '在 GitHub 上查看 Starmeter': 'View Starmeter on GitHub',
+  '在 GitHub 上查看 Starmeter（新窗口打开）': 'View Starmeter on GitHub (opens in a new window)',
   '最后读到 {time}': 'Last read {time}',
   '这台设备的数据过期，未计入': 'Data on this device is outdated and excluded',
   '正在用 {tools}': 'Using {tools}',

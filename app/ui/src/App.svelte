@@ -16,6 +16,7 @@
   import { chooseStyle, followStyle, restoreStyle, style } from './lib/style.svelte';
   import { applyStageTheme, stageLook } from './lib/stageLook.svelte';
   import { phone, phoneStatus } from './lib/phone.svelte';
+  import { PROJECT_URL } from './lib/project';
   import { keepTheme, keptTheme, paintEdges } from './lib/edges';
   import { chooseShortcut, restoreShortcut, shortcut } from './lib/shortcut.svelte';
   import { composing, grabWindow, panel, watchTyping } from './lib/ui.svelte';
@@ -1022,7 +1023,7 @@
       {#if phoneOpen}
         <PhonePage {hub} busy={busyNow} onentry={open} onleave={leavePage} onback={back} onheight={(h) => (wanted.phone = h)} />
       {:else if sharing && snapshot?.dashboard}
-        <SharePage dashboard={snapshot.dashboard} project={snapshot.project ?? { name: 'Starmeter', url: 'https://github.com/timecatbit/starmeter' }}
+        <SharePage dashboard={snapshot.dashboard} project={snapshot.project ?? { name: 'Starmeter', url: PROJECT_URL }}
           {rangeOptions} onrange={perform} onback={back} onheight={(h) => (wanted.share = h)} />
       {:else if toolId && tool && snapshot?.dashboard}
         <ToolPage p={tool} dashboard={snapshot.dashboard} busy={busyNow} bind:scrollTop={toolScroll} onback={back}
