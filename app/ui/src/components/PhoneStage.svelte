@@ -35,7 +35,7 @@
   import { currency, grouped, summaryPart, tokens } from '../lib/format';
   import { summaryProviders } from '../lib/chart';
   import { usageShare } from '../lib/detail';
-  import { t } from '../lib/i18n.svelte';
+  import { language, NAMES, t } from '../lib/i18n.svelte';
   import { rateText } from '../lib/live';
   import { closeList, listOpen, openList, sessionOpen, toggleSession } from '../lib/expanded.svelte';
   import { panel } from '../lib/ui.svelte';
@@ -44,6 +44,7 @@
   import { style } from '../lib/style.svelte';
   import { setStageDrift, setStageTheme, stageLook } from '../lib/stageLook.svelte';
   import type { Dashboard, Entry } from '../lib/types';
+  import AppIcon from './AppIcon.svelte';
   import Icon from './Icon.svelte';
   import StageActivity from './StageActivity.svelte';
   import StageCard from './StageCard.svelte';
@@ -63,8 +64,17 @@
     /** A remote dashboard (Starmeter Hub) supplies its own toolbar, live/fleet panels and footer while sharing the
      *  exact same starry sky, responsive two-column frame, aligned range/group pills, trend, cards and plans. */
     sections?: {
-      toolbar: Snippet;
+      toolbar?: Snippet;
+      hubBar?: {
+        nav: Snippet;
+        statusText: string;
+        statusTone: 'ok' | 'idle' | 'bad';
+        canShare: boolean;
+        showCollapsedBanner: boolean;
+        onlanguage: (next: string) => void;
+      };
       top?: Snippet;
+      deviceHeader?: Snippet;
       statsHead?: Snippet;
       fleet?: Snippet;
       headline?: Snippet;
@@ -237,6 +247,14 @@
   let lookBtn: HTMLButtonElement | undefined = $state();
   let lookMenuEl: HTMLDivElement | undefined = $state();
   let lookPos = $state<{ top: number; left: number } | null>(null);
+  let barWidth = $state(typeof window === 'undefined' ? 1200 : window.innerWidth);
+  const barTier = $derived<'wide' | 'mid' | 'narrow'>(barWidth >= 760 ? 'wide' : barWidth >= 440 ? 'mid' : 'narrow');
+  let prevBarTier: 'wide' | 'mid' | 'narrow' | null = null;
+  $effect(() => {
+    const tier = barTier;
+    if (prevBarTier !== null && prevBarTier !== tier) lookOpen = false;
+    prevBarTier = tier;
+  });
   function positionLookMenu() {
     if (!lookBtn) return;
     const btn = lookBtn.getBoundingClientRect();
@@ -641,11 +659,6 @@
   const sessionsListed = $derived(everySession ? sessionRows : sessionRows.slice(0, SHOWN));
   const sessionNotes = $derived(activeSessions?.children.filter((c) => c.statusLight === undefined && !c.separator && c.checked === undefined && !c.action) ?? []);
 
-  // MARK: The star
-
-  /** The menu bar's star, its dots by their distance from the middle: they ripple out from it while a range is read. */
-  const DOTS: [number, number, number][] = [[12, 2.67, 1.58], [7.33, 7.33, 0.95], [12, 7.33, 2.15], [16.67, 7.33, 0.95], [2.67, 12, 1.58], [7.33, 12, 2.15],
-    [12, 12, 2.15], [16.67, 12, 2.15], [21.33, 12, 1.58], [7.33, 16.67, 0.95], [12, 16.67, 2.15], [16.67, 16.67, 0.95], [12, 21.33, 1.58]];
   /** A few stars in the sky, placed the same on every phone. */
   const STARS = Array.from({ length: 14 }, (_, i) => {
     const r = (n: number) => { const x = Math.sin(i * 12.9898 + n * 78.233) * 43758.5453; return x - Math.floor(x); };
@@ -689,13 +702,148 @@
   {/if}
   <div class="scroll" bind:this={scroller} {onscroll}>
     <div class="frame">
-      <header class="bar" class:raised={!wide && raised}>
+      <header class="bar" class:raised={!wide && raised} bind:clientWidth={barWidth} data-tier={sections?.hubBar ? barTier : undefined}>
+        {#if sections?.hubBar}
+          {@const hb = sections.hubBar}
+          <span class="brand hub-brand">
+            <AppIcon size={desk ? 34 : 28} reading={reading} class="mark" />
+            {#if barTier !== 'narrow'}
+              <span class="hub-word">Starmeter</span>
+            {/if}
+            <span
+              class="mode-badge"
+              class:with-dot={barTier !== 'wide'}
+              class:bad={hb.statusTone === 'bad'}
+              title={barTier !== 'wide' ? hb.statusText : undefined}
+              aria-label={barTier !== 'wide' ? hb.statusText : undefined}
+            >
+              {#if barTier !== 'wide'}
+                <i class="badge-dot {hb.statusTone}" aria-hidden="true"></i>
+              {/if}
+              Hub
+            </span>
+          </span>
+          <div class="hub-bar-right">
+            {@render hb.nav()}
+            {#if barTier === 'wide'}
+              <span class="hub-health" class:bad={hb.statusTone === 'bad'} role="status">
+                <i class="health-dot {hb.statusTone}" aria-hidden="true"></i>
+                <span>{hb.statusText}</span>
+              </span>
+              <label class="hub-lang" title={t('切换语言')}>
+                {language.current === 'en' ? 'EN' : language.current === 'zh-Hant' ? '繁' : '中'}
+                <select aria-label={t('切换语言')} value={language.current} onchange={(e) => hb.onlanguage(e.currentTarget.value)}>
+                  {#each Object.entries(NAMES) as [key, name]}<option value={key}>{name}</option>{/each}
+                </select>
+              </label>
+            {/if}
+            <div class="look-wrap" bind:this={lookWrap}>
+              <button
+                type="button"
+                class="look-btn hub-icon-btn"
+                class:open={lookOpen}
+                bind:this={lookBtn}
+                aria-label={barTier === 'wide' ? t('外观') : t('显示')}
+                title={barTier === 'wide' ? t('外观') : t('显示')}
+                aria-expanded={lookOpen}
+                aria-haspopup="dialog"
+                onclick={() => (lookOpen = !lookOpen)}
+              >
+                {#if barTier === 'wide'}
+                  <svg width="17" height="17" viewBox="0 0 20 20" class:light={!panel.dark && !sketch} aria-hidden="true">
+                    <circle cx="10" cy="10" r="6.5" />
+                    <path d="M10 3.5a6.5 6.5 0 0 1 0 13Z" />
+                  </svg>
+                {:else}
+                  <svg class="sliders-svg" width="17" height="17" viewBox="0 0 20 20" aria-hidden="true">
+                    <path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13" />
+                    <circle cx="7" cy="5.5" r="1.7" />
+                    <circle cx="13" cy="10" r="1.7" />
+                    <circle cx="8.5" cy="14.5" r="1.7" />
+                  </svg>
+                {/if}
+              </button>
+              {#if lookOpen}
+                <div
+                  class="look-menu"
+                  class:display-menu={barTier !== 'wide'}
+                  bind:this={lookMenuEl}
+                  role="dialog"
+                  aria-label={barTier === 'wide' ? t('外观') : t('显示')}
+                  style:top={lookPos ? `${lookPos.top}px` : undefined}
+                  style:left={lookPos ? `${lookPos.left}px` : undefined}
+                >
+                  <div class="look-row" role="radiogroup" aria-label={t('主题')}>
+                    <div class="look-head">
+                      <span class="look-label">{t('主题')}</span>
+                    </div>
+                    <div class="look-choices">
+                      {#each [['dark', '深色'], ['light', '浅色'], ['sketch', '手绘']] as const as [key, label] (key)}
+                        <button type="button" class="look-choice" role="radio"
+                          aria-checked={activeTheme === key}
+                          onclick={() => setStageTheme(key)}>{t(label)}</button>
+                      {/each}
+                    </div>
+                  </div>
+                  <div class="look-row look-toggle-row">
+                    <span class="look-label">{t('漂浮物')}</span>
+                    <button type="button" class="look-switch" class:on={stageLook.drift} role="switch"
+                      aria-checked={stageLook.drift} aria-label={t('漂浮物')}
+                      onclick={() => setStageDrift(!stageLook.drift)}>
+                      <span></span>
+                    </button>
+                  </div>
+                  {#if barTier !== 'wide' || !lockable}
+                    <div class="look-row look-awake-row">
+                      {#if lockable}
+                        <div class="look-toggle-inner">
+                          <span class="look-label">{t('保持亮屏')}</span>
+                          <button type="button" class="look-switch" class:on={awake} role="switch"
+                            aria-checked={awake} aria-label={t('保持亮屏')}
+                            onclick={() => holdScreen(!awake)}>
+                            <span></span>
+                          </button>
+                        </div>
+                      {:else}
+                        <span class="look-label">{t('保持亮屏')}</span>
+                        <p class="look-note">{unoffered()}</p>
+                      {/if}
+                    </div>
+                  {/if}
+                  {#if barTier !== 'wide'}
+                    <div class="look-row look-lang-row" role="radiogroup" aria-label="语言 · Language">
+                      <span class="look-label">语言 · Language</span>
+                      <div class="look-choices lang-choices">
+                        {#each Object.entries(NAMES) as [key, name] (key)}
+                          <button type="button" class="look-choice" role="radio"
+                            aria-checked={language.current === key}
+                            onclick={() => hb.onlanguage(key)}>{name}</button>
+                        {/each}
+                      </div>
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+            {#if barTier === 'wide' && lockable}
+              <button class="awake hub-icon-btn" class:on={awake} aria-pressed={awake} aria-label={t('保持亮屏')}
+                title={awake ? t('屏幕保持常亮，点按恢复自动锁屏') : t('保持亮屏：屏幕不自动锁定')}
+                onclick={() => holdScreen(!awake)}>
+                <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4" /><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" /></svg>
+              </button>
+            {/if}
+            {#if hb.canShare}
+              <button class="share hub-icon-btn share-btn" type="button" onclick={onshare} aria-label={t('分享用量图')}>
+                <Icon name="square.and.arrow.up" size={18} />
+              </button>
+            {:else}
+              <span class="share-slot" aria-hidden="true"></span>
+            {/if}
+          </div>
+          {#if notice}{#key notice.at}<p class="notice" class:long={notice.long} role="status">{notice.text}</p>{/key}{/if}
+        {:else}
         <span class="brand">
-          <svg class="mark" class:reading={reading || live.trouble} viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
-            {#each DOTS as [cx, cy, r], i (i)}
-              <circle {cx} {cy} {r} style:--d={Math.hypot(cx - 12, cy - 12) / 4.67} />
-            {/each}
-          </svg>
+          <AppIcon size={desk ? 34 : 28} reading={reading || live.trouble} class="mark" />
           <span class="titles">
             <span class="word" class:away={!sections && headlineAway && !!compact}>
               <span>Starmeter</span><span class="mode-badge">{sections ? 'Hub' : t('单机')}</span>
@@ -748,19 +896,33 @@
           {/if}
         </div>
         {#if notice}{#key notice.at}<p class="notice" class:long={notice.long} role="status">{notice.text}</p>{/key}{/if}
-        {#if sections}{@render sections.toolbar()}{:else}
+        {#if sections?.toolbar}{@render sections.toolbar()}{:else}
         <span class="live" class:trouble={live.trouble || !!problem} title={problem ?? ''}>
           {#key live.version}<span class="live-dot" aria-hidden="true"></span>{/key}
           <span class="num">{live.trouble ? t('连不上电脑') : working ? t('实时') : lastRead}</span>
         </span>
         <button class="share" onclick={onshare} aria-label={t('分享用量图')}><Icon name="square.and.arrow.up" size={18} /></button>
         {/if}
+        {/if}
       </header>
+
+      {#if sections?.hubBar && barTier !== 'wide' && sections.hubBar.statusTone === 'bad' && sections.hubBar.showCollapsedBanner}
+        <div class="hub-offline-bar" role="status">
+          <i aria-hidden="true"></i>
+          <span>{sections.hubBar.statusText}</span>
+        </div>
+      {/if}
 
       {#if sections?.top}
         <section class="hub-top" bind:this={headline}>{@render sections.top()}</section>
       {/if}
-      {#if !sections || sections.headline}
+      {#if sections?.deviceHeader && sections?.headline}
+        <section class="hub-device-pair">
+          <div class="device-head-col" bind:this={headline}>{@render sections.deviceHeader()}</div>
+          <div class="device-now-col">{@render sections.headline()}</div>
+        </section>
+      {/if}
+      {#if !sections || (sections.headline && !sections.deviceHeader)}
         <section class="lead" style:--big="{big}px">
           <div class="monitor-box" bind:this={headline}>
             {#if sections?.headline}{@render sections.headline()}{:else}
@@ -1222,8 +1384,35 @@
   .desk .stats { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: var(--columns); column-gap: 28px; align-items: stretch; margin-top: 22px; }
   .hub-mode.narrow .frame { max-width: 960px; box-sizing: border-box; }
   .hub-mode.narrow .rest { margin-top: 8px; }
+  .hub-offline-bar {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-top: 6px;
+    padding: 8px 14px;
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--warn) 14%, var(--glass));
+    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--warn) 45%, var(--glass-edge));
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--warn);
+  }
+  .hub-offline-bar i { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); flex: none; }
+  .desk .hub-offline-bar { grid-column: 1 / -1; }
   .hub-top { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin-top: 6px; }
   .desk .hub-top { grid-column: 1 / -1; margin-bottom: 14px; }
+  .hub-device-pair { display: flex; flex-direction: column; gap: 16px; min-width: 0; margin-top: 6px; }
+  .device-head-col, .device-now-col { display: flex; flex-direction: column; min-width: 0; }
+  .desk .hub-device-pair {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: var(--columns);
+    column-gap: 28px;
+    align-items: stretch;
+    margin-top: 10px;
+  }
+  .desk .device-head-col > :global(*),
+  .desk .device-now-col > :global(*) { flex: 1; display: flex; flex-direction: column; }
   .hub-fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
   .desk .hub-fleet { grid-column: 1 / -1; margin-top: 10px; }
   .desk .stats.history-full, .desk .stats.empty-only { display: block; }
@@ -1293,28 +1482,70 @@
   .side .bar { position: relative; margin: 0; padding: 0; height: 50px; }
   .brand { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
   .desk .brand { gap: 12px; }
-  .mark { flex: none; width: 26px; height: 26px; fill: var(--ink); filter: drop-shadow(0 0 6px var(--halo)); }
-  .side .mark { width: 24px; height: 24px; }
-  .desk .mark { width: 32px; height: 32px; }
-  .mark circle { transform-box: fill-box; transform-origin: center; }
-  .mark.reading circle { animation: ripple 1.25s ease-in-out infinite; animation-delay: calc(var(--d) * 0.13s); }
-  @keyframes ripple {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    40% { opacity: 0.25; transform: scale(0.55); }
+  .brand.hub-brand { flex: 0 0 auto; gap: 8px; overflow: visible; }
+  .desk .brand.hub-brand { gap: 10px; }
+  .hub-word { font-size: 19px; font-weight: 600; letter-spacing: -0.015em; white-space: nowrap; color: var(--ink); line-height: 1.2; }
+  .desk .hub-word { font-size: 23px; font-weight: 700; letter-spacing: -0.02em; }
+  .hub-bar-right {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
   }
-  .titles { position: relative; flex: 1; min-width: 0; height: 26px; overflow: hidden; }
-  .side .titles { height: 24px; }
-  .desk .titles { height: 32px; }
+  .bar[data-tier='narrow'] { gap: 6px; padding-left: 14px; padding-right: 14px; }
+  .bar[data-tier='narrow'] .brand.hub-brand { gap: 6px; }
+  .bar[data-tier='narrow'] .hub-bar-right { gap: 6px; }
+  .hub-health {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 128px;
+    color: var(--ink-2);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .hub-health.bad { color: var(--warn); min-width: 0; }
+  .health-dot, .badge-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
+  .badge-dot { width: 6px; height: 6px; }
+  .health-dot.ok, .badge-dot.ok { background: var(--good); box-shadow: 0 0 7px color-mix(in srgb, var(--good) 58%, transparent); }
+  .health-dot.bad, .badge-dot.bad { background: var(--warn); box-shadow: none; }
+  .hub-lang {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    padding: 0 10px;
+    box-sizing: border-box;
+    background: var(--glass);
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+    border-radius: 99px;
+    font-weight: 600;
+    font-size: 12px;
+    color: var(--ink);
+    cursor: pointer;
+    flex: none;
+  }
+  .hub-lang select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+  .hub-lang:focus-within { outline: 2px solid var(--star); outline-offset: 2px; }
+  .mode-badge.with-dot { gap: 5px; }
+  .mode-badge.bad { color: var(--warn); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 55%, var(--line)); }
+  .share-slot { width: 34px; height: 34px; flex: none; pointer-events: none; }
+  .titles { position: relative; flex: 1; min-width: 0; height: 28px; overflow: hidden; }
+  .side .titles { height: 26px; }
+  .desk .titles { height: 34px; }
   .word, .compact {
     position: absolute;
     left: 0;
     top: 0;
-    line-height: 26px;
+    line-height: 28px;
     white-space: nowrap;
     transition: transform 0.4s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s;
   }
-  .side .word, .side .compact { line-height: 24px; }
-  .desk .word, .desk .compact { line-height: 32px; }
+  .side .word, .side .compact { line-height: 26px; }
+  .desk .word, .desk .compact { line-height: 34px; }
   .word { display: inline-flex; align-items: center; gap: 8px; font-size: 20px; font-weight: 600; letter-spacing: -0.015em; }
   .side .word { font-size: 19px; }
   .desk .word { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
@@ -1332,20 +1563,10 @@
     color: var(--ink-2);
     background: var(--glass);
     box-shadow: inset 0 0 0 1px var(--line);
+    white-space: nowrap;
+    flex: none;
   }
   .desk .mode-badge { padding: 2px 8px; font-size: 11.5px; }
-  @media (max-width: 375px) {
-    .bar { gap: 4px; padding-left: 14px; padding-right: 14px; }
-    .brand { gap: 6px; }
-    .mark { width: 22px; height: 22px; }
-    .word { font-size: 17px; gap: 5px; }
-    .compact { font-size: 15px; }
-    .live { gap: 4px; font-size: 11.5px; }
-    .awake, .look-btn, .share { width: 28px; height: 28px; }
-  }
-  @media (max-width: 360px) {
-    .mode-badge, .compact-range { display: none; }
-  }
   .word.away { transform: translateY(-100%); opacity: 0; }
   /* The figure whole; the word after it (正在工作, the range) gives way with an ellipsis on a narrow bar. */
   .compact { display: flex; align-items: baseline; max-width: 100%; font-family: var(--rounded); font-size: var(--fig-m); font-weight: 600; transform: translateY(100%); opacity: 0; }
@@ -1369,16 +1590,25 @@
     cursor: pointer;
     transition: background-color 0.2s, transform 0.2s, color 0.2s;
   }
+  .hub-icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+  .share.hub-icon-btn { margin-right: 0; }
   .look-wrap { position: relative; flex: none; }
-  .look-btn svg { fill: none; stroke: currentColor; stroke-width: 1.5; transition: transform 0.25s ease; }
-  .look-btn svg path { fill: currentColor; stroke: none; }
+  .look-btn svg:not(.sliders-svg) { fill: none; stroke: currentColor; stroke-width: 1.5; transition: transform 0.25s ease; }
+  .look-btn svg:not(.sliders-svg) path { fill: currentColor; stroke: none; }
   .look-btn svg.light { transform: rotate(180deg); }
   .look-btn.open { background: var(--glass-strong); }
+  .look-btn .sliders-svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+  .look-btn .sliders-svg circle { fill: var(--sky-top); stroke: currentColor; stroke-width: 1.5; }
   .look-menu {
     position: fixed;
     z-index: 40;
     min-width: 224px;
     max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 76px);
+    overflow-y: auto;
     box-sizing: border-box;
     padding: 12px 14px;
     border-radius: 18px;
@@ -1390,6 +1620,26 @@
     flex-direction: column;
     gap: 12px;
     color: var(--ink);
+  }
+  .look-menu.display-menu { min-width: min(268px, calc(100vw - 16px)); }
+  .look-awake-row, .look-lang-row { padding-top: 8px; border-top: 1px solid var(--line-faint); }
+  .look-toggle-inner { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .look-note { margin: 0; font-size: 11px; line-height: 1.45; color: var(--ink-3); }
+  .lang-choices .look-choice { font-size: 11.5px; padding: 0 6px; }
+  /* HUB-DISP-5: placed after base 36px icon button rule so narrow single-device phone screens shrink icons cleanly. */
+  @media (max-width: 375px) {
+    .stage:not(.hub-mode) .bar { gap: 4px; padding-left: 14px; padding-right: 14px; }
+    .stage:not(.hub-mode) .brand { gap: 6px; }
+    .stage:not(.hub-mode) .word { font-size: 17px; gap: 5px; }
+    .stage:not(.hub-mode) .compact { font-size: 15px; }
+    .stage:not(.hub-mode) .live { gap: 4px; font-size: 11.5px; }
+    .stage:not(.hub-mode) .awake,
+    .stage:not(.hub-mode) .look-btn,
+    .stage:not(.hub-mode) .share { width: 28px; height: 28px; }
+  }
+  @media (max-width: 360px) {
+    .stage:not(.hub-mode) .mode-badge,
+    .stage:not(.hub-mode) .compact-range { display: none; }
   }
   .look-row { display: flex; flex-direction: column; gap: 7px; }
   .look-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

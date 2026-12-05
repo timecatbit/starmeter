@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { HubReader, type HubRoute } from '../lib/hubStatus.svelte';
-  import { acceptHashToken, clearHubToken, deleteHubDevice, hasHubToken, setHubToken } from '../lib/hubBackend';
+  import { acceptHashToken, applyHubEntryTimes, clearHubToken, deleteHubDevice, hasHubToken, prepareHubSnapshot, setHubToken } from '../lib/hubBackend';
   import { language, chooseLanguage, NAMES, localize, shown, t } from '../lib/i18n.svelte';
   import { paintEdges } from '../lib/edges';
   import { applyStageTheme, stageLook } from '../lib/stageLook.svelte';
   import { panel } from '../lib/ui.svelte';
   import PhoneStage from './PhoneStage.svelte';
-  import mark from '../../../../assets/starmeter-mark.svg?url';
   import type { Dashboard } from '../lib/types';
+  import AppIcon from './AppIcon.svelte';
   import HubDevices from './HubDevices.svelte';
   import HubDeviceHeader from './HubDeviceHeader.svelte';
   import HubDeviceNow from './HubDeviceNow.svelte';
@@ -32,10 +32,13 @@
   let confirmRemove = $state(false), removing = $state(false);
   let notice = $state<{ text: string; at: number } | null>(null);
 
-  const snap = $derived(reader.snapshot ? localize(reader.snapshot) : null);
+  const snap = $derived(reader.snapshot ? localize(prepareHubSnapshot(reader.snapshot)) : null);
   const data = $derived(snap?.dashboard);
   const rangeOptions = $derived(reader.rangeOptions.map((o) => ({ ...o, label: shown(o.label), checked: o.action?.[1] === range })));
   const status = $derived(reader.status);
+  const hubEntries = $derived(
+    snap ? applyHubEntryTimes(snap.entries, status?.now ?? Date.now() / 1000, language.current) : [],
+  );
   const machines = $derived(status?.devices ?? []);
   const selected = $derived(route === 'device' ? machines.find((d) => d.id === deviceId) : undefined);
   const displayName = $derived(selected ? (data?.deviceScope === selected.id && data.deviceName ? data.deviceName : selected.name) : '');
@@ -304,10 +307,25 @@
       ? { ...data, deviceScope: selected.id, deviceName: displayName }
       : data,
   );
+  const hubStatusTone = $derived<'ok' | 'idle' | 'bad'>(
+    reader.trouble || reader.statsTrouble
+      ? 'bad'
+      : !status
+        ? 'idle'
+        : route === 'device' || onlineCount > 0
+          ? 'ok'
+          : 'idle',
+  );
+  const hubStatusText = $derived.by(() => {
+    if (reader.trouble || reader.statsTrouble) return t('连不上 Hub · 正在重试');
+    if (!status) return t('正在获取最新数据…');
+    if (route === 'device') return t('Hub 已连接');
+    return `Hub · ${onlineCount}/${machines.length} ${t('在线')}`;
+  });
 </script>
 
-{#snippet toolbar()}
-  <nav aria-label="Starmeter Hub">
+{#snippet hubNav()}
+  <nav class="hub-nav" aria-label="Starmeter Hub">
     <button
       type="button"
       aria-pressed={route === 'home' || (route === 'device' && from === 'home')}
@@ -321,29 +339,6 @@
       >{t('实时')}</button>
     {/if}
   </nav>
-  {#if status}
-    <span class="health" class:bad={reader.trouble || reader.statsTrouble} role="status">
-      <i class:on={!reader.trouble && !reader.statsTrouble && (route === 'device' || onlineCount > 0)}></i>
-      {#if reader.trouble || reader.statsTrouble}
-        {t('连不上 Hub · 正在重试')}
-      {:else if route === 'device'}
-        {t('Hub 已连接')}
-      {:else}
-        Hub · {onlineCount}/{machines.length} {t('在线')}
-      {/if}
-    </span>
-  {/if}
-  <label class="language" title={t('切换语言')}>
-    {language.current === 'en' ? 'EN' : language.current === 'zh-Hant' ? '繁' : '中'}
-    <select aria-label={t('切换语言')} value={language.current} onchange={(e) => lang(e.currentTarget.value)}>
-      {#each Object.entries(NAMES) as [key, name]}<option value={key}>{name}</option>{/each}
-    </select>
-  </label>
-  {#if canShare}
-    <button class="icon share-btn" type="button" onclick={() => (sharing = true)} aria-label={t('分享用量图')}>
-      <Icon name="square.and.arrow.up" size={18} />
-    </button>
-  {/if}
 {/snippet}
 
 {#snippet topBanner()}
@@ -364,7 +359,11 @@
       </button>
       <p class="unavailable">{t('找不到这台设备，可能已被移除')}</p>
     </div>
-  {:else if route === 'device' && selected}
+  {/if}
+{/snippet}
+
+{#snippet deviceHeader()}
+  {#if status && selected}
     <div class="selected-top">
       <HubDeviceHeader
         device={selected}
@@ -467,7 +466,7 @@
     <div class="login-backdrop">
       <form class="login" onsubmit={(e) => { e.preventDefault(); if (password.trim()) resetAuth(password.trim()); }}>
         <div class="login-brand">
-          <span><img src={mark} alt="" width="24" height="24" />Starmeter Hub</span>
+          <span><AppIcon size={32} />Starmeter Hub</span>
           <select aria-label={t('切换语言')} value={language.current} onchange={(e) => lang(e.currentTarget.value)}>
             {#each Object.entries(NAMES) as [key, name]}<option value={key}>{name}</option>{/each}
           </select>
@@ -494,14 +493,21 @@
     <PhoneStage
       data={data ?? waiting}
       {rangeOptions}
-      entries={snap?.entries ?? []}
+      entries={hubEntries}
       material={snap?.appearance ?? 'frosted'}
       grouping={group}
       reading={!!data && displayedRange !== range}
       regrouping={!!data?.grouping && data.grouping !== group}
       sections={route === 'live'
         ? {
-            toolbar,
+            hubBar: {
+              nav: hubNav,
+              statusText: hubStatusText,
+              statusTone: hubStatusTone,
+              canShare: false,
+              showCollapsedBanner: !!status,
+              onlanguage: lang,
+            },
             top: !status || !!notice ? topBanner : undefined,
             headline: status ? liveHeadline : undefined,
             activity: status ? liveActivity : undefined,
@@ -515,8 +521,16 @@
           }
         : route === 'device'
           ? {
-              toolbar,
-              top: topBanner,
+              hubBar: {
+                nav: hubNav,
+                statusText: hubStatusText,
+                statusTone: hubStatusTone,
+                canShare,
+                showCollapsedBanner: !!status,
+                onlanguage: lang,
+              },
+              top: !status || !!notice || !selected ? topBanner : undefined,
+              deviceHeader: status && selected ? deviceHeader : undefined,
               headline: status && selected ? deviceNow : undefined,
               footer,
               route: stageRoute,
@@ -528,11 +542,17 @@
               emptyUsage: emptyDeviceUsage,
               emptyUsageOnly: deviceUsageEmpty,
               hideRanges: selected ? selected.lastUsage <= 0 : false,
-              stack: true,
               stale,
             }
           : {
-              toolbar,
+              hubBar: {
+                nav: hubNav,
+                statusText: hubStatusText,
+                statusTone: hubStatusTone,
+                canShare,
+                showCollapsedBanner: !!status,
+                onlanguage: lang,
+              },
               top: !status || !!notice ? topBanner : undefined,
               fleet,
               footer,
@@ -590,14 +610,28 @@
   nav {
     display: inline-flex;
     align-items: center;
+    height: 32px;
+    box-sizing: border-box;
     gap: 2px;
     padding: 3px;
     border-radius: 100px;
     background: var(--glass);
     box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+    flex: none;
   }
-  nav button, .language, .back, .icon { color: var(--ink-2); font: inherit; cursor: pointer; }
-  nav button { border-radius: 100px; padding: 5px 12px; font-size: 12px; transition: background-color 0.2s, color 0.2s; }
+  nav button, .back { color: var(--ink-2); font: inherit; cursor: pointer; }
+  nav button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 26px;
+    border-radius: 100px;
+    padding: 0 11px;
+    font-size: 12px;
+    line-height: 1;
+    white-space: nowrap;
+    transition: background-color 0.2s, color 0.2s;
+  }
   nav button[aria-pressed='true'] {
     background: var(--pill);
     box-shadow: 0 1px 6px var(--pill-glow);
@@ -605,10 +639,10 @@
     font-weight: 600;
   }
   :global(.sketch) nav button[aria-pressed='true'] { box-shadow: inset 0 0 0 1.4px var(--coral); }
-  .health, .fleet-head, .fleet-title, .fleet-pill, .back, .icon { display: flex; align-items: center; }
+  .health, .fleet-head, .fleet-title, .fleet-pill, .back { display: flex; align-items: center; }
   .health { gap: 6px; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
   .health i, .fleet-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); flex: none; }
-  .health i.on, .fleet-pill i.on { background: var(--good); box-shadow: 0 0 8px color-mix(in srgb, var(--good) 55%, transparent); }
+  .fleet-pill i.on { background: var(--good); box-shadow: 0 0 8px color-mix(in srgb, var(--good) 55%, transparent); }
   .fleet-pill i.working { animation: hub-pulse 2s ease-in-out infinite; }
   @keyframes hub-pulse {
     0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 65%, transparent); }
@@ -616,29 +650,7 @@
   }
   .health.bad { color: var(--warn); }
   .health.bad i { background: var(--warn); box-shadow: none; }
-  .language {
-    position: relative;
-    padding: 4px 10px;
-    background: var(--glass);
-    box-shadow: inset 0 0 0 0.5px var(--glass-edge);
-    border-radius: 99px;
-    font-weight: 600;
-    font-size: 12px;
-    color: var(--ink);
-  }
-  .language select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
-  .icon {
-    justify-content: center;
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
-    color: var(--ink);
-    transition: background-color 0.2s, transform 0.2s;
-  }
-  .icon:hover { background: var(--glass-strong); }
-  .icon:active { transform: scale(0.92); }
-  .share-btn { margin-right: -6px; }
-  .hub :global(:focus-visible), .language:focus-within { outline: 2px solid var(--star); outline-offset: 2px; }
+  .hub :global(:focus-visible) { outline: 2px solid var(--star); outline-offset: 2px; }
 
   .hub-notice {
     display: flex;
@@ -663,7 +675,7 @@
   }
   .notice-close:hover { background: var(--glass-strong); color: var(--ink); }
 
-  .selected-top, .missing-bar { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .selected-top, .missing-bar { display: flex; flex-direction: column; gap: 12px; min-width: 0; flex: 1; }
   .fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
   .fleet-head { justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; min-height: 30px; margin: 0 2px; }
   .fleet-title { gap: 10px; flex-wrap: wrap; }
@@ -785,8 +797,7 @@
     box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 24px 60px rgba(0, 0, 0, 0.45);
     color: rgba(240, 244, 255, 0.96);
   }
-  .login-brand img { display: block; flex: none; filter: invert(1); }
-  .login-brand span { display: flex; gap: 8px; align-items: center; }
+  .login-brand span { display: flex; gap: 10px; align-items: center; }
   .login-brand { display: flex; align-items: center; justify-content: space-between; font: 650 18px var(--rounded); }
   .login-brand select {
     padding: 3px 8px;
@@ -831,9 +842,6 @@
     .share-box { inset: 0; border-radius: 0; }
     .share-box :global(.sheet) { grid-template-columns: minmax(0, 1fr); min-height: 0; }
     .share-box :global(.sheet > .stage) { height: clamp(220px, 43dvh, 370px); }
-    .hub :global(header.bar) { flex-wrap: wrap; gap: 5px 8px; height: auto; min-height: 55px; padding-bottom: 6px; }
-    .hub :global(header.bar .brand) { min-width: 115px; }
-    nav button { padding: 5px 9px; }
-    .health:not(.unavailable) { order: 5; width: 100%; padding-left: 2px; font-size: 11px; }
+    nav button { padding: 0 9px; }
   }
 </style>
