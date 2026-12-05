@@ -17,8 +17,11 @@
     mode,
     now,
     stale = false,
+    reading = false,
     compact = false,
     href,
+    rangeLabel = '',
+    rangeStats = null,
     todayHours = [],
     liveInterval = 2,
     liveRate = 0,
@@ -30,8 +33,11 @@
     mode: 'home' | 'live';
     now: number;
     stale?: boolean;
+    reading?: boolean;
     compact?: boolean;
     href: string;
+    rangeLabel?: string;
+    rangeStats?: { fresh?: boolean; tokens?: number; requests?: number; costUsd?: number | null } | null;
     todayHours?: number[];
     liveInterval?: number;
     liveRate?: number;
@@ -66,10 +72,19 @@
       : '',
   );
 
-  const hasToday = $derived(device.today != null);
-  const costText = $derived(hasToday ? money(device.today?.costUsd) : '—');
-  const tokensText = $derived(hasToday ? tokens(device.today!.tokens) : '—');
-  const requestsText = $derived(hasToday ? device.today!.requests.toLocaleString('en-US') : '—');
+  const hasRangeData = $derived(rangeStats != null && rangeStats.fresh !== false);
+  const excludedTitle = $derived(!hasRangeData ? t('这台设备的数据过期，未计入') : undefined);
+  const costText = $derived(
+    hasRangeData
+      ? rangeStats?.costUsd != null
+        ? money(rangeStats.costUsd)
+        : (rangeStats?.tokens ?? 0) === 0 && (rangeStats?.requests ?? 0) === 0
+          ? money(0)
+          : '—'
+      : '—',
+  );
+  const tokensText = $derived(hasRangeData ? tokens(rangeStats?.tokens ?? 0) : '—');
+  const requestsText = $derived(hasRangeData ? (rangeStats?.requests ?? 0).toLocaleString('en-US') : '—');
 
   const homeRateNum = $derived(
     device.online && device.outputRate > 0 ? formatOutputRate(device.outputRate) : null,
@@ -79,11 +94,12 @@
   const statusSummary = $derived([pillText, detailText, unavailableText].filter(Boolean).join(' · '));
   const ariaLabel = $derived(
     mode === 'home'
-      ? t('{name}，{status}，今天 {cost}，{tokens}', {
+      ? t('{name}，{status}，{range} {cost}，{tokens}', {
           name: displayName,
           status: statusSummary,
+          range: rangeLabel || t('今天'),
           cost: costText,
-          tokens: hasToday ? t('{n} Token', { n: tokensText }) : '—',
+          tokens: hasRangeData ? t('{n} Token', { n: tokensText }) : '—',
         })
       : t('{name}，{status}', { name: displayName, status: statusSummary }),
   );
@@ -120,7 +136,7 @@
       </span>
       <span class="mob-end">
         {#if mode === 'home'}
-          <span class="mob-cost num">{costText}</span>
+          <span class="mob-cost num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{costText}</span>
         {:else if liveReady}
           <span class="mob-live-rate num"><b>{rateText(liveRate)}</b>{' '}<span class="unit">Token/s</span></span>
         {:else}
@@ -136,9 +152,9 @@
           {#if working && homeRateNum !== null}
             <span class="mob-rate">{homeRateNum}{' '}<span class="unit">Token/s</span></span>
             <span class="sep" aria-hidden="true">·</span>
-            <span>{tokensText}</span>
+            <span class="mob-tokens" class:reading title={excludedTitle}>{tokensText}</span>
           {:else}
-            <span>{hasToday ? t('{n} Token', { n: tokensText }) : '—'}</span>
+            <span class="mob-tokens" class:reading title={excludedTitle}>{hasRangeData ? t('{n} Token', { n: tokensText }) : '—'}</span>
           {/if}
         </span>
       {:else if liveReady && sharePct > 0}
@@ -176,9 +192,9 @@
         {/if}
       </span>
 
-      <span class="col-cost num" class:muted={!hasToday}>{costText}</span>
-      <span class="col-tokens num" class:muted={!hasToday}>{tokensText}</span>
-      <span class="col-req num" class:muted={!hasToday}>{requestsText}</span>
+      <span class="col-cost num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{costText}</span>
+      <span class="col-tokens num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{tokensText}</span>
+      <span class="col-req num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{requestsText}</span>
 
       <span class="col-spark">
         {#if todayHours.length}
@@ -404,6 +420,10 @@
     font: 500 13px/1.2 var(--rounded);
     color: var(--ink-3);
   }
+  .col-cost, .col-tokens, .col-req, .mob-cost, .mob-tokens {
+    transition: opacity 0.35s;
+  }
+  .reading { opacity: 0.45; }
   .col-cost {
     font: 600 14.5px/1.2 var(--rounded);
     color: var(--ink);

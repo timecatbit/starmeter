@@ -5,11 +5,12 @@
   import type { Dashboard } from '../lib/types';
   import HubDeviceRow from './HubDeviceRow.svelte';
 
-  let { devices, data, now, stale = false, choose }: {
+  let { devices, data, now, stale = false, reading = false, choose }: {
     devices: Device[];
     data?: Dashboard | null;
     now: number;
     stale?: boolean;
+    reading?: boolean;
     choose: (id: string) => void;
   } = $props();
 
@@ -26,6 +27,7 @@
   );
 
   const byId = $derived(new Map(data?.deviceList?.map((row) => [row.id, row])));
+  const rangeLabel = $derived(data?.rangeLabel || t('今天'));
 </script>
 
 <div class="fleet-wrap" class:stale bind:clientWidth={boxWidth}>
@@ -44,8 +46,11 @@
           mode="home"
           {now}
           {stale}
+          {reading}
           compact={true}
           href={deviceHref(d.id)}
+          {rangeLabel}
+          rangeStats={stats ?? null}
           todayHours={stats?.todayHours ?? []}
           onselect={choose}
         />
@@ -57,7 +62,7 @@
         <span class="col-device">{t('设备')}</span>
         <span class="col-status">{t('状态')}</span>
         <span class="col-rate num">{t('此刻')}</span>
-        <span class="col-cost num">{t('今天')}</span>
+        <span class="col-cost num" class:reading>{rangeLabel}</span>
         <span class="col-tokens num">{t('Token')}</span>
         <span class="col-req num">{t('请求')}</span>
         <span class="col-spark num">{t('今天每小时')}</span>
@@ -71,8 +76,11 @@
           mode="home"
           {now}
           {stale}
+          {reading}
           compact={false}
           href={deviceHref(d.id)}
+          {rangeLabel}
+          rangeStats={stats ?? null}
           todayHours={stats?.todayHours ?? []}
           onselect={choose}
         />
@@ -108,7 +116,7 @@
   .fleet-wrap.stale { opacity: 0.68; }
 
   .fleet-table {
-    --fleet-cols: minmax(0, 1.05fr) minmax(0, 1.25fr) 104px 82px 74px 64px 92px 14px;
+    --fleet-cols: minmax(0, 1.02fr) minmax(0, 1.22fr) 104px 92px 74px 64px 92px 14px;
     --fleet-gap: clamp(10px, 1.4cqi, 16px);
     --fleet-px: clamp(14px, 1.5cqi, 18px);
     display: flex;
@@ -138,6 +146,7 @@
   .fleet-head-row > span {
     white-space: nowrap;
   }
+  .fleet-head-row .reading { opacity: 0.45; transition: opacity 0.35s; }
   .fleet-head-row .col-rate,
   .fleet-head-row .col-cost,
   .fleet-head-row .col-tokens,
@@ -187,7 +196,7 @@
 
   @container hub-fleet (max-width: 879px) {
     .fleet-table {
-      --fleet-cols: minmax(0, 1fr) minmax(0, 1.15fr) 100px 78px 70px 14px;
+      --fleet-cols: minmax(0, 1fr) minmax(0, 1.15fr) 100px 88px 70px 14px;
       --fleet-gap: 10px;
       --fleet-px: 14px;
     }
