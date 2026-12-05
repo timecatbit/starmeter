@@ -835,8 +835,149 @@ Hub 导航与相关提示统一称为「设备」，繁体为「設備」，英�
 
 **没能验证**：真 Docker 镜像与 compose、反代与 HTTPS、真手机；Tauri 原生窗口里的复制留面板、浮动层、输入法候选框；真 SwiftBar 的上报节奏（模拟插件会触碰用户真实的 SwiftBar）；launchd/systemd 实际加载；小组件真实渲染；真实 Antigravity 库（protobuf）；WebDAV（要外网）；设备时钟不准、合盖睡眠、夏令时当天、Windows 与 Linux；release 构建耗时。各块的脚本和日志在本次会话的草稿目录，未入库。
 
-## Hub 网页的页面结构与交互（2026-12-05，用户要求）
+## Hub 网页的页面结构、交互与实时曲线（2026-12-05，用户要求）
+
+整件事交给 Gemini，按本节末尾的「任务说明」做。规格同时写在 [crates/hub/DESIGN.md](crates/hub/DESIGN.md) 第 3 节（3.1–3.10）、5.1、5.3、6.2 和第 7 节，两边说法一致。
 
 | 编号 | 状态 | 问题与验收 |
 | --- | --- | --- |
-| HUB-NAV-3 | 待处理 · 交给 Gemini · 取代先前登记的 HUB-DEVICE-1 | **Hub 网页的交互是“模式 × 设备”拼出来的，进了一台设备还像在全部设备，看实时的时候还能切去看统计。** 用户：Hub 页面点进去某一个设备的时候不能这样的。你这样让人觉得还停留在全部设备，应该显示当前设备的状态，以及为当前设备有所定制。而且目前整个页面的交互逻辑都不对，查看实时状态的时候还能查看统计，就很离谱。除了主页似乎还勉强，其他都需要好好改。现状：统计页可以按一台筛选，筛完下面仍是全部设备列表、顶栏仍是全部的「2/3 在线」；单台统计页有「查看设备实时状态」，单台实时页有「查看统计」，顶栏还有「设备 / 实时」，三处切同一件事；实时页有「今日估算」「今日 Token」和每台的「今天累计」；回全部设备有四条路；单台的样子在统计页和实时页是两套。新结构写在 [DESIGN.md 第 3 节](crates/hub/DESIGN.md)：两层三个页面（首页 `#`、实时 `#view=live`、设备页 `#device=<id>`）；实时页只管全部设备、只讲现在；设备页是这一台自己的页面，设备头、「此刻」（只为这一台请求实时）、「用量」三块，没有在页面之间来回切的按钮；每页只有一个返回。另一处：实时曲线是 Hub 自己写的一套（HubLive 把设备报的近 15 秒平均速度线性连起来，HubRateChart 画），画出来是 15 秒斜坡加平顶的梯形、尖角落到 0。用户：这图怎么是这样的？为什么重写逻辑了，复用一套啊。改为心跳带每个工具的今天累计输出，网页写进 LiveFeed，曲线直接用网页版的 StageLiveChart（DESIGN.md 3.10）。验收见 DESIGN.md 3.1–3.10 和第 7 节第 13 条。HUB-FLEET-COUNT-1（单设备时列表头仍是全部计数）和 HUB-LIVE-SCOPE-1（实时页按设备筛选、未选中的设备写「未选中」）的页面形态被本条取代，测试按新结构重写。[页面](app/ui/src/components/HubPage.svelte) · [实时](app/ui/src/components/HubLive.svelte) · [读取](app/ui/src/lib/hubStatus.svelte.ts) |
+| HUB-NAV-3 | 待处理 · 交给 Gemini · 取代先前登记的 HUB-DEVICE-1 | **页面是“模式 × 设备”拼出来的：进了一台设备还像在全部设备，看实时的时候还能切去看统计。** 用户：Hub 页面点进去某一个设备的时候不能这样的。你这样让人觉得还停留在全部设备，应该显示当前设备的状态，以及为当前设备有所定制。而且目前整个页面的交互逻辑都不对，查看实时状态的时候还能查看统计，就很离谱。除了主页似乎还勉强，其他都需要好好改。现状：统计页可以按一台筛选，筛完下面仍是全部设备列表、顶栏仍是全部的「2/3 在线」；单台统计页有「查看设备实时状态」，单台实时页有「查看统计」，顶栏还有「设备 / 实时」，三处切同一件事；实时页有「今日估算」「今日 Token」和每台的「今天累计」；回全部设备有四条路；单台的样子在统计页和实时页是两套。改为两层三个页面（首页 `#`、实时 `#view=live`、设备页 `#device=<id>`），见任务说明。HUB-FLEET-COUNT-1、HUB-LIVE-SCOPE-1、HUB-LIVE-CHART-READINGS-1 的页面形态被本条取代，测试按新结构重写。[页面](app/ui/src/components/HubPage.svelte) · [实时](app/ui/src/components/HubLive.svelte) · [读取](app/ui/src/lib/hubStatus.svelte.ts) |
+| HUB-CURVE-1 | 待处理 · 交给 Gemini · 随 HUB-NAV-3 一起做 | **Hub 的实时曲线是另写的一套，画出来是梯形。** 用户（看着实时页截图）：这图怎么是这样的？为什么重写逻辑了，复用一套啊。设备报的 `outputRate`、`toolRates` 是设备端近 15 秒的平均，`HubLive.svelte` 把这些点直接线性连起来，`HubRateChart.svelte` 再画一遍：一笔请求是「15 秒斜坡 + 平顶 + 15 秒斜坡」，停下时尖角落到 0。钉住面板和网页版用的是 `LiveFeed`（`live.ts`）加 `liveCurve.ts`、`liveLines.ts`。改为：心跳的 `today` 带每个工具今天的累计输出 `outputs`，Hub 随速度点转给网页，网页写进 `LiveFeed`，曲线直接用 `StageLiveChart.svelte`，近 1 分钟，删掉 `HubRateChart.svelte` 和 Hub 自己的插值、峰值、均值（DESIGN.md 3.10）。 |
+| LIVE-RATE-1 | 待处理 · 交给 Gemini · 随 HUB-NAV-3 一起做 | **Token/s 用了没人定过的 15 秒，图反应很慢。** 用户：目前图的反应也很慢，根本不及时显示出来。凭什么 15 秒？我们规定的都不是 15 秒啊。查历史：`875b468` 定的是 5 秒阶梯（每份读数的新增输出从读数时刻起摊在 5 秒里），LIVE-HOLD-1 补了一条：读数间隔长时保持时长取 2 × 间隔 + 1.5 秒；`c97c9e6` 把 `LiveFeed` 改成 15 秒滑动平均（AGENTS.md 也跟着写成「15 秒连续滑动窗口」），没有经过用户；Claude 在 LIVE-HOLD-2 复审 `569318a` 时没拦下来，设计 Hub 时又把 15 秒照抄进了设备端的 `RateWindow`（`live_rate.rs` 的 `WINDOW_SECS`）。结果 Hub 上一笔输出要 15 秒才爬满、15 秒才落完，钉住面板和网页版也慢。验收：`LiveFeed` 和 `RateWindow` 都按同一条规则：每份读数的新增输出从读数时刻起平均摊在 max(5 秒, 2 × 读数间隔 + 1.5 秒) 里（2 秒读数时是 5.5 秒）；会话结束的 `markStopped` 照旧约 1.5 秒滑到 0；单次超过 3,000 Token 的整轮落盘照旧往回均摊（这条与 15 秒无关，保留）；大数字等于曲线末端的高度（AGENTS.md 已有的约定）。钉住面板、网页版、Hub 三处：本机日志新增一笔，6 秒内大数字和曲线动起来；稳定输出时大数字等于真实速度；会话结束 2 秒内回到 0，没有会话信号的来源停下后 6 秒内回到 0。改掉 AGENTS.md 里「15 秒连续滑动窗口」和更早的「按 10 秒的时间常数指数衰减」两处说法。 |
+| HUB-READ-1 | 待处理 · P3 · 不在这次任务里 | **首页的「正在工作」可能晚 30–60 秒。** 设备端不在实时状态时每 30 秒（Mac 用电池时 60 秒）才读一次本机日志（`hub_reporter.rs` 的 `interval`），心跳虽然每 10 秒一次，带的仍是上一次读到的状态；加上网页每 5 秒读一次，开始干活后首页最晚约 45 秒才变成「正在工作」（用电池约 75 秒）。DESIGN.md 第 3 节写的是约 10 秒。可让普通状态也按心跳间隔读，或只读会话缓存判断状态；改前先量一下每次读取的耗时。 |
+
+### 任务说明（交给 Gemini）
+
+先读 CLAUDE.md、本节的 HUB-NAV-3、HUB-CURVE-1、LIVE-RATE-1，以及「用户视角全面审查」里的 UX-4、UX-10、UX-25、UX-28；再读 crates/hub/DESIGN.md 第 3 节（3.1–3.10）、5.1、5.3、6.2 和第 7 节。AGENTS.md 里关于 Token/s 的「15 秒连续滑动窗口」「按 10 秒的时间常数指数衰减」已经不是约定，以本节为准，改完把 AGENTS.md 一并改对。
+
+#### 一、新结构：两层、三个页面
+
+参照 Komari：首页是机器列表；点进一台，是这台机器自己的页面，上面是它此刻在干什么，下面是它用了多少。
+
+| 页面 | 地址 | 回答的问题 | 有 | 没有 |
+| --- | --- | --- | --- | --- |
+| 设备（首页） | `#` | 所有机器用了多少，哪台在工作 | 全部设备的用量统计、设备列表 | 按设备筛选 |
+| 实时 | `#view=live` | 此刻谁在输出，多快 | 总速度、近 1 分钟曲线、每台的状态和速度、动态 | 金额、累计 Token、时间范围、分享、按设备筛选 |
+| 设备页 | `#device=<id>` | 这一台现在怎样，用了多少 | 设备头、「此刻」、「用量」 | 其他设备的列表和胶囊、全部设备的数字、在页面之间来回切的按钮 |
+
+四条规则：
+
+- 顶栏的「设备」「实时」两个标签只对应首页和实时页。不再有「只看一台的实时页」，也不再有「按一台筛选的统计页」。
+- 进入一台设备只有一种方式：在首页或实时页点那一行（实时页的动态也可以点）。到了设备页，换别的设备用设备头里的切换器。
+- 每个页面只有一个返回：设备页左上角的「‹ 设备」或「‹ 实时」，从哪个标签进来就回哪个。
+- 实时页和设备页「此刻」的曲线、Token/s 大数字，与网页版、钉住面板用同一套计算和画法，近 1 分钟。Hub 不再有自己的曲线代码。
+
+#### 二、各部分
+
+**顶栏**（三个页面同一位置）：星标「Starmeter Hub」、标签「设备 | 实时」、Hub 状态、语言、分享。
+
+- 标签：首页高亮「设备」，实时页高亮「实时」，设备页高亮进来的那个标签。点标签回到那个页面的最上面。Hub 关闭了实时（`status.liveInterval` 为 0）时不显示「实时」，`#view=live` 改回首页。
+- Hub 状态：首页和实时页写「Hub · 2/3 在线」；设备页只写「Hub 已连接」。连不上一律写「连不上 Hub · 正在重试」并变红。
+- 分享：只在首页（全部设备的用量）和设备页（这一台的用量）出现，实时页没有。
+
+**首页**：基本保留，只改三处。去掉统计标题旁的设备胶囊（首页永远是全部设备）；设备列表每行点了就进设备页，不再有「选中」高亮；从设备页返回时回到离开时的滚动位置。
+
+**实时页**：永远是「现在」，不看时间范围。
+
+- 顶部：全部设备的总输出 Token/s 大数字；一行「2 台在工作 · 3 个会话 · 3/4 在线」；连线状态「实时 · 每 2 秒」或「正在连线 3 台设备…」。
+- 近 1 分钟曲线：按设备分色，每台一条线，总量是各台之和。图例只列能实时、此刻在线的设备。
+- 设备列表：每行是状态点、名字、系统和芯片、状态（工作中写用哪些工具、几个会话；空闲；离线）、Token/s 和占比条。不能实时的设备排在后面并写原因：「版本较旧，不支持实时」「这台设备关闭了实时」「SwiftBar 版不支持实时」。点一行进设备页（`#device=<id>&from=live`）。
+- 动态：全部设备的上线、离线、开始工作、空闲。点一条进那台设备的设备页。
+- 删掉：「今日估算」「今日 Token」两个读数，每行的「今天 … Token · $…」，设备胶囊，图表标题旁的「‹ 全部设备」，单台的横幅和「查看统计」，「5 分钟峰值」「5 分钟均值」两个小块。
+
+**设备页**，从上到下三块：
+
+1. 设备头（新组件 `HubDeviceHeader.svelte`，取代 `HubDevice.svelte` 和 `HubLive.svelte` 的 device-banner）
+   - 第一行：左边返回「‹ 设备」或「‹ 实时」。右边是切换器：下拉列出所有设备（带在线点，当前这台打勾）；换设备后仍在设备页，时间范围、分组和返回目标都不变。管理员（`status.hubCanDelete`）在最右边多一个「⋯」菜单，里面是「移除设备」。
+   - 名字用大号字（同名设备用快照里带短 ID 的显示名），旁边是状态点：工作中脉动，在线绿，离线灰。
+   - 一句状态：工作中「正在用 Claude · ChatGPT · 2 个会话」；在线空闲「在线 · 空闲」；离线「离线 · 上次在线 12月3日 14:20」（`lastSeen`）。
+   - 一行小字：系统和芯片、Starmeter 版本、上次同步（`lastUsage` 的相对时间，为 0 时写「还没上传过用量」）。芯片不露程序内部的名字：macOS 上的 aarch64 写「Apple 芯片」，其他系统写「ARM64」；x86_64 在 macOS 上写「Intel」，其他写「x64」。
+   - 不放今天的金额或 Token。今天的数只在「用量」里出现一次。
+2. 此刻（新组件 `HubDeviceNow.svelte`，标题「此刻」）
+   - 打开设备页就只为这一台请求实时：每 2 秒读状态，带 `watch=1&device=<id>`。页面隐藏或离开就不再带，Hub 20 秒后让它回到 10 秒。
+   - 能实时且在线：这台的 Token/s 大数字和「实时 · 每 2 秒」；近 1 分钟曲线按工具分色；正在用的工具各自的速度；这台最近几条动态。
+   - 正在连线：写「正在连线…」，先显示心跳里的状态。
+   - 不能实时（旧版本、这台关闭了实时、SwiftBar 版、Hub 关闭了实时）：不画曲线，显示心跳里的状态（工作或空闲、工具、会话，`outputRate` 有值才写速度），下面一行小字写原因和「状态每 10 秒更新」。
+   - 离线：不画曲线，写最后在线时间和这台最近的动态。
+   - 这一块不出现金额和累计 Token。
+3. 用量（就是现在统计区的那一套，只算这一台，标题写「用量」）
+   - 时间范围、金额、Token、请求、缓存命中、趋势、工具或模型卡片、工具占比。
+   - 订阅与服务的标题写「这台设备的订阅与服务」，有 `asOf` 的写「截至 …」。单设备时快照只给这台的订阅和余额（`crates/hub/src/store.rs` 的 `snapshot`）。
+   - 没有数据时按原因写：`lastUsage` 为 0 写「这台设备还没上传过用量」；快照 `dashboard.deviceList` 里这台的 `fresh` 为 false 写「这台设备 {n} 天前最后同步，{范围}的数据未计入」；其他情况写「这台设备在{范围}没有调用」。
+   - 分享图带设备名（`dashboard.deviceName`）。
+
+设备页上没有：全部设备的列表、设备胶囊、「N 台设备正在用 AI」、「2/3 在线」、「查看实时」「查看统计」。浏览器标签页的标题是「<设备名> · Starmeter Hub」，其他页面是「Starmeter Hub」。`#device=` 指向不存在的设备时，只显示「找不到这台设备，可能已被移除」和返回按钮。
+
+**移除设备（管理员）**：只在设备页的「⋯」菜单里。确认框按状态写。在线：「这台设备在线，移除后下次心跳会重新出现。先在那台电脑上断开 Hub，或运行 starmeter agent leave，再移除。」按钮「仍然移除」「取消」。离线：「从 Hub 移除“X”？它的用量记录会一起删除。」成功后回到返回目标，顶部提示「已移除 X」；失败在原地写原因。
+
+**地址与浏览器历史**
+
+- 三种地址：`#`、`#view=live`、`#device=<id>`（从实时页进来加 `&from=live`）。语言参数 `l=` 照旧保留。
+- 旧链接 `#view=live&device=<id>` 用 replaceState 换成 `#device=<id>&from=live`。
+- 进入设备页用 pushState。切换器换设备用 replaceState，后退直接回列表，不一台台倒回去。返回按钮：上一条记录就是返回目标时用 `history.back()`，否则 replaceState 到返回目标。
+- 刷新、后退、前进都停在对的页面。进入设备页滚到顶；回到首页或实时页恢复原来的滚动位置。换页后焦点移到页面主标题（设备页是设备名）。切语言停在当前页。
+
+**各页面读什么、多快**
+
+- 首页：每 5 秒读状态，不带 `watch`；统计只在 `usageVersion`、范围、分组变化时读。
+- 实时页：每 2 秒读状态，带 `watch=1`，不带 `device`；不读统计。
+- 设备页：每 2 秒读状态，带 `watch=1&device=<id>`；统计按这台读，只在版本、范围、分组、设备变化时读。
+- 页面隐藏就停，切回时立即读一次（`fresh=1`）。出错时按 5、10、20、30 秒重试。
+- 连不上 Hub：顶栏变红，旧数据变灰但不清空，「刚刚」「在线」这类时间不再显示为新。
+- 没有设备：首页和实时页都写怎么接入。
+
+#### 三、实时曲线：复用网页版的一套（HUB-CURVE-1）
+
+- 设备端：`crates/core/src/hub_reporter.rs` 组心跳时，`today` 里多带 `outputs`：每个工具今天的累计输出 Token（同一函数里已经算好的 `outputs` 那张表，现在只发了合计 `outputTokens`）。
+- Hub：`crates/hub/src/live.rs` 在内存的速度点里一起存这次心跳的 `output`（`today.outputTokens`）和 `outputs`，随 `/api/v1/status` 的 `samples.points` 发给网页（仍只在 `watch=1` 时给）。字段缺失照旧接受。
+- `LiveFeed`：把 `add(dashboard, …)` 里「从 Dashboard 取出每一项的 tokens、output、cost」之后的部分拆成一个直接收各项读数的方法（例如 `addParts(at, parts, fresh)`），`add` 改为调用它。可比判断、cut、shift、keep 等规则不改。
+- 网页：每次读到新的 samples，按时间顺序写进一个 `LiveFeed`。设备页的各项是这台的每个工具（`outputs`）；实时页的各项是每台设备（各自的累计输出合计），总量是各台之和。时间换成浏览器的钟：像 `PhoneLive` 处理电脑的钟那样，用 `status.now` 和收到时的 `Date.now()` 之差换算。`feed.intervalMs` 设成 Hub 的实时间隔（2 秒）。
+- 曲线直接用 `StageLiveChart.svelte`：把它的输入从 `PhoneLive` 抽成几个参数（feed、正在运行的分项及开始时间、分项名字、版本号、落点 landings），网页版照旧从 `PhoneLive` 传，Hub 传自己的。落点按读数之间每一项的增量算，规则和 `PhoneLive` 一样（能抽成共用函数就抽）。Token/s 大数字用曲线末端的高度，与网页版一致。
+- 某台的会话结束或变成空闲时，对那一项调 `feed.markStopped(at, id)`。
+- 旧版本设备的心跳没有 `outputs`：只进总量，不画分项。某台过了它自己的午夜、累计变小：按 `LiveFeed` 现有规则当作不可比的读数，不画负值。
+- 删掉 `HubRateChart.svelte`，以及 `HubLive.svelte` 里线性插值、自算峰值和均值的代码。设备端的 `outputRate` 仍用于首页设备列表的「此刻速度」。
+
+#### 四、Token/s 回到约定的 5 秒规则（LIVE-RATE-1）
+
+约定（`875b468` 的 5 秒阶梯，加 LIVE-HOLD-1 的修正）：每份读数新增的输出 Token，从读数时刻起平均摊在接下来的「保持时长」里；保持时长 = max(5 秒, 2 × 读数间隔 + 1.5 秒)。读数每 2 秒一份时是 5.5 秒；钉住面板选「每 5 秒刷新」时是 11.5 秒。
+
+- `app/ui/src/lib/live.ts`：`RATE_HOLD` 回到 5 秒，`rateSeries` 回到「每份读数摊在保持时长里」，去掉 15 秒滑动窗口（`c97c9e6` 引入，注释写着「Continuous 15s rolling average」的那段）。保留：`markStopped` 后约 1.5 秒滑到 0；单次超过 3,000 Token 的整轮落盘往回均摊（不让一轮写完时冲到几千 Token/s，这条和 15 秒无关）；30 秒待机读数按区间均摊（LIVE-IDLE-HISTORY-1）；各工具分别停止（LIVE-MIX-1）；`smoothLive` 的平滑和画法不变。SwiftBar 的慢读数照旧由 `intervalMs` 算出更长的保持时长。
+- `crates/core/src/live_rate.rs`（`RateWindow`）：用同一条规则，读数间隔是本机读取的间隔。去掉 `WINDOW_SECS = 15`。模块注释、单元测试一起改。
+- AGENTS.md：Token/s 的说明改成这条规则，删掉「15 秒连续滑动窗口」和「按 10 秒的时间常数指数衰减」。DESIGN.md 5.1、6.2、第 7 节已改好。
+- 验收（钉住面板、网页版、Hub 实时页和设备页都要测）：本机日志新增一笔输出后，6 秒内大数字和曲线动起来；每 2 秒稳定新增 400 Token 时大数字稳定在 200 Token/s 左右；会话结束 2 秒内回到 0；只经网关、没有会话信号的来源停下后 6 秒内回到 0；一次写入 15,000 Token 的整轮落盘不冲到几千 Token/s，曲线上看得到这一轮；钉住面板选每 5 秒刷新时持续输出不闪 0（LIVE-HOLD-1）。
+
+#### 五、代码往哪改
+
+- `app/ui/src/components/HubPage.svelte`：把 live、device 两个状态换成一个 route（home / live / device）加 from。三种页面分别组 `PhoneStage` 的 sections：首页 = toolbar + statistics + fleet；实时页 = toolbar + headline + activity；设备页 = toolbar + top（设备头 + 此刻）+ statistics（标题改「用量」），没有 fleet。删掉 statsHead 和 liveTop 里的设备胶囊。
+- `app/ui/src/components/HubLive.svelte`：只留全部设备的实时，去掉所有 device 分支、device-banner、「查看统计」、今日估算、今日 Token 和自己的曲线计算。单台的部分放进 `HubDeviceNow.svelte`。两处曲线都用 `StageLiveChart.svelte`。
+- 删掉 `HubRateChart.svelte`、`HubDevice.svelte`；新增 `HubDeviceHeader.svelte`、`HubDeviceNow.svelte`。
+- `app/ui/src/components/HubDevices.svelte`：去掉 selectedId 和选中高亮。
+- `app/ui/src/components/StageLiveChart.svelte`：输入从 `PhoneLive` 抽成参数，网页版行为不变。
+- `app/ui/src/lib/live.ts`：`LiveFeed` 加直接收各项读数的方法；速度规则按第四部分改。
+- `app/ui/src/lib/hubStatus.svelte.ts`：`HubReader.start` 改成按页面读；设备页同时读状态和这台的统计；实时页和设备页维护各自的 `LiveFeed`。
+- `app/ui/src/components/PhoneStage.svelte`：支持「用量」这个标题，以及设备页没有 fleet 时的两栏排布。两栏仍要对齐、底边齐平（用户很在意布局平衡）。
+- `crates/core/src/hub_reporter.rs`、`crates/hub/src/live.rs`：只做第三部分写的两处数据补充。`crates/core/src/live_rate.rs`：按第四部分改。
+
+#### 六、不要做
+
+- 除了心跳的 `today.outputs`、速度点的 `output` 和 `outputs`，不改 Hub 后端协议和上报节奏。
+- 首页除上面写的三处外不改。
+- 不改 README 和官网（另有会话负责）。
+- 不新增依赖。
+- 不顺手修 UX-7、UX-8、HUB-READ-1（另有条目）。
+
+#### 七、验收
+
+- 实时页任何地方都没有金额、累计 Token、时间范围、分享、「查看统计」、「5 分钟峰值/均值」；设备页没有「查看实时」「查看统计」、设备列表、设备胶囊、「2/3 在线」。
+- 首页点一台 → 设备页 → 「‹ 设备」回首页，滚动位置不变；实时页点一台 → 设备页 → 「‹ 实时」回实时页。两条路进来的设备页内容完全一样。
+- 设备页第一屏看到名字、状态一句、系统芯片、版本、上次同步和「此刻」。以下每种情况各一个用例：工作中、空闲、离线、正在连线、旧版本、这台关闭了实时、Hub 关闭了实时、从没上传、数据过期、两台同名、找不到设备。
+- 曲线：同一串读数分别喂给网页版的 `PhoneLive` 路径和 Hub 的路径，两边 `feed.smoothRates` 在同一组时间上的结果相同；Hub 页面上的曲线没有平顶梯形；只有一台、一个工具在写时不画第二条线（与网页版一致）；旧版本设备只有总量线。第四部分的速度验收全部通过。
+- 打开设备页后，状态请求带 `watch=1&device=<id>`；离开设备页后不再带 `watch`。实时页的请求带 `watch=1`、不带 `device`。首页不带 `watch`。
+- 切换器换设备：地址、设备头、此刻、用量、订阅一起换，范围和分组不变，后退回到列表。
+- 旧链接 `#view=live&device=X` 打开后落在 X 的设备页，「‹ 实时」回实时页。
+- 刷新、后退、前进都对；切语言停在当前页；移除设备的两种确认框和成功、失败。
+- 中文、繁体、英文；320、390、768、1240、1440 宽；深色、浅色、手绘。文字不截断，两栏底边对齐。新文案补到 `app/ui/src/lib/en.ts`（繁体自动转换）。
+- 改 `app/tests/hub.spec.ts`：原来按 HUB-FLEET-COUNT-1、HUB-LIVE-SCOPE-1、HUB-LIVE-CHART-READINGS-1 和胶囊切换写的用例按新结构重写，并补上面列的场景；模拟 Hub 的 status 里给 points 加上 `output`、`outputs`。`panel.spec.ts`、`panelLive.spec.ts`、`phoneStage.spec.ts` 里按 15 秒写的速度用例按 5 秒规则改。
+- Rust：`hub_reporter` 心跳带 `today.outputs` 的单测，Hub 的 status 里 points 带 `output`、`outputs` 的单测，`RateWindow` 按新规则的单测。
+- 在 app 目录跑 `npm run check`、`npx playwright test hub phoneStage panelLive panel`；在仓库根目录跑 `cargo test -p starmeter-core -p starmeter-hub`。全部通过。
+- 每个改动单独提交到 main，提交信息不加 AI 署名。做完在本节 HUB-NAV-3、HUB-CURVE-1、LIVE-RATE-1 三行分别填「待复审」、提交号和自测结果。
