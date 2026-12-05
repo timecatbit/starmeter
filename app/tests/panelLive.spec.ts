@@ -540,7 +540,17 @@ test('large turn-end batch flushes never spike to 5000+ Token/s, 5s hold drops c
     const slowAt11s = slow.rate(t0 + 11_000) ?? 0;
     const slowAt17s = slow.rate(t0 + 17_000) ?? 0;
 
-    return { burstPeak, at12s, at15s, at16s, fastRate, fastMid, slowAt11s, slowAt17s };
+    // 5) LIVE-RATE-2: a small 100-token flush followed 2s later by a 2,000-token reply must spread over the 5.5s hold
+    //    (~364 tok/s) instead of overstating to 2000 / 2s = 1000 tok/s; a second 2,000-token tick then reads 1000 tok/s.
+    const stepUp = new LiveFeed();
+    stepUp.add(dash(0), t0);
+    stepUp.add(dash(100), t0 + 2_000);
+    stepUp.add(dash(2_100), t0 + 4_000);
+    const smallThenBig = stepUp.rate(t0 + 5_000) ?? 0;
+    stepUp.add(dash(4_100), t0 + 6_000);
+    const sustainedBig = stepUp.rate(t0 + 7_000) ?? 0;
+
+    return { burstPeak, at12s, at15s, at16s, fastRate, fastMid, slowAt11s, slowAt17s, smallThenBig, sustainedBig };
   });
   expect(res.burstPeak).toBeGreaterThan(200);
   expect(res.burstPeak).toBeLessThan(500);
@@ -551,4 +561,7 @@ test('large turn-end batch flushes never spike to 5000+ Token/s, 5s hold drops c
   expect(res.fastMid).toBeCloseTo(300, 0);
   expect(res.slowAt11s).toBeGreaterThan(80);
   expect(res.slowAt17s).toBe(0);
+  expect(res.smallThenBig).toBeGreaterThan(300);
+  expect(res.smallThenBig).toBeLessThan(420);
+  expect(res.sustainedBig).toBeCloseTo(1000, 0);
 });

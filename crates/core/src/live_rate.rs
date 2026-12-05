@@ -25,6 +25,7 @@ const RECENT_ACTIVE_SECS: f64 = 60.0;
 struct ToolTrack {
     last_total: i64,
     last_output_at: Option<f64>,
+    last_delta: f64,
     rate: f64,
     expires_at: f64,
 }
@@ -139,6 +140,8 @@ impl RateWindow {
                     delta_f / batch_secs
                 } else if let Some(prev_out_at) = track.last_output_at
                     && now - prev_out_at <= hold
+                    && track.last_delta > 0.0
+                    && delta_f <= track.last_delta * 2.0
                 {
                     let span = (now - prev_out_at).max(min_span);
                     delta_f / span
@@ -146,6 +149,7 @@ impl RateWindow {
                     delta_f / hold
                 };
                 track.last_output_at = Some(now);
+                track.last_delta = delta_f;
                 track.rate = rate;
                 track.expires_at = now + hold;
             }
@@ -159,8 +163,16 @@ impl RateWindow {
     fn reset_baseline(&mut self, now: f64, tool_outputs: BTreeMap<String, i64>) {
         self.last_read_at = Some(now);
         for (tool, raw_v) in tool_outputs {
-            self.tools
-                .insert(tool, ToolTrack { last_total: raw_v.max(0), last_output_at: None, rate: 0.0, expires_at: 0.0 });
+            self.tools.insert(
+                tool,
+                ToolTrack {
+                    last_total: raw_v.max(0),
+                    last_output_at: None,
+                    last_delta: 0.0,
+                    rate: 0.0,
+                    expires_at: 0.0,
+                },
+            );
         }
     }
 
@@ -291,5 +303,25 @@ mod tests {
         win.record(106.0, "2026-12-03", tools(&[("claude", 1200)]));
         let recovered = win.record(108.0, "2026-12-03", tools(&[("claude", 1400)]));
         assert_eq!(recovered.output_rate, 100.0);
+    }
+
+    #[test]
+    fn small_burst_followed_by_large_burst_spreads_over_hold_instead_of_overstating() {
+        let mut win = RateWindow::new();
+        win.record(0.0, "2026-12-05", tools(&[("claude", 0)]));
+        // Small 100-token flush at t=2, then 2,000-token reply at t=4 (20x jump -> must NOT report 2000/2 = 1000 tok/s).
+        let small = win.record(2.0, "2026-12-05", tools(&[("claude", 100)]));
+        assert!((small.output_rate - round1(100.0 / 5.5)).abs() < 0.2, "got {}", small.output_rate);
+
+        let large = win.record(4.0, "2026-12-05", tools(&[("claude", 2_100)]));
+        assert!(
+            large.output_rate >= 300.0 && large.output_rate <= 420.0,
+            "2000-token reply after 100-token tick should spread over 5.5s hold (~364), got {}",
+            large.output_rate
+        );
+
+        // If another 2,000-token tick follows 2s later (sustained 1000 tok/s stream), then exact interval rate applies.
+        let sustained = win.record(6.0, "2026-12-05", tools(&[("claude", 4_100)]));
+        assert_eq!(sustained.output_rate, 1000.0);
     }
 }

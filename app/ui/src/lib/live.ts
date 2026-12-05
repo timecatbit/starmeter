@@ -373,6 +373,7 @@ export class LiveFeed {
     let prevAt = firstSampleAt;
     let prevOut = output(list[0]);
     let lastOutputAt: number | null = null;
+    let lastDelta = 0;
     let lastCutAt = -Infinity;
     let stopScan = 0;
     let lastStopBeforePrev = -Infinity;
@@ -386,6 +387,7 @@ export class LiveFeed {
       const delta = Math.max(0, current - prevOut);
       if (s.cut) {
         lastOutputAt = null;
+        lastDelta = 0;
         lastCutAt = s.at;
       } else if (delta > 0) {
         if (!s.coarse && delta > BATCH_FLUSH_TOKENS) {
@@ -404,6 +406,7 @@ export class LiveFeed {
           }
           segments.push({ start: s.at, end: s.at + holdMs, rate });
           lastOutputAt = s.at;
+          lastDelta = delta;
         } else {
           let start = s.at;
           let end = s.at + holdMs;
@@ -412,7 +415,13 @@ export class LiveFeed {
             start = prevAt;
             end = i === list.length - 1 ? s.at + holdMs : s.at;
             rate = delta / Math.max(holdSec, dt / 1000);
-          } else if (lastOutputAt !== null && s.at - lastOutputAt <= holdMs && lastStopBeforePrev < lastOutputAt) {
+          } else if (
+            lastOutputAt !== null
+            && s.at - lastOutputAt <= holdMs
+            && lastStopBeforePrev < lastOutputAt
+            && lastDelta > 0
+            && delta <= lastDelta * 2
+          ) {
             const spanMs = Math.max(minSpanMs, s.at - lastOutputAt);
             rate = delta / (spanMs / 1000);
           } else {
@@ -424,6 +433,7 @@ export class LiveFeed {
           }
           segments.push({ start, end, rate });
           lastOutputAt = s.at;
+          lastDelta = delta;
         }
       }
       prevAt = s.at;
