@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { language, t } from '../lib/i18n.svelte';
-  import { platformLabel, relativeTime, workingSentence, type Device } from '../lib/hubStatus.svelte';
+  import { formatOfflineTime, platformLabel, relativeTime, workingSentence, type Device } from '../lib/hubStatus.svelte';
   import Icon from './Icon.svelte';
 
   let {
@@ -39,7 +39,7 @@
   const working = $derived(device.online && device.state === 'working');
   const statusLine = $derived.by(() => {
     if (!device.online) {
-      const seen = relativeTime(device.lastSeen, now, t, language.current);
+      const seen = formatOfflineTime(device.lastSeen, language.current);
       return seen ? t('离线 · 上次在线 {time}', { time: seen }) : t('离线');
     }
     if (working) return workingSentence(device, t);

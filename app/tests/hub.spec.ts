@@ -378,6 +378,8 @@ test('all 11 device page states render accurately', async ({ page }) => {
           return [base({ lastUsage: 0, state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0 })];
         case 'stale':
           return [base({ online: false, live: 'off', lastSeen: now - 5 * 86400, lastUsage: now - 5 * 86400, fresh: false, state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0 })];
+        case 'empty-range':
+          return [base({ state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0 })];
         case 'dup':
           return [
             base({ id: 'dev-1', name: 'MacBook (a1b2c3)' }),
@@ -387,7 +389,11 @@ test('all 11 device page states render accurately', async ({ page }) => {
           return [base({})];
       }
     },
-    dashboardOverride: () => (scenario.mode === 'never-uploaded' || scenario.mode === 'stale' ? { providers: [], cards: [] } : {}),
+    dashboardOverride: () => (
+      scenario.mode === 'never-uploaded' || scenario.mode === 'stale' || scenario.mode === 'empty-range'
+        ? { providers: [], cards: [] }
+        : {}
+    ),
   });
 
   // 1. Working + live on
@@ -416,12 +422,12 @@ test('all 11 device page states render accurately', async ({ page }) => {
   await expect(page.locator('.now-section canvas')).toHaveCount(0);
   await expect(page.locator('.now-section .primary-state')).toContainText('正在连线…');
 
-  // 5. Legacy (unsupported): NO chart, reason + heartbeat cadence
+  // 5. Legacy (unsupported): NO chart, reason + heartbeat cadence on the small line below heartbeat status
   scenario.mode = 'legacy';
   await page.reload();
   await expect(page.locator('.now-section canvas')).toHaveCount(0);
   await expect(page.locator('.now-section .sub-state')).toContainText('版本较旧，不支持实时');
-  await expect(page.locator('.now-section .cadence')).toContainText('状态每 10 秒更新');
+  await expect(page.locator('.now-section .sub-state')).toContainText('状态每 10 秒更新');
   await expect(page.locator('.now-section .hb-rate')).toContainText('75 Token/s');
 
   // 6. SwiftBar: NO chart
@@ -454,10 +460,14 @@ test('all 11 device page states render accurately', async ({ page }) => {
   await expect(page.locator('.stats .note')).toContainText('这台设备还没上传过用量');
   await expect(page.locator('footer.foot')).not.toContainText('正在获取最新数据…');
 
-  // 10. Stale (`fresh = false`, 5 days old)
+  // 10. Stale (`fresh = false`, 5 days old) & Empty range (`这台设备在今天没有调用`)
   scenario.mode = 'stale';
   await page.reload();
-  await expect(page.locator('.stats .note')).toContainText('这台设备的数据停留在 5 天前');
+  await expect(page.locator('.stats .note')).toContainText('这台设备 5 天前最后同步，今天的数据未计入');
+
+  scenario.mode = 'empty-range';
+  await page.reload();
+  await expect(page.locator('.stats .note')).toContainText('这台设备在今天没有调用');
 
   // 11. Duplicate device name disambiguation + Missing device (`#device=ghost`)
   scenario.mode = 'dup';

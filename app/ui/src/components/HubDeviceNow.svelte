@@ -4,8 +4,8 @@
   import { language, t } from '../lib/i18n.svelte';
   import { rateText } from '../lib/live';
   import {
+    formatOfflineTime,
     liveUnavailableReason,
-    relativeTime,
     toolName,
     TOTAL_ONLY_ID,
     workingSentence,
@@ -90,8 +90,6 @@
       <p class="cadence connected"><i aria-hidden="true"></i>{t('实时 · 每 {n} 秒', { n: status.liveInterval })}</p>
     {:else if liveStarting}
       <p class="cadence"><i aria-hidden="true"></i>{t('正在连线…')}</p>
-    {:else if device.online}
-      <p class="cadence">{t('状态每 {n} 秒更新', { n: status.heartbeat || 10 })}</p>
     {/if}
   </header>
 
@@ -138,13 +136,13 @@
             <span class="hb-rate num">· {rateText(device.outputRate)} Token/s</span>
           {/if}
         </p>
-        <p class="sub-state">{unavailableReason}</p>
+        <p class="sub-state">{unavailableReason} · {t('状态每 {n} 秒更新', { n: status.heartbeat || 10 })}</p>
       </div>
     {:else}
       <div class="status-box">
         <p class="primary-state">{t('离线')}</p>
         {#if device.lastSeen > 0}
-          <p class="sub-state">{t('上次在线 {time}', { time: relativeTime(device.lastSeen, status.now, t, language.current) })}</p>
+          <p class="sub-state">{t('上次在线 {time}', { time: formatOfflineTime(device.lastSeen, language.current) })}</p>
         {/if}
       </div>
     {/if}

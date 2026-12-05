@@ -54,13 +54,14 @@
 
   const emptyDeviceUsage = $derived.by(() => {
     if (route !== 'device' || !selected) return undefined;
+    const rangeName = data?.rangeLabel || rangeOptions.find((o) => o.checked)?.label || t('今天');
     if (selected.lastUsage <= 0) return t('这台设备还没上传过用量');
     const row = data?.deviceList?.find((r) => r.id === selected.id);
     if (row && row.fresh === false && status) {
-      const days = Math.floor(Math.max(0, status.now - selected.lastUsage) / 86400);
-      if (days >= 1) return t('这台设备的数据停留在 {n} 天前', { n: days });
+      const days = Math.max(1, Math.floor(Math.max(0, status.now - selected.lastUsage) / 86400));
+      return t('这台设备 {n} 天前最后同步，{range}的数据未计入', { n: days, range: rangeName });
     }
-    return undefined;
+    return t('这台设备在{range}没有调用', { range: rangeName });
   });
 
   function showNotice(text: string) {
@@ -124,10 +125,10 @@
     problem = '';
 
     const routeKey = route === 'device' ? `device:${deviceId}` : route;
-    if (route === 'device' && routeKey !== lastFocusedRoute) {
+    if (lastFocusedRoute && routeKey !== lastFocusedRoute) {
       lastFocusedRoute = routeKey;
       focusVersion++;
-    } else if (route !== 'device') {
+    } else if (!lastFocusedRoute) {
       lastFocusedRoute = routeKey;
     }
   }
@@ -219,6 +220,22 @@
   $effect(() => {
     if (typeof document === 'undefined') return;
     document.title = route === 'device' && displayName ? `${displayName} · Starmeter Hub` : 'Starmeter Hub';
+  });
+
+  $effect(() => {
+    const version = focusVersion;
+    const curRoute = route;
+    if (version <= 0 || curRoute === 'device') return;
+    const frame = requestAnimationFrame(() => {
+      const target = curRoute === 'live'
+        ? document.querySelector<HTMLElement>('section.plot h2')
+        : document.querySelector<HTMLElement>('.fleet-head h2, .stats-title');
+      if (target) {
+        if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+        target.focus({ preventScroll: true });
+      }
+    });
+    return () => cancelAnimationFrame(frame);
   });
 
   $effect(() => {

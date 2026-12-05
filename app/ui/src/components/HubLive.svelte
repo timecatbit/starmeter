@@ -3,9 +3,9 @@
   import { language, t } from '../lib/i18n.svelte';
   import { rateText } from '../lib/live';
   import {
+    formatOfflineTime,
     liveUnavailableReason,
     platformLabel,
-    relativeTime,
     toolName,
     workingSentence,
     type Activity,
@@ -97,7 +97,7 @@
 
   function rowStatusText(d: Device): string {
     if (!d.online) {
-      const seen = relativeTime(d.lastSeen, status.now, t, language.current);
+      const seen = formatOfflineTime(d.lastSeen, language.current);
       return seen ? t('离线 · 上次在线 {time}', { time: seen }) : t('离线');
     }
     if (d.live === 'unsupported' || d.live === 'off') {
@@ -119,7 +119,7 @@
     <section class="plot" class:stale>
       <header class="plot-heading">
         <div class="heading-left">
-          <h2>{t('全部设备实时输出')}</h2>
+          <h2 tabindex="-1">{t('全部设备实时输出')}</h2>
         </div>
         <p class:connected={connected.length > 0 && !stale}>
           <i aria-hidden="true"></i>

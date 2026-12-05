@@ -78,15 +78,7 @@ impl Reporter {
                         cost = Some(cost.unwrap_or(0.0) + c);
                     }
                 }
-                let outputs_obj: Object = outputs.iter().map(|(k, &v)| (k.clone(), Json::from(v))).collect();
-                let mut today = object! {"day"=>day.as_str(), "end"=>moment, "tokens"=>tokens, "requests"=>requests, "costUsd"=>cost, "outputTokens"=>outputs.values().sum::<i64>(), "outputs"=>outputs_obj};
-                if let Some(start) = bundle.get("start").and_then(Json::number).filter(|s| s.is_finite() && *s > 0.0) {
-                    today.insert("start", start);
-                    today.insert("dayEnd", crate::range_usage::next_local_midnight(start, &zone));
-                    if let Some(tz) = zone.iana_name() {
-                        today.insert("tz", tz);
-                    }
-                }
+                let today = build_today_object(&day, moment, &outputs, tokens, requests, cost, &bundle, &zone);
                 self.today = Some(today);
                 self.window.record(moment, &day, outputs);
             }
@@ -150,6 +142,37 @@ impl Reporter {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_today_object(
+    day: &str,
+    moment: f64,
+    outputs: &BTreeMap<String, i64>,
+    tokens: i64,
+    requests: i64,
+    cost: Option<f64>,
+    bundle: &Object,
+    zone: &jiff::tz::TimeZone,
+) -> Object {
+    let outputs_obj: Object = outputs.iter().map(|(k, &v)| (k.clone(), Json::from(v))).collect();
+    let mut today = object! {
+        "day" => day,
+        "end" => moment,
+        "tokens" => tokens,
+        "requests" => requests,
+        "costUsd" => cost,
+        "outputTokens" => outputs.values().sum::<i64>(),
+        "outputs" => outputs_obj,
+    };
+    if let Some(start) = bundle.get("start").and_then(Json::number).filter(|s| s.is_finite() && *s > 0.0) {
+        today.insert("start", start);
+        today.insert("dayEnd", crate::range_usage::next_local_midnight(start, zone));
+        if let Some(tz) = zone.iana_name() {
+            today.insert("tz", tz);
+        }
+    }
+    today
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,17 +182,11 @@ mod tests {
         let mut outputs = BTreeMap::new();
         outputs.insert("claude".to_string(), 1200_i64);
         outputs.insert("codex".to_string(), 450_i64);
-        let outputs_obj: Object = outputs.iter().map(|(k, &v)| (k.clone(), Json::from(v))).collect();
-        let today = object! {
-            "day" => "2026-12-05",
-            "end" => 1_760_000_000.0,
-            "tokens" => 12_000_i64,
-            "requests" => 4_i64,
-            "costUsd" => 0.42,
-            "outputTokens" => outputs.values().sum::<i64>(),
-            "outputs" => outputs_obj,
-        };
+        let bundle = object! { "start" => 1_764_892_800.0 };
+        let zone = jiff::tz::TimeZone::get("UTC").unwrap();
+        let today = build_today_object("2026-12-05", 1_764_900_000.0, &outputs, 12_000, 4, Some(0.42), &bundle, &zone);
         assert_eq!(today.get("outputTokens").and_then(Json::integer), Some(1650));
+        assert_eq!(today.get("tz").and_then(Json::as_str), Some("UTC"));
         let map = today.get("outputs").and_then(Json::as_object).expect("outputs object");
         assert_eq!(map.get("claude").and_then(Json::integer), Some(1200));
         assert_eq!(map.get("codex").and_then(Json::integer), Some(450));

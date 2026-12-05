@@ -39,6 +39,18 @@ export function platformLabel(d: Pick<Device, 'os' | 'arch'>, tr: (s: string) =>
   return [osLabel(d.os), chipLabel(d.os, d.arch, tr)].filter(Boolean).join(' · ');
 }
 
+/** Concrete date+time string for offline `lastSeen` (e.g. `12月3日 14:20` / `Dec 3, 14:20`, `DESIGN.md` §3.5). */
+export function formatOfflineTime(ts: number, locale?: string): string {
+  if (!ts || ts <= 0) return '';
+  return new Date(ts * 1000).toLocaleString(locale, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
 export function relativeTime(
   ts: number,
   now: number,
@@ -150,7 +162,14 @@ export class HubReader {
     return serverSec * 1000 - this.skew;
   }
 
-  private ingestLive(value: HubStatus, route: HubRoute, device: string, receivedAt: number, reset: boolean) {
+  private ingestLive(
+    value: HubStatus,
+    route: HubRoute,
+    device: string,
+    receivedAt: number,
+    reset: boolean,
+    replay: boolean,
+  ) {
     if (route === 'home') return;
     const intervalSec = value.liveInterval > 0 ? value.liveInterval : 2;
     this.feed.intervalMs = Math.max(1_000, intervalSec * 1000);
@@ -165,6 +184,7 @@ export class HubReader {
       .filter((p) => p.t >= value.now - 130 && (route === 'live' || p.device === device))
       .sort((a, b) => a.t - b.t);
     const newLandings: { id: string; tokens: number; at: number }[] = [];
+    const landedIds = new Set<string>();
 
     if (route === 'live') {
       for (const pt of incoming) {
@@ -173,8 +193,9 @@ export class HubReader {
         if (pt.output == null) continue;
         const at = this.toBrowserMs(pt.t);
         const prev = this.lastOutput.get(pt.device);
-        if (prev !== undefined && pt.output > prev) {
-          newLandings.push({ id: pt.device, tokens: pt.output - prev, at });
+        if (prev !== undefined && pt.output > prev + 0.5) {
+          landedIds.add(pt.device);
+          if (!replay) newLandings.push({ id: pt.device, tokens: pt.output - prev, at });
         }
         this.lastOutput.set(pt.device, pt.output);
         this.feed.addParts(at, new Map<string, Part>([[pt.device, { tokens: pt.output, output: pt.output, cost: 0 }]]), {
@@ -188,7 +209,9 @@ export class HubReader {
           if (!this.runningStarted.has(d.id)) this.runningStarted.set(d.id, receivedAt);
         } else {
           this.runningStarted.delete(d.id);
-          if (this.prevWorking.get(d.id)) this.feed.markStopped(receivedAt, d.id);
+          if (this.prevWorking.get(d.id)) {
+            this.feed.markStopped(landedIds.has(d.id) ? receivedAt + 800 : receivedAt, d.id);
+          }
         }
         this.prevWorking.set(d.id, active);
       }
@@ -210,16 +233,18 @@ export class HubReader {
           for (const [toolId, val] of toolEntries) {
             parts.set(toolId, { tokens: val, output: val, cost: 0 });
             const prev = this.lastOutput.get(toolId);
-            if (prev !== undefined && val > prev) {
-              newLandings.push({ id: toolId, tokens: val - prev, at });
+            if (prev !== undefined && val > prev + 0.5) {
+              landedIds.add(toolId);
+              if (!replay) newLandings.push({ id: toolId, tokens: val - prev, at });
             }
             this.lastOutput.set(toolId, val);
           }
           this.feed.addParts(at, parts, { perSource: true });
         } else if (pt.output != null && !this.sawPerTool) {
           const prev = this.lastOutput.get(TOTAL_ONLY_ID);
-          if (prev !== undefined && pt.output > prev) {
-            newLandings.push({ id: TOTAL_ONLY_ID, tokens: pt.output - prev, at });
+          if (prev !== undefined && pt.output > prev + 0.5) {
+            landedIds.add(TOTAL_ONLY_ID);
+            if (!replay) newLandings.push({ id: TOTAL_ONLY_ID, tokens: pt.output - prev, at });
           }
           this.lastOutput.set(TOTAL_ONLY_ID, pt.output);
           this.feed.addParts(at, new Map<string, Part>([[TOTAL_ONLY_ID, { tokens: pt.output, output: pt.output, cost: 0 }]]), {
@@ -235,12 +260,14 @@ export class HubReader {
       for (const prevTool of this.prevTools) {
         if (!activeTools.has(prevTool)) {
           this.runningStarted.delete(prevTool);
-          this.feed.markStopped(receivedAt, prevTool);
+          this.feed.markStopped(landedIds.has(prevTool) ? receivedAt + 800 : receivedAt, prevTool);
         }
       }
       if (this.prevWorking.get(device) && !isWorking) {
-        this.feed.markStopped(receivedAt, TOTAL_ONLY_ID);
-        for (const toolId of this.lastOutput.keys()) this.feed.markStopped(receivedAt, toolId);
+        this.feed.markStopped(landedIds.has(TOTAL_ONLY_ID) ? receivedAt + 800 : receivedAt, TOTAL_ONLY_ID);
+        for (const toolId of this.lastOutput.keys()) {
+          this.feed.markStopped(landedIds.has(toolId) ? receivedAt + 800 : receivedAt, toolId);
+        }
       }
       this.prevWorking.set(device, isWorking);
       this.prevTools = activeTools;
@@ -382,6 +409,7 @@ export class HubReader {
 
         let reset = false;
         if (value.samples) {
+          const wasInitialReplay = this.cursor === 0;
           if (value.samples.seq < this.cursor || initial > value.now) {
             this.points = [];
             this.events = [];
@@ -393,7 +421,7 @@ export class HubReader {
             this.points = [...this.points.filter((p) => p.t >= value.now - 300), ...value.samples.points];
             this.events = [...this.events, ...(value.events ?? [])].slice(-30);
           }
-          this.ingestLive(value, route, watchDevice, receivedAt, reset);
+          this.ingestLive(value, route, watchDevice, receivedAt, reset, wasInitialReplay || reset);
         }
 
         const stamp = [statsRoute, value.usageVersion, Math.floor(value.now / 3600)].join('/');

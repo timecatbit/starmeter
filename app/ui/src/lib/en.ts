@@ -48,8 +48,9 @@ export const phrases: Record<string, string> = {
   '全部空闲': 'All idle',
   '找不到这台设备，可能已被移除': 'Device not found — it may have been removed',
   '这台设备还没上传过用量': 'This device hasn\'t uploaded usage yet',
-  '这台设备的数据停留在 {n} 天前': 'This device\'s data is from {n} days ago',
-  '这台设备的数据停留在 {n} 天前|1': 'This device\'s data is from 1 day ago',
+  '这台设备 {n} 天前最后同步，{range}的数据未计入': 'This device last synced {n} days ago; {range} data is excluded',
+  '这台设备 {n} 天前最后同步，{range}的数据未计入|1': 'This device last synced 1 day ago; {range} data is excluded',
+  '这台设备在{range}没有调用': 'No calls on this device for {range}',
   '这台设备在线，移除后下次心跳会重新出现。先在那台电脑上断开 Hub，或运行 starmeter agent leave，再移除。':
     'This device is online and will reappear on its next heartbeat. Disconnect Hub on that computer or run starmeter agent leave before removing.',
   '从 Hub 移除“{name}”？它的用量记录会一起删除。': 'Remove "{name}" from Hub? Its usage history will be deleted too.',
