@@ -26,8 +26,9 @@ struct ToolTrack {
     last_total: i64,
     last_output_at: Option<f64>,
     last_delta: f64,
-    rate: f64,
-    expires_at: f64,
+    /// Active step-held segments `(rate, expires_at)`. Continuous streams replace the latest segment cleanly;
+    /// non-continuous jumps (small-then-big or big-then-small) overlay without truncating unexpired holds (`LIVE-RATE-3`).
+    holds: Vec<(f64, f64)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -130,28 +131,29 @@ impl RateWindow {
         for (tool, raw_v) in tool_outputs {
             let cur_v = raw_v.max(0);
             let track = self.tools.entry(tool.clone()).or_default();
+            track.holds.retain(|&(_, exp)| now < exp);
             let delta = (cur_v - track.last_total).max(0);
             track.last_total = cur_v;
             if delta > 0 {
                 self.last_increase.insert(tool, now);
                 let delta_f = delta as f64;
-                let rate = if delta_f > BATCH_FLUSH_TOKENS {
+                if delta_f > BATCH_FLUSH_TOKENS {
                     let batch_secs = (delta_f / BATCH_FLUSH_BASE_RATE).clamp(hold, MAX_BATCH_SECS);
-                    delta_f / batch_secs
+                    track.holds.push((delta_f / batch_secs, now + hold));
                 } else if let Some(prev_out_at) = track.last_output_at
                     && now - prev_out_at <= hold
                     && track.last_delta > 0.0
+                    && delta_f >= track.last_delta * 0.5
                     && delta_f <= track.last_delta * 2.0
                 {
                     let span = (now - prev_out_at).max(min_span);
-                    delta_f / span
+                    track.holds.pop();
+                    track.holds.push((delta_f / span, now + hold));
                 } else {
-                    delta_f / hold
-                };
+                    track.holds.push((delta_f / hold, now + hold));
+                }
                 track.last_output_at = Some(now);
                 track.last_delta = delta_f;
-                track.rate = rate;
-                track.expires_at = now + hold;
             }
         }
 
@@ -165,13 +167,7 @@ impl RateWindow {
         for (tool, raw_v) in tool_outputs {
             self.tools.insert(
                 tool,
-                ToolTrack {
-                    last_total: raw_v.max(0),
-                    last_output_at: None,
-                    last_delta: 0.0,
-                    rate: 0.0,
-                    expires_at: 0.0,
-                },
+                ToolTrack { last_total: raw_v.max(0), last_output_at: None, last_delta: 0.0, holds: Vec::new() },
             );
         }
     }
@@ -193,9 +189,10 @@ impl RateWindow {
         let mut total_rate = 0.0;
         let mut tool_rates = BTreeMap::new();
         for (tool, track) in &self.tools {
-            if track.rate > 0.0 && now < track.expires_at {
-                total_rate += track.rate;
-                let rounded = round1(track.rate);
+            let active: f64 = track.holds.iter().filter(|&&(_, exp)| now < exp).map(|&(r, _)| r).sum();
+            if active > 0.0 {
+                total_rate += active;
+                let rounded = round1(active);
                 if rounded > 0.0 {
                     tool_rates.insert(tool.clone(), rounded);
                 }
@@ -322,6 +319,27 @@ mod tests {
 
         // If another 2,000-token tick follows 2s later (sustained 1000 tok/s stream), then exact interval rate applies.
         let sustained = win.record(6.0, "2026-12-05", tools(&[("claude", 4_100)]));
-        assert_eq!(sustained.output_rate, 1000.0);
+        assert!(sustained.output_rate >= 1000.0 && sustained.output_rate <= 1025.0, "got {}", sustained.output_rate);
+    }
+
+    #[test]
+    fn large_burst_followed_by_small_burst_preserves_large_hold_duration() {
+        let mut win = RateWindow::new();
+        win.record(0.0, "2026-12-05", tools(&[("claude", 0)]));
+        // 100 at t=2, 2,000 at t=4, then 100 at t=6 (LIVE-RATE-3): the 2,000 burst must NOT be truncated at t=6.
+        win.record(2.0, "2026-12-05", tools(&[("claude", 100)]));
+        win.record(4.0, "2026-12-05", tools(&[("claude", 2_100)]));
+        let after_small = win.record(6.0, "2026-12-05", tools(&[("claude", 2_200)]));
+        assert!(
+            after_small.output_rate >= 350.0 && after_small.output_rate <= 420.0,
+            "2000-token burst should remain active after trailing 100-token tick, got {}",
+            after_small.output_rate
+        );
+        // Still holds ~382 tok/s at t=8.5 (within 5.5s of t=4.0), drops to ~18.2 at t=10.0, and 0 by t=12.0.
+        let at_8_5 = win.snapshot(8.5);
+        assert!(at_8_5.output_rate >= 350.0 && at_8_5.output_rate <= 410.0, "got {}", at_8_5.output_rate);
+        let at_10 = win.snapshot(10.0);
+        assert!(at_10.output_rate > 10.0 && at_10.output_rate < 30.0, "got {}", at_10.output_rate);
+        assert_eq!(win.snapshot(12.0).output_rate, 0.0);
     }
 }

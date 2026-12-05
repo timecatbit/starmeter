@@ -364,8 +364,6 @@ export class LiveFeed {
     const holdMs = this.effectiveHoldMs(), holdSec = holdMs / 1000;
     const minSpanMs = Math.max(1_000, this.intervalMs * 0.75);
     const firstSampleAt = list[0].at;
-    const minNeeded = times[0];
-    const maxNeeded = times[times.length - 1];
 
     type Segment = { start: number; end: number; rate: number };
     const segments: Segment[] = [];
@@ -400,10 +398,6 @@ export class LiveFeed {
           const spanSec = Math.max(1, (s.at - start) / 1000);
           const rate = delta / spanSec;
           batches.push({ start, end: s.at, rate });
-          if (segments.length) {
-            const prevSeg = segments[segments.length - 1];
-            if (prevSeg.end > s.at) prevSeg.end = s.at;
-          }
           segments.push({ start: s.at, end: s.at + holdMs, rate });
           lastOutputAt = s.at;
           lastDelta = delta;
@@ -411,6 +405,7 @@ export class LiveFeed {
           let start = s.at;
           let end = s.at + holdMs;
           let rate: number;
+          let continuous = false;
           if (s.coarse && dt > 0) {
             start = prevAt;
             end = i === list.length - 1 ? s.at + holdMs : s.at;
@@ -420,14 +415,18 @@ export class LiveFeed {
             && s.at - lastOutputAt <= holdMs
             && lastStopBeforePrev < lastOutputAt
             && lastDelta > 0
+            && delta >= lastDelta * 0.5
             && delta <= lastDelta * 2
           ) {
             const spanMs = Math.max(minSpanMs, s.at - lastOutputAt);
             rate = delta / (spanMs / 1000);
+            continuous = true;
           } else {
             rate = delta / holdSec;
           }
-          if (segments.length) {
+          // Only continuous-stream readings replace the immediately preceding hold; non-continuous jumps (small-then-big
+          // or big-then-small) overlay on unexpired prior holds so no burst is truncated early (`LIVE-RATE-3`).
+          if (continuous && segments.length) {
             const prevSeg = segments[segments.length - 1];
             if (prevSeg.end > start) prevSeg.end = start;
           }
@@ -451,34 +450,42 @@ export class LiveFeed {
       }
     }
 
-    // Sweep line for backward batch segments (if any) so overlapping flushes sum cleanly in O(batches + times).
-    const batchEvents: { at: number; dr: number }[] = [];
-    for (const b of batches) {
-      batchEvents.push({ at: b.start, dr: b.rate });
-      batchEvents.push({ at: b.end, dr: -b.rate });
+    // Sweep line across all forward holds + backward batch segments in O((segments + batches) log N + times).
+    const events: { at: number; dr: number; dc: number }[] = [];
+    for (const seg of segments) {
+      if (seg.end > seg.start && seg.rate > 0) {
+        events.push({ at: seg.start, dr: seg.rate, dc: 1 });
+        events.push({ at: seg.end, dr: -seg.rate, dc: -1 });
+      }
     }
-    batchEvents.sort((a, b) => a.at - b.at);
+    for (const b of batches) {
+      if (b.end > b.start && b.rate > 0) {
+        events.push({ at: b.start, dr: b.rate, dc: 1 });
+        events.push({ at: b.end, dr: -b.rate, dc: -1 });
+      }
+    }
+    events.sort((a, b) => a.at - b.at);
 
     const out = new Array<number | null>(times.length);
-    let segIdx = 0;
-    let bIdx = 0;
-    let batchRate = 0;
+    let evIdx = 0;
+    let activeRate = 0;
+    let activeCount = 0;
     for (let ti = 0; ti < times.length; ti++) {
       const at = times[ti];
-      while (bIdx < batchEvents.length && batchEvents[bIdx].at <= at) {
-        batchRate += batchEvents[bIdx++].dr;
+      while (evIdx < events.length && events[evIdx].at <= at) {
+        activeRate += events[evIdx].dr;
+        activeCount += events[evIdx].dc;
+        evIdx++;
+      }
+      if (activeCount <= 0) {
+        activeCount = 0;
+        activeRate = 0;
       }
       if (at < firstSampleAt) {
         out[ti] = null;
         continue;
       }
-      while (segIdx < segments.length && (segments[segIdx].end <= at || segments[segIdx].end <= minNeeded)) {
-        segIdx++;
-      }
-      const seg = segIdx < segments.length && segments[segIdx].start <= at && at < segments[segIdx].end && segments[segIdx].start <= maxNeeded
-        ? segments[segIdx]
-        : null;
-      const totalRate = (seg ? seg.rate : 0) + Math.max(0, batchRate);
+      const totalRate = Math.max(0, activeRate);
       out[ti] = totalRate < RATE_FLOOR ? 0 : totalRate;
     }
     return out;
