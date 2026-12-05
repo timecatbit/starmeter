@@ -1499,3 +1499,11 @@ Hub 的链接里没有口令，加 manifest 没有网页版那种丢口令的问
 - 不新增依赖，不请求 cursor.com 以外的接口来读用量。
 - 在 app 目录跑 `npm run check` 和 `npx playwright test tests/panel.spec.ts tests/phoneStage.spec.ts tests/hub.spec.ts tests/textFits.spec.ts`；在仓库根目录跑 `cargo test --workspace` 和 `python3 -m unittest tests.test_cursor tests.test_engine tests.test_updates tests.test_status`。全部通过。
 - 做完在 GB-1 到 GB-5 各行填「待复审」、提交号和自测结果，并注明工具名变了，README 和官网截图可能要重拍。
+
+## 电脑浏览器里顶栏离地址栏太近（2026-12-05，用户真机反馈）
+
+用户在电脑浏览器里打开自己的 Hub，截图说：「感觉上面有点太贴近浏览器地址栏了。」Claude 在开发服务器上量了：电脑布局（窗口宽 1000 及以上）顶栏 72 像素高、内容居中，App 图标离页面顶边只有 19 像素，而左右边距是 40 像素；窗口窄于 1000 时顶栏 54 像素高，图标离顶边 13 像素。网页版和 Hub 共用 `PhoneStage.svelte` 的顶栏，两边一样。改前改后的对照图已发给用户。
+
+| 编号 | 状态 | 问题与验收 |
+| --- | --- | --- |
+| TOP-ROOM-1 | 待处理 · P3 · 用户真机反馈 | **顶栏上方留白太少。** 改法：电脑布局下，页面没滚动时顶栏上方多留 14 像素，图标离顶边 33 像素，到「统计」的距离也多 14 像素；往下滚、顶栏变成实色那一条（`.bar.raised`）时收回现在的 72 像素，不让钉在顶上的那条变厚（`.bar` 已有 `padding-top 0.15s` 的过渡）。写法建议 `.desk .bar:not(.raised) { padding-top: max(var(--safe-top), 14px); }`：macOS 全屏时 `--safe-top` 已是 32 像素（给菜单栏留的），取较大值，不再叠加。窗口窄于 1000、用鼠标的电脑浏览器（`@media (hover: hover) and (pointer: fine)`）同样在没滚动时多留 8 像素，图标离顶边 21 像素；手机（触屏）不变，它们上面是系统状态栏，已有安全区。验收：1440、1100 宽，没滚动时图标上边离页面顶边 33 像素（误差 1 像素），滚动后顶栏 72 像素、图标离顶边 19 像素，来回滚动没有跳动；macOS 全屏时和现在一样；900 宽（鼠标）21 像素；390 宽触屏 13 像素加安全区，不变；Hub 三个页面和网页版都一样；按旧高度写的测试断言跟着改。在 app 目录跑 `npm run check` 和 `npx playwright test tests/hub.spec.ts tests/phoneStage.spec.ts tests/textFits.spec.ts`。单独提交，做完填「待复审」、提交号和自测结果。 |
