@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-use starmeter_core::devices::{calendar_range_validity_in_zone, range_is_fresh, today_window_end};
+use starmeter_core::devices::{calendar_range_validity_in_zone, is_safe_device_id, range_is_fresh, today_window_end};
 use starmeter_core::json::{Json, Object};
 use starmeter_core::object;
 use starmeter_core::tally::local_day;
@@ -19,6 +19,7 @@ const DB_WRITE_INTERVAL_SECS: f64 = 26.0;
 const SAMPLE_RETENTION_SECS: f64 = 300.0;
 const MAX_SAMPLES: usize = 20_000;
 const MAX_EVENTS: usize = 30;
+const MAX_WATCH_DEVICES: usize = 512;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TodaySummary {
@@ -944,9 +945,18 @@ impl LiveState {
     ) -> Object {
         let filter = device_filter.map(str::trim).filter(|s| !s.is_empty() && *s != "all");
 
+        // Expire stale per-device watchers before recording a new one (`R13-4`).
+        self.watch_device_until.retain(|_, &mut until| until > now);
         if watch && self.live_interval_secs > 0 {
             if let Some(dev_id) = filter {
-                self.watch_device_until.insert(dev_id.to_string(), now + WATCH_TTL_SECS);
+                // R13-4: only track known devices with safe IDs and cap map size to prevent unauthenticated memory DoS.
+                if is_safe_device_id(dev_id)
+                    && self.devices.contains_key(dev_id)
+                    && (self.watch_device_until.contains_key(dev_id)
+                        || self.watch_device_until.len() < MAX_WATCH_DEVICES)
+                {
+                    self.watch_device_until.insert(dev_id.to_string(), now + WATCH_TTL_SECS);
+                }
             } else {
                 self.watch_all_until = now + WATCH_TTL_SECS;
             }
@@ -954,8 +964,6 @@ impl LiveState {
         if fresh {
             self.fresh_until = now + FRESH_TTL_SECS;
         }
-        // Expire stale per-device watchers.
-        self.watch_device_until.retain(|_, &mut until| until > now);
         self.sweep_offline_events(now);
 
         // Deterministic sort by LOWER(name), device_id (`HUB-19`) with short-id disambiguation (`HUB-21`).
@@ -1210,5 +1218,22 @@ mod tests {
         assert_eq!(pts[3].get("coarse").and_then(Json::as_bool), Some(true));
         assert_eq!(pts[4].get("sampleAt").and_then(Json::number), Some(t0 + 45.0));
         assert_eq!(pts[4].get("coarse").and_then(Json::as_bool), None);
+    }
+
+    #[test]
+    fn watch_device_filter_rejects_unknown_and_oversized_device_ids() {
+        let mut live = LiveState::new(10, 2, Vec::new());
+        let t0 = 1_765_000_000.0;
+        live.on_heartbeat(packet("dev-1", t0, 1_000), t0);
+
+        let huge = "a".repeat(15_000);
+        let _ = live.status(true, false, None, Some(&huge), false, false, t0 + 1.0);
+        let _ = live.status(true, false, None, Some("unknown-device"), false, false, t0 + 1.0);
+        let _ = live.status(true, false, None, Some("../escape"), false, false, t0 + 1.0);
+        assert!(live.watch_device_until.is_empty(), "unknown or unsafe device IDs must not allocate watcher entries");
+
+        let _ = live.status(true, false, None, Some("dev-1"), false, false, t0 + 2.0);
+        assert_eq!(live.watch_device_until.len(), 1);
+        assert!(live.watch_device_until.contains_key("dev-1"));
     }
 }
