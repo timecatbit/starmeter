@@ -139,20 +139,28 @@
   let scroller: HTMLDivElement | undefined = $state();
   const hubRoute = $derived(sections?.route);
   const hubRestoreScroll = $derived(!!sections?.restoreScroll);
-  let pendingRestore: { route: string; top: number } | null = null;
+  let pendingRestore: { route: string; top: number; until: number } | null = null;
   $effect(() => {
     if (!scroller || !hubRoute) return;
     if (hubRoute === keptHubRoute) return;
     const prev = keptHubRoute;
-    if (prev) savedHubScrolls.set(prev, scroller.scrollTop);
+    // R13-13: save the last scroll position recorded by `onscroll` (`kept`) rather than reading `scroller.scrollTop`
+    // after Svelte has already swapped in the shorter destination page.
+    if (prev) savedHubScrolls.set(prev, kept);
     keptHubRoute = hubRoute;
     const target = hubRestoreScroll ? (savedHubScrolls.get(hubRoute) ?? 0) : 0;
-    pendingRestore = target > 0 ? { route: hubRoute, top: target } : null;
-    kept = scroller.scrollTop = target;
+    pendingRestore = target > 0 ? { route: hubRoute, top: target, until: Date.now() + 600 } : null;
+    kept = target;
+    scroller.scrollTop = target;
     if (target > 0) {
       const box = scroller;
       const frame = requestAnimationFrame(() => {
-        if (keptHubRoute === hubRoute) kept = box.scrollTop = target;
+        if (keptHubRoute !== hubRoute) return;
+        box.scrollTop = target;
+        if (Math.abs(box.scrollTop - target) <= 2) {
+          kept = box.scrollTop;
+          pendingRestore = null;
+        }
       });
       return () => cancelAnimationFrame(frame);
     }
@@ -160,13 +168,19 @@
   $effect(() => {
     void data; void placed;
     if (!scroller || !pendingRestore || pendingRestore.route !== keptHubRoute) return;
+    if (Date.now() > pendingRestore.until) {
+      pendingRestore = null;
+      return;
+    }
     const target = pendingRestore.top;
     const box = scroller;
     const frame = requestAnimationFrame(() => {
-      if (pendingRestore?.route !== keptHubRoute) return;
+      if (!pendingRestore || pendingRestore.route !== keptHubRoute) return;
       box.scrollTop = target;
-      kept = box.scrollTop;
-      if (Math.abs(box.scrollTop - target) <= 2) pendingRestore = null;
+      if (Math.abs(box.scrollTop - target) <= 2 || Date.now() > pendingRestore.until) {
+        kept = box.scrollTop;
+        pendingRestore = null;
+      }
     });
     return () => cancelAnimationFrame(frame);
   });
@@ -227,16 +241,38 @@
   /** The clock the turns' timers and "6 分钟前" read: each second while the page shows. */
   let now = $state(Date.now());
   onMount(() => {
-    if (scroller && kept) scroller.scrollTop = kept;
+    if (scroller) {
+      const restore = hubRoute && hubRoute === keptHubRoute ? (savedHubScrolls.get(hubRoute) ?? kept) : kept;
+      if (restore > 0) {
+        if (hubRoute) pendingRestore = { route: hubRoute, top: restore, until: Date.now() + 600 };
+        scroller.scrollTop = restore;
+      }
+    }
     // The sky stands still while the page is out of sight, and the clock with it.
     const visibility = () => { asleep = document.visibilityState !== 'visible'; now = Date.now(); };
     document.addEventListener('visibilitychange', visibility);
     const ticking = setInterval(() => { if (!asleep) now = Date.now(); }, 1000);
-    return () => { document.removeEventListener('visibilitychange', visibility); clearInterval(ticking); };
+    return () => {
+      if (hubRoute && hubRoute === keptHubRoute) savedHubScrolls.set(hubRoute, kept);
+      document.removeEventListener('visibilitychange', visibility);
+      clearInterval(ticking);
+    };
   });
   function onscroll() {
     if (!scroller) return;
+    // Ignore shrink-clamped scroll events fired while switching routes or restoring a deeper saved scroll (`R13-13`).
+    if (hubRoute && hubRoute !== keptHubRoute) return;
+    if (pendingRestore && pendingRestore.route === keptHubRoute) {
+      if (Math.abs(scroller.scrollTop - pendingRestore.top) <= 2) {
+        kept = scroller.scrollTop;
+        pendingRestore = null;
+      }
+      const next = scroller.scrollTop > 6;
+      if (next !== raised) raised = next;
+      return;
+    }
     kept = scroller.scrollTop;
+    if (hubRoute && hubRoute === keptHubRoute) savedHubScrolls.set(hubRoute, kept);
     const next = kept > 6;
     if (next !== raised) raised = next;
   }
