@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { HubReader, type HubRoute } from '../lib/hubStatus.svelte';
+  import { HubReader, relativeTime, type HubRoute } from '../lib/hubStatus.svelte';
   import { acceptHashToken, applyHubEntryTimes, clearHubToken, deleteHubDevice, hasHubToken, prepareHubSnapshot, setHubToken } from '../lib/hubBackend';
   import { language, chooseLanguage, NAMES, localize, shown, t } from '../lib/i18n.svelte';
   import { paintEdges } from '../lib/edges';
@@ -68,12 +68,17 @@
 
   const emptyDeviceUsage = $derived.by(() => {
     if (route !== 'device' || !selected) return undefined;
+    const rangeKey = data?.rangeKey || range;
     const rangeName = data?.rangeLabel || rangeOptions.find((o) => o.checked)?.label || t('今天');
     if (selected.lastUsage <= 0) return t('这台设备还没上传过用量');
     if (deviceRow && deviceRow.fresh === false && status) {
-      const days = Math.max(1, Math.floor(Math.max(0, status.now - selected.lastUsage) / 86400));
-      return t('这台设备 {n} 天前最后同步，{range}的数据未计入', { n: days, range: rangeName });
+      // R13-18: use the same relativeTime as the device header so sync age never contradicts itself.
+      const rel = relativeTime(selected.lastUsage, status.now, t, language.current) || t('刚刚');
+      if (rangeKey === 'today') return t('这台设备 {time}最后同步，今天的数据未计入', { time: rel });
+      return t('这台设备 {time}最后同步，{range}的数据未计入', { time: rel, range: rangeName });
     }
+    if (rangeKey === 'today') return t('这台设备在今天没有调用');
+    if (rangeKey === 'yesterday') return t('这台设备在昨天没有调用');
     return t('这台设备在{range}没有调用', { range: rangeName });
   });
 
