@@ -466,7 +466,11 @@ impl Runtime {
             }
         }
 
-        if self.hub_configured() && !self.mac_app && !self.is_desktop() {
+        if self.hub_configured()
+            && !self.mac_app
+            && !self.is_desktop()
+            && !crate::hub_sync::primary_lease_active(Path::new(&self.state_dir), now())
+        {
             let mut reporter = crate::hub_reporter::Reporter::default();
             if let Ok(reply) = reporter.beat(self, 60, true, true) {
                 published |= crate::hub_sync::sync_report(self, force || reply.send_usage).is_ok();

@@ -15,6 +15,7 @@ use crate::object;
 use crate::runtime::{Runtime, now};
 
 const SYNC_INTERVAL_SECS: f64 = 60.0;
+const PRIMARY_LEASE_TTL_SECS: f64 = 90.0;
 const HTTP_TIMEOUT_SECS: f64 = 8.0;
 const MAX_RESPONSE_BYTES: usize = 8 << 20;
 
@@ -47,6 +48,72 @@ pub fn cache_dir(cache_root: &Path) -> PathBuf {
 
 pub fn state_cache_path(cache_root: &Path) -> PathBuf {
     cache_root.join("hub-sync.json")
+}
+
+pub fn primary_lease_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("hub-primary-lease.json")
+}
+
+/// Records that a live-capable primary reporter (standalone desktop app or `starmeter agent`) is actively reporting
+/// for this Hub in the shared `state_dir`, so a co-installed SwiftBar plugin skips duplicate non-live heartbeats.
+pub fn touch_primary_lease(state_dir: &Path, cfg: &HubConfig, moment: f64) {
+    let _ = files::make_directory(state_dir, 0o700);
+    let payload = object! {
+        "schema" => 1,
+        "at" => moment,
+        "pid" => std::process::id() as i64,
+        "url" => cfg.base_url(),
+    };
+    let _ = files::replace_atomically(
+        &primary_lease_path(state_dir),
+        Json::Object(payload).serialized().as_bytes(),
+        ".hub-lease-",
+        || Ok(()),
+    );
+}
+
+/// Releases the primary reporter lease when this process exits cleanly, without removing another process's lease.
+pub fn release_primary_lease(state_dir: &Path) {
+    let path = primary_lease_path(state_dir);
+    let mine = std::process::id() as i64;
+    let should_remove = std::fs::read(&path)
+        .ok()
+        .and_then(|d| Json::parse(&d).ok())
+        .and_then(|v| v.as_object().cloned())
+        .and_then(|obj| obj.get("pid").and_then(Json::integer))
+        .is_none_or(|pid| pid == mine);
+    if should_remove {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// Returns true while a primary reporter (standalone app / CLI agent) holds a fresh lease for the configured Hub.
+pub fn primary_lease_active(state_dir: &Path, moment: f64) -> bool {
+    let Some(cfg) = load_config(state_dir) else {
+        return false;
+    };
+    let Some(obj) = std::fs::read(primary_lease_path(state_dir))
+        .ok()
+        .and_then(|d| Json::parse(&d).ok())
+        .and_then(|v| v.as_object().cloned())
+    else {
+        return false;
+    };
+    let Some(url) = obj.get("url").and_then(Json::as_str) else {
+        return false;
+    };
+    if url != cfg.base_url() {
+        return false;
+    }
+    let Some(at) = obj.get("at").and_then(Json::number) else {
+        return false;
+    };
+    at.is_finite() && moment - at >= -5.0 && moment - at < PRIMARY_LEASE_TTL_SECS
+}
+
+/// Clears cached Hub sync timestamps/revisions so the next connect or update immediately publishes cached usage.
+pub fn clear_sync_state(cache_root: &Path) {
+    let _ = std::fs::remove_file(state_cache_path(cache_root));
 }
 
 pub fn load_config(state_dir: &Path) -> Option<HubConfig> {
@@ -89,6 +156,7 @@ pub fn save_config(state_dir: &Path, cfg: &HubConfig) -> Result<(), String> {
 
 pub fn clear_config(state_dir: &Path, cache_root: &Path) {
     let _ = std::fs::remove_file(config_path(state_dir));
+    let _ = std::fs::remove_file(primary_lease_path(state_dir));
     let _ = std::fs::remove_dir_all(cache_dir(cache_root));
     let _ = std::fs::remove_file(state_cache_path(cache_root));
     let _ = std::fs::remove_file(cache_root.join("hub-pacing.json"));
@@ -394,6 +462,8 @@ pub(crate) fn heartbeat(cfg: &HubConfig, body: Object) -> Result<Object, String>
 }
 
 /// Prepare other ranges only when a changed cached payload, a requested refresh, or a keepalive warrants uploading.
+/// On initial connect/reconnect (or when forced with newer cached data), uploads the already-cached ranges immediately
+/// before refreshing stale historical ranges so the Hub homepage shows the device and its figures right away.
 pub fn sync_report(runtime: &Runtime, force: bool) -> Result<usize, String> {
     let cache = Path::new(&runtime.cache_dir);
     if !force && !is_due(cache, false) {
@@ -403,14 +473,35 @@ pub fn sync_report(runtime: &Runtime, force: bool) -> Result<usize, String> {
     let mut payload = runtime.build_device_payload();
     let readings = service_readings(runtime);
     let digest = usage_digest(&payload, &readings);
+    let never_uploaded = state.get("lastUploadAt").and_then(Json::number).is_none();
+    let has_ranges = payload.get("ranges").and_then(Json::as_object).is_some_and(|r| !r.is_empty());
+    let mut fast_uploaded: Option<(String, usize)> = None;
+    if has_ranges
+        && (never_uploaded || (force && state.get("usageRev").and_then(Json::as_str) != Some(digest.as_str())))
+    {
+        let count = sync_with_readings(runtime, &payload, readings.clone(), true)?;
+        fast_uploaded = Some((digest.clone(), count));
+    }
     let age = now() - state.get("lastUploadAt").and_then(Json::number).unwrap_or(0.0);
-    if force || state.get("usageRev").and_then(Json::as_str) != Some(&digest) || !(0.0..1800.0).contains(&age) {
+    if force
+        || never_uploaded
+        || state.get("usageRev").and_then(Json::as_str) != Some(&digest)
+        || !(0.0..1800.0).contains(&age)
+    {
         for (range, _) in crate::runtime::RANGES {
             runtime.with_lock("range-refresh.lock", true, || runtime.range_usage(Some(range), Some(60.0)));
         }
         payload = runtime.build_device_payload();
     }
-    sync_with_readings(runtime, &payload, readings, force)
+    if let Some((prev_digest, count)) = fast_uploaded {
+        let fresh_readings = service_readings(runtime);
+        let fresh_digest = usage_digest(&payload, &fresh_readings);
+        if fresh_digest == prev_digest {
+            return Ok(count);
+        }
+        return sync_with_readings(runtime, &payload, fresh_readings, true);
+    }
+    sync_with_readings(runtime, &payload, readings, force || never_uploaded)
 }
 
 /// Wait for both lanes before removing this device. An older heartbeat must not re-create it after DELETE.
@@ -427,4 +518,124 @@ pub fn disconnect(runtime: &Runtime) -> Result<(), String> {
                 .ok_or_else(|| String::from("Hub sync lock unavailable"))?
         })
         .ok_or_else(|| String::from("Hub heartbeat lock unavailable"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn primary_lease_blocks_swiftbar_while_active_and_releases_cleanly() {
+        let base = std::env::temp_dir().join(format!("starmeter-hub-lease-{}", crate::runtime::random_hex(8)));
+        let state = base.join("state");
+        let cache = base.join("cache");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+
+        let cfg =
+            HubConfig { url: "https://hub.example.com/".into(), token: "secret-token".into(), pull: true, live: true };
+        save_config(&state, &cfg).unwrap();
+        assert!(!primary_lease_active(&state, 1_000.0));
+
+        touch_primary_lease(&state, &cfg, 1_000.0);
+        assert!(primary_lease_active(&state, 1_000.0));
+        assert!(primary_lease_active(&state, 1_089.0));
+        assert!(!primary_lease_active(&state, 1_090.0), "lease expires after 90s");
+
+        // Changing the Hub URL invalidates an older lease for a different server.
+        let other = HubConfig { url: "https://hub2.example.com".into(), ..cfg.clone() };
+        save_config(&state, &other).unwrap();
+        assert!(!primary_lease_active(&state, 1_010.0));
+
+        save_config(&state, &cfg).unwrap();
+        assert!(primary_lease_active(&state, 1_010.0));
+        release_primary_lease(&state);
+        assert!(!primary_lease_active(&state, 1_010.0));
+
+        touch_primary_lease(&state, &cfg, 1_000.0);
+        clear_config(&state, &cache);
+        assert!(!primary_lease_path(&state).exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sync_report_fast_publishes_cached_ranges_on_initial_connect() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            let _ = listener.set_nonblocking(false);
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = vec![0u8; 32_768];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let line = req.lines().next().unwrap_or("").to_string();
+                let body = if line.starts_with("POST /api/v1/usage") { r#"{"ok":true}"# } else { r#"{"devices":[]}"# };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                paths.push((line, req));
+                if !paths.is_empty() && paths[0].0.starts_with("POST /api/v1/usage") {
+                    break;
+                }
+            }
+            paths
+        });
+
+        let base = std::env::temp_dir().join(format!("starmeter-hub-fast-sync-{}", crate::runtime::random_hex(8)));
+        let state = base.join("state");
+        let cache = base.join("cache");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+
+        let mut prefs = crate::preferences::defaults();
+        prefs.insert("visible", Json::from(vec!["summary".to_string(), "claude".to_string()]));
+        std::fs::write(state.join("preferences.json"), Json::Object(prefs).serialized()).unwrap();
+        let cfg = HubConfig { url: format!("http://{addr}"), token: "test-token".into(), pull: false, live: true };
+        save_config(&state, &cfg).unwrap();
+
+        let mut env = std::collections::HashMap::new();
+        env.insert("OCX_STATE_DIR".into(), state.to_string_lossy().into_owned());
+        env.insert("OCX_CACHE_DIR".into(), cache.to_string_lossy().into_owned());
+        env.insert("CLAUDE_CONFIG_DIR".into(), base.join("empty-claude").to_string_lossy().into_owned());
+        let rt = Runtime::new(env, "starmeter");
+        let moment = now();
+        let zone = rt.local_zone();
+        let (start, _) = crate::range_usage::range_bounds("today", moment, &zone);
+        let day = crate::tally::local_day(moment, &zone);
+        // Pre-populate all ranges as fresh caches so Phase 1 uploads immediately and Phase 2 sees no digest change.
+        for (key, _) in crate::runtime::RANGES {
+            let payload = object! {
+                "range" => key,
+                "start" => if key == "all" { Json::Int(0) } else { Json::Double(start) },
+                "end" => moment,
+                "claude" => object! {
+                    "summary" => object! {
+                        "totalTokens" => 5000,
+                        "outputTokens" => 1000,
+                        "requests" => 2,
+                        "estimatedCostUsd" => 0.2,
+                        "coverageRatio" => 1.0,
+                    },
+                    "models" => Json::Array(vec![]),
+                    "days" => Json::Array(vec![]),
+                    "hours" => Json::Array(vec![]),
+                },
+            };
+            let record = object! { "schema" => 1, "fetchedAt" => moment, "day" => day.as_str(), "payload" => payload };
+            rt.write_json_cache(&rt.cache_path(&rt.range_cache_name(Some(key))), &Json::Object(record));
+        }
+
+        sync_report(&rt, true).expect("initial sync_report succeeds");
+        let reqs = server.join().unwrap();
+        assert_eq!(reqs.len(), 1, "when cached ranges are already fresh, only one immediate upload is needed");
+        assert!(reqs[0].0.starts_with("POST /api/v1/usage"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

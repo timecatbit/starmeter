@@ -1282,6 +1282,7 @@ impl Runtime {
                     self.host.error("保存 Hub 配置失败", &err);
                     return Ok(0);
                 }
+                crate::hub_sync::clear_sync_state(Path::new(&self.cache_dir));
                 self.publish_device(true);
                 self.schedule_background_refresh();
             }

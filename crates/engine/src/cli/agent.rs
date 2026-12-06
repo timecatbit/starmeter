@@ -211,7 +211,7 @@ fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
         return 1;
     }
 
-    let mut reporter = Reporter::default();
+    let mut reporter = if once { Reporter::default() } else { Reporter::daemon() };
     if once {
         return match reporter
             .beat(runtime, heartbeat_secs, no_live, false)
@@ -239,6 +239,7 @@ fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
             }
         });
         let mut last_check = None;
+        let mut needs_initial_sync = true;
         while runtime.hub_configured() {
             let tick = Instant::now();
             let beat_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -246,11 +247,12 @@ fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
             }));
             let next = match beat_result {
                 Ok(Ok(reply)) => {
-                    if (reply.send_usage
-                        || last_check.is_none_or(|last: Instant| last.elapsed().as_secs() >= usage_secs))
-                        && tx.try_send(reply.send_usage).is_ok()
+                    let force_sync = reply.send_usage || needs_initial_sync;
+                    if (force_sync || last_check.is_none_or(|last: Instant| last.elapsed().as_secs() >= usage_secs))
+                        && tx.try_send(force_sync).is_ok()
                     {
                         last_check = Some(tick);
+                        needs_initial_sync = false;
                     }
                     reply.next
                 }
@@ -260,12 +262,13 @@ fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
                 }
                 Err(panic) => {
                     eprintln!("starmeter agent heartbeat panicked: {}", panic_message(&panic));
-                    reporter = Reporter::default();
+                    reporter = Reporter::daemon();
                     reporter.retry_delay()
                 }
             };
             std::thread::sleep(Duration::from_secs(next).saturating_sub(tick.elapsed()));
         }
+        hub_sync::release_primary_lease(Path::new(&runtime.state_dir));
     });
     0
 }

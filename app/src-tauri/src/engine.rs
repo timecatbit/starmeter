@@ -221,45 +221,62 @@ impl Engine {
     fn hub_loop(self: Arc<Self>) {
         use starmeter_core::{hub_reporter::Reporter, hub_sync};
         use std::time::{Duration, Instant};
+        struct ResetGuard(Arc<Engine>);
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                self.0.hub_started.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let _guard = ResetGuard(self.clone());
         let (tx, rx) = std::sync::mpsc::sync_channel::<(Arc<Runtime>, bool)>(1);
+        let app = self.app.clone();
         std::thread::spawn(move || {
             while let Ok((runtime, force)) = rx.recv() {
-                if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _ = hub_sync::sync_report(&runtime, force);
-                })) {
-                    eprintln!("starmeter hub sync panicked: {}", panic_message(&panic));
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hub_sync::sync_report(&runtime, force)))
+                {
+                    Ok(Ok(count)) => {
+                        if force || count > 0 {
+                            crate::data::changed(&app);
+                        }
+                    }
+                    Ok(Err(_)) => {}
+                    Err(panic) => eprintln!("starmeter hub sync panicked: {}", panic_message(&panic)),
                 }
             }
         });
-        let mut reporter = Reporter::default();
+        let mut reporter = Reporter::daemon();
         let mut previous = std::sync::Weak::new();
         let mut last_check = None;
+        let mut needs_initial_sync = false;
         loop {
             let generation = *self.hub_generation.lock().expect("Hub clock");
             let runtime = self.runtime();
             let started = Instant::now();
             let next = if runtime.hub_configured() {
                 if !previous.ptr_eq(&Arc::downgrade(&runtime)) {
-                    reporter = Reporter::default();
+                    reporter = Reporter::daemon();
                     previous = Arc::downgrade(&runtime);
                     last_check = None;
+                    needs_initial_sync = true;
                 }
                 let beat_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     reporter.beat(&runtime, 10, false, false)
                 }));
                 Some(match beat_result {
                     Ok(Ok(reply)) => {
-                        if (reply.send_usage || last_check.is_none_or(|t: Instant| t.elapsed().as_secs() >= 60))
-                            && tx.try_send((runtime, reply.send_usage)).is_ok()
+                        let force_sync = reply.send_usage || needs_initial_sync;
+                        if (force_sync || last_check.is_none_or(|t: Instant| t.elapsed().as_secs() >= 60))
+                            && tx.try_send((runtime, force_sync)).is_ok()
                         {
                             last_check = Some(started);
+                            needs_initial_sync = false;
                         }
                         reply.next
                     }
                     Ok(Err(_)) => reporter.retry_delay(),
                     Err(panic) => {
                         eprintln!("starmeter hub heartbeat panicked: {}", panic_message(&panic));
-                        reporter = Reporter::default();
+                        reporter = Reporter::daemon();
                         reporter.retry_delay()
                     }
                 })
@@ -277,6 +294,10 @@ impl Engine {
                 drop(self.hub_wake.wait_while(clock, |n| *n == generation));
             }
         }
+    }
+
+    pub fn release_hub_lease(&self) {
+        starmeter_core::hub_sync::release_primary_lease(Path::new(&self.runtime().state_dir));
     }
 
     pub fn runtime(&self) -> Arc<Runtime> {
@@ -467,8 +488,9 @@ impl Engine {
         match name.as_str() {
             "set-range" => self.queue(|jobs| jobs.range = true),
             "prefetch-ranges" => self.queue(|jobs| jobs.prefetch = true),
-            "refresh-live" | "set-collapse" | "set-expanded" | "set-theme" | "set-appearance" | "set-group"
-            | "set-device-scope" | "move-module" | "reset-module-order" => {}
+            "configure-hub" | "clear-hub" | "set-hub-live" | "refresh-live" | "set-collapse" | "set-expanded"
+            | "set-theme" | "set-appearance" | "set-group" | "set-device-scope" | "move-module"
+            | "reset-module-order" => {}
             _ => self.queue(|jobs| jobs.refresh = true),
         }
         Ok(preferences)

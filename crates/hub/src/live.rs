@@ -14,6 +14,9 @@ const WATCH_TTL_SECS: f64 = 20.0;
 const FRESH_TTL_SECS: f64 = 20.0;
 const SEND_USAGE_COOLDOWN_SECS: f64 = 30.0;
 const FRESH_USAGE_STALE_SECS: f64 = 60.0;
+/// While a live-capable primary reporter (standalone app / CLI agent) has heartbeated recently, ignore co-installed
+/// SwiftBar heartbeats for the same device so SwiftBar never downgrades live mode.
+const SWIFTBAR_YIELD_SECS: f64 = 90.0;
 /// Persist normal-mode heartbeats at most every 26s during steady state (<= 2 writes per 50s, < 35s online timeout).
 const DB_WRITE_INTERVAL_SECS: f64 = 26.0;
 const SAMPLE_RETENTION_SECS: f64 = 300.0;
@@ -203,6 +206,7 @@ struct DeviceLive {
     usage_sample_at: f64,
     stored_usage_rev: Option<String>,
     last_send_usage_at: f64,
+    last_primary_heartbeat: f64,
     was_online: bool,
 }
 
@@ -319,6 +323,7 @@ impl LiveState {
     pub fn new(heartbeat_secs: u64, live_interval_secs: u64, seeds: Vec<DeviceSeed>) -> Self {
         let mut devices = HashMap::new();
         for seed in seeds {
+            let is_primary = seed.protocol_new && seed.live_reason.as_deref() != Some("swiftbar");
             let state = if seed.running_sessions > 0 || seed.output_rate > 0.0 {
                 "working".to_string()
             } else {
@@ -363,6 +368,7 @@ impl LiveState {
                     },
                     stored_usage_rev: None,
                     last_send_usage_at: 0.0,
+                    last_primary_heartbeat: if is_primary { seed.last_heartbeat } else { 0.0 },
                     was_online: false,
                 },
             );
@@ -456,6 +462,15 @@ impl LiveState {
     pub fn on_heartbeat(&mut self, pkt: HeartbeatPacket, now: f64) -> HeartbeatReply {
         let is_new_protocol = pkt.live.is_some();
         let live_capable = pkt.live == Some(true);
+        let incoming_swiftbar = pkt.live_reason.as_deref() == Some("swiftbar");
+        if incoming_swiftbar
+            && self.devices.get(&pkt.device_id).is_some_and(|dev| {
+                dev.last_primary_heartbeat > 0.0
+                    && (-5.0..SWIFTBAR_YIELD_SECS).contains(&(now - dev.last_primary_heartbeat))
+            })
+        {
+            return HeartbeatReply { next: 60, mode: "normal", send_usage: false, persist_db: false };
+        }
         let derived_state =
             pkt.state.as_deref().filter(|&s| s == "working" || s == "idle").map(String::from).unwrap_or_else(|| {
                 if pkt.running_sessions > 0 || pkt.output_rate > 0.0 {
@@ -517,6 +532,7 @@ impl LiveState {
                 usage_sample_at: 0.0,
                 stored_usage_rev: None,
                 last_send_usage_at: 0.0,
+                last_primary_heartbeat: 0.0,
                 was_online: false,
             });
 
@@ -548,6 +564,9 @@ impl LiveState {
             dev.protocol_new = is_new_protocol;
             dev.live_capable = live_capable;
             dev.live_reason = pkt.live_reason;
+            if is_new_protocol && !incoming_swiftbar {
+                dev.last_primary_heartbeat = now;
+            }
             dev.last_seen = now;
             dev.was_online = true;
             dev.running_sessions = pkt.running_sessions.max(0);
@@ -740,6 +759,7 @@ impl LiveState {
             usage_sample_at: 0.0,
             stored_usage_rev: None,
             last_send_usage_at: 0.0,
+            last_primary_heartbeat: 0.0,
             was_online: true,
         });
         if !name.is_empty() {
@@ -1228,5 +1248,45 @@ mod tests {
         let _ = live.status(true, false, None, Some("dev-1"), false, false, t0 + 2.0);
         assert_eq!(live.watch_device_until.len(), 1);
         assert!(live.watch_device_until.contains_key("dev-1"));
+    }
+
+    #[test]
+    fn swiftbar_heartbeat_does_not_downgrade_active_primary_app_and_takes_over_after_timeout() {
+        let mut live = LiveState::new(10, 2, Vec::new());
+        let t0 = 1_765_000_000.0;
+        let _ = live.status(true, false, None, None, false, false, t0);
+        live.on_heartbeat(packet("dev-1", t0, 1_000), t0 + 1.0);
+        live.on_heartbeat(packet("dev-1", t0 + 3.0, 1_200), t0 + 3.0);
+
+        let mut sb = packet("dev-1", t0 + 5.0, 1_200);
+        sb.live = Some(false);
+        sb.live_reason = Some("swiftbar".to_string());
+        let ignored = live.on_heartbeat(sb.clone(), t0 + 5.0);
+        assert_eq!(ignored.next, 60);
+        assert!(!ignored.send_usage);
+        assert!(!ignored.persist_db);
+
+        let st = live.status(true, false, None, None, false, false, t0 + 6.0);
+        let dev = st
+            .get("devices")
+            .and_then(Json::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Json::as_object)
+            .expect("device entry");
+        assert_eq!(dev.get("live").and_then(Json::as_str), Some("on"));
+        assert_eq!(dev.get("liveReason").and_then(Json::as_str), None);
+
+        // Once the desktop app stops reporting past SWIFTBAR_YIELD_SECS (90s), SwiftBar cleanly takes over.
+        let taken_over = live.on_heartbeat(sb, t0 + 100.0);
+        assert_eq!(taken_over.next, 60);
+        let st_after = live.status(true, false, None, None, false, false, t0 + 101.0);
+        let dev_after = st_after
+            .get("devices")
+            .and_then(Json::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Json::as_object)
+            .expect("device entry");
+        assert_eq!(dev_after.get("live").and_then(Json::as_str), Some("unsupported"));
+        assert_eq!(dev_after.get("liveReason").and_then(Json::as_str), Some("swiftbar"));
     }
 }

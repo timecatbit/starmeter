@@ -489,6 +489,10 @@ export class HubReader {
         this.auth = null;
         const initial = this.status?.now ?? value.now;
         this.status = value;
+        // Poll faster while waiting for a freshly connected device or its initial usage upload to land.
+        if (!watch && (value.devices.length === 0 || value.devices.some((d) => d.online && d.lastUsage <= 0))) {
+          delay = 2000;
+        }
         if (justOpened) this.freshUntil = value.now + 20;
         // UX-25: devices that have never uploaded usage (`lastUsage === 0`) shouldn't pin the "fetching" notice for 20s.
         this.fetching = value.now < this.freshUntil

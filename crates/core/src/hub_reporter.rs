@@ -17,6 +17,8 @@ pub struct Reporter {
     today: Option<Object>,
     live_mode: bool,
     failures: usize,
+    fast_first_beat: bool,
+    last_lease_write: Option<f64>,
 }
 
 pub struct Instruction {
@@ -25,6 +27,12 @@ pub struct Instruction {
 }
 
 impl Reporter {
+    /// Creates a reporter for a long-running desktop app or CLI agent: its very first heartbeat uses the already-cached
+    /// `today` and `sessions` files without blocking on a full log rescan so reconnecting appears online immediately.
+    pub fn daemon() -> Self {
+        Self { fast_first_beat: true, ..Self::default() }
+    }
+
     pub fn retry_delay(&mut self) -> u64 {
         self.live_mode = false;
         let delay = [10, 20, 30, 60][self.failures.min(3)];
@@ -70,33 +78,33 @@ impl Reporter {
                 self.window.seed_baseline(saved_day, saved_at, prev_outputs);
             }
         }
-        if self.last_read.is_none_or(|at| !(0.0..interval).contains(&(moment - at))) {
+        if self.fast_first_beat && !swiftbar {
+            self.fast_first_beat = false;
+            let cached = runtime.read_cache(&runtime.range_cache_name(Some("today")));
+            if let Some(bundle) = cached
+                .get("payload")
+                .and_then(Json::as_object)
+                .filter(|b| crate::devices::range_day(b, &zone).as_deref() == Some(&day))
+            {
+                let sample_at = cached
+                    .get("fetchedAt")
+                    .and_then(Json::number)
+                    .filter(|t| t.is_finite() && *t > 0.0 && *t <= moment)
+                    .unwrap_or(moment);
+                let (today, outputs) = today_from_bundle(runtime, &day, sample_at, bundle, &zone);
+                self.today = Some(today);
+                self.window.seed_baseline(&day, sample_at, outputs);
+                if moment - sample_at >= 0.0 && moment - sample_at < interval {
+                    self.last_read = Some(sample_at);
+                }
+            }
+        } else if self.last_read.is_none_or(|at| !(0.0..interval).contains(&(moment - at))) {
             let (bundle, _) = runtime
                 .with_lock("range-refresh.lock", false, || runtime.range_usage_local(Some("today"), Some(0.0)))
                 .unwrap_or_default();
             let bundle_was_read = bundle.is_some();
             if let Some(bundle) = bundle.filter(|b| crate::devices::range_day(b, &zone).as_deref() == Some(&day)) {
-                let selected = preferences::USAGE
-                    .iter()
-                    .filter(|key| runtime.module_enabled(key))
-                    .filter_map(|&key| Some((key.to_owned(), key.to_owned(), bundle.get(key)?.as_object()?.clone())))
-                    .collect::<Vec<_>>();
-                let mut outputs = BTreeMap::new();
-                let (mut tokens, mut requests, mut cost) = (0i64, 0i64, None);
-                for (tool, part) in dashboard::summary_usage(&selected) {
-                    let Some(summary) = part.get("usage").and_then(|u| u.get("summary")).and_then(Json::as_object)
-                    else {
-                        continue;
-                    };
-                    let count = |key| summary.get(key).and_then(Json::number).unwrap_or(0.0).max(0.0) as i64;
-                    outputs.insert(tool, count("outputTokens"));
-                    tokens += count("totalTokens");
-                    requests += count("requests");
-                    if let Some(c) = dashboard::summary_cost_value(summary).and_then(Json::number) {
-                        cost = Some(cost.unwrap_or(0.0) + c);
-                    }
-                }
-                let today = build_today_object(&day, moment, &outputs, tokens, requests, cost, &bundle, &zone);
+                let (today, outputs) = today_from_bundle(runtime, &day, moment, &bundle, &zone);
                 self.today = Some(today);
                 self.window.record(moment, &day, outputs);
                 if swiftbar && let Some((saved_day, saved_at, saved_outputs)) = self.window.export_baseline() {
@@ -157,6 +165,10 @@ impl Reporter {
             .ok_or("Hub heartbeat lock unavailable")??;
         self.live_mode = live && reply.get("mode").and_then(Json::as_str) == Some("live");
         self.failures = 0;
+        if !swiftbar && self.last_lease_write.is_none_or(|at| !(0.0..15.0).contains(&(moment - at))) {
+            hub_sync::touch_primary_lease(state, &cfg, moment);
+            self.last_lease_write = Some(moment);
+        }
         let next = reply.get("next").and_then(Json::integer).map(|v| v.clamp(1, 60) as u64).unwrap_or(fallback);
         let mode = if self.live_mode { "live" } else { "normal" };
         let previous = runtime.read_cache("hub-pacing");
@@ -170,6 +182,36 @@ impl Reporter {
         }
         Ok(Instruction { next, send_usage: reply.get("sendUsage").and_then(Json::as_bool).unwrap_or(false) })
     }
+}
+
+fn today_from_bundle(
+    runtime: &Runtime,
+    day: &str,
+    moment: f64,
+    bundle: &Object,
+    zone: &jiff::tz::TimeZone,
+) -> (Object, BTreeMap<String, i64>) {
+    let selected = preferences::USAGE
+        .iter()
+        .filter(|key| runtime.module_enabled(key))
+        .filter_map(|&key| Some((key.to_owned(), key.to_owned(), bundle.get(key)?.as_object()?.clone())))
+        .collect::<Vec<_>>();
+    let mut outputs = BTreeMap::new();
+    let (mut tokens, mut requests, mut cost) = (0i64, 0i64, None);
+    for (tool, part) in dashboard::summary_usage(&selected) {
+        let Some(summary) = part.get("usage").and_then(|u| u.get("summary")).and_then(Json::as_object) else {
+            continue;
+        };
+        let count = |key| summary.get(key).and_then(Json::number).unwrap_or(0.0).max(0.0) as i64;
+        outputs.insert(tool, count("outputTokens"));
+        tokens += count("totalTokens");
+        requests += count("requests");
+        if let Some(c) = dashboard::summary_cost_value(summary).and_then(Json::number) {
+            cost = Some(cost.unwrap_or(0.0) + c);
+        }
+    }
+    let today = build_today_object(day, moment, &outputs, tokens, requests, cost, bundle, zone);
+    (today, outputs)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -220,5 +262,87 @@ mod tests {
         let map = today.get("outputs").and_then(Json::as_object).expect("outputs object");
         assert_eq!(map.get("claude").and_then(Json::integer), Some(1200));
         assert_eq!(map.get("codex").and_then(Json::integer), Some(450));
+    }
+
+    #[test]
+    fn daemon_first_beat_uses_cached_today_and_writes_primary_lease() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = vec![0u8; 16_384];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = r#"{"ok":true,"next":10,"mode":"normal","sendUsage":false}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            req
+        });
+
+        let base = std::env::temp_dir().join(format!("starmeter-hub-daemon-{}", crate::runtime::random_hex(8)));
+        let state = base.join("state");
+        let cache = base.join("cache");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+
+        let mut prefs = crate::preferences::defaults();
+        prefs.insert("visible", Json::from(vec!["summary".to_string(), "claude".to_string()]));
+        std::fs::write(state.join("preferences.json"), Json::Object(prefs).serialized()).unwrap();
+        let cfg =
+            hub_sync::HubConfig { url: format!("http://{addr}"), token: "test-token".into(), pull: false, live: true };
+        hub_sync::save_config(&state, &cfg).unwrap();
+
+        let mut env = std::collections::HashMap::new();
+        env.insert("OCX_STATE_DIR".into(), state.to_string_lossy().into_owned());
+        env.insert("OCX_CACHE_DIR".into(), cache.to_string_lossy().into_owned());
+        let rt = Runtime::new(env, "starmeter");
+        let moment = now();
+        let zone = rt.local_zone();
+        let (start, _) = crate::range_usage::range_bounds("today", moment, &zone);
+        let payload = object! {
+            "range" => "today",
+            "start" => start,
+            "end" => moment,
+            "claude" => object! {
+                "summary" => object! {
+                    "totalTokens" => 5000,
+                    "outputTokens" => 1234,
+                    "requests" => 3,
+                    "estimatedCostUsd" => 0.25,
+                    "coverageRatio" => 1.0,
+                },
+            },
+        };
+        let record = object! {
+            "schema" => 1,
+            "fetchedAt" => moment - 5.0,
+            "day" => crate::tally::local_day(moment, &zone),
+            "payload" => payload,
+        };
+        rt.write_json_cache(&rt.cache_path(&rt.range_cache_name(Some("today"))), &Json::Object(record));
+
+        let mut reporter = Reporter::daemon();
+        let reply = reporter.beat(&rt, 10, false, false).expect("fast first beat succeeds");
+        assert_eq!(reply.next, 10);
+        assert!(hub_sync::primary_lease_active(&state, now()), "primary lease written on daemon beat");
+
+        let raw_req = server.join().unwrap();
+        let body_str = raw_req.split("\r\n\r\n").nth(1).unwrap_or("");
+        let parsed = Json::parse(body_str.as_bytes()).expect("heartbeat json");
+        assert_eq!(
+            parsed.get("today").and_then(|t| t.get("outputTokens")).and_then(Json::integer),
+            Some(1234),
+            "first beat must carry cached today figures immediately without rescanning"
+        );
+        assert_eq!(parsed.get("live").and_then(Json::as_bool), Some(true));
+        assert_eq!(parsed.get("liveReason"), None);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

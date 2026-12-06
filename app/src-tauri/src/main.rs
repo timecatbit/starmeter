@@ -520,7 +520,10 @@ fn main() {
             // Hiding the last window is not quitting: the star stays.
             api.prevent_exit();
         } else if let RunEvent::Exit = event {
-            // Quitting stops the phone view, and cloudflared with it.
+            // Quitting stops the phone view, cloudflared, and releases this app's Hub primary lease.
+            if let data::Data::Engine(engine) = &*app.state::<data::Data>() {
+                engine.release_hub_lease();
+            }
             phone::phone_quit(app);
         }
         let _ = app;
