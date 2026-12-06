@@ -669,9 +669,14 @@
   let glowing = $state(new Set<string>());
   let glowTimer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
-    const key = `${data.rangeKey}/${data.grouping ?? 'tool'}`;
+    // R13-16: include deviceScope in baseline key so switching between Device page and Home never triggers growth glow.
+    const key = `${data.rangeKey}/${data.grouping ?? 'tool'}/${data.deviceScope ?? 'all'}`;
     const values = new Map(cardList.map((p) => [p.id, p.tokens + (p.cost ?? 0) * 1e6]));
     untrack(() => {
+      if (before?.key !== key && glowing.size) {
+        clearTimeout(glowTimer);
+        glowing = new Set();
+      }
       if (before?.key === key && !panel.reduceMotion) {
         const grew = [...values].filter(([id, v]) => v > (before!.values.get(id) ?? Infinity)).map(([id]) => id);
         if (grew.length) {
