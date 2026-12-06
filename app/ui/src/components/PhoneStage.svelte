@@ -797,6 +797,9 @@
               {/if}
               Hub
             </span>
+            {#if barTier !== 'wide'}
+              <span class="sr-only" role="status">{hb.statusText}</span>
+            {/if}
           </span>
           <div class="hub-bar-right">
             {@render hb.nav()}
@@ -941,6 +944,9 @@
                 {/if}
                 {sections ? 'Hub' : t('单机')}
               </span>
+              {#if !sections && barTier !== 'wide'}
+                <span class="sr-only" role="status">{webFullStatus}</span>
+              {/if}
             {/if}
           </span>
           <div class="hub-bar-right">
@@ -1754,6 +1760,17 @@
   .bar[data-tier='narrow'] { gap: 6px; padding-left: 14px; padding-right: 14px; }
   .bar[data-tier='narrow'] .brand.hub-brand { gap: 6px; }
   .bar[data-tier='narrow'] .hub-bar-right { gap: 6px; }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
   .hub-health {
     display: inline-flex;
     align-items: center;

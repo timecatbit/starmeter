@@ -88,8 +88,6 @@
     <h2>{t('此刻')}</h2>
     {#if liveReady}
       <p class="cadence connected"><i aria-hidden="true"></i>{t('实时 · 每 {n} 秒', { n: status.liveInterval })}</p>
-    {:else if liveStarting}
-      <p class="cadence"><i aria-hidden="true"></i>{t('正在连线…')}</p>
     {/if}
   </header>
 

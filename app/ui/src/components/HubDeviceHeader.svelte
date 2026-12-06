@@ -41,7 +41,9 @@
   let switcherOpen = $state(false);
   let menuOpen = $state(false);
   let switcherWrap: HTMLDivElement | undefined = $state();
+  let switcherBtn: HTMLButtonElement | undefined = $state();
   let menuWrap: HTMLDivElement | undefined = $state();
+  let moreBtn: HTMLButtonElement | undefined = $state();
 
   const working = $derived(device.online && device.state === 'working');
   const statusLine = $derived.by(() => {
@@ -76,17 +78,46 @@
 
   $effect(() => {
     if (!switcherOpen && !menuOpen) return;
+    // R13-19: focus active option / first menuitem when menu opens for keyboard navigation.
+    const frame = requestAnimationFrame(() => {
+      if (switcherOpen && switcherWrap) {
+        const active = switcherWrap.querySelector<HTMLButtonElement>('.menu-item.active, .menu-item');
+        active?.focus({ preventScroll: true });
+      } else if (menuOpen && menuWrap) {
+        menuWrap.querySelector<HTMLButtonElement>('.menu-item')?.focus({ preventScroll: true });
+      }
+    });
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (switcherOpen && switcherWrap && !switcherWrap.contains(target)) switcherOpen = false;
       if (menuOpen && menuWrap && !menuWrap.contains(target)) menuOpen = false;
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeMenus();
+      if (event.key === 'Escape') {
+        const wasSwitcher = switcherOpen;
+        const wasMenu = menuOpen;
+        closeMenus();
+        if (wasSwitcher) switcherBtn?.focus({ preventScroll: true });
+        else if (wasMenu) moreBtn?.focus({ preventScroll: true });
+        return;
+      }
+      if (switcherOpen && switcherWrap && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        const items = [...switcherWrap.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+        if (!items.length) return;
+        event.preventDefault();
+        const cur = items.indexOf(document.activeElement as HTMLButtonElement);
+        let next = cur;
+        if (event.key === 'ArrowDown') next = cur < 0 ? 0 : (cur + 1) % items.length;
+        else if (event.key === 'ArrowUp') next = cur <= 0 ? items.length - 1 : cur - 1;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = items.length - 1;
+        items[next]?.focus({ preventScroll: true });
+      }
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown);
     return () => {
+      cancelAnimationFrame(frame);
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown);
     };
@@ -108,6 +139,7 @@
           <button
             type="button"
             class="switcher-btn"
+            bind:this={switcherBtn}
             aria-haspopup="listbox"
             aria-expanded={switcherOpen}
             aria-label={t('切换设备')}
@@ -144,6 +176,7 @@
           <button
             type="button"
             class="more-btn"
+            bind:this={moreBtn}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             aria-label={t('更多操作')}
@@ -157,7 +190,7 @@
                 type="button"
                 role="menuitem"
                 class="menu-item danger"
-                onclick={() => { menuOpen = false; onremove(); }}
+                onclick={() => { menuOpen = false; moreBtn?.focus({ preventScroll: true }); onremove(); }}
               >
                 {t('移除设备')}
               </button>

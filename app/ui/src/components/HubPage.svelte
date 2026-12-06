@@ -262,13 +262,24 @@
     return () => cancelAnimationFrame(frame);
   });
 
+  let confirmCancelBtn: HTMLButtonElement | undefined = $state();
+  let returnFocusTo: HTMLElement | null = null;
   $effect(() => {
     if (!confirmRemove) return;
+    // R13-19: move focus into the confirmation dialog when it opens and restore it on close.
+    returnFocusTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const frame = requestAnimationFrame(() => confirmCancelBtn?.focus({ preventScroll: true }));
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !removing) confirmRemove = false;
     };
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('keydown', onKey);
+      const prev = returnFocusTo;
+      returnFocusTo = null;
+      if (prev && prev.isConnected) prev.focus({ preventScroll: true });
+    };
   });
 
   onMount(() => {
@@ -619,7 +630,7 @@
           {/if}
         </p>
         <div class="confirm-actions">
-          <button type="button" class="btn-cancel" disabled={removing} onclick={() => (confirmRemove = false)}>
+          <button type="button" class="btn-cancel" bind:this={confirmCancelBtn} disabled={removing} onclick={() => (confirmRemove = false)}>
             {t('取消')}
           </button>
           <button type="button" class="btn-danger" disabled={removing} onclick={confirmDeleteDevice}>
