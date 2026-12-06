@@ -91,7 +91,7 @@ def build_macos_widget(bundle, scratch, universal=False, target=None, identity='
     # Stamp the current workspace version into the extension's Info.plist.
     widget_plist = plistlib.loads((widget_dir / 'Info.plist').read_bytes())
     app_plist = plistlib.loads((bundle / 'Contents' / 'Info.plist').read_bytes())
-    ver = app_plist.get('CFBundleShortVersionString', '6.0.45')
+    ver = app_plist.get('CFBundleShortVersionString', '6.0.46')
     widget_plist.update(CFBundleShortVersionString=ver, CFBundleVersion=ver)
     (appex / 'Contents' / 'Info.plist').write_bytes(plistlib.dumps(widget_plist))
 
