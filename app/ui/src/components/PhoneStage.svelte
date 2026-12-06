@@ -267,13 +267,14 @@
         kept = scroller.scrollTop;
         pendingRestore = null;
       }
-      const next = scroller.scrollTop > 6;
+      const next = raised ? scroller.scrollTop > 4 : scroller.scrollTop > 20;
       if (next !== raised) raised = next;
       return;
     }
     kept = scroller.scrollTop;
     if (hubRoute && hubRoute === keptHubRoute) savedHubScrolls.set(hubRoute, kept);
-    const next = kept > 6;
+    // TOP-ROOM-1: hysteresis (raise at >20px, relax at <=4px) prevents bounce when top padding collapses by 14px.
+    const next = raised ? kept > 4 : kept > 20;
     if (next !== raised) raised = next;
   }
   // The browser's bars take the sky's own edges (its top band and its foot are flat for them), in the computer's theme,
@@ -1725,6 +1726,11 @@
        down, one band; see-through, what scrolled under it showed and the two read as different colours. */
     background: var(--edge-top);
     box-shadow: 0 0.5px 0 var(--glass-edge);
+  }
+  /* TOP-ROOM-1: give desktop browsers breathing room below the address bar while unscrolled; collapse back to 72px/54px when raised. */
+  .desk .bar:not(.raised) { padding-top: max(var(--safe-top), 14px); }
+  @media (hover: hover) and (pointer: fine) {
+    .stage:not(.desk):not(.side) .bar:not(.raised) { padding-top: max(var(--safe-top), 8px); }
   }
   .side .bar { position: relative; margin: 0; padding: 0; height: 50px; }
   .brand { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }

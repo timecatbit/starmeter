@@ -1948,7 +1948,8 @@ test('HUB-BAR-1 & LOGO-1: single-row adaptive top bar, tier boundaries (439/440,
         iconW: Math.round(bar.querySelector('svg.app-icon')?.getBoundingClientRect().width ?? 0),
       };
     });
-    expect(barCheck.height, `bar height w=${width} ${langKey}`).toBeLessThanOrEqual(74);
+    // TOP-ROOM-1: desktop unscrolled bar has +14px top room (86px total); narrow mouse bar has +8px (62px total).
+    expect(barCheck.height, `bar height w=${width} ${langKey}`).toBeLessThanOrEqual(width >= 1000 ? 88 : 64);
     expect(barCheck.maxCenterDiff, `single-row center alignment w=${width} ${langKey}`).toBeLessThanOrEqual(2);
     expect(barCheck.overflowRight, `bar right overflow w=${width} ${langKey}`).toBeLessThanOrEqual(1);
     expect(barCheck.badgeWhole, `Hub badge unclipped w=${width} ${langKey}`).toBe(true);
