@@ -138,7 +138,7 @@ impl RateWindow {
                 self.last_increase.insert(tool, now);
                 let delta_f = delta as f64;
                 if delta_f > BATCH_FLUSH_TOKENS {
-                    let batch_secs = (delta_f / BATCH_FLUSH_BASE_RATE).clamp(hold, MAX_BATCH_SECS);
+                    let batch_secs = (delta_f / BATCH_FLUSH_BASE_RATE).clamp(hold, MAX_BATCH_SECS.max(hold));
                     track.holds.push((delta_f / batch_secs, now + hold));
                 } else if let Some(prev_out_at) = track.last_output_at
                     && now - prev_out_at <= hold
@@ -341,5 +341,22 @@ mod tests {
         let at_10 = win.snapshot(10.0);
         assert!(at_10.output_rate > 10.0 && at_10.output_rate < 30.0, "got {}", at_10.output_rate);
         assert_eq!(win.snapshot(12.0).output_rate, 0.0);
+    }
+
+    #[test]
+    fn batch_flush_at_30s_and_60s_intervals_does_not_panic() {
+        // R13-1: normal heartbeat reads every 30s (hold = 61.5s) or 60s on battery (hold = 121.5s).
+        // A >3,000-token batch must never panic in f64::clamp when hold > MAX_BATCH_SECS (60s).
+        let mut win30 = RateWindow::new();
+        win30.record(0.0, "2026-12-06", tools(&[("claude", 0)]));
+        win30.record(30.0, "2026-12-06", tools(&[("claude", 2_000)]));
+        let s30 = win30.record(60.0, "2026-12-06", tools(&[("claude", 6_000)]));
+        assert!(s30.output_rate > 0.0 && s30.output_rate <= round1(4_000.0 / 61.5) + 40.0, "got {}", s30.output_rate);
+
+        let mut win60 = RateWindow::new();
+        win60.record(0.0, "2026-12-06", tools(&[("claude", 0)]));
+        win60.record(60.0, "2026-12-06", tools(&[("claude", 2_000)]));
+        let s60 = win60.record(120.0, "2026-12-06", tools(&[("claude", 6_000)]));
+        assert!(s60.output_rate > 0.0 && s60.output_rate <= round1(4_000.0 / 121.5) + 25.0, "got {}", s60.output_rate);
     }
 }

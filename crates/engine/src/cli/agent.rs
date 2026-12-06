@@ -231,16 +231,21 @@ fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
     std::thread::scope(move |scope| {
         scope.spawn(move || {
             while let Ok(force) = rx.recv() {
-                if let Err(err) = hub_sync::sync_report(runtime, force) {
-                    eprintln!("starmeter agent: {err}");
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hub_sync::sync_report(runtime, force))) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(err)) => eprintln!("starmeter agent: {err}"),
+                    Err(panic) => eprintln!("starmeter agent sync panicked: {}", panic_message(&panic)),
                 }
             }
         });
         let mut last_check = None;
         while runtime.hub_configured() {
             let tick = Instant::now();
-            let next = match reporter.beat(runtime, heartbeat_secs, no_live, false) {
-                Ok(reply) => {
+            let beat_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                reporter.beat(runtime, heartbeat_secs, no_live, false)
+            }));
+            let next = match beat_result {
+                Ok(Ok(reply)) => {
                     if (reply.send_usage
                         || last_check.is_none_or(|last: Instant| last.elapsed().as_secs() >= usage_secs))
                         && tx.try_send(reply.send_usage).is_ok()
@@ -249,8 +254,13 @@ fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
                     }
                     reply.next
                 }
-                Err(err) => {
+                Ok(Err(err)) => {
                     eprintln!("starmeter agent: {err}");
+                    reporter.retry_delay()
+                }
+                Err(panic) => {
+                    eprintln!("starmeter agent heartbeat panicked: {}", panic_message(&panic));
+                    reporter = Reporter::default();
                     reporter.retry_delay()
                 }
             };
@@ -421,5 +431,15 @@ fn cmd_install_service(args: &[String]) -> i32 {
         let _ = (system_wide, exe_str, sub_args);
         eprintln!("starmeter agent install-service is supported on Linux (systemd) and macOS (launchd).");
         1
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        s
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.as_str()
+    } else {
+        "unknown panic"
     }
 }

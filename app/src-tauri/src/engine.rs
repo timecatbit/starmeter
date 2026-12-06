@@ -224,7 +224,11 @@ impl Engine {
         let (tx, rx) = std::sync::mpsc::sync_channel::<(Arc<Runtime>, bool)>(1);
         std::thread::spawn(move || {
             while let Ok((runtime, force)) = rx.recv() {
-                let _ = hub_sync::sync_report(&runtime, force);
+                if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = hub_sync::sync_report(&runtime, force);
+                })) {
+                    eprintln!("starmeter hub sync panicked: {}", panic_message(&panic));
+                }
             }
         });
         let mut reporter = Reporter::default();
@@ -240,8 +244,11 @@ impl Engine {
                     previous = Arc::downgrade(&runtime);
                     last_check = None;
                 }
-                Some(match reporter.beat(&runtime, 10, false, false) {
-                    Ok(reply) => {
+                let beat_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    reporter.beat(&runtime, 10, false, false)
+                }));
+                Some(match beat_result {
+                    Ok(Ok(reply)) => {
                         if (reply.send_usage || last_check.is_none_or(|t: Instant| t.elapsed().as_secs() >= 60))
                             && tx.try_send((runtime, reply.send_usage)).is_ok()
                         {
@@ -249,7 +256,12 @@ impl Engine {
                         }
                         reply.next
                     }
-                    Err(_) => reporter.retry_delay(),
+                    Ok(Err(_)) => reporter.retry_delay(),
+                    Err(panic) => {
+                        eprintln!("starmeter hub heartbeat panicked: {}", panic_message(&panic));
+                        reporter = Reporter::default();
+                        reporter.retry_delay()
+                    }
                 })
             } else {
                 None
@@ -270,6 +282,19 @@ impl Engine {
     pub fn runtime(&self) -> Arc<Runtime> {
         self.runtime.read().expect("the runtime lock").clone()
     }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        s
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.as_str()
+    } else {
+        "unknown panic"
+    }
+}
+
+impl Engine {
 
     /// First launch: choose the modules found on this machine, as 5.x's first run did.
     pub fn prepare(&self) {
