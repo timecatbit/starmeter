@@ -131,8 +131,10 @@
 
     if (fromPop && route !== 'device') {
       restoreScroll = true;
-      pushedFrom = null;
     }
+    // R13-15: read pushedFrom from history.state so Back -> Forward -> `< 设备` still pops cleanly without duplicating history.
+    const st = typeof history !== 'undefined' ? (history.state as { pushedFrom?: 'home' | 'live' } | null) : null;
+    pushedFrom = route === 'device' ? (st?.pushedFrom ?? null) : null;
     sharing = false;
     confirmRemove = false;
     problem = '';
@@ -161,20 +163,19 @@
   function openDevice(id: string, source: 'home' | 'live') {
     pushedFrom = source;
     restoreScroll = false;
-    history.pushState(null, '', buildHash('device', id, source));
+    history.pushState({ pushedFrom: source }, '', buildHash('device', id, source));
     fromHash();
   }
 
   function switchDevice(id: string) {
     restoreScroll = false;
-    history.replaceState(null, '', buildHash('device', id, from));
+    history.replaceState(history.state, '', buildHash('device', id, from));
     fromHash();
   }
 
   function goBack() {
     restoreScroll = true;
     if (pushedFrom === from) {
-      pushedFrom = null;
       history.back();
       return;
     }
@@ -187,7 +188,7 @@
     chooseLanguage(next);
     const hash = new URLSearchParams(location.hash.slice(1));
     hash.set('l', next);
-    history.replaceState(null, '', location.pathname + location.search + '#' + hash);
+    history.replaceState(history.state, '', location.pathname + location.search + '#' + hash);
   }
 
   function resetAuth(token: string) {
@@ -209,10 +210,15 @@
       await deleteHubDevice(selected.id);
       reader.clearCache();
       confirmRemove = false;
+      const canPopBack = pushedFrom === targetFrom;
       pushedFrom = null;
       restoreScroll = false;
-      history.replaceState(null, '', buildHash(targetFrom));
-      fromHash();
+      if (canPopBack) {
+        history.back();
+      } else {
+        history.replaceState(null, '', buildHash(targetFrom));
+        fromHash();
+      }
       resume++;
       showNotice(t('已移除 {name}', { name: removedName }));
     } catch {
@@ -268,7 +274,8 @@
       fromHash(false);
       resume++;
     };
-    const onPop = () => { fromHash(true); resume++; };
+    // R13-14: in-app back / browser popstate is navigation, not returning from background, so don't send `fresh=1`.
+    const onPop = () => { fromHash(true); };
     visibility();
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('hashchange', onHash);
