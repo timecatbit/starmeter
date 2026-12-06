@@ -502,6 +502,7 @@
         dashboard={shareDashboard}
         project={snap.project ?? { name: 'Starmeter', url: PROJECT_URL }}
         {rangeOptions}
+        showDeviceName={route === 'device'}
         onrange={(action) => { range = action[1]; }}
         onback={() => (sharing = false)}
         onheight={() => {}}

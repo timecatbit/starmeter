@@ -154,7 +154,7 @@ export async function poster(d: Dashboard, markColour: string, limit = SHARE_TOO
   }
 
   const [marks, star] = await Promise.all([loadMarks(rows, markColour), load(starmeterMark)]);
-  const deviceName = d.deviceScope && d.deviceScope !== 'all' ? d.deviceName?.trim() || undefined : undefined;
+  const deviceName = d.deviceScope && d.deviceScope !== 'all' && d.deviceScope !== 'local' ? d.deviceName?.trim() || undefined : undefined;
   const baseCostLabel = partial ? t('已知 API 等值估算') : t('API 等值估算');
   return {
     title: t('{range} AI 用量', { range: titles[d.rangeKey] ? t(titles[d.rangeKey]) : d.rangeLabel }),

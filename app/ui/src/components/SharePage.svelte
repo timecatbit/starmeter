@@ -17,8 +17,8 @@
   import Icon from './Icon.svelte';
   import Scroller from './Scroller.svelte';
 
-  let { dashboard, project, rangeOptions = [], onrange, onback, onheight }: {
-    dashboard: Dashboard; project: Project; rangeOptions?: Entry[]; onrange?: (action: string[]) => void;
+  let { dashboard, project, rangeOptions = [], showDeviceName = false, onrange, onback, onheight }: {
+    dashboard: Dashboard; project: Project; rangeOptions?: Entry[]; showDeviceName?: boolean; onrange?: (action: string[]) => void;
     onback: () => void; onheight: (height: number) => void;
   } = $props();
 
@@ -117,7 +117,8 @@
     if (known) { show(known); drawnStyle = style; drawnKey = key; failed = false; return; }
     let current = true;
     const wanted = style;
-    void renderPicture(wanted, figures, project, wantsDark, count).then((drawn) => {
+    const renderData = showDeviceName ? figures : { ...figures, deviceScope: 'all', deviceName: undefined };
+    void renderPicture(wanted, renderData, project, wantsDark, count).then((drawn) => {
       // A picture no longer wanted is kept for when it is chosen again (and released with the others), or released
       // now if the page has gone: its image would otherwise stay in memory as long as the app runs.
       if (!current) {
@@ -170,7 +171,11 @@
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   });
   const styleName = $derived(shareStyles.find((s) => s.key === style)?.name ?? '');
-  const scopedDevice = $derived(frozen.deviceScope && frozen.deviceScope !== 'all' ? frozen.deviceName?.trim() || '' : '');
+  const scopedDevice = $derived(
+    showDeviceName && frozen.deviceScope && frozen.deviceScope !== 'all' && frozen.deviceScope !== 'local'
+      ? frozen.deviceName?.trim() || ''
+      : '',
+  );
   const fileName = $derived(
     scopedDevice ? `Starmeter ${scopedDevice} ${frozen.date} ${styleName}.png` : `Starmeter ${frozen.date} ${styleName}.png`,
   );
