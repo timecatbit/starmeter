@@ -2248,3 +2248,83 @@ test('GITHUB-1: wide top-bar icon, narrow Display menu row, login page link, sec
     expect(lm.leftOfSelect).toBe(true);
   }
 });
+
+test('TOP-ROOM-1 & R13-3/12/13/14/15: desktop top-bar room, coarse replay, statsTrouble decoupling, deep scroll restore, and popstate navigation', async ({ page }) => {
+  // 1. TOP-ROOM-1: 1440 / 1100 unscrolled icon top = 33px (±1), scrolled .raised bar = 72px / icon top = 19px; 900 mouse = 21px.
+  const h = await hub(page);
+  h.deviceCount = 24;
+  for (const width of [1440, 1100]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('/#l=zh');
+    await expect(page.locator('.stage.desk')).toBeVisible();
+    await expect(page.locator('.device-row').first()).toBeVisible();
+    const rest = await page.evaluate(() => ({
+      iconTop: Math.round(document.querySelector('header.bar svg.app-icon')!.getBoundingClientRect().top),
+      barH: Math.round(document.querySelector('header.bar')!.getBoundingClientRect().height),
+    }));
+    expect(Math.abs(rest.iconTop - 33), `w=${width} unscrolled iconTop`).toBeLessThanOrEqual(1);
+    expect(Math.abs(rest.barH - 86), `w=${width} unscrolled barH`).toBeLessThanOrEqual(1);
+
+    await page.evaluate(() => { document.querySelector<HTMLElement>('.stage > .scroll')!.scrollTop = 260; });
+    await expect(page.locator('header.bar.raised')).toBeVisible();
+    await expect.poll(async () => page.evaluate(() => ({
+      iconTop: Math.round(document.querySelector('header.bar svg.app-icon')!.getBoundingClientRect().top),
+      barH: Math.round(document.querySelector('header.bar')!.getBoundingClientRect().height),
+    }))).toEqual({ iconTop: 19, barH: 72 });
+  }
+  await page.setViewportSize({ width: 900, height: 800 });
+  await page.goto('/#l=zh');
+  await expect(page.locator('.device-row').first()).toBeVisible();
+  const midTop = await page.evaluate(() => Math.round(document.querySelector('header.bar svg.app-icon')!.getBoundingClientRect().top));
+  expect(Math.abs(midTop - 21), '900px mouse desktop unscrolled iconTop').toBeLessThanOrEqual(1);
+
+  // 2. R13-13 & R13-14 & R13-15: 24 devices expanded at 390x844 scrolled deep -> Device page -> `< 设备` restores deep scroll without fresh=1!
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#l=zh');
+  const expandBtn = page.locator('.fleet-more');
+  if (await expandBtn.count()) await expandBtn.click();
+  await expect(page.locator('.device-row')).toHaveCount(24);
+  const deepScroll = await page.evaluate(() => {
+    const sc = document.querySelector<HTMLElement>('.stage > .scroll')!;
+    sc.scrollTop = 1200;
+    return sc.scrollTop;
+  });
+  expect(deepScroll).toBeGreaterThan(800);
+  const callsBeforeNav = h.calls.length;
+  await page.locator('.device-row').last().click();
+  await expect(page.locator('.device-card')).toBeVisible();
+  await page.locator('.device-header .back-btn').click();
+  await expect(page.locator('.device-row')).toHaveCount(24);
+  await expect.poll(async () => page.evaluate(() => Math.round(document.querySelector<HTMLElement>('.stage > .scroll')!.scrollTop))).toBeGreaterThan(deepScroll - 20);
+  // R13-14: returning via `< 设备` (popstate) must NOT send `fresh=1`.
+  const freshCallsAfterBack = h.calls.slice(callsBeforeNav).filter((p) => p.get('fresh') === '1');
+  expect(freshCallsAfterBack.length).toBe(0);
+
+  // 3. R13-12: snapshot 500 keeps top bar healthy (not red "连不上 Hub") and clears when switching to Live.
+  await page.setViewportSize({ width: 1440, height: 800 });
+  let failSnapshot = true;
+  await page.route('**/api/v1/snapshot**', async (route) => {
+    if (failSnapshot) return route.fulfill({ status: 500, body: '{}' });
+    return route.fallback();
+  });
+  await page.goto('/#l=zh');
+  await expect(page.locator('.hub-notice.stats-trouble')).toBeVisible();
+  await expect(page.locator('header.bar .hub-health')).not.toHaveClass(/bad/);
+  await page.locator('header.bar nav button').nth(1).click();
+  await expect(page.locator('.hub-notice.stats-trouble')).toHaveCount(0);
+  await expect(page.locator('header.bar .hub-health')).not.toHaveClass(/bad/);
+  failSnapshot = false;
+
+  // 4. R13-3: coarse 30s standby points spread cleanly at 100 tok/s (never spike to 545 tok/s).
+  const coarseRate = await page.evaluate(async () => {
+    const { LiveFeed } = await import('/src/lib/live.ts');
+    const feed = new LiveFeed();
+    feed.intervalMs = 2_000;
+    const t0 = 1_765_000_000_000;
+    feed.addParts(t0, new Map([['mba', { tokens: 1000, output: 1000, cost: 0 }]]), { perSource: true, coarse: true });
+    feed.addParts(t0 + 30_000, new Map([['mba', { tokens: 4000, output: 4000, cost: 0 }]]), { perSource: true, coarse: true });
+    return feed.rate(t0 + 31_000) ?? 0;
+  });
+  expect(coarseRate).toBeGreaterThan(95);
+  expect(coarseRate).toBeLessThan(105);
+});
