@@ -500,8 +500,8 @@
   let place = $state<Record<Block, Side>>({ ...HOME });
   let placed = $state(false);
   let statsBox: HTMLDivElement | undefined = $state();
-  /** The columns' heads and the blocks, as they stand on the page, to be measured. */
-  const boxes: Partial<Record<Block | 'a' | 'b', HTMLElement | null>> = {};
+  /** The columns' heads and the blocks, as they stand on the page, to be measured (`R13-21`). */
+  const boxes = $state<Partial<Record<Block | 'a' | 'b', HTMLElement | null>>>({});
   /** The room the trend's chart has on a computer's screen: it fills it. */
   let trendRoom = $state(0);
   const shownRows = $derived(entries.filter((e) => !e.separator && !e.section && e.label));
