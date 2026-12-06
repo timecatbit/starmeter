@@ -65,25 +65,18 @@
     return 0;
   }
 
-  /** Fleet device ordering (`DESIGN.md` §3.4): live working (by speed) -> live idle -> starting -> non-live online -> offline. */
+  /** Fleet device ordering (`DESIGN.md` §3.4, `HUB-19`, `R13-17`): live-capable online -> non-live online -> offline,
+   *  sorted stably by name within each group so rows never jump under the pointer when speeds change. */
   const orderedDevices = $derived.by(() => {
-    void reader.feedVersion;
-    void clock;
     const rank = (d: Device) => {
-      if (!d.online) return 4;
-      if (d.live === 'on' && d.state === 'working') return 0;
-      if (d.live === 'on') return 1;
-      if (d.live === 'starting') return 2;
-      return 3;
+      if (!d.online) return 2;
+      if (d.live === 'on' || d.live === 'starting') return 0;
+      return 1;
     };
     return [...devices].sort((a, b) => {
       const ra = rank(a), rb = rank(b);
       if (ra !== rb) return ra - rb;
-      if (ra <= 1) {
-        const diff = deviceRate(b) - deviceRate(a);
-        if (Math.abs(diff) > 0.1) return diff;
-      }
-      return a.name.localeCompare(b.name);
+      return a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
     });
   });
 
