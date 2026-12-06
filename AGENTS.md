@@ -196,7 +196,7 @@ Claude 和 Codex 共用 [开发交接](DEVELOPMENT.md)。开始或继续开发�
   - Rust 单测：解析（重复行、半行、流式重写、格式变化）、检测、会话（参照 `a_workbuddy_conversation_is_listed_with_the_requests_its_card_counts`：读用量建好索引后，会话列出同样的请求、标题、项目和标志，从主页去掉后不再列出）。
   - 对照（`tests/test_engine.py`）：`HarnessReaderParityTests` 比结果和每张索引表（新读取函数要在 `crates/probe` 的 `harness.read` 里分发），`RangeParityTests` 把它放进主页范围，订阅与 API 进 `AccountParityTests`、`ClientAccountParityTests`、`PanelParityTests`（行与提醒），`UpdateParityTests`。
   - Python：`test_extended_sources.py` 或 `test_sources.py`（读取口径）、`test_discovery.py`、`test_service_catalog.py`、`test_updates.py`、`test_modules.py`；断言模块顺序的用例跟着新顺序改。
-  - WebKit（`app/tests`）：`panel.spec.ts` 里按卡片、订阅顺序断言的用例；`npx playwright test -g English` 没有剩下的中文；`sweep.spec.ts` 走遍模块网格。
+  - WebKit（`app/tests`）：`panel.spec.ts` 里按卡片、订阅顺序断言的用例；`npx playwright test -g English` 没有剩下的中文；`sweep.spec.ts` 走遍模块网格。终端设了代理时 Playwright 和 `scripts/check.py` 会自动为 `127.0.0.1,localhost` 补上 `NO_PROXY`（手动跑命令遇到超时时可显式加 `NO_PROXY=127.0.0.1,localhost`）。
   - 命令行：`starmeter usage`、`-g model`、`-g project`、`--json`、`starmeter detect` 都能看到它，英文和窄终端不截坏。
 - 跑 `PATH=~/.cargo/bin:$PATH python3 scripts/check.py`；别的会话未提交的改动造成的失败要写明归属。
 - 文档：AGENTS.md 里列举工具、订阅、API 的条目一起改（三组的固定列表与顺序、Harness 覆盖范围、Magpie 的 agent 对照、会话、服务状态、余额 API、工具更新的 Mac App、价格表厂商），再为这个工具写一条口径（读哪里、怎么去重、怎么计量、不读什么）。CHANGELOG 由发版提交补一句。README 三种语言和官网归 README 会话：可见改动提交后用 SendMessage 告诉 `local_782e1150-c464-4f05-a15e-d2e270793917` 提交号和改了什么。

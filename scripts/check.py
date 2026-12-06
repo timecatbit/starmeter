@@ -75,7 +75,13 @@ def ui():
     subprocess.run([npm, 'run', 'check'], cwd=app, check=True)
     subprocess.run([npm, 'run', 'build'], cwd=app, check=True)
     if playwright_webkit():
-        subprocess.run([npm, 'test'], cwd=app, check=True)
+        env = dict(os.environ)
+        existing = [h.strip() for h in (env.get('NO_PROXY') or env.get('no_proxy') or '').split(',') if h.strip()]
+        for host in ('127.0.0.1', 'localhost'):
+            if host not in existing:
+                existing.append(host)
+        env['NO_PROXY'] = env['no_proxy'] = ','.join(existing)
+        subprocess.run([npm, 'test'], cwd=app, env=env, check=True)
     else:
         print('UI tests skipped: run `npx playwright install webkit` in app/ to install their browser.')
 
