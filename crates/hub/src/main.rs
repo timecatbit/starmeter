@@ -599,11 +599,18 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             let active_tools: Vec<String> = obj
                 .get("activeTools")
                 .and_then(Json::as_array)
-                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).take(16).collect())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Json::as_str)
+                        .filter(|s| is_safe_tool_key(s))
+                        .map(String::from)
+                        .take(16)
+                        .collect()
+                })
                 .unwrap_or_default();
             let mut tool_rates = BTreeMap::new();
             if let Some(tr) = obj.get("toolRates").and_then(Json::as_object) {
-                for (k, v) in tr.iter().take(16) {
+                for (k, v) in tr.iter().filter(|(k, _)| is_safe_tool_key(k)).take(16) {
                     if let Some(r) = v.number()
                         && r.is_finite()
                         && r > 0.0
@@ -616,7 +623,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             let today = today_obj.and_then(TodaySummary::from_json);
             let mut today_outputs = BTreeMap::new();
             if let Some(map) = today_obj.and_then(|t| t.get("outputs")).and_then(Json::as_object) {
-                for (k, v) in map.iter().take(32) {
+                for (k, v) in map.iter().filter(|(k, _)| is_safe_tool_key(k)).take(32) {
                     if let Some(n) = v.integer() {
                         today_outputs.insert(k.clone(), n.max(0));
                     }
@@ -1053,6 +1060,11 @@ fn main() {
             continue;
         }
     }
+}
+
+/// Tool keys in heartbeat payloads must look like short module IDs (`[a-z0-9-]`, <= 32 chars; `R13-5`).
+fn is_safe_tool_key(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 #[cfg(test)]
@@ -2856,5 +2868,16 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn heartbeat_tool_keys_enforce_short_lowercase_format() {
+        assert!(is_safe_tool_key("claude"));
+        assert!(is_safe_tool_key("deepseek-harness"));
+        assert!(is_safe_tool_key("qoder2"));
+        assert!(!is_safe_tool_key(""));
+        assert!(!is_safe_tool_key("Claude"));
+        assert!(!is_safe_tool_key("claude/../../etc"));
+        assert!(!is_safe_tool_key(&"a".repeat(33)));
     }
 }
