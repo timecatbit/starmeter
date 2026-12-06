@@ -143,6 +143,8 @@ export interface Device {
 }
 export interface Point {
   t: number;
+  sampleAt?: number;
+  coarse?: boolean;
   device: string;
   rate: number;
   tools: Record<string, number>;
@@ -181,6 +183,7 @@ export class HubReader {
   private hasSkew = false;
   private lastOutput = new Map<string, number>();
   private lastDeviceTools = new Map<string, Record<string, number>>();
+  private lastSampleAt = new Map<string, number>();
   private prevWorking = new Map<string, boolean>();
   private prevTools = new Set<string>();
   private sawPerTool = false;
@@ -197,6 +200,7 @@ export class HubReader {
     this.runningStarted.clear();
     this.lastOutput.clear();
     this.lastDeviceTools.clear();
+    this.lastSampleAt.clear();
     this.prevWorking.clear();
     this.prevTools.clear();
     this.sawPerTool = false;
@@ -229,7 +233,7 @@ export class HubReader {
     const byId = new Map(value.devices.map((d) => [d.id, d]));
     const incoming = [...(value.samples?.points ?? [])]
       .filter((p) => p.t >= value.now - 130 && (route === 'live' || p.device === device))
-      .sort((a, b) => a.t - b.t);
+      .sort((a, b) => (a.sampleAt ?? a.t) - (b.sampleAt ?? b.t) || a.t - b.t);
     const newLandings: { id: string; tokens: number; at: number }[] = [];
     const landedIds = new Set<string>();
 
@@ -239,7 +243,12 @@ export class HubReader {
         if (dev && (dev.live === 'unsupported' || dev.live === 'off')) continue;
         const toolEntries = pt.outputs ? Object.entries(pt.outputs) : [];
         if (pt.output == null && toolEntries.length === 0) continue;
-        const at = this.toBrowserMs(pt.t);
+        // R13-3: skip duplicate normal-mode heartbeats that repeat the same 30-60s measurement timestamp.
+        if (pt.coarse && pt.sampleAt !== undefined && this.lastSampleAt.get(pt.device) === pt.sampleAt) {
+          continue;
+        }
+        if (pt.sampleAt !== undefined) this.lastSampleAt.set(pt.device, pt.sampleAt);
+        const at = this.toBrowserMs(pt.sampleAt ?? pt.t);
         const prev = this.lastOutput.get(pt.device);
         let effOutput = pt.output ?? 0;
         if (toolEntries.length > 0) {
@@ -270,6 +279,7 @@ export class HubReader {
         this.lastOutput.set(pt.device, effOutput);
         this.feed.addParts(at, new Map<string, Part>([[pt.device, { tokens: effOutput, output: effOutput, cost: 0 }]]), {
           perSource: true,
+          coarse: !!pt.coarse,
         });
       }
       // Track working transitions so stopped/offline devices drop cleanly to 0 (`LIVE-RATE-1` / `HUB-CURVE-1`).
@@ -288,7 +298,11 @@ export class HubReader {
     } else if (route === 'device' && device) {
       const dev = byId.get(device);
       for (const pt of incoming) {
-        const at = this.toBrowserMs(pt.t);
+        if (pt.coarse && pt.sampleAt !== undefined && this.lastSampleAt.get(pt.device) === pt.sampleAt) {
+          continue;
+        }
+        if (pt.sampleAt !== undefined) this.lastSampleAt.set(pt.device, pt.sampleAt);
+        const at = this.toBrowserMs(pt.sampleAt ?? pt.t);
         const toolEntries = pt.outputs ? Object.entries(pt.outputs) : [];
         if (toolEntries.length > 0) {
           // If this device switched from legacy total-only to per-tool outputs, reset so we don't double-count.
@@ -309,7 +323,7 @@ export class HubReader {
             }
             this.lastOutput.set(toolId, val);
           }
-          this.feed.addParts(at, parts, { perSource: true });
+          this.feed.addParts(at, parts, { perSource: true, coarse: !!pt.coarse });
         } else if (pt.output != null && !this.sawPerTool) {
           const prev = this.lastOutput.get(TOTAL_ONLY_ID);
           if (prev !== undefined && pt.output > prev + 0.5) {
@@ -319,6 +333,7 @@ export class HubReader {
           this.lastOutput.set(TOTAL_ONLY_ID, pt.output);
           this.feed.addParts(at, new Map<string, Part>([[TOTAL_ONLY_ID, { tokens: pt.output, output: pt.output, cost: 0 }]]), {
             perSource: true,
+            coarse: !!pt.coarse,
           });
         }
       }

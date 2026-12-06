@@ -209,6 +209,8 @@ struct DeviceLive {
 struct RateSample {
     seq: u64,
     t: f64,
+    sample_at: Option<f64>,
+    coarse: bool,
     device: String,
     rate: f64,
     tools: BTreeMap<String, f64>,
@@ -469,7 +471,18 @@ impl LiveState {
 
         let mut events_to_push: Vec<(String, String, &'static str, Vec<String>)> = Vec::new();
 
-        let (next, mode, send_usage, persist_db, sample_rate, sample_tools, sample_output, sample_outputs) = {
+        let (
+            next,
+            mode,
+            send_usage,
+            persist_db,
+            sample_rate,
+            sample_tools,
+            sample_output,
+            sample_outputs,
+            sample_ts,
+            sample_coarse,
+        ) = {
             let dev = self.devices.entry(pkt.device_id.clone()).or_insert_with(|| DeviceLive {
                 id: pkt.device_id.clone(),
                 name: pkt.name.clone(),
@@ -569,6 +582,9 @@ impl LiveState {
             }
 
             // Decide pacing mode (`DESIGN.md` §5.1).
+            // R13-3: heartbeats from normal standby mode AND the first live beat carrying pre-live 30-60s output
+            // (`!was_live_confirmed`) are marked `coarse` so the browser spreads them over their true measurement span.
+            let was_live_confirmed = dev.live_confirmed;
             let (mode, next) = if live_capable && wants_live {
                 if dev.live_commanded {
                     dev.live_confirmed = true;
@@ -631,18 +647,38 @@ impl LiveState {
                 dev.last_db_write = now;
             }
 
-            (next, mode, send_usage, persist_db, dev.output_rate, dev.tool_rates.clone(), sample_output, sample_outputs)
+            let sample_ts = if sample_output.is_some() && dev.today_sample_at > 0.0 {
+                Some(dev.today_sample_at)
+            } else {
+                None
+            };
+            let sample_coarse = !was_live_confirmed;
+
+            (
+                next,
+                mode,
+                send_usage,
+                persist_db,
+                dev.output_rate,
+                dev.tool_rates.clone(),
+                sample_output,
+                sample_outputs,
+                sample_ts,
+                sample_coarse,
+            )
         };
 
         for (id, name, kind, tools) in events_to_push {
             self.push_event(now, &id, &name, kind, tools);
         }
 
-        // Record speed + cumulative output sample in the 5-minute in-memory ring buffer (`HUB-CURVE-1`).
+        // Record speed + cumulative output sample in the 5-minute in-memory ring buffer (`HUB-CURVE-1`, `R13-3`).
         self.sample_seq += 1;
         self.samples.push_back(RateSample {
             seq: self.sample_seq,
             t: now,
+            sample_at: sample_ts,
+            coarse: sample_coarse,
             device: pkt.device_id,
             rate: sample_rate,
             tools: sample_tools,
@@ -1056,6 +1092,12 @@ impl LiveState {
                         "rate" => s.rate,
                         "tools" => tools_obj,
                     };
+                    if let Some(sample_at) = s.sample_at {
+                        pt.insert("sampleAt", sample_at);
+                    }
+                    if s.coarse {
+                        pt.insert("coarse", true);
+                    }
                     if let Some(output) = s.output {
                         pt.insert("output", output);
                     }
@@ -1098,5 +1140,75 @@ impl LiveState {
         }
 
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packet(id: &str, sample_at: f64, output_tokens: i64) -> HeartbeatPacket {
+        let mut outputs = BTreeMap::new();
+        outputs.insert("claude".to_string(), output_tokens);
+        HeartbeatPacket {
+            device_id: id.to_string(),
+            name: id.to_string(),
+            os: "macos".to_string(),
+            arch: "aarch64".to_string(),
+            version: "6.0.44".to_string(),
+            state: Some("working".to_string()),
+            running_sessions: 1,
+            active_tools: vec!["claude".to_string()],
+            output_rate: 100.0,
+            tool_rates: BTreeMap::new(),
+            today: Some(TodaySummary {
+                day: "2026-12-06".to_string(),
+                start: Some(1_764_950_400.0),
+                day_end: Some(1_765_036_800.0),
+                tz: Some("Asia/Shanghai".to_string()),
+                tokens: output_tokens * 4,
+                output_tokens,
+                cost_usd: Some(0.5),
+                requests: 5,
+            }),
+            today_outputs: outputs,
+            today_sample_at: Some(sample_at),
+            usage_rev: None,
+            live: Some(true),
+            live_reason: None,
+        }
+    }
+
+    #[test]
+    fn normal_and_first_live_heartbeats_are_marked_coarse_with_sample_at() {
+        let mut live = LiveState::new(10, 2, Vec::new());
+        let t0 = 1_765_000_000.0;
+        // Normal mode heartbeats carry sampleAt and coarse=true.
+        live.on_heartbeat(packet("dev-1", t0, 1_000), t0 + 1.0);
+        live.on_heartbeat(packet("dev-1", t0 + 30.0, 4_000), t0 + 31.0);
+        // Watcher arrives (`watch=1`).
+        let _ = live.status(true, false, None, None, false, false, t0 + 32.0);
+        // Beat 3: Hub commands live (`live_commanded=true`, `live_confirmed=false`) -> still coarse.
+        live.on_heartbeat(packet("dev-1", t0 + 30.0, 4_000), t0 + 41.0);
+        // Beat 4: First live beat carrying delta since t0+30 (`was_live_confirmed=false` -> becomes true) -> still coarse.
+        live.on_heartbeat(packet("dev-1", t0 + 43.0, 5_300), t0 + 43.0);
+        // Beat 5: Second live beat (true 2s live delta, `was_live_confirmed=true`) -> NOT coarse!
+        live.on_heartbeat(packet("dev-1", t0 + 45.0, 5_500), t0 + 45.0);
+
+        let st = live.status(true, false, None, None, false, false, t0 + 45.5);
+        let pts = st
+            .get("samples")
+            .and_then(|s| s.get("points"))
+            .and_then(Json::as_array)
+            .expect("samples.points");
+        assert_eq!(pts.len(), 5);
+        assert_eq!(pts[0].get("sampleAt").and_then(Json::number), Some(t0));
+        assert_eq!(pts[0].get("coarse").and_then(Json::as_bool), Some(true));
+        assert_eq!(pts[1].get("sampleAt").and_then(Json::number), Some(t0 + 30.0));
+        assert_eq!(pts[1].get("coarse").and_then(Json::as_bool), Some(true));
+        assert_eq!(pts[2].get("coarse").and_then(Json::as_bool), Some(true));
+        assert_eq!(pts[3].get("coarse").and_then(Json::as_bool), Some(true));
+        assert_eq!(pts[4].get("sampleAt").and_then(Json::number), Some(t0 + 45.0));
+        assert_eq!(pts[4].get("coarse").and_then(Json::as_bool), None);
     }
 }

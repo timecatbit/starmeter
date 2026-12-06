@@ -93,7 +93,7 @@ function smoothLive(times: number[], values: (number | null)[]): number[] {
  *  models generated, the cost, and each source's tokens and output tokens (a line of its own for each tool). `cut`: a
  *  reading not comparable with the one before (a gap, a new range): the line stood still there, and what comes after
  *  is never spread back over it. */
-export interface Sample { at: number; total: number; output: number; cost: number; parts: Record<string, number>; outputs: Record<string, number>; cut?: boolean; coarse?: boolean }
+export interface Sample { at: number; total: number; output: number; cost: number; parts: Record<string, number>; outputs: Record<string, number>; cut?: boolean; coarse?: boolean; updated?: string[] }
 
 /** One of the computer's last minutes (a kept reading) as a dashboard: the tools of `template` (the latest figures, for
  *  their names and shares), each with that moment's own figures, and a gateway's part only where that reading had one
@@ -240,7 +240,8 @@ export class LiveFeed {
     const sum = (key: keyof Part) => [...this.shifted.values()].reduce((s, part) => s + part[key], 0);
     const sample: Sample = { at, total: sum('tokens'), output: sum('output'), cost: sum('cost'),
       parts: Object.fromEntries([...this.shifted].map(([id, part]) => [id, part.tokens])),
-      outputs: Object.fromEntries([...this.shifted].map(([id, part]) => [id, part.output])) };
+      outputs: Object.fromEntries([...this.shifted].map(([id, part]) => [id, part.output])),
+      ...(perSource ? { updated: [...raw.keys()] } : {}) };
     if ((!comparable || (perSource && fresh)) && hadSamples) sample.cut = true;
     else if (coarse && hadSamples) sample.coarse = true;
     this.keep(sample, at);
@@ -370,6 +371,7 @@ export class LiveFeed {
     const batches: Segment[] = [];
     let prevAt = firstSampleAt;
     let prevOut = output(list[0]);
+    let hasPrev = id === undefined || !list[0].updated || list[0].updated.includes(id);
     let lastOutputAt: number | null = null;
     let lastRate = 0;
     let lastCutAt = -Infinity;
@@ -382,6 +384,16 @@ export class LiveFeed {
     };
     for (let i = 1; i < list.length; i++) {
       const s = list[i];
+      if (id !== undefined && s.updated && !s.updated.includes(id) && !s.cut) {
+        continue;
+      }
+      if (!hasPrev) {
+        prevAt = s.at;
+        prevOut = output(s);
+        hasPrev = true;
+        if (s.cut) lastCutAt = s.at;
+        continue;
+      }
       while (stopScan < stopList.length && stopList[stopScan] <= prevAt) {
         lastStopBeforePrev = stopList[stopScan++];
       }
