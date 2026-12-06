@@ -182,6 +182,27 @@ impl RateWindow {
         }
     }
 
+    /// Seeds a persisted previous reading (for one-shot SwiftBar plugin runs; `R13-6`) so the next `record()`
+    /// computes real output rate and recent active tools across separate process invocations.
+    pub fn seed_baseline(&mut self, day: &str, at: f64, tool_outputs: BTreeMap<String, i64>) {
+        if !at.is_finite() || day.is_empty() {
+            return;
+        }
+        self.day = day.to_string();
+        self.clear();
+        self.reset_baseline(at, tool_outputs);
+    }
+
+    /// Exports the current day, timestamp, and per-tool cumulative output totals for persistence (`R13-6`).
+    pub fn export_baseline(&self) -> Option<(&str, f64, BTreeMap<String, i64>)> {
+        let at = self.last_read_at?;
+        if self.day.is_empty() || !at.is_finite() {
+            return None;
+        }
+        let outputs = self.tools.iter().map(|(k, v)| (k.clone(), v.last_total)).collect();
+        Some((&self.day, at, outputs))
+    }
+
     /// Returns the active step-held output rate & 60-second recently active tools at `now`.
     pub fn snapshot(&self, now: f64) -> RateSnapshot {
         let mut recent_tools: Vec<String> = self
@@ -410,5 +431,19 @@ mod tests {
         win5.record(5.0, "2026-12-06", tools(&[("claude", 1_000)]));
         assert_eq!(win5.record(10.0, "2026-12-06", tools(&[("claude", 2_000)])).output_rate, 200.0);
         assert_eq!(win5.record(20.0, "2026-12-06", tools(&[("claude", 4_000)])).output_rate, 200.0);
+    }
+
+    #[test]
+    fn persisted_baseline_computes_rate_and_recent_tools_across_one_shot_runs() {
+        // R13-6: SwiftBar spawns a new Reporter on each refresh; seeding the saved baseline lets it report real speed.
+        let mut run1 = RateWindow::new();
+        run1.record(100.0, "2026-12-06", tools(&[("magpie", 1_000)]));
+        let (day, at, outputs) = run1.export_baseline().expect("baseline");
+
+        let mut run2 = RateWindow::new();
+        run2.seed_baseline(day, at, outputs);
+        let snap = run2.record(130.0, "2026-12-06", tools(&[("magpie", 2_230)]));
+        assert!(snap.output_rate > 0.0, "expected positive rate across one-shot SwiftBar runs, got {}", snap.output_rate);
+        assert_eq!(snap.recent_tools, vec!["magpie"]);
     }
 }

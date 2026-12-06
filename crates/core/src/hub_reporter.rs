@@ -52,6 +52,24 @@ impl Reporter {
         };
         let zone = runtime.local_zone();
         let day = crate::tally::local_day(moment, &zone);
+        // R13-6: SwiftBar constructs a fresh Reporter per run; restore its previous reading so gateway/tool output
+        // produces real speed and marks the device working across plugin ticks.
+        if swiftbar && self.last_read.is_none() {
+            let saved = runtime.read_cache("hub-swiftbar-rate");
+            if let (Some(saved_day), Some(saved_at), Some(map)) = (
+                saved.get("day").and_then(Json::as_str),
+                saved.get("at").and_then(Json::number),
+                saved.get("outputs").and_then(Json::as_object),
+            ) && saved_day == day
+                && saved_at.is_finite()
+                && moment > saved_at
+                && moment - saved_at <= 300.0
+            {
+                let prev_outputs: BTreeMap<String, i64> =
+                    map.iter().filter_map(|(k, v)| Some((k.clone(), v.integer()?.max(0)))).collect();
+                self.window.seed_baseline(saved_day, saved_at, prev_outputs);
+            }
+        }
         if self.last_read.is_none_or(|at| !(0.0..interval).contains(&(moment - at))) {
             let (bundle, _) = runtime
                 .with_lock("range-refresh.lock", false, || runtime.range_usage_local(Some("today"), Some(0.0)))
@@ -81,6 +99,18 @@ impl Reporter {
                 let today = build_today_object(&day, moment, &outputs, tokens, requests, cost, &bundle, &zone);
                 self.today = Some(today);
                 self.window.record(moment, &day, outputs);
+                if swiftbar && let Some((saved_day, saved_at, saved_outputs)) = self.window.export_baseline() {
+                    let outputs_obj: Object = saved_outputs.into_iter().map(|(k, v)| (k, Json::from(v))).collect();
+                    runtime.write_json_cache(
+                        &runtime.cache_path("hub-swiftbar-rate"),
+                        &Json::Object(object! {
+                            "schema" => 1,
+                            "day" => saved_day,
+                            "at" => saved_at,
+                            "outputs" => outputs_obj,
+                        }),
+                    );
+                }
             }
             runtime.sessions_cached(Some(if swiftbar { 30.0 } else { interval }));
             if bundle_was_read {
