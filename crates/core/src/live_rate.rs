@@ -25,10 +25,11 @@ const RECENT_ACTIVE_SECS: f64 = 60.0;
 struct ToolTrack {
     last_total: i64,
     last_output_at: Option<f64>,
-    last_delta: f64,
-    /// Active step-held segments `(rate, expires_at)`. Continuous streams replace the latest segment cleanly;
-    /// non-continuous jumps (small-then-big or big-then-small) overlay without truncating unexpired holds (`LIVE-RATE-3`).
-    holds: Vec<(f64, f64)>,
+    last_rate: f64,
+    /// Active step-held segments `(rate, expires_at, interval_based)`.
+    /// Interval-based segments always end on the next output reading (`R13-7`);
+    /// only hold-amortized (area-preserving) segments overlay without truncation (`LIVE-RATE-3`).
+    holds: Vec<(f64, f64, bool)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -118,16 +119,16 @@ impl RateWindow {
             let Some(track) = self.tools.get_mut(&tool) else {
                 self.tools.insert(
                     tool,
-                    ToolTrack { last_total: cur_v, last_output_at: None, last_delta: 0.0, holds: Vec::new() },
+                    ToolTrack { last_total: cur_v, last_output_at: None, last_rate: 0.0, holds: Vec::new() },
                 );
                 continue;
             };
-            track.holds.retain(|&(_, exp)| now < exp);
+            track.holds.retain(|&(_, exp, _)| now < exp);
             if cur_v < track.last_total {
                 // Log file pruned/rotated for this tool: restart only this tool's baseline.
                 track.last_total = cur_v;
                 track.last_output_at = None;
-                track.last_delta = 0.0;
+                track.last_rate = 0.0;
                 track.holds.clear();
                 continue;
             }
@@ -136,23 +137,33 @@ impl RateWindow {
             if delta > 0 {
                 self.last_increase.insert(tool, now);
                 let delta_f = delta as f64;
+                // R13-7: any prior interval-based segment always ends when the next output reading arrives
+                // so its area stays exact (`rate * dt == delta`) and never double-counts.
+                track.holds.retain(|&(_, _, interval_based)| !interval_based);
+                let in_window = track.last_output_at.is_some_and(|prev| now - prev <= hold);
+                let raw_span = match track.last_output_at {
+                    Some(prev) if in_window => (now - prev).max(0.5),
+                    _ => dt.max(min_span),
+                };
+                let candidate_rate = delta_f / raw_span;
                 if delta_f > BATCH_FLUSH_TOKENS {
                     let batch_secs = (delta_f / BATCH_FLUSH_BASE_RATE).clamp(hold, MAX_BATCH_SECS.max(hold));
-                    track.holds.push((delta_f / batch_secs, now + hold));
-                } else if let Some(prev_out_at) = track.last_output_at
-                    && now - prev_out_at <= hold
-                    && track.last_delta > 0.0
-                    && delta_f >= track.last_delta * 0.5
-                    && delta_f <= track.last_delta * 2.0
+                    let rate = delta_f / batch_secs;
+                    track.holds.push((rate, now + hold, false));
+                    track.last_rate = rate;
+                } else if in_window
+                    && track.last_rate > 0.0
+                    && candidate_rate >= track.last_rate * 0.5
+                    && candidate_rate <= track.last_rate * 2.0
                 {
-                    let span = (now - prev_out_at).max(min_span);
                     track.holds.pop();
-                    track.holds.push((delta_f / span, now + hold));
+                    track.holds.push((candidate_rate, now + hold, true));
+                    track.last_rate = candidate_rate;
                 } else {
-                    track.holds.push((delta_f / hold, now + hold));
+                    track.holds.push((delta_f / hold, now + hold, false));
+                    track.last_rate = candidate_rate;
                 }
                 track.last_output_at = Some(now);
-                track.last_delta = delta_f;
             }
         }
 
@@ -166,7 +177,7 @@ impl RateWindow {
         for (tool, raw_v) in tool_outputs {
             self.tools.insert(
                 tool,
-                ToolTrack { last_total: raw_v.max(0), last_output_at: None, last_delta: 0.0, holds: Vec::new() },
+                ToolTrack { last_total: raw_v.max(0), last_output_at: None, last_rate: 0.0, holds: Vec::new() },
             );
         }
     }
@@ -188,7 +199,7 @@ impl RateWindow {
         let mut total_rate = 0.0;
         let mut tool_rates = BTreeMap::new();
         for (tool, track) in &self.tools {
-            let active: f64 = track.holds.iter().filter(|&&(_, exp)| now < exp).map(|&(r, _)| r).sum();
+            let active: f64 = track.holds.iter().filter(|&&(_, exp, _)| now < exp).map(|&(r, _, _)| r).sum();
             if active > 0.0 {
                 total_rate += active;
                 let rounded = round1(active);
@@ -378,5 +389,26 @@ mod tests {
         let dropped = win.record(8.0, "2026-12-06", tools(&[("claude", 1_600)]));
         assert_eq!(dropped.tool_rates.get("claude"), Some(&100.0));
         assert!(!dropped.tool_rates.contains_key("cursor"));
+    }
+
+    #[test]
+    fn steady_output_under_jitter_and_skipped_beat_stays_exact_without_double_counting() {
+        // R13-7: 200 tok/s steady with a late 4.3s tick must stay at 200 tok/s (not spike to 356).
+        let mut win = RateWindow::new();
+        win.record(0.0, "2026-12-06", tools(&[("claude", 0)]));
+        win.record(2.0, "2026-12-06", tools(&[("claude", 400)]));
+        assert_eq!(win.record(4.0, "2026-12-06", tools(&[("claude", 800)])).output_rate, 200.0);
+        let late = win.record(8.3, "2026-12-06", tools(&[("claude", 1_660)]));
+        assert_eq!(late.output_rate, 200.0, "late 4.3s tick at steady 200 tok/s must stay exact");
+        // Followed by 3.2s then 0.9s ticks at steady 200 tok/s: never spikes to 433.
+        assert_eq!(win.record(11.5, "2026-12-06", tools(&[("claude", 2_300)])).output_rate, 200.0);
+        assert_eq!(win.record(12.4, "2026-12-06", tools(&[("claude", 2_480)])).output_rate, 200.0);
+
+        // 5s cadence with one skipped beat (dt = 10s <= hold 11.5s) stays at 200 tok/s (not 384).
+        let mut win5 = RateWindow::new();
+        win5.record(0.0, "2026-12-06", tools(&[("claude", 0)]));
+        win5.record(5.0, "2026-12-06", tools(&[("claude", 1_000)]));
+        assert_eq!(win5.record(10.0, "2026-12-06", tools(&[("claude", 2_000)])).output_rate, 200.0);
+        assert_eq!(win5.record(20.0, "2026-12-06", tools(&[("claude", 4_000)])).output_rate, 200.0);
     }
 }

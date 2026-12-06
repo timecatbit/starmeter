@@ -365,16 +365,21 @@ export class LiveFeed {
     const minSpanMs = Math.max(1_000, this.intervalMs * 0.75);
     const firstSampleAt = list[0].at;
 
-    type Segment = { start: number; end: number; rate: number };
+    type Segment = { start: number; end: number; rate: number; intervalBased?: boolean };
     const segments: Segment[] = [];
     const batches: Segment[] = [];
     let prevAt = firstSampleAt;
     let prevOut = output(list[0]);
     let lastOutputAt: number | null = null;
-    let lastDelta = 0;
+    let lastRate = 0;
     let lastCutAt = -Infinity;
     let stopScan = 0;
     let lastStopBeforePrev = -Infinity;
+    const endIntervalSegments = (at: number) => {
+      for (const seg of segments) {
+        if (seg.intervalBased && seg.end > at) seg.end = at;
+      }
+    };
     for (let i = 1; i < list.length; i++) {
       const s = list[i];
       while (stopScan < stopList.length && stopList[stopScan] <= prevAt) {
@@ -385,54 +390,69 @@ export class LiveFeed {
       const delta = Math.max(0, current - prevOut);
       if (s.cut) {
         lastOutputAt = null;
-        lastDelta = 0;
+        lastRate = 0;
         lastCutAt = s.at;
       } else if (delta > 0) {
         if (!s.coarse && delta > BATCH_FLUSH_TOKENS) {
+          endIntervalSegments(s.at);
           // Turn-end batch flush: spread backward over `[start, s.at]` (up to 60s), clamped by any prior cut or stop,
           // and add a forward hold tail `[s.at, s.at + holdMs)` that `markStopped` still trims cleanly.
-          const batchMs = Math.min(LiveFeed.window, Math.max(holdMs, (delta / BATCH_FLUSH_BASE_RATE) * 1000));
+          // R13-8: keep effective spread at least `max(holdSec, delta / 250)` even when a barrier is close, and
+          // include the forward hold in the denominator so total area never inflates above `delta`.
+          const batchSec = Math.max(holdSec, delta / BATCH_FLUSH_BASE_RATE);
+          const batchMs = Math.min(LiveFeed.window, batchSec * 1000);
           const barrier = Math.max(lastCutAt, lastStopBeforePrev);
           const rawStart = s.at - batchMs;
           const start = barrier > rawStart && barrier < s.at ? barrier : rawStart;
-          const spanSec = Math.max(1, (s.at - start) / 1000);
-          const rate = delta / spanSec;
-          batches.push({ start, end: s.at, rate });
-          segments.push({ start: s.at, end: s.at + holdMs, rate });
+          const backSec = Math.max(0, (s.at - start) / 1000);
+          const totalSpanSec = Math.max(batchSec, backSec + holdSec);
+          const rate = delta / totalSpanSec;
+          if (backSec > 0) batches.push({ start, end: s.at, rate });
+          segments.push({ start: s.at, end: s.at + holdMs, rate, intervalBased: false });
           lastOutputAt = s.at;
-          lastDelta = delta;
+          lastRate = rate;
         } else {
           let start = s.at;
           let end = s.at + holdMs;
           let rate: number;
           let continuous = false;
+          let intervalBased = false;
+          const inWindow = lastOutputAt !== null && s.at - lastOutputAt <= holdMs && lastStopBeforePrev < lastOutputAt;
+          const rawSpanSec = inWindow
+            ? Math.max(0.5, (s.at - lastOutputAt!) / 1000)
+            : Math.max(minSpanMs / 1000, dt / 1000);
+          const candidateRate = delta / rawSpanSec;
           if (s.coarse && dt > 0) {
             start = prevAt;
             end = i === list.length - 1 ? s.at + holdMs : s.at;
             rate = delta / Math.max(holdSec, dt / 1000);
-          } else if (
-            lastOutputAt !== null
-            && s.at - lastOutputAt <= holdMs
-            && lastStopBeforePrev < lastOutputAt
-            && lastDelta > 0
-            && delta >= lastDelta * 0.5
-            && delta <= lastDelta * 2
-          ) {
-            const spanMs = Math.max(minSpanMs, s.at - lastOutputAt);
-            rate = delta / (spanMs / 1000);
-            continuous = true;
+            intervalBased = true;
+            endIntervalSegments(start);
           } else {
-            rate = delta / holdSec;
+            // R13-7: any prior interval-based segment always ends on the next output reading so its area stays exact.
+            endIntervalSegments(start);
+            if (
+              inWindow
+              && lastRate > 0
+              && candidateRate >= lastRate * 0.5
+              && candidateRate <= lastRate * 2
+            ) {
+              rate = candidateRate;
+              continuous = true;
+              intervalBased = true;
+            } else {
+              rate = delta / holdSec;
+            }
           }
-          // Only continuous-stream readings replace the immediately preceding hold; non-continuous jumps (small-then-big
-          // or big-then-small) overlay on unexpired prior holds so no burst is truncated early (`LIVE-RATE-3`).
+          // Only continuous-stream readings replace an immediately preceding hold-amortized burst; non-continuous jumps
+          // overlay on unexpired hold-amortized segments so no burst is truncated early (`LIVE-RATE-3`).
           if (continuous && segments.length) {
             const prevSeg = segments[segments.length - 1];
             if (prevSeg.end > start) prevSeg.end = start;
           }
-          segments.push({ start, end, rate });
+          segments.push({ start, end, rate, intervalBased });
           lastOutputAt = s.at;
-          lastDelta = delta;
+          lastRate = s.coarse ? rate : candidateRate;
         }
       }
       prevAt = s.at;

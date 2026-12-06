@@ -588,3 +588,85 @@ test('large turn-end batch flushes never spike to 5000+ Token/s, 5s hold drops c
   expect(res.bigThenSmallAt10s).toBeLessThan(30);
   expect(res.bigThenSmallAt12s).toBe(0);
 });
+
+test('R13-7 & R13-8: jitter/skipped beats stay exact with conserved area, and post-barrier batch flush never spikes', async ({ page }) => {
+  await open(page);
+  const res = await page.evaluate(async () => {
+    const { LiveFeed } = await import('/src/lib/live.ts');
+    const dash = (output: number) => ({
+      date: '2026-12-06',
+      rangeKey: 'today',
+      rangeLabel: '今天',
+      dates: ['10:00'],
+      providers: [{
+        id: 'claude', name: 'Claude', available: true, summaryIncluded: true,
+        tokens: output * 10, output, cost: output * 0.0001, requests: 1, history: [output * 10],
+      }],
+    });
+    const t0 = 1_760_000_000_000;
+
+    // 1) R13-7: steady 200 tok/s with late 4.3s tick, then 3.2s + 0.9s ticks.
+    const jitter = new LiveFeed();
+    jitter.add(dash(0), t0);
+    jitter.add(dash(400), t0 + 2_000);
+    jitter.add(dash(800), t0 + 4_000);
+    jitter.add(dash(1_660), t0 + 8_300); // 4.3s late tick
+    const lateRate = jitter.rate(t0 + 8_500) ?? 0;
+    jitter.add(dash(2_300), t0 + 11_500); // 3.2s
+    const midRate = jitter.rate(t0 + 11_600) ?? 0;
+    jitter.add(dash(2_480), t0 + 12_400); // 0.9s
+    const shortRate = jitter.rate(t0 + 12_500) ?? 0;
+
+    // 2) R13-7: 5s cadence with one skipped beat (10s gap) stays at 200 tok/s (not 384).
+    const skip5 = new LiveFeed();
+    skip5.intervalMs = 5_000;
+    skip5.add(dash(0), t0);
+    skip5.add(dash(1_000), t0 + 5_000);
+    skip5.add(dash(2_000), t0 + 10_000);
+    skip5.add(dash(4_000), t0 + 20_000);
+    const skip5Rate = skip5.rate(t0 + 20_500) ?? 0;
+
+    // 3) R13-7: random deltas 100..1000 every 2s -> curve area matches actual output (no 1.4x-1.5x inflation).
+    const rnd = new LiveFeed();
+    rnd.history = 300_000;
+    const deltas = [200, 900, 150, 850, 300, 100, 950, 400, 120, 880, 250, 750, 180, 920, 310, 640, 140, 890, 260, 700];
+    let acc = 0;
+    rnd.add(dash(0), t0);
+    for (let i = 0; i < deltas.length; i++) {
+      acc += deltas[i];
+      rnd.add(dash(acc), t0 + (i + 1) * 2_000);
+    }
+    const stepMs = 100;
+    const grid: number[] = [];
+    for (let t = 0; t <= (deltas.length + 6) * 2_000; t += stepMs) grid.push(t0 + t);
+    const area = rnd.rateSeries(grid).reduce<number>((sum, v) => sum + ((v ?? 0) * stepMs) / 1000, 0);
+    const areaRatio = area / acc;
+
+    // 4) R13-8: 15,000-token batch 2s after a cut (background return) or stop must stay ~250 tok/s, never 7,500.
+    const afterCut = new LiveFeed();
+    afterCut.add(dash(1_000), t0);
+    afterCut.add(dash(1_000), t0 + 10_000, true); // cut at t0+10s
+    afterCut.add(dash(16_000), t0 + 12_000); // 15,000 tokens 2s after cut
+    const cutRate = afterCut.rate(t0 + 12_500) ?? 0;
+
+    const afterStop = new LiveFeed();
+    afterStop.add(dash(0), t0);
+    afterStop.add(dash(200), t0 + 2_000);
+    afterStop.markStopped(t0 + 10_000, 'claude');
+    afterStop.add(dash(15_200), t0 + 12_000); // 15,000 tokens 2s after stop
+    const stopRate = afterStop.rate(t0 + 12_500) ?? 0;
+
+    return { lateRate, midRate, shortRate, skip5Rate, areaRatio, cutRate, stopRate };
+  });
+
+  expect(res.lateRate).toBeCloseTo(200, 0);
+  expect(res.midRate).toBeCloseTo(200, 0);
+  expect(res.shortRate).toBeCloseTo(200, 0);
+  expect(res.skip5Rate).toBeCloseTo(200, 0);
+  expect(res.areaRatio).toBeGreaterThan(0.85);
+  expect(res.areaRatio).toBeLessThan(1.12);
+  expect(res.cutRate).toBeGreaterThanOrEqual(200);
+  expect(res.cutRate).toBeLessThanOrEqual(300);
+  expect(res.stopRate).toBeGreaterThanOrEqual(200);
+  expect(res.stopRate).toBeLessThanOrEqual(300);
+});
