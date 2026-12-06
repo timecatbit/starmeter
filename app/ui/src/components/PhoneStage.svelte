@@ -144,9 +144,9 @@
     if (!scroller || !hubRoute) return;
     if (hubRoute === keptHubRoute) return;
     const prev = keptHubRoute;
-    // R13-13: save the last scroll position recorded by `onscroll` (`kept`) rather than reading `scroller.scrollTop`
-    // after Svelte has already swapped in the shorter destination page.
-    if (prev) savedHubScrolls.set(prev, kept);
+    // R13-13: save `Math.max(kept, scroller.scrollTop)` so deep scrolls clamped by the shorter destination page keep
+    // `kept`, while a programmatic `scrollTop = X` immediately before navigation (before async `onscroll`) is also kept.
+    if (prev) savedHubScrolls.set(prev, Math.max(kept, scroller.scrollTop));
     keptHubRoute = hubRoute;
     const target = hubRestoreScroll ? (savedHubScrolls.get(hubRoute) ?? 0) : 0;
     pendingRestore = target > 0 ? { route: hubRoute, top: target, until: Date.now() + 600 } : null;
@@ -174,6 +174,12 @@
     }
     const target = pendingRestore.top;
     const box = scroller;
+    box.scrollTop = target;
+    if (Math.abs(box.scrollTop - target) <= 2) {
+      kept = box.scrollTop;
+      pendingRestore = null;
+      return;
+    }
     const frame = requestAnimationFrame(() => {
       if (!pendingRestore || pendingRestore.route !== keptHubRoute) return;
       box.scrollTop = target;
@@ -267,14 +273,13 @@
         kept = scroller.scrollTop;
         pendingRestore = null;
       }
-      const next = raised ? scroller.scrollTop > 4 : scroller.scrollTop > 20;
+      const next = scroller.scrollTop > 6;
       if (next !== raised) raised = next;
       return;
     }
     kept = scroller.scrollTop;
     if (hubRoute && hubRoute === keptHubRoute) savedHubScrolls.set(hubRoute, kept);
-    // TOP-ROOM-1: hysteresis (raise at >20px, relax at <=4px) prevents bounce when top padding collapses by 14px.
-    const next = raised ? kept > 4 : kept > 20;
+    const next = kept > 6;
     if (next !== raised) raised = next;
   }
   // The browser's bars take the sky's own edges (its top band and its foot are flat for them), in the computer's theme,
@@ -1738,10 +1743,11 @@
     background: var(--edge-top);
     box-shadow: 0 0.5px 0 var(--glass-edge);
   }
-  /* TOP-ROOM-1: give desktop browsers breathing room below the address bar while unscrolled; collapse back to 72px/54px when raised. */
-  .desk .bar:not(.raised) { padding-top: max(var(--safe-top), 14px); }
+  /* TOP-ROOM-1: give desktop browsers breathing room below the address bar via sticky margin-top so the bar scrolls
+     naturally into top: 0 at its exact 72px/54px height with zero layout jump and zero double-counting in macOS fullscreen. */
+  .desk .bar { margin-top: max(0px, calc(14px - var(--safe-top))); }
   @media (hover: hover) and (pointer: fine) {
-    .stage:not(.desk):not(.side) .bar:not(.raised) { padding-top: max(var(--safe-top), 8px); }
+    .stage:not(.desk):not(.side) .bar { margin-top: max(0px, calc(8px - var(--safe-top))); }
   }
   .side .bar { position: relative; margin: 0; padding: 0; height: 50px; }
   .brand { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }

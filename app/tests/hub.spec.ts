@@ -756,10 +756,10 @@ test('authentication gate, hash token stripping, and Hub unreachable dimming (UX
 
   // Hub becomes unreachable -> keeps old data dimmed, shows red status banner, stops claiming "Just now" or live pills.
   await page.setViewportSize({ width: 1280, height: 800 });
+  await page.clock.install();
   await page.goto('/#l=en');
   await expect(page.locator('.device-row')).toHaveCount(3);
   h.down = true;
-  await page.clock.install();
   await page.clock.runFor(5200);
   await expect(page.locator('header.bar .hub-health.bad')).toContainText('Hub unreachable');
   await expect(page.locator('.fleet-wrap.stale')).toBeVisible();
@@ -2138,7 +2138,8 @@ test('GITHUB-1: wide top-bar icon, narrow Display menu row, login page link, sec
     expect([metrics.w, metrics.h]).toEqual([34, 34]);
     expect(metrics.topDiff, `w=${width} top alignment with share`).toBeLessThanOrEqual(1);
     expect(metrics.afterShare, `w=${width} GitHub is rightmost after share`).toBe(true);
-    expect(metrics.barH).toBeLessThanOrEqual(74);
+    // TOP-ROOM-1: desktop unscrolled bar has +14px top room (86px); 760px narrow mouse bar has +8px (62px).
+    expect(metrics.barH).toBeLessThanOrEqual(width >= 1000 ? 88 : 64);
 
     // Wide Appearance menu must NOT repeat the GitHub row.
     await page.locator('header.bar .look-btn').click();
@@ -2260,10 +2261,12 @@ test('TOP-ROOM-1 & R13-3/12/13/14/15: desktop top-bar room, coarse replay, stats
     await expect(page.locator('.device-row').first()).toBeVisible();
     const rest = await page.evaluate(() => ({
       iconTop: Math.round(document.querySelector('header.bar svg.app-icon')!.getBoundingClientRect().top),
+      barTop: Math.round(document.querySelector('header.bar')!.getBoundingClientRect().top),
       barH: Math.round(document.querySelector('header.bar')!.getBoundingClientRect().height),
     }));
     expect(Math.abs(rest.iconTop - 33), `w=${width} unscrolled iconTop`).toBeLessThanOrEqual(1);
-    expect(Math.abs(rest.barH - 86), `w=${width} unscrolled barH`).toBeLessThanOrEqual(1);
+    expect(Math.abs(rest.barTop - 14), `w=${width} unscrolled barTop`).toBeLessThanOrEqual(1);
+    expect(Math.abs(rest.barH - 72), `w=${width} unscrolled barH`).toBeLessThanOrEqual(1);
 
     await page.evaluate(() => { document.querySelector<HTMLElement>('.stage > .scroll')!.scrollTop = 260; });
     await expect(page.locator('header.bar.raised')).toBeVisible();
@@ -2281,8 +2284,8 @@ test('TOP-ROOM-1 & R13-3/12/13/14/15: desktop top-bar room, coarse replay, stats
   // 2. R13-13 & R13-14 & R13-15: 24 devices expanded at 390x844 scrolled deep -> Device page -> `< 设备` restores deep scroll without fresh=1!
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/#l=zh');
-  const expandBtn = page.locator('.fleet-more');
-  if (await expandBtn.count()) await expandBtn.click();
+  await expect(page.locator('.fleet-more')).toBeVisible();
+  await page.locator('.fleet-more').click();
   await expect(page.locator('.device-row')).toHaveCount(24);
   const deepScroll = await page.evaluate(() => {
     const sc = document.querySelector<HTMLElement>('.stage > .scroll')!;
