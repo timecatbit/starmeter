@@ -627,11 +627,14 @@ test('on a phone the browser\'s bars take the page\'s colours: 网页版\'s sky 
     const stage = document.querySelector('.window > .view > .stage'), css = stage ? getComputedStyle(stage) : null;
     return { meta: document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content, html: getComputedStyle(document.documentElement).backgroundColor,
       top: css?.getPropertyValue('--edge-top').trim(), bottom: css ? getComputedStyle(document.querySelector('.stage .edge.bottom')!).backgroundColor : null,
+      bottomHeight: document.querySelector('.stage .edge.bottom')?.getBoundingClientRect().height ?? -1,
       topStrip: css ? getComputedStyle(document.querySelector('.stage .edge.top')!).backgroundColor : null };
   });
   const dark = await edges();
   expect(dark.meta).toBe(dark.top);
   expect(dark.html).toBe(dark.bottom);
+  // The bottom edge element must never paint an opaque slab over scrolling content in the iOS home-indicator zone.
+  expect(dark.bottomHeight).toBe(0);
   // The top of the sky is flat in the status bar's colour, under the bar and the light.
   expect(dark.topStrip).not.toBe(dark.bottom);
   // The computer turns light: so do the bars.

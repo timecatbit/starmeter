@@ -1135,7 +1135,8 @@
   .window.phone { position: fixed; inset: 0; border-radius: 0; background: var(--solid); }
   .phone-gate {
     position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
-    padding: 0 32px calc(40px + env(safe-area-inset-bottom)); text-align: center; color: var(--secondary);
+    padding: calc(20px + env(safe-area-inset-top)) max(32px, env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) max(32px, env(safe-area-inset-left));
+    text-align: center; color: var(--secondary);
   }
   .gate-glyph { display: inline-flex; justify-content: center; margin-bottom: 6px; }
   .gate-title { margin: 6px 0 0; font-size: 18px; font-weight: 600; color: var(--label); }

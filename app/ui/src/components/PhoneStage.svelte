@@ -1253,7 +1253,10 @@
   .edge { position: absolute; left: 0; right: 0; z-index: 6; pointer-events: none; }
   .taps { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 35; pointer-events: none; }
   .edge.top { top: 0; height: max(1px, env(safe-area-inset-top)); background: var(--edge-top); }
-  .edge.bottom { bottom: 0; height: max(1px, env(safe-area-inset-bottom)); background: var(--edge-bottom); }
+  /* Safari 26 bottom bar tinting uses the invisible .bar-tint.bottom sampler (first-frame.css).
+     Keep height: 0 here so scrolling content uses 100% of the screen down through the iOS home-indicator zone
+     instead of being clipped by an opaque safe-area slab in standalone Web App mode. */
+  .edge.bottom { bottom: 0; height: 0; background: var(--edge-bottom); }
   .aurora {
     position: absolute;
     width: 120vmax;
@@ -1351,6 +1354,10 @@
     padding: 0 max(18px, env(safe-area-inset-right)) calc(76px + env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
     display: flex;
     flex-direction: column;
+  }
+  /* Standalone Web App / PWA mode has no Safari floating bottom toolbar: keep only clean home-indicator breathing room. */
+  @media (display-mode: standalone) {
+    .frame { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
   }
   .lead, .rest { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .rest { margin-top: 18px; }

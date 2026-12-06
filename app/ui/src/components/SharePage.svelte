@@ -241,7 +241,7 @@
   {/if}
 {/snippet}
 
-<div class="share-page">
+<div class="share-page" class:phone={onPhone}>
   <!-- Pinned, the header's free space moves the window, as a title bar would. -->
   <div class="grip" class:movable={panel.pinned} aria-hidden="true"
     onmousedown={grabWindow}></div>
@@ -311,16 +311,20 @@
     position: relative;
     width: 100%;
     height: 100%;
+    --safe-top: 0px;
   }
-  .grip { position: absolute; left: 0; top: 0; width: 100%; height: 48px; }
+  .share-page.phone {
+    --safe-top: env(safe-area-inset-top, 0px);
+  }
+  .grip { position: absolute; left: 0; top: 0; width: 100%; height: calc(48px + var(--safe-top)); }
   .grip.movable { cursor: grab; }
   .grip.movable:active { cursor: grabbing; }
-  .back { position: absolute; left: 10px; top: 11px; }
-  .page-glyph { position: absolute; left: 48px; top: 16px; pointer-events: none; }
+  .back { position: absolute; left: max(10px, env(safe-area-inset-left)); top: calc(11px + var(--safe-top)); }
+  .page-glyph { position: absolute; left: calc(48px + env(safe-area-inset-left)); top: calc(16px + var(--safe-top)); pointer-events: none; }
   .title {
     position: absolute;
-    left: 73px;
-    top: 15px;
+    left: calc(73px + env(safe-area-inset-left));
+    top: calc(15px + var(--safe-top));
     margin: 0;
     font-size: 14px;
     font-weight: 600;
@@ -328,11 +332,12 @@
     pointer-events: none;
   }
   .range { margin-left: 8px; font-size: 11.5px; font-weight: 500; color: var(--secondary); }
-  .rule { position: absolute; left: 16px; right: 16px; top: 49px; height: 1px; background: var(--separator); }
-  .body { position: absolute; left: 0; right: 0; top: 58px; bottom: 0; display: flex; }
+  .rule { position: absolute; left: max(16px, env(safe-area-inset-left)); right: max(16px, env(safe-area-inset-right)); top: calc(49px + var(--safe-top)); height: 1px; background: var(--separator); }
+  .body { position: absolute; left: 0; right: 0; top: calc(58px + var(--safe-top)); bottom: 0; display: flex; }
   /* The stage on the left takes what the column beside it leaves, and its height: its own content has no say
      (contain: size), so a taller or shorter picture moves nothing. */
   .sheet { display: grid; grid-template-columns: minmax(0, 1fr) 166px; gap: 12px; min-height: 300px; padding: 0 16px 16px; }
+  .share-page.phone .sheet { padding: 0 max(16px, env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   .stage {
     contain: size;
     display: flex;

@@ -777,7 +777,7 @@
     z-index: 60;
     display: grid;
     place-items: center;
-    padding: 20px;
+    padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
     background: rgba(5, 10, 30, 0.56);
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
@@ -835,7 +835,7 @@
     inset: 0;
     display: grid;
     place-items: center;
-    padding: 20px;
+    padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
     background:
       radial-gradient(ellipse at 20% 10%, rgba(79, 114, 214, 0.28), transparent 55%),
       radial-gradient(ellipse at 85% 90%, rgba(92, 130, 232, 0.22), transparent 55%),
