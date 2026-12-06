@@ -2185,10 +2185,13 @@ test('GITHUB-1: wide top-bar icon, narrow Display menu row, login page link, sec
     await page.evaluate((t) => localStorage.setItem('starmeter.stage.theme', t), theme);
     await page.reload();
     await expect(page.locator('header.bar a.github-link')).toBeVisible();
+    // R13-20: wait for the device snapshot to restore .share-btn (replacing .share-slot) before reading computed color.
+    await expect(page.locator('header.bar .share-btn')).toBeVisible();
     await expect.poll(async () => page.evaluate(() => {
-      const gh = getComputedStyle(document.querySelector('header.bar a.github-link')!).color;
-      const share = getComputedStyle(document.querySelector('header.bar .share-btn')!).color;
-      return gh === share;
+      const ghEl = document.querySelector('header.bar a.github-link');
+      const shareEl = document.querySelector('header.bar .share-btn');
+      if (!ghEl || !shareEl) return false;
+      return getComputedStyle(ghEl).color === getComputedStyle(shareEl).color;
     }), { message: `theme=${theme} matches share color` }).toBe(true);
     const filter = await page.locator('header.bar a.github-link svg').evaluate((el) => getComputedStyle(el).filter);
     expect(filter, `theme=${theme} no wobble filter`).toBe('none');
