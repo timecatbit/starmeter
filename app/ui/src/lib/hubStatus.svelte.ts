@@ -425,6 +425,8 @@ export class HubReader {
     const watchDevice = route === 'device' ? device : '';
     const statsDevice = route === 'device' ? device : '';
     const wantStats = route === 'home' || route === 'device';
+    // R13-12: clear previous snapshot error on route/range/device switch so Live or another page isn't stuck in error.
+    this.statsTrouble = false;
 
     const key = [route, watchDevice].join('/');
     if (this.viewKey !== key || fresh) {

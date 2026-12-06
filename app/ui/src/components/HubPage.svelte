@@ -309,8 +309,9 @@
       ? { ...data, deviceScope: selected.id, deviceName: displayName }
       : data,
   );
+  const showStatsTrouble = $derived(reader.statsTrouble && !reader.trouble && (route === 'home' || route === 'device'));
   const hubStatusTone = $derived<'ok' | 'idle' | 'bad'>(
-    reader.trouble || reader.statsTrouble
+    reader.trouble
       ? 'bad'
       : !status
         ? 'idle'
@@ -319,7 +320,7 @@
           : 'idle',
   );
   const hubStatusText = $derived.by(() => {
-    if (reader.trouble || reader.statsTrouble) return t('连不上 Hub · 正在重试');
+    if (reader.trouble) return t('连不上 Hub · 正在重试');
     if (!status) return t('正在获取最新数据…');
     if (route === 'device') return t('Hub 已连接');
     return `Hub · ${onlineCount}/${machines.length} ${t('在线')}`;
@@ -348,6 +349,11 @@
     <div class="hub-notice" role="status">
       <span>{notice.text}</span>
       <button type="button" class="notice-close" aria-label={t('关闭提示')} onclick={() => (notice = null)}>×</button>
+    </div>
+  {/if}
+  {#if showStatsTrouble}
+    <div class="hub-notice stats-trouble" role="status">
+      <span>{t('统计加载失败，稍后自动重试')}</span>
     </div>
   {/if}
   {#if !status}
@@ -548,7 +554,7 @@
                 showCollapsedBanner: !!status,
                 onlanguage: lang,
               },
-              top: !status || !!notice || !selected ? topBanner : undefined,
+              top: !status || !!notice || !selected || showStatsTrouble ? topBanner : undefined,
               deviceHeader: status && selected ? deviceHeader : undefined,
               headline: status && selected ? deviceNow : undefined,
               footer,
@@ -572,7 +578,7 @@
                 showCollapsedBanner: !!status,
                 onlanguage: lang,
               },
-              top: !status || !!notice ? topBanner : undefined,
+              top: !status || !!notice || showStatsTrouble ? topBanner : undefined,
               fleet,
               footer,
               route: stageRoute,
