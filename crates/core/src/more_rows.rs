@@ -935,10 +935,10 @@ mod tests {
         let lines = |claude: &str| {
             let data = object! {
                 "app_updates" => object! { "apps" => Json::Array(vec![
-                    object! { "id" => "claude", "name" => "Claude", "status" => if claude == "7.37095.0" { "有新版本" } else { "已是最新" },
-                        "current" => "6.28899.6", "latest" => claude, "available" => claude == "7.37095.0" }.into(),
+                    object! { "id" => "claude", "name" => "Claude", "status" => if claude == "99999.0.0" { "有新版本" } else { "已是最新" },
+                        "current" => "1.0.0", "latest" => claude, "available" => claude == "99999.0.0" }.into(),
                     object! { "id" => "magpie", "name" => "Magpie", "status" => "有新版本", "current" => "0.1.4706",
-                        "latest" => "0.1.4710", "available" => true }.into(),
+                        "latest" => "99999.0.0", "available" => true }.into(),
                 ]) },
             };
             runtime.app_update_lines(&data)
@@ -946,10 +946,10 @@ mod tests {
         let said = |lines: &[String], name: &str| {
             lines.iter().filter(|line| line.contains(&format!("{name} ·"))).any(|line| line.contains(note))
         };
-        let newer = lines("7.37095.0");
+        let newer = lines("99999.0.0");
         assert!(said(&newer, "Claude"), "Claude's row says it");
         assert!(!said(&newer, "Magpie"), "not another's");
-        assert!(!said(&lines("6.28899.6"), "Claude"), "nothing new, nothing said");
+        assert!(!said(&lines("0.0.1"), "Claude"), "nothing new, nothing said");
         let _ = std::fs::remove_dir_all(&home);
     }
 }
