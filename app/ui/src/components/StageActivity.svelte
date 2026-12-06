@@ -12,7 +12,7 @@
   import { toolColour } from '../lib/colors';
   import { t } from '../lib/i18n.svelte';
   import { LIVE_EVENTS_SHOWN, liveClock, liveSessionView, liveTurnText } from '../lib/liveView';
-  import { turnClock, type PhoneLive } from '../lib/phoneLive.svelte';
+  import { liveEventText, turnClock, type PhoneLive } from '../lib/phoneLive.svelte';
   import { panel } from '../lib/ui.svelte';
   import Glyph from './Glyph.svelte';
 
@@ -87,7 +87,7 @@
             <span class="dot" style:background={e.tool ? toolColour(e.tool, panel.dark) : e.kind === 'wake' ? 'var(--good)' : e.kind === 'rest' ? 'var(--ink-3)' : 'var(--star)'}></span>
           {/if}
           <span class="who">{e.who}</span>
-          <span class="what num">{e.what}</span>
+          <span class="what num">{liveEventText(e)}</span>
         </li>
       {/each}
     </ol>

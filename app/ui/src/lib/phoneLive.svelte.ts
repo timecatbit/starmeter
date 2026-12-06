@@ -71,6 +71,43 @@ export interface LiveEvent {
   tool: string | null;
   who: string;
   what: string;
+  /** Structured fields translated at render time so switching languages updates existing activity rows (`R13-11`). */
+  tokens?: number;
+  spent?: number;
+  coarseSecs?: number;
+  tools?: string[];
+  durationMs?: number;
+  exact?: boolean;
+}
+
+/** Formats a `LiveEvent` description dynamically in the active UI language (`R13-11`). */
+export function liveEventText(e: LiveEvent): string {
+  switch (e.kind) {
+    case 'usage':
+      if (e.tokens !== undefined) {
+        const spent = e.spent && worthSaying(e.spent) ? ' · ' + money(e.spent) : '';
+        const precision = e.coarseSecs ? ' · ' + t('后台约 {s} 秒内', { s: e.coarseSecs }) : '';
+        return t('+{n} Token', { n: tokenText(e.tokens) }) + spent + precision;
+      }
+      return e.what;
+    case 'tool':
+      if (e.tools?.length) return t('调用 {tools}', { tools: e.tools.join(english() ? ', ' : '、') });
+      return e.what;
+    case 'start':
+      return t('开始新一轮');
+    case 'done':
+      if (e.durationMs !== undefined) {
+        const took = duration(e.durationMs, !!e.exact);
+        return took ? t('这一轮完成 · {d}', { d: took }) : t('这一轮完成');
+      }
+      return t('这一轮完成');
+    case 'wake':
+      return t('开始工作');
+    case 'rest':
+      return t('开始休息');
+    default:
+      return e.what;
+  }
 }
 
 export interface Landing { id: string; tokens: number; at: number }
@@ -349,8 +386,13 @@ export class PhoneLive {
     const shown = localize({ entries: answer.sessions ? [answer.sessions] : [], dashboard: answer.dashboard });
     const dashboard = shown.dashboard ?? null, entry = shown.entries[0] ?? null;
     const events: LiveEvent[] = [];
-    const event = (kind: LiveEvent['kind'], who: string, what: string, tool: string | null = null) =>
-      events.push({ id: this.nextId++, at: now, kind, tool, who, what });
+    const event = (
+      kind: LiveEvent['kind'],
+      who: string,
+      what: string,
+      tool: string | null = null,
+      extra?: Partial<LiveEvent>,
+    ) => events.push({ id: this.nextId++, at: now, kind, tool, who, what, ...extra });
 
     // What each tool added since the last reading of the same day, range, AND device scope (`DEV-2`).
     const landings: Landing[] = [];
@@ -361,14 +403,21 @@ export class PhoneLive {
       // Only figures for the same day, range, and device scope compare: switching machines is never live usage (`DEV-2`).
       const before = this.before && this.beforeDay === day && this.beforeRange === dashboard.rangeKey && !scopeChanged ? this.before : null;
       if (before && !gap) {
-        const precision = coarse ? ' · ' + t('后台约 {s} 秒内', { s: Math.max(1, Math.round(dt / 1000)) }) : '';
+        const coarseSecs = coarse ? Math.max(1, Math.round(dt / 1000)) : undefined;
+        const precision = coarseSecs ? ' · ' + t('后台约 {s} 秒内', { s: coarseSecs }) : '';
         for (const [id, part] of now_) {
           const was = before.get(id);
           const added = was ? part.tokens - was.tokens : 0;
           if (added > 0.5) {
             landings.push({ id, tokens: added, at: now });
             const spent = part.cost - (was?.cost ?? part.cost);
-            event('usage', part.name, t('+{n} Token', { n: tokenText(added) }) + (worthSaying(spent) ? ' · ' + money(spent) : '') + precision, id);
+            event(
+              'usage',
+              part.name,
+              t('+{n} Token', { n: tokenText(added) }) + (worthSaying(spent) ? ' · ' + money(spent) : '') + precision,
+              id,
+              { tokens: added, spent: worthSaying(spent) ? spent : undefined, coarseSecs },
+            );
           }
         }
       }
@@ -405,20 +454,27 @@ export class PhoneLive {
       if (!was) {
         if (!firstSessions && s.running) {
           event('start', s.title, t('开始新一轮'));
-          if (s.tools.length) event('tool', s.title, t('调用 {tools}', { tools: s.tools.map(([name]) => name).join(english() ? ', ' : '、') }));
+          if (s.tools.length) {
+            const toolList = s.tools.map(([name]) => name);
+            event('tool', s.title, t('调用 {tools}', { tools: toolList.join(english() ? ', ' : '、') }), null, { tools: toolList });
+          }
         }
         continue;
       }
       if (was.running && !s.running) {
         finished = true;
-        const took = s.began !== null ? duration(now - s.began, s.exact) : '';
-        event('done', s.title, took ? t('这一轮完成 · {d}', { d: took }) : t('这一轮完成'));
+        const durationMs = s.began !== null ? now - s.began : undefined;
+        const took = durationMs !== undefined ? duration(durationMs, s.exact) : '';
+        event('done', s.title, took ? t('这一轮完成 · {d}', { d: took }) : t('这一轮完成'), null, { durationMs, exact: s.exact });
         if (!replay) this.done = { title: s.title, took, cost: s.turnCost, at: now };
       } else if (!was.running && s.running) {
         event('start', s.title, t('开始新一轮'));
       } else if (s.running) {
         const fresh = s.tools.filter(([name, count]) => count > (was.tools.find(([n]) => n === name)?.[1] ?? 0));
-        if (fresh.length) event('tool', s.title, t('调用 {tools}', { tools: fresh.map(([name]) => name).join(english() ? ', ' : '、') }));
+        if (fresh.length) {
+          const toolList = fresh.map(([name]) => name);
+          event('tool', s.title, t('调用 {tools}', { tools: toolList.join(english() ? ', ' : '、') }), null, { tools: toolList });
+        }
       }
     }
     this.sessions = sessions;
