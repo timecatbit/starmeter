@@ -4,6 +4,12 @@
 /** One row: a homepage row, a page's row, a module in the grid or a setting. Rows nest through `children`. */
 export interface Entry {
   asOf?: number;
+  /** Formatted stale timestamp ("截至 …") when Hub reading is >1h old, kept separate from `detail`. */
+  asOfLabel?: string;
+  /** Hub service category hint so subscriptions, APIs and other services group cleanly even without gauges. */
+  category?: 'subscription' | 'api' | 'other';
+  /** Device display name(s) that reported this service reading on Hub. */
+  reportedBy?: string[];
   effort?: string;
   label: string;
   children: Entry[];

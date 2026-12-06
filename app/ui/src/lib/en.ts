@@ -512,6 +512,11 @@ export const phrases: Record<string, string> = {
   '{name} 详情': '{name} details', 此时段暂无模型调用: 'No model calls in this range', '全部来自 {name}': 'All from {name}',
   正在进行: 'In progress', 卡片分组: 'Card grouping', 'AI 用量面板': 'AI usage panel', '在主页显示 {name}': 'Show {name} on the homepage',
   拖动调整大小: 'Drag to resize', '已知 {n}': 'Known {n}', '统计加载失败，稍后自动重试': 'Failed to load statistics, retrying automatically',
+  返回主页: 'Back to Home', 这台设备的订阅: 'Subscriptions on this device', 'API 服务': 'API Services',
+  '这台设备的 API 服务': 'API services on this device', '+{n} 个 Key': '+{n} keys', '+{n} 个 Key|1': '+1 key',
+  'Key 状态': 'Key status', 上报设备: 'Reported by', 更新于: 'Updated', 额度窗口: 'Quota windows',
+  当前进度: 'Usage', 'Key 明细': 'API keys', 详细信息: 'Details',
+  '暂无更多明细（升级客户端同步后将显示完整窗口与 Key 信息）': 'No additional details yet (update client to sync full windows and key details)',
 };
 
 type Rule = [RegExp, (m: RegExpMatchArray, tr: (text: string) => string) => string];

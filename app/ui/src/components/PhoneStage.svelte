@@ -34,9 +34,7 @@
   import { byUsage } from '../lib/order';
   import { currency, grouped, summaryPart, tokens } from '../lib/format';
   import { summaryProviders } from '../lib/chart';
-  import { usageShare } from '../lib/detail';
   import { language, NAMES, t, type Language } from '../lib/i18n.svelte';
-  import { rateText } from '../lib/live';
   import { closeList, listOpen, openList, sessionOpen, toggleSession } from '../lib/expanded.svelte';
   import { panel } from '../lib/ui.svelte';
   import { paintEdges } from '../lib/edges';
@@ -50,6 +48,7 @@
   import Icon from './Icon.svelte';
   import StageActivity from './StageActivity.svelte';
   import StageCard from './StageCard.svelte';
+  import StageDetailSheet from './StageDetailSheet.svelte';
   import StageDrift from './StageDrift.svelte';
   import StageChart from './StageChart.svelte';
   import StageMonitor from './StageMonitor.svelte';
@@ -74,6 +73,7 @@
         canShare: boolean;
         showCollapsedBanner: boolean;
         onlanguage: (next: string) => void;
+        onhome?: () => void;
       };
       top?: Snippet;
       deviceHeader?: Snippet;
@@ -166,7 +166,7 @@
     }
   });
   $effect(() => {
-    void data; void placed;
+    void data;
     if (!scroller || !pendingRestore || pendingRestore.route !== keptHubRoute) return;
     if (Date.now() > pendingRestore.until) {
       pendingRestore = null;
@@ -191,14 +191,6 @@
     return () => cancelAnimationFrame(frame);
   });
   let raised = $state(false);
-  let headline: HTMLElement | undefined = $state();
-  let headlineAway = $state(false);
-  $effect(() => {
-    if (!headline || !scroller || wide) { headlineAway = false; return; }
-    const observer = new IntersectionObserver(([entry]) => (headlineAway = !entry.isIntersecting), { root: scroller, rootMargin: '-56px 0px 0px 0px' });
-    observer.observe(headline);
-    return () => observer.disconnect();
-  });
   /** The height the page is seen at: on its side, Safari's tab and address bars over the top of the screen leave less
    *  than the window's height (100dvh where the browser can't say), and the monitor held still must fit in it. */
   let visible = $state<number | null>(null);
@@ -364,14 +356,6 @@
   const working = $derived(sections?.working ?? (live.state === 'working'));
   /** Waking: for a moment after the page turned from resting to working. */
   const waking = $derived(live.woke > 0 && now - live.woke < 1600 && !panel.reduceMotion);
-  /** The bar's headline once the monitor's has scrolled away: the speed while working, else today's estimate. */
-  const compact = $derived.by(() => {
-    void live.version;
-    if (working) { const rate = live.rate(now); return `${rate === null ? '—' : rateText(rate)} Token/s`; }
-    return live.cost === null ? '' : currency.symbol + grouped(live.cost);
-  });
-  /** The estimate's range in the bar: today, or on SwiftBar's panel the range the computer shows (STAGE-10). */
-  const compactRange = $derived(live.dashboard && live.dashboard.rangeKey !== 'today' ? live.dashboard.rangeLabel : t('今天'));
   /** A turn just done, said at the top for a few seconds; a tap lets it go. */
   let doneShown = $state<number | null>(null);
   $effect(() => {
@@ -490,148 +474,30 @@
     if (key !== wantedGrouping) ongroup(key);
   }
 
-  // MARK: A computer's screen: two columns of figures, level at both ends
-  // Under the monitor, in its two columns: the figures for a range and their trend head the left, the cards the
-  // right. The tools' shares, the plans and the other rows' tiles go to whichever column leaves the two closest in
-  // height, of every way to share them out, however many tools and plans there are (用户：就算选择的工具数量不同也
-  // 自适应排版对齐); what is left between them is taken up by the shorter column's blocks growing (the trend's chart
-  // first), so the two end on one line, and go on doing so as a card opens. Placed when the screen or what there is to
-  // place changes, not as a card opens or a grouping is picked (nothing moves under the pointer); hidden till placed.
-  type Side = 'left' | 'right';
-  const BLOCKS = ['shares', 'plans', 'tiles'] as const;
-  type Block = (typeof BLOCKS)[number];
-  /** Where each goes when it makes no difference: shares prefer the wider left column; plans and tiles the right. */
-  const HOME: Record<Block, Side> = { shares: 'left', plans: 'right', tiles: 'right' };
-  let place = $state<Record<Block, Side>>({ ...HOME });
-  let placed = $state(false);
-  let statsBox: HTMLDivElement | undefined = $state();
-  /** The columns' heads and the blocks, as they stand on the page, to be measured (`R13-21`). */
-  const boxes = $state<Partial<Record<Block | 'a' | 'b', HTMLElement | null>>>({});
-  /** The room the trend's chart has on a computer's screen: it fills it. */
-  let trendRoom = $state(0);
+  // MARK: Fixed semantic bands & detail drawer
+  // Sections NEVER teleport between columns:
+  // Band 1: Totals -> Band 2: Fleet (Hub Home) -> Band 3: Usage Breakdown (left sticky charts, right always-expanded
+  // cards) -> Band 4 & 5: Full-width adaptive Subscriptions, API Services, and Other Services grids.
   const shownRows = $derived(entries.filter((e) => !e.separator && !e.section && e.label));
-  const hasPlans = $derived(shownRows.some((e) => usageShare(e) !== null));
-  const hasTiles = $derived(shownRows.some((e) => usageShare(e) === null));
-  /** The plans and the tiles in different columns: each its own heading. */
-  const apart = $derived(hasPlans && hasTiles && place.plans !== place.tiles);
-  const shape = $derived(`${layout}|${screenW}|${shownRows.map((e) => e.label).join('·')}|${data.providers.length}|${summary}|${showingSessions}|${showingHistory}|${hubSplit}`);
-  /** The way to share the blocks out that leaves the columns closest; between ways as close, the one with most at home. */
-  function shared(a: number, b: number, sizes: number[], gap: number): Record<Block, Side> {
-    let best: { cost: number; sides: Side[] } | null = null;
-    for (let way = 0; way < 1 << BLOCKS.length; way++) {
-      const sides = BLOCKS.map((key, i): Side => (!sizes[i] ? HOME[key] : way & (1 << i) ? 'right' : 'left'));
-      let left = a, right = b, away = 0;
-      sides.forEach((side, i) => {
-        if (!sizes[i]) return;
-        if (side === 'left') left += gap + sizes[i]; else right += gap + sizes[i];
-        if (side !== HOME[BLOCKS[i]]) away++;
-      });
-      const cost = Math.abs(left - right) + away * 6;
-      if (!best || cost < best.cost) best = { cost, sides };
-    }
-    return Object.fromEntries(BLOCKS.map((key, i) => [key, best!.sides[i]])) as Record<Block, Side>;
+  const countedWithTokens = $derived(counted.filter((p) => p.available && p.tokens > 0).length);
+  const entryKey = (e: Entry) => e.module ?? e.label;
+  let inspectedKey = $state<string | null>(null);
+  const inspectedEntry = $derived(inspectedKey ? (shownRows.find((e) => entryKey(e) === inspectedKey) ?? null) : null);
+  function openDetail(entry: Entry) {
+    inspectedKey = entryKey(entry);
   }
-  // Unified breakdown alignment (STYLE-1, HUB-ROW-2, HUB-ROW-3): totals & controls stand above `.stats`, so `.trend`
-  // starts flush with the first card in `.stats-b`. With something under the trend (shares/plans/tiles) and cards tall
-  // enough beside it, snap the trend's foot to the card bottom leaving the two columns closest; keep the first card at
-  // its natural height (`beside >= 1`) so a single tool card never stretches into empty space.
-  const VARIABLES = ['--trend-height'];
-  function align(): boolean {
-    const box = statsBox;
-    if (!box) return false;
-    let changed = false;
-    const put = (name: string, value: number | null) => {
-      const text = value === null ? '' : `${Math.round(value * 2) / 2}px`;
-      if (box.style.getPropertyValue(name) === text) return;
-      if (text) box.style.setProperty(name, text); else box.style.removeProperty(name);
-      changed = true;
-    };
-    const mark = (name: string, value: string | null) => {
-      if ((box.dataset[name] ?? null) === value) return;
-      if (value === null) delete box.dataset[name]; else box.dataset[name] = value;
-      changed = true;
-    };
-    const trendAs = (height: number | null, grow: string | null) => {
-      put('--trend-height', height);
-      mark('snap', height === null ? null : '');
-      mark('grow', grow);
-    };
-    if (!desk || showingHistory) {
-      for (const name of VARIABLES) put(name, null);
-      trendAs(null, null);
-      return changed;
+  function goHome() {
+    inspectedKey = null;
+    if (sections?.hubBar?.onhome) {
+      sections.hubBar.onhome();
+    } else if (!sections && view !== 'cards') {
+      onview('cards');
     }
-    // As each is of itself: the columns not stretched, no card grown (read at once, nothing drawn in between).
-    const measuring = box.classList.contains('measuring');
-    box.classList.add('measuring');
-    const metric = (element: HTMLElement) => {
-      let from = 0;
-      for (let node: HTMLElement | null = element; node && node !== box; node = node.offsetParent as HTMLElement | null) from += node.offsetTop;
-      return { top: from, bottom: from + element.offsetHeight, height: element.offsetHeight };
-    };
-    const rect = (selector: string) => { const element = box.querySelector<HTMLElement>(selector); return element ? metric(element) : null; };
-    const rows = [...box.querySelectorAll<HTMLElement>('.stats-b .list > :is(.card, .session)')];
-    const opened = rows.some((row) => row.classList.contains('open'));
-    const boxes = rows.map(metric);
-    const first = boxes[0] ?? null;
-    const trend = rect('.stats-a .trend'), chart = rect('.stats-a .trend-chart'), list = rect('.stats-b .list');
-    const under = !!box.querySelector('.stats-a > :is(.shares, .part.fills)');
-    // The columns as tall as what is in them.
-    const left = box.querySelector<HTMLElement>('.stats-a')?.offsetHeight ?? 0, right = box.querySelector<HTMLElement>('.stats-b')?.offsetHeight ?? 0;
-    if (!measuring) box.classList.remove('measuring');
-
-    if (opened) return changed;
-    if (!first || !trend || !chart || !list) {
-      trendAs(null, null);
-      return changed;
-    }
-    const from = trend.top;
-    const least = trend.height - chart.height + 190;
-    const feet = under ? boxes.map((r) => r.bottom).filter((bottom) => bottom - from >= least - 0.5) : [];
-    const apart = (foot: number) => Math.abs(right - (left - trend.height + (foot - from)));
-    const foot = feet.length ? feet.reduce((best, each) => (apart(each) < apart(best) ? each : best)) : null;
-    const beside = foot === null ? 1 : Math.max(1, boxes.filter((r) => r.bottom <= foot + 0.5).length);
-    trendAs(foot === null ? null : foot - from, rows.length > beside ? String(Math.min(beside, 8)) : null);
-    return changed;
-  }
-  /** Measured again over the next frames, until three in a row change nothing (what one measure moves, the next sees). */
-  let settling = 0;
-  function settle(passes = 0, calm = 0) {
-    cancelAnimationFrame(settling);
-    settling = requestAnimationFrame(() => {
-      const still = align() ? 0 : calm + 1;
-      if (still < 3 && passes < 40) settle(passes + 1, still);
-    });
+    scroller?.scrollTo({ top: 0, behavior: panel.reduceMotion ? 'auto' : 'smooth' });
   }
   $effect(() => {
-    void shape; void data; void placed; void place; void showingSessions;
-    const box = statsBox;
-    if (!box) return;
-    align();
-    settle();
-    // Again whenever what is measured changes size (a card's note coming, the window, a list longer).
-    const observer = new ResizeObserver(() => settle());
-    for (const element of box.querySelectorAll('.stats-a, .stats-b, .hero-words, .ranges, .list, .list > *')) observer.observe(element);
-    return () => { observer.disconnect(); cancelAnimationFrame(settling); };
-  });
-  $effect(() => {
-    void shape; void statsBox;
-    if (!desk) { place = { ...HOME }; placed = true; return; }
-    const frame = requestAnimationFrame(() => untrack(() => {
-      const box = statsBox;
-      if (!box) return;
-      align();
-      // Measured as they are of themselves, not grown to fill their column: for this one look the columns aren't
-      // stretched (read at once, nothing drawn in between).
-      box.classList.add('measuring');
-      const tall = (element: HTMLElement | null | undefined) => element?.offsetHeight ?? 0;
-      const a = tall(boxes.a), b = tall(boxes.b), sizes = BLOCKS.map((key) => tall(boxes[key]));
-      const gap = parseFloat(getComputedStyle(box.firstElementChild ?? box).rowGap) || 16;
-      box.classList.remove('measuring');
-      place = shared(a, b, sizes, gap);
-      placed = true;
-    }));
-    return () => cancelAnimationFrame(frame);
+    void hubRoute;
+    inspectedKey = null;
   });
 
   // MARK: Cards
@@ -666,8 +532,7 @@
     }
     return out;
   });
-  let opened = $state(new Set<string>());
-  const toggleCard = (id: string) => { const next = new Set(opened); if (next.has(id)) next.delete(id); else next.add(id); opened = next; };
+  // Tool cards are always expanded on 网页版 / Hub; no collapse state needed.
 
   // A card whose figures grew since the last reading of the same range and grouping glows for a moment.
   let before: { key: string; values: Map<string, number> } | null = null;
@@ -785,11 +650,9 @@
       <header class="bar" class:raised={!wide && raised} bind:clientWidth={barWidth} data-tier={barTier}>
         {#if sections?.hubBar}
           {@const hb = sections.hubBar}
-          <span class="brand hub-brand">
+          <button type="button" class="brand hub-brand brand-home" onclick={goHome} aria-label={t('返回主页')}>
             <AppIcon size={desk ? 34 : 28} reading={reading} class="mark" />
-            {#if barTier !== 'narrow'}
-              <span class="hub-word">Starmeter</span>
-            {/if}
+            <span class="hub-word">Starmeter</span>
             <span
               class="mode-badge"
               class:with-dot={barTier !== 'wide'}
@@ -805,7 +668,7 @@
             {#if barTier !== 'wide'}
               <span class="sr-only" role="status">{hb.statusText}</span>
             {/if}
-          </span>
+          </button>
           <div class="hub-bar-right">
             {@render hb.nav()}
             {#if barTier === 'wide'}
@@ -927,33 +790,25 @@
           </div>
           {#if notice}{#key notice.at}<p class="notice" class:long={notice.long} role="status">{notice.text}</p>{/key}{/if}
         {:else}
-          <span class="brand" class:hub-brand={!(!sections && headlineAway && !!compact && !webTrouble)}>
+          <button type="button" class="brand hub-brand brand-home" onclick={goHome} aria-label={t('返回主页')}>
             <AppIcon size={desk ? 34 : 28} reading={reading || live.trouble} class="mark" />
-            {#if !sections && headlineAway && !!compact && !webTrouble}
-              <span class="titles">
-                <span class="compact num shown">{compact}<span class="compact-range">{working ? t('正在工作') : compactRange}</span></span>
-              </span>
-            {:else}
-              {#if barTier !== 'narrow'}
-                <span class="hub-word">Starmeter</span>
-              {/if}
-              <span
-                class="mode-badge"
-                class:with-dot={!sections && barTier !== 'wide'}
-                class:bad={!sections && webTrouble}
-                title={!sections && barTier !== 'wide' ? webFullStatus : undefined}
-                aria-label={!sections && barTier !== 'wide' ? webFullStatus : undefined}
-              >
-                {#if !sections && barTier !== 'wide'}
-                  <i class="badge-dot {webTone}" aria-hidden="true"></i>
-                {/if}
-                {sections ? 'Hub' : t('单机')}
-              </span>
+            <span class="hub-word">Starmeter</span>
+            <span
+              class="mode-badge"
+              class:with-dot={!sections && barTier !== 'wide'}
+              class:bad={!sections && webTrouble}
+              title={!sections && barTier !== 'wide' ? webFullStatus : undefined}
+              aria-label={!sections && barTier !== 'wide' ? webFullStatus : undefined}
+            >
               {#if !sections && barTier !== 'wide'}
-                <span class="sr-only" role="status">{webFullStatus}</span>
+                <i class="badge-dot {webTone}" aria-hidden="true"></i>
               {/if}
+              {sections ? 'Hub' : t('单机')}
+            </span>
+            {#if !sections && barTier !== 'wide'}
+              <span class="sr-only" role="status">{webFullStatus}</span>
             {/if}
-          </span>
+          </button>
           <div class="hub-bar-right">
             {#if sections?.toolbar}
               {@render sections.toolbar()}
@@ -1091,17 +946,17 @@
       {/if}
 
       {#if sections?.top}
-        <section class="hub-top" bind:this={headline}>{@render sections.top()}</section>
+        <section class="hub-top">{@render sections.top()}</section>
       {/if}
       {#if sections?.deviceHeader && sections?.headline}
         <section class="hub-device-pair">
-          <div class="device-head-col" bind:this={headline}>{@render sections.deviceHeader()}</div>
+          <div class="device-head-col">{@render sections.deviceHeader()}</div>
           <div class="device-now-col">{@render sections.headline()}</div>
         </section>
       {/if}
       {#if !sections || (sections.headline && !sections.deviceHeader)}
         <section class="lead" style:--big="{big}px">
-          <div class="monitor-box" bind:this={headline}>
+          <div class="monitor-box">
             {#if sections?.headline}{@render sections.headline()}{:else}
             <StageMonitor {live} today={today ?? (data.rangeKey === 'today' ? data : null)} {now} {chartHeight} least={desk ? 280 : 64} {intro} />
             {/if}
@@ -1206,7 +1061,7 @@
         {/if}
 
         {#if !sections || sections.statistics}
-        <div class="stats" class:hub-breakdown={hubSplit} class:stale={!!sections?.stale} class:history-full={desk && showingHistory} class:empty-only={!!sections?.emptyUsageOnly} bind:this={statsBox}>
+        <div class="stats" class:hub-breakdown={hubSplit} class:stale={!!sections?.stale} class:history-full={desk && showingHistory} class:empty-only={!!sections?.emptyUsageOnly}>
           {#if desk && showingHistory}
             <div class="history-full-pane">
               <div class="history-full-bar">
@@ -1224,96 +1079,75 @@
                 <div class="ranges"><StagePills options={rangeChoices} chosen={chosenRange} label={t('统计范围')} onpick={pickRange} busy={reading} scroll bare /></div>
               {/if}
               <p class="usage-empty-card">{sections.emptyUsage ?? t('此时段暂无调用')}</p>
-              {#if entries.some((e) => !e.separator && !e.section && e.label)}
-                <div class="plans-head">{sections.plansTitle ?? t('订阅与服务')}</div>
-                <StagePlans {entries} enter={intro} />
-              {/if}
             </div>
           {:else}
-          {#if hubSplit && desk && tabs.length > 1}
-            <div class="hub-tabs-row">
-              <StagePills options={tabs} chosen={wantedGrouping} label={t('卡片分组')} onpick={pickTab} small />
-            </div>
-          {/if}
-          <div class="stats-a" class:placing={!placed}>
-            {#if summary}
-              <div class="part figures-part" bind:this={boxes.a}>
-                <div class="trend" class:reading>
-                  <div class="trend-head"><span>{t('{unit} Token', { unit: data.chartUnit })}</span><span class="span num">{data.chartSpan}</span></div>
-                  <div class="trend-chart" bind:clientHeight={trendRoom}>
-                    <StageChart {data} height={desk ? Math.max(190, trendRoom) : 156} draw={intro} />
+            {#if hubSplit && desk && tabs.length > 1}
+              <div class="hub-tabs-row">
+                <StagePills options={tabs} chosen={wantedGrouping} label={t('卡片分组')} onpick={pickTab} small />
+              </div>
+            {/if}
+            <div class="stats-a">
+              {#if summary}
+                <div class="part figures-part">
+                  <div class="trend" class:reading>
+                    <div class="trend-head"><span>{t('{unit} Token', { unit: data.chartUnit })}</span><span class="span num">{data.chartSpan}</span></div>
+                    <div class="trend-chart">
+                      <StageChart {data} height={desk ? 210 : 156} draw={intro} />
+                    </div>
                   </div>
                 </div>
-              </div>
-            {/if}
-            {@render blocks('left')}
-          </div>
-
-          <div class="stats-b" class:placing={!placed}>
-            <div class="part cards" bind:this={boxes.b}>
-            {#if !desk}
-              {@render groupTabs()}
-            {/if}
-
-            {#if showingHistory}
-              <StageHistory desk={false} liveVersion={live.version} />
-            {:else if showingSessions && sessions}
-              <div class="list">
-                {#each sessionsListed as s, i (sessionKey(s, i))}
-                  <StageSession {s} order={i} enter={entering} open={sessionOpen(sessionKey(s, i))} ontoggle={() => toggleSession(sessionKey(s, i))} />
-                {/each}
-                {#if sessionRows.length > SHOWN}
-                  <button class="more" onclick={() => (everySession ? closeList : openList)('sessions')}>
-                    {everySession ? t('收起') : t('查看更多 {n} 个会话', { n: sessionRows.length - sessionsListed.length })}</button>
+                {#if countedWithTokens >= 2}
+                  <div class="panel shares" class:reading>
+                    <div class="panel-head"><span>{t('工具占比')}</span><span class="quiet">{t('按 Token')}</span></div>
+                    <div class="shares-ring"><StageRing {data} draw={intro} size={128} /></div>
+                  </div>
                 {/if}
-                {#each sessionNotes as note, i (i)}<p class="note">{note.label}</p>{/each}
-              </div>
-            {:else}
-              {@render providerList()}
-            {/if}
-
+              {/if}
             </div>
-            {@render blocks('right')}
-            {#if !desk && entries.some((e) => !e.separator && e.label)}
-              <div class="plans-head">{sections?.plansTitle ?? t('订阅与服务')}</div>
-              <StagePlans {entries} enter={intro} />
-            {/if}
-          </div>
+
+            <div class="stats-b">
+              <div class="part cards">
+                {#if !desk}
+                  {@render groupTabs()}
+                {/if}
+
+                {#if showingHistory}
+                  <StageHistory desk={false} liveVersion={live.version} />
+                {:else if showingSessions && sessions}
+                  <div class="list">
+                    {#each sessionsListed as s, i (sessionKey(s, i))}
+                      <StageSession {s} order={i} enter={entering} open={sessionOpen(sessionKey(s, i))} ontoggle={() => toggleSession(sessionKey(s, i))} />
+                    {/each}
+                    {#if sessionRows.length > SHOWN}
+                      <button class="more" onclick={() => (everySession ? closeList : openList)('sessions')}>
+                        {everySession ? t('收起') : t('查看更多 {n} 个会话', { n: sessionRows.length - sessionsListed.length })}</button>
+                    {/if}
+                    {#each sessionNotes as note, i (i)}<p class="note">{note.label}</p>{/each}
+                  </div>
+                {:else}
+                  {@render providerList()}
+                {/if}
+              </div>
+            </div>
           {/if}
         </div>
+        {#if shownRows.length && !(desk && showingHistory)}
+          <section class="services-band" class:stale={!!sections?.stale}>
+            <StagePlans {entries} enter={intro} devicePrefix={!!sections?.deviceHeader} onselect={openDetail} />
+          </section>
+        {/if}
         {/if}
         {#snippet providerList()}
           <div class="list" class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
             {#if !cardList.length}<p class="note center">{sections?.emptyUsage ?? t('此时段暂无调用')}</p>{/if}
             {#each listed as p, i (p.id)}
-              <StageCard {p} part={parts.get(p.id) ?? 0} order={i} enter={entering} open={opened.has(p.id)} glow={glowing.has(p.id)} ontoggle={() => toggleCard(p.id)} />
+              <StageCard {p} part={parts.get(p.id) ?? 0} order={i} enter={entering} glow={glowing.has(p.id)} />
             {/each}
             {#if unlisted || folds}
               <button class="more" onclick={() => (folds ? closeList : openList)(data.grouping ?? '')}>
                 {folds ? t('收起') : t(data.grouping === 'project' ? '查看更多 {n} 个项目' : '查看更多 {n} 个模型', { n: unlisted })}</button>
             {/if}
           </div>
-        {/snippet}
-        {#snippet blocks(side: Side)}
-          <!-- A column's blocks, in one order in either: the shares, the plans, the tiles. -->
-          {#if summary && place.shares === side && counted.some((p) => p.available && p.tokens > 0)}
-            <div class="panel shares" class:reading bind:this={boxes.shares}>
-              <div class="panel-head"><span>{t('工具占比')}</span><span class="quiet">{t('按 Token')}</span></div>
-              <div class="shares-ring"><StageRing {data} draw={intro} size={128} /></div>
-            </div>
-          {/if}
-          {#if desk && hasPlans && place.plans === side}
-            <div class="part fills" bind:this={boxes.plans}>
-              <div class="plans-head">{apart ? t('订阅') : (sections?.plansTitle ?? t('订阅与服务'))}</div>
-              <StagePlans {entries} enter={intro} only="plans" fill />
-            </div>
-          {/if}
-          {#if desk && hasTiles && place.tiles === side}
-            <div class="part fills" bind:this={boxes.tiles}>
-              {#if apart || !hasPlans}<div class="plans-head">{apart ? t('服务') : (sections?.plansTitle ?? t('订阅与服务'))}</div>{/if}
-              <StagePlans {entries} enter={intro} only="tiles" fill />
-            </div>
-          {/if}
         {/snippet}
 
         <footer class="foot">
@@ -1328,6 +1162,7 @@
   </div>
   <!-- A tap's stars and ring, over everything and in the way of nothing (StageDrift draws them). -->
   <canvas class="taps" bind:this={tapLayer} aria-hidden="true"></canvas>
+  <StageDetailSheet entry={inspectedEntry} onclose={() => (inspectedKey = null)} />
 </div>
 
 <style>
@@ -1617,10 +1452,14 @@
   }
   .hub-stack.side .lead { overflow: visible; padding-bottom: 0; display: flex; flex-direction: column; }
   .hub-stack.side .rest { overflow: visible; padding: 0; margin-top: 18px; }
-  /* The two columns as tall as each other: the shorter one's blocks grow into what is left (the trend's chart most, then
-     the plans and the tiles, the shares' ring, the cards), so both end on one line. */
-  .desk .stats { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: var(--columns); column-gap: 28px; align-items: stretch; margin-top: 12px; }
+  /* Fixed semantic breakdown band: left column ALWAYS holds charts (sticky when right column is tall),
+     right column ALWAYS holds expanded tool/model cards; cards keep natural heights with zero stretching. */
+  .desk .stats { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: var(--columns); column-gap: 28px; align-items: start; margin-top: 12px; }
+  .desk .stats-a { position: sticky; top: calc(72px + var(--safe-top) + 12px); align-self: start; }
   .desk .stats.history-full, .desk .stats.empty-only { margin-top: 22px; }
+  .services-band { display: flex; flex-direction: column; min-width: 0; margin-top: 22px; }
+  .services-band.stale { opacity: 0.68; }
+  .desk .services-band { grid-column: 1 / -1; margin-top: 26px; }
   .hub-mode.narrow .frame { max-width: 960px; box-sizing: border-box; }
   .hub-mode.narrow .rest { margin-top: 8px; }
   .hub-offline-bar {
@@ -1695,32 +1534,11 @@
   .history-full-pane { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .history-full-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
   .history-tabs { display: flex; align-items: center; }
-  /* Measured (the script, for a moment): each column as tall as what is in it. */
-  .desk .stats:global(.measuring) { align-items: start; }
-  .desk .stats:global(.measuring) .trend { height: auto; }
   .part { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-  .placing { visibility: hidden; }
-  .desk .part.figures-part { flex: 6 1 auto; }
-  .desk .trend { flex: 1 1 auto; display: flex; flex-direction: column; }
-  /* Ending on a card's foot: as tall as the script found, the column's other blocks evening the ends. */
-  .desk .stats:global([data-snap]) .part.figures-part { flex: 0 0 auto; }
-  .desk .stats:global([data-snap]) .trend { flex: 0 0 auto; height: var(--trend-height); box-sizing: border-box; }
-  .desk .trend-chart { position: relative; flex: 1 1 auto; min-height: 190px; }
-  .desk .trend-chart > :global(.chart) { position: absolute; left: 0; right: 0; top: 0; }
-  .desk .shares { flex: 1 1 auto; display: flex; flex-direction: column; }
-  .desk .shares-ring { margin-block: auto; }
-  .desk .part.fills { flex: 2 1 auto; }
-  /* The cards as tall as what they say, so their edges are the ones the left column lines up with; only those past
-     the trend's foot may grow, to even the columns' ends (data-grow: how many stay as they are). */
-  .desk .stats:global([data-grow]) .part.cards, .desk .stats:global([data-grow]) .part.cards .list { flex: 1 1 auto; }
-  .desk .stats:global([data-grow="1"]) .list > :global(:is(.card, .session):nth-child(n + 2)),
-  .desk .stats:global([data-grow="2"]) .list > :global(:is(.card, .session):nth-child(n + 3)),
-  .desk .stats:global([data-grow="3"]) .list > :global(:is(.card, .session):nth-child(n + 4)),
-  .desk .stats:global([data-grow="4"]) .list > :global(:is(.card, .session):nth-child(n + 5)),
-  .desk .stats:global([data-grow="5"]) .list > :global(:is(.card, .session):nth-child(n + 6)),
-  .desk .stats:global([data-grow="6"]) .list > :global(:is(.card, .session):nth-child(n + 7)),
-  .desk .stats:global([data-grow="7"]) .list > :global(:is(.card, .session):nth-child(n + 8)),
-  .desk .stats:global([data-grow="8"]) .list > :global(:is(.card, .session):nth-child(n + 9)) { flex: 1 1 auto; }
+  .desk .trend { display: flex; flex-direction: column; }
+  .desk .trend-chart { position: relative; min-height: 210px; }
+  .desk .shares { display: flex; flex-direction: column; }
+  .desk .shares-ring { padding: 4px 0; }
   .desk .foot { grid-column: 1 / -1; margin-top: 30px; }
 
   /* MARK: The bar */
@@ -1753,6 +1571,9 @@
   .brand { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
   .desk .brand { gap: 12px; }
   .brand.hub-brand { flex: 0 0 auto; gap: 8px; overflow: visible; }
+  .brand-home { cursor: pointer; border-radius: 10px; transition: opacity 0.15s ease; }
+  .brand-home:hover { opacity: 0.86; }
+  .brand-home:active { opacity: 0.72; }
   .desk .brand.hub-brand { gap: 10px; }
   .hub-word { font-size: 19px; font-weight: 600; letter-spacing: -0.015em; white-space: nowrap; color: var(--ink); line-height: 1.2; }
   .desk .hub-word { font-size: 23px; font-weight: 700; letter-spacing: -0.02em; }
@@ -1764,8 +1585,15 @@
     flex: none;
   }
   .bar[data-tier='narrow'] { gap: 6px; padding-left: 14px; padding-right: 14px; }
-  .bar[data-tier='narrow'] .brand.hub-brand { gap: 6px; }
-  .bar[data-tier='narrow'] .hub-bar-right { gap: 6px; }
+  .bar[data-tier='narrow'] .brand.hub-brand { gap: 5px; }
+  .bar[data-tier='narrow'] .hub-word { font-size: 15px; font-weight: 600; }
+  .bar[data-tier='narrow'] .mode-badge { padding: 1.5px 5.5px; font-size: 10px; }
+  .bar[data-tier='narrow'] .hub-bar-right { gap: 5px; }
+  @media (max-width: 359px) {
+    .bar[data-tier='narrow'] { padding-left: 10px; padding-right: 10px; gap: 4px; }
+    .bar[data-tier='narrow'] .hub-word { font-size: 13.5px; }
+    .bar[data-tier='narrow'] .mode-badge { padding: 1px 4.5px; font-size: 9.5px; }
+  }
   .sr-only {
     position: absolute;
     width: 1px;
@@ -2133,7 +1961,7 @@
   .read-only { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--ink-3); text-align: center; max-width: 34em; }
   @media (hover: hover) {
     .more:hover { background: var(--glass-strong); }
-    .stage :global(.card .head:hover), .stage :global(.session .head:hover) { opacity: 0.86; }
+    .stage :global(.session .head:hover) { opacity: 0.86; }
   }
 
   /* MARK: The computer's background as the panes' material. 实色 (the default): panes of their own faint tint, as above.

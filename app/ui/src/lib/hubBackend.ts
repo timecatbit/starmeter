@@ -95,17 +95,16 @@ export function prepareHubSnapshot(raw: Snapshot): Snapshot {
     entries: raw.entries.map((row) => ({
       ...row,
       value: clarifyHubKeyCount(row.value),
-      detail: row.asOf ? undefined : row.detail,
     })),
   };
 }
 
-/** Attaches language-aware `asOf` detail strings after localization (`HUB-DISP-1`). */
+/** Attaches language-aware `asOfLabel` strings after localization (`HUB-DISP-1`) without overwriting `detail`. */
 export function applyHubEntryTimes(entries: Entry[], nowSec: number, lang: Language): Entry[] {
   return entries.map((row) => {
     if (!row.asOf || !row.value) return row;
     const formatted = formatHubAsOf(row.asOf, nowSec, lang);
-    return { ...row, detail: formatted };
+    return { ...row, asOfLabel: formatted };
   });
 }
 function localizeHubDashboard(d: Dashboard | null | undefined): Dashboard | null | undefined {

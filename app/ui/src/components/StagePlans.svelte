@@ -1,8 +1,8 @@
 <script lang="ts">
-  // The homepage's other rows on 网页版. A plan with a limit (订阅) leads with a dial of its tightest window, which fills
-  // to its share when it first shows and takes the colour of its level (orange from 70%, red from 90%), and a bar for
-  // each window (five hours, the week) named under it. The rest (API balances, monitors, updates) are tiles of their
-  // figure, two to a row. Read-only, as on the panel's phone page: nothing here opens.
+  // Full-width adaptive sections for subscriptions (订阅), API services (API 服务), and other services (其他).
+  // Sections NEVER teleport across columns; each group chooses its grid column count from (viewport width × item count)
+  // while keeping every card at its natural height (no stretched empty boxes). Everyday info (window bars, reset hints,
+  // reserve credits, per-key balances) is readable right on the card; clicking opens the full read-only detail drawer.
   import { onMount } from 'svelte';
   import { barColor, usageColor } from '../lib/colors';
   import { configured, usageShare } from '../lib/detail';
@@ -11,27 +11,39 @@
   import type { Entry } from '../lib/types';
   import Glyph from './Glyph.svelte';
 
-  let { entries, enter = true, only = null, fill = false }: {
-    entries: Entry[]; enter?: boolean;
-    /** The plans alone or the tiles alone (a computer's screen places each in the shorter column). */
-    only?: 'plans' | 'tiles' | null;
-    /** As tall as the room it is given (a computer's screen, its column evened with the other): the plans and the
-     *  tiles share what there is over. */
-    fill?: boolean;
+  let { entries, enter = true, devicePrefix = false, onselect }: {
+    entries: Entry[];
+    enter?: boolean;
+    /** When true (Hub device page), prefix headings with "这台设备的…" so scope is unmistakable. */
+    devicePrefix?: boolean;
+    onselect?: (entry: Entry) => void;
   } = $props();
 
+  const API_KEYS = new Set([
+    'chatgpt-api', 'claude-api', 'deepseek', 'deepseek-api',
+    'gemini-api', 'grok-api', 'kimi-api', 'minimax-api', 'qoder-api',
+  ]);
+  const SUB_KEYS = new Set([
+    'chatgpt', 'claude-subscription', 'cursor-subscription', 'gemini-subscription',
+    'grok-subscription', 'kimi-subscription', 'minimax-subscription', 'qoder-subscription',
+  ]);
+
   const rows = $derived(entries.filter((e) => !e.separator && !e.section && e.label));
-  const plans = $derived(only === 'tiles' ? [] : rows.filter((e) => usageShare(e) !== null));
-  const tiles = $derived(only === 'plans' ? [] : rows.filter((e) => usageShare(e) === null));
+  const isPlan = (e: Entry) => e.category === 'subscription' || usageShare(e) !== null || (!!e.module && SUB_KEYS.has(e.module));
+  const isApi = (e: Entry) => !isPlan(e) && (e.category === 'api' || (!!e.module && API_KEYS.has(e.module)) || /\bAPI$/i.test(e.label));
+
+  const plans = $derived(rows.filter(isPlan));
+  const apis = $derived(rows.filter(isApi));
+  const others = $derived(rows.filter((e) => !isPlan(e) && !isApi(e)));
+
   const R = 22, C = 2 * Math.PI * R;
-  /** The dials and bars fill to their shares once the tiles have risen in (at once without the opening). */
   let filled = $state(false);
   onMount(() => {
     if (!enter || panel.reduceMotion) { filled = true; return; }
-    const timer = setTimeout(() => (filled = true), 500);
+    const timer = setTimeout(() => (filled = true), 380);
     return () => clearTimeout(timer);
   });
-  /** A plan's value as the panel splits it: the words quiet, the share plain (本周已用 76%, 76% used this week). */
+
   function split(value: string | undefined) {
     if (!value) return { lead: '', figure: '', tail: '' };
     const before = /^(本周已用|本週已用|已用) (.+)$/.exec(value);
@@ -39,10 +51,10 @@
     const after = /^(\d[\d.]*%) (.+)$/.exec(value);
     return after ? { lead: '', figure: after[1], tail: after[2] } : { lead: '', figure: value, tail: '' };
   }
-  /** A plan's windows a line each pair, five hours on the left and the week on the right; Gemini 订阅's lines are for its
-   *  model groups, named over them with their logos (as the panel draws them). */
+
   function lines(e: Entry) {
     const bars = e.gauges ?? [];
+    if (!bars.length) return [];
     const count = Math.max(...bars.map((bar) => Math.floor(bar.place / 2))) + 1;
     return Array.from({ length: count }, (_, line) => {
       const meters = [0, 1].map((column) => bars.find((bar) => bar.place === line * 2 + column));
@@ -50,85 +62,269 @@
       return { group: named?.group, marks: named?.marks ?? [], meters };
     });
   }
+
+  /** Concise secondary line on a subscription card (reserve / nearest reset / stale timestamp) so users rarely need to click in. */
+  function planHint(e: Entry): string | null {
+    const parts: string[] = [];
+    if (e.detail) parts.push(e.detail);
+    const children = (e.children ?? []).filter((c) => !c.separator && !c.action && !c.href && c.label);
+    // Surface reserve or nearest reset time if present.
+    const reserve = children.find((c) => /^(Credits|额外用量|額外用量|按需用量|Extra usage|On-demand)/i.test(c.label) && c.value);
+    if (reserve && !(e.value ?? '').includes(reserve.value ?? '')) {
+      parts.push(`${reserve.label} ${reserve.value}`);
+    }
+    const resetRow = children.find((c) => c.detail && /(重置于|重置於|Resets)/i.test(c.detail));
+    if (resetRow?.detail) {
+      const resetPart = resetRow.detail.split(' · ').find((s) => /(重置于|重置於|Resets)/i.test(s));
+      if (resetPart) parts.push(resetPart);
+    }
+    if (e.asOfLabel) parts.push(t('截至 {time}', { time: e.asOfLabel }));
+    if (!parts.length) return null;
+    return parts.slice(0, 2).join(' · ');
+  }
+
+  /** Named API key summary rows for direct display on the API card (up to 3 rows). */
+  function apiKeySummaries(e: Entry): { shown: { label: string; value: string }[]; extra: number } {
+    const children = (e.children ?? []).filter((c) => !c.separator && !c.action && !c.href && c.label);
+    const keys = children.filter((c) => {
+      if (!c.value) return false;
+      const src = c.source?.label ?? c.label;
+      if (/^(来源|來源|Source|更新于|更新於|上次更新|刚刚更新|Updated|Key 状态|Key Status|组织 ID|Team ID|站点|站點)/i.test(src)) {
+        return false;
+      }
+      return true;
+    });
+    // When there's only 1 key and its value is identical to the card's headline value, still show key name if non-generic, or skip duplicate clutter.
+    if (keys.length === 1 && keys[0].value === e.value) {
+      const status = (keys[0].children ?? []).find((s) => (s.source?.label ?? s.label) === 'Key 状态' || (s.source?.label ?? s.label) === '今天' || (s.source?.label ?? s.label) === '本月');
+      if (status?.value) {
+        return { shown: [{ label: `${keys[0].label} · ${status.label}`, value: status.value }], extra: 0 };
+      }
+      return { shown: [{ label: keys[0].label, value: keys[0].value ?? '' }], extra: 0 };
+    }
+    const shown = keys.slice(0, 3).map((k) => ({ label: k.label, value: k.value ?? '' }));
+    return { shown, extra: Math.max(0, keys.length - shown.length) };
+  }
+
+  function planCols(n: number): number {
+    if (n <= 1) return 1;
+    if (n === 2 || n === 4) return 2;
+    return 3;
+  }
+
+  function apiCols(n: number): number {
+    if (n <= 1) return 1;
+    if (n === 2) return 2;
+    if (n === 3 || n === 5 || n === 6) return 3;
+    return 4;
+  }
+
+  function otherCols(n: number): number {
+    if (n <= 1) return 1;
+    if (n === 2 || n === 4) return 2;
+    return 3;
+  }
+
   const tint = $derived(panel.dark ? 'rgb(230,230,240)' : 'rgb(30,40,80)');
 </script>
 
 {#if plans.length}
-  <div class="plans" class:fill>
-    {#each plans as e, i (e.module ?? e.label)}
-      {@const used = usageShare(e) ?? 0}
-      {@const level = e.shareLevel ?? e.usageLevel}
-      {@const words = split(e.value)}
-      <div class="plan" class:enter={enter && !panel.reduceMotion} style:--order={i}>
-        <div class="dial" style:--level={barColor(level, panel.dark)}>
-          <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
-            <circle cx="28" cy="28" r={R} class="dial-track" />
-            <circle cx="28" cy="28" r={R} class="dial-fill" transform="rotate(-90 28 28)"
-              style:stroke-dasharray="{(filled ? Math.max(0.02, used) : 0) * C} {C}" style:transition-delay="{i * 90}ms" />
-          </svg>
-          <span class="dial-mark"><Glyph image={e.image} template={e.template} symbol={e.symbol} size={18} {tint} /></span>
-        </div>
-        <div class="plan-body">
-          <div class="plan-top">
-            <span class="plan-name">{e.label}</span>
-            <span class="plan-value num" style:color={usageColor(e.usageLevel) === 'var(--label)' ? 'var(--ink)' : usageColor(e.usageLevel) ?? 'var(--ink)'}>{#if words.lead}<span
-                class="said lead">{words.lead}</span>{/if}{words.figure}{#if words.tail}<span class="said tail">{words.tail}</span>{/if}</span>
+  <section class="service-group">
+    <div class="group-head">{devicePrefix ? t('这台设备的订阅') : t('订阅')}</div>
+    <div class="plans" data-cols={planCols(plans.length)}>
+      {#each plans as e, i (e.module ?? e.label)}
+        {@const used = usageShare(e) ?? 0}
+        {@const level = e.shareLevel ?? e.usageLevel}
+        {@const words = split(e.value)}
+        {@const hint = planHint(e)}
+        <button
+          type="button"
+          class="plan interactive"
+          class:enter={enter && !panel.reduceMotion}
+          style:--order={i}
+          onclick={() => onselect?.(e)}
+        >
+          <div class="dial" style:--level={barColor(level, panel.dark)}>
+            <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
+              <circle cx="28" cy="28" r={R} class="dial-track" />
+              <circle cx="28" cy="28" r={R} class="dial-fill" transform="rotate(-90 28 28)"
+                style:stroke-dasharray="{(filled ? Math.max(0.02, used) : 0) * C} {C}" style:transition-delay="{i * 60}ms" />
+            </svg>
+            <span class="dial-mark"><Glyph image={e.image} template={e.template} symbol={e.symbol} size={18} {tint} /></span>
           </div>
-          {#if e.gauges && e.gauges.length > 1}
-            {#each lines(e) as line, l (l)}
-              {#if line.group}
-                <div class="group">{line.group}{#each line.marks as mark, m (m)}<Glyph image={mark.image} template={mark.template} size={10} {tint} />{/each}</div>
-              {/if}
-              <div class="windows">
-                {#each line.meters as g, k (k)}
-                  <div class="window">
-                    {#if g}
-                      <span class="window-bar"><span class="window-fill" style:width="{filled ? Math.max(2, g.used) : 0}%" style:background={barColor(g.level, panel.dark)}
-                        style:transition-delay="{i * 90 + (l * 2 + k) * 60}ms"></span></span>
-                      <span class="window-name"><span class="window-label">{g.label}</span><span class="num">{g.used}%</span></span>
+          <div class="plan-body">
+            <div class="plan-top">
+              <span class="plan-name">{e.label}</span>
+              <span class="plan-value num" style:color={usageColor(e.usageLevel) === 'var(--label)' ? 'var(--ink)' : usageColor(e.usageLevel) ?? 'var(--ink)'}>{#if words.lead}<span
+                  class="said lead">{words.lead}</span>{/if}{words.figure}{#if words.tail}<span class="said tail">{words.tail}</span>{/if}</span>
+              <svg class="detail-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </div>
+            {#if e.gauges && e.gauges.length >= 1}
+              {#each lines(e) as line, l (l)}
+                {#if line.group}
+                  <div class="group">{line.group}{#each line.marks as mark, m (m)}<Glyph image={mark.image} template={mark.template} size={10} {tint} />{/each}</div>
+                {/if}
+                <div class="windows" class:single={e.gauges.length === 1}>
+                  {#each line.meters as g, k (k)}
+                    {#if g || e.gauges.length > 1}
+                      <div class="window">
+                        {#if g}
+                          <span class="window-bar"><span class="window-fill" style:width="{filled ? Math.max(2, g.used) : 0}%" style:background={barColor(g.level, panel.dark)}
+                            style:transition-delay="{i * 60 + (l * 2 + k) * 45}ms"></span></span>
+                          <span class="window-name"><span class="window-label">{g.label}</span><span class="num">{g.used}%</span></span>
+                        {/if}
+                      </div>
                     {/if}
-                  </div>
-                {/each}
-              </div>
-            {/each}
-          {:else if e.detail}
-            <div class="plan-detail">{e.asOf?t('截至 {time}',{time:e.detail}):e.detail}</div>
-          {/if}
-        </div>
-      </div>
-    {/each}
-  </div>
+                  {/each}
+                </div>
+              {/each}
+            {/if}
+            {#if hint}
+              <div class="plan-detail">{hint}</div>
+            {/if}
+          </div>
+        </button>
+      {/each}
+    </div>
+  </section>
 {/if}
-{#if tiles.length}
-  <div class="tiles" class:fill>
-    {#each tiles as e, i (e.module ?? e.label)}
-      {@const state = configured(e.value)}
-      <div class="tile" class:enter={enter && !panel.reduceMotion} class:attention={e.attention} style:--order={plans.length + i}>
-        <span class="tile-head"><Glyph image={e.image} template={e.template} symbol={e.symbol} size={15} {tint} /><span class="tile-name">{e.label}</span></span>
-        <span class="tile-value num" class:pill={e.attention}>{state === null ? e.value ?? '' : t(state ? '已配置' : '未配置')}</span>
-        {#if e.asOf && e.detail}<small class="plan-detail">{t('截至 {time}',{time:e.detail})}</small>{/if}
-      </div>
-    {/each}
-  </div>
+
+{#if apis.length}
+  <section class="service-group">
+    <div class="group-head">{devicePrefix ? t('这台设备的 API 服务') : t('API 服务')}</div>
+    <div class="tiles apis" data-cols={apiCols(apis.length)}>
+      {#each apis as e, i (e.module ?? e.label)}
+        {@const state = configured(e.value)}
+        {@const keys = apiKeySummaries(e)}
+        <button
+          type="button"
+          class="tile interactive"
+          class:enter={enter && !panel.reduceMotion}
+          class:attention={e.attention}
+          style:--order={plans.length + i}
+          onclick={() => onselect?.(e)}
+        >
+          <div class="tile-top">
+            <span class="tile-head"><Glyph image={e.image} template={e.template} symbol={e.symbol} size={16} {tint} /><span class="tile-name">{e.label}</span></span>
+            <svg class="detail-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </div>
+          <span class="tile-value num" class:pill={e.attention}>{state === null ? e.value ?? '' : t(state ? '已配置' : '未配置')}</span>
+          {#if keys.shown.length}
+            <div class="key-list">
+              {#each keys.shown as k, j (j)}
+                <div class="key-item">
+                  <span class="key-name">{k.label}</span>
+                  <span class="key-val num">{k.value}</span>
+                </div>
+              {/each}
+              {#if keys.extra > 0}
+                <div class="key-more">{t('+{n} 个 Key', { n: keys.extra })}</div>
+              {/if}
+            </div>
+          {/if}
+          {#if e.asOfLabel}<small class="plan-detail">{t('截至 {time}', { time: e.asOfLabel })}</small>{/if}
+        </button>
+      {/each}
+    </div>
+  </section>
+{/if}
+
+{#if others.length}
+  <section class="service-group">
+    <div class="group-head">{t('其他')}</div>
+    <div class="tiles others" data-cols={otherCols(others.length)}>
+      {#each others as e, i (e.module ?? e.label)}
+        {@const state = configured(e.value)}
+        <button
+          type="button"
+          class="tile interactive"
+          class:enter={enter && !panel.reduceMotion}
+          class:attention={e.attention}
+          style:--order={plans.length + apis.length + i}
+          onclick={() => onselect?.(e)}
+        >
+          <div class="tile-top">
+            <span class="tile-head"><Glyph image={e.image} template={e.template} symbol={e.symbol} size={16} {tint} /><span class="tile-name">{e.label}</span></span>
+            <svg class="detail-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </div>
+          <span class="tile-value num" class:pill={e.attention}>{state === null ? e.value ?? '' : t(state ? '已配置' : '未配置')}</span>
+          {#if e.detail}<small class="plan-detail">{e.detail}</small>{/if}
+          {#if e.asOfLabel}<small class="plan-detail">{t('截至 {time}', { time: e.asOfLabel })}</small>{/if}
+        </button>
+      {/each}
+    </div>
+  </section>
 {/if}
 
 <style>
-  .plans { display: flex; flex-direction: column; gap: 10px; }
-  .plans.fill { flex: 1 1 auto; }
-  .plans.fill .plan { flex: 1 1 auto; }
-  .tiles.fill { flex: 1 1 auto; grid-auto-rows: 1fr; }
+  .service-group { container-type: inline-size; display: flex; flex-direction: column; gap: 10px; }
+  .service-group + .service-group { margin-top: 18px; }
+  .group-head {
+    font-size: var(--type-section, 13px);
+    font-weight: 600;
+    color: var(--ink-2);
+    letter-spacing: 0.01em;
+    padding: 0 2px;
+  }
+
+  /* Quantity-aware full-width adaptive grids driven by container width (safe inside landscape phone's split pane too). */
+  .plans { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: stretch; }
+  .tiles { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: stretch; }
+
+  @container (min-width: 680px) {
+    .plans[data-cols='2'], .plans[data-cols='3'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .tiles[data-cols='2'], .tiles[data-cols='3'], .tiles[data-cols='4'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @container (min-width: 1020px) {
+    .plans[data-cols='3'] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .tiles[data-cols='3'] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .tiles[data-cols='4'] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+
   .plan {
+    width: 100%;
     display: flex;
     align-items: center;
     gap: 14px;
-    padding: 12px 14px;
+    padding: 14px 16px;
     border-radius: 20px;
     background: var(--glass);
     box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
+    text-align: left;
+    min-width: 0;
   }
-  /* With the page's first frame, as the tools' cards are (StageCard): they waited half a second. */
+  .tile {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 16px;
+    border-radius: 18px;
+    background: var(--glass);
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
+    text-align: left;
+    min-width: 0;
+  }
+  .interactive {
+    cursor: pointer;
+    transition: background-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+  }
+  .interactive:hover {
+    background: color-mix(in srgb, var(--ink) 5%, var(--glass));
+    box-shadow: inset 0 0 0 0.75px color-mix(in srgb, var(--ink) 22%, var(--glass-edge)), var(--lift);
+  }
+  .interactive:active { transform: scale(0.992); }
+  .detail-arrow {
+    flex: none;
+    color: var(--ink-3);
+    opacity: 0.65;
+    transition: transform 0.15s ease, opacity 0.15s ease;
+  }
+  .interactive:hover .detail-arrow { opacity: 1; transform: translateX(2px); }
+
   .enter { animation: card-in 0.5s cubic-bezier(0.22, 1, 0.36, 1) calc(min(var(--order), 8) * 0.035s) backwards; }
   @keyframes card-in { from { opacity: 0; transform: translateY(14px) scale(0.985); } }
+
   .dial { position: relative; flex: none; width: 56px; height: 56px; }
   .dial svg { display: block; }
   .dial-track { fill: none; stroke: var(--line-faint); stroke-width: 5; }
@@ -141,39 +337,48 @@
     filter: drop-shadow(0 0 4px color-mix(in srgb, var(--level) 60%, transparent));
   }
   .dial-mark { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+
   .plan-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-  .plan-top { display: flex; align-items: baseline; gap: 8px; }
+  .plan-top { display: flex; align-items: center; gap: 8px; }
   .plan-name { flex: 1; min-width: 0; font-size: var(--type-title, 15px); font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .plan-value { flex: none; font-family: var(--rounded); font-size: var(--fig-m, 17px); font-weight: 600; white-space: nowrap; }
-  /* The words around the share in the text's own face. */
+  .plan-value { flex: none; font-family: var(--rounded); font-size: var(--fig-m, 16px); font-weight: 600; white-space: nowrap; }
   .said { font-family: var(--text-face); font-size: var(--type-small, 11px); font-weight: 500; color: var(--ink-2); }
   .said.lead { margin-right: 4px; }
   .said.tail { margin-left: 4px; }
-  .plan-detail { font-size: 11.5px; color: var(--ink-2); white-space: pre-line; line-height: 1.4; }
+  .plan-detail { font-size: 11.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
+
   .windows { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
+  .windows.single { grid-template-columns: 1fr; }
   .window { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .window-bar { height: 4px; border-radius: 2px; background: var(--line-faint); overflow: hidden; }
   .window-fill { display: block; height: 100%; border-radius: 2px; transition: width 1.1s cubic-bezier(0.22, 1, 0.36, 1); }
-  /* A long name gives way, the share stays whole. */
   .window-name { display: flex; gap: 0.3em; min-width: 0; font-size: 11px; color: var(--ink-2); white-space: nowrap; }
   .window-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .window-name .num { flex: none; color: var(--ink); font-weight: 600; }
   .group { display: flex; align-items: center; gap: 4px; margin-bottom: -2px; font-size: 10.5px; color: var(--ink-3); }
-  .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
-  /* An odd one out takes the whole last row, so the grid ends level. */
-  .tile:last-child:nth-child(odd) { grid-column: 1 / -1; }
-  .tile {
+
+  .tile-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .tile-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .tile-name { font-size: 13px; font-weight: 550; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tile-value { font-family: var(--rounded); font-size: 16px; font-weight: 600; line-height: 1.3; color: var(--ink); overflow-wrap: anywhere; }
+  .tile-value.pill { align-self: flex-start; max-width: 100%; box-sizing: border-box; padding: 2px 10px; border-radius: 999px; font-size: 13px; color: var(--on-star); background: var(--star); }
+
+  .key-list {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 12px 14px;
-    border-radius: 18px;
-    background: var(--glass);
-    box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
-    min-width: 0;
+    gap: 4px;
+    padding-top: 6px;
+    border-top: 0.5px solid var(--line-faint);
   }
-  .tile-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
-  .tile-name { font-size: 12.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .tile-value { font-size: 15px; font-weight: 600; line-height: 1.3; color: var(--ink); overflow-wrap: anywhere; }
-  .tile-value.pill { align-self: flex-start; max-width: 100%; box-sizing: border-box; padding: 2px 10px; border-radius: 999px; font-size: 13px; color: var(--on-star); background: var(--star); }
+  .key-item {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+  .key-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .key-val { flex: none; color: var(--ink); font-weight: 550; white-space: nowrap; }
+  .key-more { font-size: 11px; color: var(--ink-3); }
 </style>

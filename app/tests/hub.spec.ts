@@ -292,10 +292,10 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   await expect(page.getByText('查看设备实时状态')).toHaveCount(0);
   await expect(page.getByText('查看统计')).toHaveCount(0);
   await expect(page.locator('header.bar .mode-badge')).toHaveAttribute('aria-label', 'Hub 已连接');
-  // Device page shows 此刻, 用量, 这台设备的订阅与服务, and Share button.
+  // Device page shows 此刻, 用量, 这台设备的订阅 / API 服务, and Share button.
   await expect(page.locator('.now-section h2')).toHaveText('此刻');
   await expect(page.locator('.stats-title')).toHaveText('用量');
-  await expect(page.locator('.plans-head').first()).toContainText('这台设备的订阅与服务');
+  await expect(page.locator('.services-band .group-head').first()).toContainText('这台设备的订阅');
   await expect(page.locator('.share-btn')).toBeVisible();
   // Device page polls status with watch=1&device=Server and fetches device snapshot.
   await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
@@ -788,11 +788,13 @@ for (const width of [320, 390, 768, 1240, 1440]) {
       const homeOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       expect(homeOverflow, `home overflow ${width} ${langKey}`).toBeLessThanOrEqual(1);
       if (width >= 1000) {
+        // Fixed semantic bands: trend top aligns with first card top, charts stay in .stats-a, services sit full-width below.
         await expect.poll(async () => page.evaluate(() => {
-          const a = document.querySelector('.stats-a')!.getBoundingClientRect();
-          const b = document.querySelector('.stats-b')!.getBoundingClientRect();
-          return Math.abs(a.bottom - b.bottom);
-        })).toBeLessThanOrEqual(4);
+          const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
+          const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
+          return Math.abs(trend.top - card.top);
+        })).toBeLessThanOrEqual(2);
+        await expect(page.locator('.stats-b .shares')).toHaveCount(0);
       }
 
       // Live page
@@ -813,11 +815,13 @@ for (const width of [320, 390, 768, 1240, 1440]) {
       const devOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       expect(devOverflow, `device overflow ${width} ${langKey}`).toBeLessThanOrEqual(1);
       if (width >= 1000) {
+        // Fixed semantic bands: trend top aligns with first card top, charts stay in .stats-a, services sit full-width below.
         await expect.poll(async () => page.evaluate(() => {
-          const a = document.querySelector('.stats-a')!.getBoundingClientRect();
-          const b = document.querySelector('.stats-b')!.getBoundingClientRect();
-          return Math.abs(a.bottom - b.bottom);
-        })).toBeLessThanOrEqual(4);
+          const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
+          const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
+          return Math.abs(trend.top - card.top);
+        })).toBeLessThanOrEqual(2);
+        await expect(page.locator('.stats-b .shares')).toHaveCount(0);
       }
       // Only run all 3 themes on representative widths (390 & 1240) to keep CI fast while testing every width.
       if (width !== 390 && width !== 1240) break;
@@ -967,7 +971,7 @@ test('HUB-TEST-1: returning to Home before a slow device snapshot arrives restor
   }
 });
 
-test('HUB-TEST-1: desktop two-column bottom edges stay aligned across 1, 3, 6, and 10 tools and after expanding cards', async ({ page }) => {
+test('HUB-TEST-1: fixed semantic bands stay consistent across 1, 3, 6, and 10 tools with always-expanded cards', async ({ page }) => {
   const toolCounts = { count: 1 };
   const templateProviders = demo.dashboards.today.providers;
   await hub(page, {
@@ -994,28 +998,19 @@ test('HUB-TEST-1: desktop two-column bottom edges stay aligned across 1, 3, 6, a
       await page.goto(hash);
       await page.reload();
       await expect(page.locator('.stats-b .card')).toHaveCount(count);
-      await expect.poll(async () => page.evaluate(() => {
-        const a = document.querySelector('.stats-a')!.getBoundingClientRect();
-        const b = document.querySelector('.stats-b')!.getBoundingClientRect();
-        return Math.abs(a.bottom - b.bottom);
-      })).toBeLessThanOrEqual(4);
-      // HUB-ROW-2 & STYLE-1: trend top aligns with first card top <= 1px on BOTH Home and Device page.
+      // Fixed band consistency: trend top aligns with first card top; share ring stays in .stats-a (hidden for 1 tool).
       await expect.poll(async () => page.evaluate(() => {
         const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
         const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
         return Math.abs(trend.top - card.top);
       }), { message: `trend/card top alignment count=${count} ${hash}` }).toBeLessThanOrEqual(1);
-      // HUB-ROW-3 #2: single tool card keeps natural height (not stretched into empty space).
-      if (count === 1) {
-        const cardH = await page.locator('.stats-b .card').first().evaluate((el) => el.getBoundingClientRect().height);
-        expect(cardH, `single tool card natural height ${hash}`).toBeLessThanOrEqual(110);
-      }
-
-      // Expanding a tool card stays inside viewport without horizontal overflow.
-      await page.locator('.stats-b .card .head').first().click();
-      await expect(page.locator('.stats-b .card.open')).toHaveCount(1);
+      await expect(page.locator('.stats-b .shares')).toHaveCount(0);
+      await expect(page.locator('.stats-a .shares')).toHaveCount(count >= 2 ? 1 : 0);
+      // Every tool card is expanded by default with no collapse chevron.
+      await expect(page.locator('.stats-b .card.open')).toHaveCount(count);
+      await expect(page.locator('.stats-b .card .chevron')).toHaveCount(0);
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-      expect(overflow, `card expand overflow count=${count} ${hash}`).toBeLessThanOrEqual(1);
+      expect(overflow, `fixed band overflow count=${count} ${hash}`).toBeLessThanOrEqual(1);
     }
   }
 });
@@ -1883,13 +1878,21 @@ test('HUB-BAR-1 & LOGO-1: single-row adaptive top bar, tier boundaries (439/440,
   expect(headLinks.apple).toBe(true);
   expect(Math.round(headLinks.appIconW)).toBe(34);
 
-  // Exact tier boundaries: 439 vs 440, 759 vs 760.
+  // Exact tier boundaries: 439 vs 440, 759 vs 760; Starmeter wordmark stays visible at all widths and clicking brand returns Home.
   await page.setViewportSize({ width: 439, height: 800 });
   await expect(page.locator('header.bar')).toHaveAttribute('data-tier', 'narrow');
-  await expect(page.locator('header.bar .hub-word')).toHaveCount(0);
+  await expect(page.locator('header.bar .hub-word')).toBeVisible();
   await expect(page.locator('header.bar .mode-badge .badge-dot')).toBeVisible();
   await expect(page.locator('header.bar .hub-lang')).toHaveCount(0);
   await expect(page.locator('header.bar .look-btn')).toHaveAttribute('aria-label', '显示');
+
+  // Clicking the Starmeter brand from Live or Device page returns cleanly to Home, and programmatic heading focus draws no outline.
+  await page.goto('/#l=zh&device=Desktop');
+  await expect(page.locator('.device-header h1')).toContainText('Desktop');
+  const h1Outline = await page.locator('.device-header h1').evaluate((el) => getComputedStyle(el).outlineStyle);
+  expect(h1Outline).toBe('none');
+  await page.locator('header.bar .brand-home').click();
+  await expect(page.locator('.device-row')).toHaveCount(3);
 
   await page.setViewportSize({ width: 440, height: 800 });
   await expect(page.locator('header.bar')).toHaveAttribute('data-tier', 'mid');
@@ -2330,4 +2333,94 @@ test('TOP-ROOM-1 & R13-3/12/13/14/15: desktop top-bar room, coarse replay, stats
   });
   expect(coarseRate).toBeGreaterThan(95);
   expect(coarseRate).toBeLessThan(105);
+});
+
+test('Hub services show rich gauges & per-key summaries inline, open read-only detail drawer, and reload without flashing empty device table', async ({ page }) => {
+  let delaySnapshot = 0;
+  await hub(page, {
+    entriesOverride: (now) => [
+      {
+        label: 'Claude 订阅',
+        module: 'claude-subscription',
+        category: 'subscription',
+        value: '本周已用 83%',
+        usageLevel: 'warning',
+        share: 0.83,
+        shareLevel: 'warning',
+        asOf: now - 30,
+        reportedBy: ['Charles MBA'],
+        gauges: [
+          { label: '5 小时', used: 18, level: 'normal', place: 0 },
+          { label: '本周', used: 83, level: 'warning', place: 1 },
+        ],
+        children: [
+          { label: '5 小时', value: '已用 18%', detail: '重置于 18:00 · 比匀速少用 12%', children: [] },
+          { label: '本周', value: '已用 83%', detail: '重置于 周五 08:00 · 比匀速多用 9%', usageLevel: 'warning', children: [] },
+          { label: '本月回本', value: '4.2 倍', detail: '本月 API 等值 $84.00 ÷ 月费 $20', children: [] },
+        ],
+      },
+      {
+        label: 'DeepSeek API',
+        module: 'deepseek',
+        category: 'api',
+        value: '余额 ¥223.30 (2)',
+        usageLevel: 'normal',
+        asOf: now - 30,
+        reportedBy: ['Charles MBA', 'Linux Box'],
+        children: [
+          {
+            label: '主账号',
+            value: '余额 ¥180.00',
+            children: [
+              { label: '充值余额', value: '¥180.00', children: [] },
+            ],
+          },
+          { label: '备用', value: '余额 ¥43.30', children: [] },
+        ],
+      },
+    ],
+  });
+
+  await page.route('**/api/v1/snapshot**', async (route) => {
+    if (delaySnapshot > 0) await new Promise((r) => setTimeout(r, delaySnapshot));
+    return route.fallback();
+  });
+
+  await page.setViewportSize({ width: 1280, height: 860 });
+  delaySnapshot = 350;
+  await page.goto('/#l=zh');
+  // While snapshot is still in flight (~150ms), Hub Home must NOT flash a half-rendered device table with `—`.
+  await page.waitForTimeout(120);
+  const earlyRows = await page.locator('.device-row').count();
+  const earlyTotals = await page.locator('.hub-totals').count();
+  if (earlyRows > 0) expect(earlyTotals).toBeGreaterThan(0);
+
+  // Once both settle together: Totals + Devices + Fixed Breakdown + Rich Subscription & API cards appear cleanly.
+  await expect(page.locator('.hub-totals')).toBeVisible();
+  await expect(page.locator('.device-row')).toHaveCount(3);
+  await expect(page.locator('.services-band .plan')).toHaveCount(1);
+  await expect(page.locator('.services-band .plan .window')).toHaveCount(2);
+  await expect(page.locator('.services-band .plan .plan-detail')).toContainText('重置于 18:00');
+  await expect(page.locator('.services-band .tile .key-item')).toHaveCount(2);
+  await expect(page.locator('.services-band .tile')).toContainText('主账号');
+  await expect(page.locator('.services-band .tile')).toContainText('¥180.00');
+
+  // Click subscription card -> detail drawer shows all windows, payback & reporting device; Escape closes.
+  await page.locator('.services-band .plan').first().click();
+  const sheet = page.locator('.sheet[role="dialog"]');
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toContainText('Charles MBA');
+  await expect(sheet).toContainText('4.2 倍');
+  await expect(sheet).toContainText('比匀速多用 9%');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+
+  // Click API card -> detail drawer shows both named keys & reporting devices; backdrop click closes.
+  await page.locator('.services-band .tile').first().click();
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toContainText('主账号');
+  await expect(sheet).toContainText('充值余额');
+  await expect(sheet).toContainText('Linux Box');
+  await page.locator('.sheet-backdrop').click({ position: { x: 10, y: 10 } });
+  await expect(sheet).toHaveCount(0);
 });

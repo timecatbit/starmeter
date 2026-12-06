@@ -513,10 +513,8 @@ impl HubStore {
         let mut total_devices_in_scope = 0i64;
         let mut total_running = 0i64;
         let mut total_rate = 0.0_f64;
-        let mut latest_balances: Vec<Json> = Vec::new();
-        let mut latest_balances_at = 0.0_f64;
-        let mut latest_subs: Vec<Json> = Vec::new();
-        let mut latest_subs_at = 0.0_f64;
+        let mut merged_balances: HashMap<String, (f64, Object, Vec<String>)> = HashMap::new();
+        let mut merged_subs: HashMap<String, (f64, Object, Vec<String>)> = HashMap::new();
 
         let filter = device_filter.map(str::trim).filter(|s| !s.is_empty() && *s != "all");
         let filter_matches_id = filter.is_some_and(|f| rows.iter().any(|r| database::text(&r[0]) == Some(f)));
@@ -546,20 +544,14 @@ impl HubStore {
             if include_in_agg
                 && let Some(raw_b) = database::text(&row[11])
                 && let Ok(Json::Array(arr)) = Json::parse_str(raw_b)
-                && !arr.is_empty()
-                && last_usage_at >= latest_balances_at
             {
-                latest_balances = arr;
-                latest_balances_at = last_usage_at;
+                merge_service_items(&mut merged_balances, &arr, last_usage_at, &name);
             }
             if include_in_agg
                 && let Some(raw_s) = database::text(&row[12])
                 && let Ok(Json::Array(arr)) = Json::parse_str(raw_s)
-                && !arr.is_empty()
-                && last_usage_at >= latest_subs_at
             {
-                latest_subs = arr;
-                latest_subs_at = last_usage_at;
+                merge_service_items(&mut merged_subs, &arr, last_usage_at, &name);
             }
 
             let (online, last_heartbeat, running_sessions, output_rate) =
@@ -719,8 +711,12 @@ impl HubStore {
                     })
                     .collect(),
             ),
-            "apiBalances" => Json::Array(latest_balances),
-            "subscriptions" => Json::Array(latest_subs),
+            "apiBalances" => Json::Array(
+                ordered_service_items(merged_balances).into_iter().map(|(_, (_, obj, _))| Json::Object(obj)).collect(),
+            ),
+            "subscriptions" => Json::Array(
+                ordered_service_items(merged_subs).into_iter().map(|(_, (_, obj, _))| Json::Object(obj)).collect(),
+            ),
         })
     }
 
@@ -768,10 +764,8 @@ impl HubStore {
         let mut total_all = 0i64;
         let mut total_running = 0i64;
         let mut total_rate = 0.0_f64;
-        let mut latest_balances: Vec<Json> = Vec::new();
-        let mut latest_balances_at = 0.0_f64;
-        let mut latest_subs: Vec<Json> = Vec::new();
-        let mut latest_subs_at = 0.0_f64;
+        let mut merged_balances: HashMap<String, (f64, Object, Vec<String>)> = HashMap::new();
+        let mut merged_subs: HashMap<String, (f64, Object, Vec<String>)> = HashMap::new();
         let mut focused_name: Option<String> = None;
         let mut focused_updated: Option<f64> = None;
         let mut latest_day: Option<String> = None;
@@ -846,19 +840,13 @@ impl HubStore {
                 }
                 if let Some(raw_b) = database::text(&row[11])
                     && let Ok(Json::Array(arr)) = Json::parse_str(raw_b)
-                    && !arr.is_empty()
-                    && last_usage_at >= latest_balances_at
                 {
-                    latest_balances = arr;
-                    latest_balances_at = last_usage_at;
+                    merge_service_items(&mut merged_balances, &arr, last_usage_at, &display_name);
                 }
                 if let Some(raw_s) = database::text(&row[12])
                     && let Ok(Json::Array(arr)) = Json::parse_str(raw_s)
-                    && !arr.is_empty()
-                    && last_usage_at >= latest_subs_at
                 {
-                    latest_subs = arr;
-                    latest_subs_at = last_usage_at;
+                    merge_service_items(&mut merged_subs, &arr, last_usage_at, &display_name);
                 }
             }
 
@@ -1057,53 +1045,80 @@ impl HubStore {
                 None
             }
         };
-        let subs_stale = stale_suffix(latest_subs_at);
-        let bals_stale = stale_suffix(latest_balances_at);
 
         let mut entries: Vec<Json> = Vec::new();
-        for sub in latest_subs.iter().filter_map(Json::as_object) {
-            let id = sub.get("id").and_then(Json::as_str).unwrap_or("");
-            let label = sub.get("label").and_then(Json::as_str).unwrap_or(id);
+        for (id, (at, sub, reporters)) in ordered_service_items(merged_subs) {
+            let label = sub.get("label").and_then(Json::as_str).unwrap_or(&id);
             let raw_value = sub.get("value").and_then(Json::as_str).unwrap_or("");
-            let value = match &subs_stale {
+            let sub_stale = stale_suffix(at);
+            let value = match &sub_stale {
                 Some(sfx) if !raw_value.contains("截至") => format!("{raw_value}{sfx}"),
                 _ => raw_value.to_string(),
             };
-            let level = if subs_stale.is_some() {
+            let level = if sub_stale.is_some() {
                 "normal"
             } else {
                 sub.get("level").and_then(Json::as_str).unwrap_or("normal")
             };
+            let share_level = if sub_stale.is_some() {
+                "normal"
+            } else {
+                sub.get("shareLevel").and_then(Json::as_str).unwrap_or(level)
+            };
             let percent = sub.get("percent").and_then(Json::number);
             let mut row = object! {
                 "label" => label,
-                "module" => id, "asOf" => latest_subs_at,
+                "module" => id.as_str(),
+                "category" => "subscription",
+                "asOf" => at,
                 "value" => value,
                 "usageLevel" => level,
-                "children" => Json::Array(vec![]),
+                "children" => Json::Array(normalize_detail_children(sub.get("details"))),
             };
             if let Some(pct) = percent {
                 row.insert("share", (pct / 100.0).clamp(0.0, 1.0));
-                row.insert("shareLevel", level);
+                row.insert("shareLevel", share_level);
             }
-            attach_service_icon(&mut row, id, &logo_bytes);
+            if let Some(detail) = sub.get("detail").and_then(Json::as_str).filter(|s| !s.is_empty()) {
+                row.insert("detail", detail);
+            }
+            if let Some(raw_gauges) = sub.get("gauges").and_then(Json::as_array) {
+                let gauges = hydrate_hub_gauges(raw_gauges, &logo_bytes);
+                if !gauges.is_empty() {
+                    row.insert("gauges", Json::Array(gauges));
+                }
+            }
+            if !reporters.is_empty() {
+                row.insert("reportedBy", Json::Array(reporters.into_iter().map(Json::from).collect()));
+            }
+            attach_service_icon(&mut row, &id, &logo_bytes);
             entries.push(row.into());
         }
-        for bal in latest_balances.iter().filter_map(Json::as_object) {
-            let id = bal.get("id").and_then(Json::as_str).unwrap_or("");
-            let label = bal.get("label").and_then(Json::as_str).unwrap_or(id);
+        for (id, (at, bal, reporters)) in ordered_service_items(merged_balances) {
+            let label = bal.get("label").and_then(Json::as_str).unwrap_or(&id);
             let raw_value = bal.get("value").and_then(Json::as_str).unwrap_or("");
-            let value = match &bals_stale {
+            let bal_stale = stale_suffix(at);
+            let value = match &bal_stale {
                 Some(sfx) if !raw_value.contains("截至") => format!("{raw_value}{sfx}"),
                 _ => raw_value.to_string(),
             };
+            let level = bal.get("level").and_then(Json::as_str).unwrap_or("normal");
             let mut row = object! {
                 "label" => label,
-                "module" => id, "asOf" => latest_balances_at,
+                "module" => id.as_str(),
+                "category" => "api",
+                "asOf" => at,
                 "value" => value,
-                "children" => Json::Array(vec![]),
+                "usageLevel" => level,
+                "children" => Json::Array(normalize_detail_children(bal.get("details"))),
             };
-            attach_service_icon(&mut row, id, &logo_bytes);
+            if let Some(detail) = bal.get("detail").and_then(Json::as_str).filter(|s| !s.is_empty()) {
+                row.insert("detail", detail);
+            }
+            if !reporters.is_empty() {
+                row.insert("reportedBy", Json::Array(reporters.into_iter().map(Json::from).collect()));
+            }
+            attach_service_icon(&mut row, &id, &logo_bytes);
             entries.push(row.into());
         }
 
@@ -1342,6 +1357,111 @@ fn attach_service_icon(row: &mut Object, module: &str, logo_bytes: &impl Fn(&str
         row.insert("image", base64_encode(bytes));
         row.insert("template", template);
     }
+}
+
+type MergedService = (f64, Object, Vec<String>);
+
+fn service_richness(obj: &Object) -> usize {
+    let gauges = obj.get("gauges").and_then(Json::as_array).map_or(0, Vec::len);
+    let details = obj.get("details").and_then(Json::as_array).map_or(0, Vec::len);
+    gauges + details
+}
+
+fn merge_service_items(target: &mut HashMap<String, MergedService>, items: &[Json], at: f64, device_name: &str) {
+    for raw in items {
+        let Some(obj) = raw.as_object() else { continue };
+        let Some(id) = obj.get("id").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let entry = target.entry(id.to_string()).or_insert_with(|| (at, obj.clone(), Vec::new()));
+        if !device_name.is_empty() && !entry.2.iter().any(|n| n == device_name) {
+            entry.2.push(device_name.to_string());
+        }
+        let newer = at > entry.0 || ((at - entry.0).abs() < 1e-6 && service_richness(obj) > service_richness(&entry.1));
+        if newer {
+            entry.0 = at;
+            entry.1 = obj.clone();
+        }
+    }
+}
+
+fn ordered_service_items(mut map: HashMap<String, MergedService>) -> Vec<(String, MergedService)> {
+    let mut out = Vec::with_capacity(map.len());
+    for service in catalog::SERVICES {
+        if let Some(item) = map.remove(service.key) {
+            out.push((service.key.to_string(), item));
+        }
+    }
+    let mut rest: Vec<(String, MergedService)> = map.into_iter().collect();
+    rest.sort_by(|a, b| a.0.cmp(&b.0));
+    out.extend(rest);
+    out
+}
+
+fn normalize_detail_children(raw: Option<&Json>) -> Vec<Json> {
+    let Some(arr) = raw.and_then(Json::as_array) else { return Vec::new() };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr.iter().take(24) {
+        let Some(obj) = item.as_object() else { continue };
+        let Some(label) = obj.get("label").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let mut row = object! {
+            "label" => label,
+            "children" => Json::Array(normalize_detail_children(obj.get("children"))),
+        };
+        if let Some(value) = obj.get("value").and_then(Json::as_str).filter(|s| !s.is_empty()) {
+            row.insert("value", value);
+        }
+        if let Some(detail) = obj.get("detail").and_then(Json::as_str).filter(|s| !s.is_empty()) {
+            row.insert("detail", detail);
+        }
+        if let Some(level) = obj.get("usageLevel").and_then(Json::as_str) {
+            row.insert("usageLevel", level);
+        }
+        if let Some(light) = obj.get("statusLight").and_then(Json::as_str) {
+            row.insert("statusLight", light);
+        }
+        out.push(Json::Object(row));
+    }
+    out
+}
+
+fn hydrate_hub_gauges(raw: &[Json], logo_bytes: &impl Fn(&str) -> Option<&'static [u8]>) -> Vec<Json> {
+    let mut out = Vec::with_capacity(raw.len());
+    for g in raw.iter().take(8) {
+        let Some(obj) = g.as_object() else { continue };
+        let Some(label) = obj.get("label").and_then(Json::as_str) else { continue };
+        let Some(used) = obj.get("used").and_then(Json::number).filter(|v| v.is_finite()) else { continue };
+        let level = obj.get("level").and_then(Json::as_str).unwrap_or("normal");
+        let place = obj.get("place").and_then(Json::integer).unwrap_or(out.len() as i64);
+        let mut item = object! {
+            "label" => label,
+            "used" => used.clamp(0.0, 100.0),
+            "level" => level,
+            "place" => place,
+        };
+        if let Some(group) = obj.get("group").and_then(Json::as_str).filter(|s| !s.is_empty()) {
+            item.insert("group", group);
+            let files: &[(&str, bool)] = match group {
+                "Gemini" => &[("gemini.svg", false)],
+                "Claude 和 GPT" => &[("claude.svg", false), ("openai.svg", true)],
+                _ => &[],
+            };
+            let marks: Vec<Json> = files
+                .iter()
+                .filter_map(|(file, template)| {
+                    logo_bytes(file)
+                        .map(|bytes| object! { "image" => base64_encode(bytes), "template" => *template }.into())
+                })
+                .collect();
+            if !marks.is_empty() {
+                item.insert("marks", Json::Array(marks));
+            }
+        }
+        out.push(Json::Object(item));
+    }
+    out
 }
 
 fn model_accent(model: &str) -> Option<&'static str> {

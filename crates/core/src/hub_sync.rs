@@ -234,6 +234,164 @@ pub fn test_connection(cfg: &HubConfig) -> Result<(), String> {
 /// Extracts redacted API remaining balance / spend readings and subscription progress from already-built panel
 /// entries (ZERO keys, ZERO raw credentials, ZERO nested `render()` calls; `WID-1`, `WID-4`).
 pub fn extract_balances_and_subscriptions(entries: &[Json]) -> (Vec<Json>, Vec<Json>) {
+    extract_services(entries, false)
+}
+
+/// Extracts redacted API readings (including configured key-check APIs and per-key read-only details) and
+/// subscriptions (including window gauges and read-only reset/pace/reserve details) for Starmeter Hub.
+pub fn extract_hub_balances_and_subscriptions(entries: &[Json]) -> (Vec<Json>, Vec<Json>) {
+    extract_services(entries, true)
+}
+
+fn looks_like_secret(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("sk-")
+        || lower.contains("xai-")
+        || lower.contains("aiza")
+        || lower.contains("ghp_")
+        || lower.contains("bearer ")
+}
+
+fn looks_like_local_path(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with('/')
+        || trimmed.starts_with('~')
+        || trimmed.contains("/Library/")
+        || trimmed.contains("\\AppData\\")
+        || trimmed.ends_with(".key")
+        || trimmed.ends_with(".json")
+        || trimmed.starts_with("环境变量 ")
+}
+
+fn redact_email_tokens(text: &str) -> Option<String> {
+    if looks_like_secret(text) {
+        return None;
+    }
+    if !text.contains('@') {
+        return Some(text.to_string());
+    }
+    // Strip email-like segments while keeping surrounding labels/percentages when safe.
+    let kept: Vec<&str> =
+        text.split(" · ").map(str::trim).filter(|part| !part.is_empty() && !part.contains('@')).collect();
+    if kept.is_empty() { None } else { Some(kept.join(" · ")) }
+}
+
+fn sanitize_gauges(raw: &[Json]) -> Vec<Json> {
+    let mut out = Vec::new();
+    for g in raw.iter().take(8) {
+        let Some(obj) = g.as_object() else { continue };
+        let Some(label) = obj.get("label").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(used) = obj.get("used").and_then(Json::number).filter(|v| v.is_finite()) else {
+            continue;
+        };
+        let level = obj.get("level").and_then(Json::as_str).unwrap_or("normal");
+        let place = obj.get("place").and_then(Json::integer).unwrap_or(out.len() as i64);
+        let mut item = object! {
+            "label" => label,
+            "used" => used.clamp(0.0, 100.0),
+            "level" => level,
+            "place" => place,
+        };
+        if let Some(group) = obj.get("group").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            item.insert("group", group);
+        }
+        out.push(Json::Object(item));
+    }
+    out
+}
+
+fn sanitize_detail_rows(children: &[Json], depth: usize) -> Vec<Json> {
+    if depth >= 2 {
+        return Vec::new();
+    }
+    let limit = if depth == 0 { 24 } else { 12 };
+    let mut out = Vec::new();
+    for child in children {
+        if out.len() >= limit {
+            break;
+        }
+        let Some(obj) = child.as_object() else { continue };
+        if obj.get("separator").is_some_and(Json::is_truthy) {
+            continue;
+        }
+        let raw_label = obj.get("label").and_then(Json::as_str).unwrap_or("").trim();
+        if raw_label.is_empty() {
+            continue;
+        }
+        let raw_value = obj.get("value").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let raw_detail = obj.get("detail").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let has_action = obj.get("action").is_some_and(Json::is_truthy);
+        let has_href = obj.get("href").is_some_and(Json::is_truthy);
+        let verbatim = obj.get("verbatim").is_some_and(Json::is_truthy);
+        if verbatim {
+            continue;
+        }
+        if has_href {
+            continue;
+        }
+        if has_action {
+            // Preserve read-only status from "测试 Key" ("有效 · 12:00") and freshness labels, strip all interactive rows.
+            if raw_label == "测试 Key"
+                && let Some(val) = raw_value.filter(|v| *v != "未测试")
+                && let Some(safe_val) = redact_email_tokens(val)
+            {
+                out.push(object! { "label" => "Key 状态", "value" => safe_val }.into());
+            } else if (raw_label.starts_with("更新于")
+                || raw_label.starts_with("上次更新")
+                || raw_label.starts_with("刚刚更新"))
+                && let Some(safe_label) = redact_email_tokens(raw_label)
+            {
+                let mut row = object! { "label" => safe_label };
+                if let Some(val) = raw_value.and_then(redact_email_tokens) {
+                    row.insert("value", val);
+                }
+                out.push(Json::Object(row));
+            }
+            continue;
+        }
+        if raw_label == "来源" && raw_detail.is_some_and(looks_like_local_path) {
+            continue;
+        }
+        if looks_like_secret(raw_label)
+            || raw_value.is_some_and(looks_like_secret)
+            || raw_detail.is_some_and(looks_like_secret)
+        {
+            continue;
+        }
+        let Some(label) = redact_email_tokens(raw_label) else {
+            continue;
+        };
+        let value = raw_value.and_then(redact_email_tokens);
+        let detail = raw_detail.filter(|d| !looks_like_local_path(d)).and_then(redact_email_tokens);
+        let sub_children = obj
+            .get("children")
+            .and_then(Json::as_array)
+            .map(|arr| sanitize_detail_rows(arr, depth + 1))
+            .unwrap_or_default();
+        let mut row = object! { "label" => label };
+        if let Some(v) = value {
+            row.insert("value", v);
+        }
+        if let Some(d) = detail {
+            row.insert("detail", d);
+        }
+        if let Some(level) = obj.get("usageLevel").and_then(Json::as_str).filter(|l| *l != "normal") {
+            row.insert("usageLevel", level);
+        }
+        if let Some(light) = obj.get("statusLight").and_then(Json::as_str) {
+            row.insert("statusLight", light);
+        }
+        if !sub_children.is_empty() {
+            row.insert("children", Json::Array(sub_children));
+        }
+        out.push(Json::Object(row));
+    }
+    out
+}
+
+fn extract_services(entries: &[Json], include_configured_apis: bool) -> (Vec<Json>, Vec<Json>) {
     let mut balances = Vec::new();
     let mut subscriptions = Vec::new();
 
@@ -250,26 +408,46 @@ pub fn extract_balances_and_subscriptions(entries: &[Json]) -> (Vec<Json>, Vec<J
         let value = obj.get("value").and_then(Json::as_str).unwrap_or("").trim();
         let level = obj.get("usageLevel").and_then(Json::as_str).unwrap_or("normal");
         let share = obj.get("share").and_then(Json::number);
+        let share_level = obj.get("shareLevel").and_then(Json::as_str);
+        let detail = obj
+            .get("detail")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !looks_like_local_path(s))
+            .and_then(redact_email_tokens);
+        let details =
+            obj.get("children").and_then(Json::as_array).map(|arr| sanitize_detail_rows(arr, 0)).unwrap_or_default();
 
-        if value.is_empty()
-            || matches!(
-                value,
-                "未配置" | "待同步" | "无花费权限" | "打开 Antigravity 后显示" | "未发现 Antigravity" | "已标记"
-            )
-        {
+        if value.is_empty() || matches!(value, "未配置" | "待同步") {
             continue;
         }
-        if service.category == "API" && (value.starts_with("余额") || value.starts_with("本月已用")) {
-            balances.push(
-                object! {
-                    "id" => module,
-                    "label" => label,
-                    "value" => value,
-                    "level" => level,
-                }
-                .into(),
-            );
+        if service.category == "API" {
+            let is_balance_or_spend = value.starts_with("余额") || value.starts_with("本月已用");
+            let allowed = is_balance_or_spend || (include_configured_apis && !matches!(value, "已标记"));
+            if !allowed {
+                continue;
+            }
+            let Some(safe_value) = redact_email_tokens(value) else {
+                continue;
+            };
+            let mut item = object! {
+                "id" => module,
+                "label" => label,
+                "value" => safe_value,
+                "level" => level,
+            };
+            if let Some(d) = detail {
+                item.insert("detail", d);
+            }
+            if !details.is_empty() {
+                item.insert("details", Json::Array(details));
+            }
+            balances.push(Json::Object(item));
         } else if service.category == "订阅" {
+            if matches!(value, "无花费权限" | "打开 Antigravity 后显示" | "未发现 Antigravity" | "已标记")
+            {
+                continue;
+            }
             let pct = share.map(|s| (s * 100.0).clamp(0.0, 100.0)).or_else(|| parse_percent(value));
             // Privacy redaction (`DEV-6`): multi-account OpenCodex rows may contain account names or email
             // addresses ("已用 alice@example.com 76% · bob 20%"). Keep only the numeric percentage.
@@ -289,6 +467,21 @@ pub fn extract_balances_and_subscriptions(entries: &[Json]) -> (Vec<Json>, Vec<J
             if let Some(p) = pct {
                 item.insert("percent", p);
             }
+            if let Some(sl) = share_level {
+                item.insert("shareLevel", sl);
+            }
+            if let Some(d) = detail {
+                item.insert("detail", d);
+            }
+            if let Some(raw_gauges) = obj.get("gauges").and_then(Json::as_array) {
+                let gauges = sanitize_gauges(raw_gauges);
+                if !gauges.is_empty() {
+                    item.insert("gauges", Json::Array(gauges));
+                }
+            }
+            if !details.is_empty() {
+                item.insert("details", Json::Array(details));
+            }
             subscriptions.push(Json::Object(item));
         }
     }
@@ -298,7 +491,7 @@ pub fn extract_balances_and_subscriptions(entries: &[Json]) -> (Vec<Json>, Vec<J
 /// Convenience wrapper for background Hub uploads outside `panel_snapshot`.
 pub fn collect_balances_and_subscriptions(runtime: &Runtime) -> (Vec<Json>, Vec<Json>) {
     let entries = runtime.render(|| runtime.resource_panel_entries(&runtime.cached_data()));
-    extract_balances_and_subscriptions(&entries)
+    extract_hub_balances_and_subscriptions(&entries)
 }
 
 fn parse_percent(text: &str) -> Option<f64> {
@@ -637,5 +830,87 @@ mod tests {
         assert_eq!(reqs.len(), 1, "when cached ranges are already fresh, only one immediate upload is needed");
         assert!(reqs[0].0.starts_with("POST /api/v1/usage"));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn hub_service_extraction_preserves_gauges_and_redacts_secrets_paths_and_actions() {
+        let entries = vec![
+            object! {
+                "module" => "claude-subscription",
+                "label" => "Claude 订阅",
+                "value" => "本周已用 83%",
+                "usageLevel" => "warning",
+                "share" => 0.83,
+                "shareLevel" => "warning",
+                "gauges" => Json::Array(vec![
+                    object! { "label" => "5 小时", "used" => 18.0, "level" => "normal", "place" => 0 }.into(),
+                    object! { "label" => "本周", "used" => 83.0, "level" => "warning", "place" => 1 }.into(),
+                ]),
+                "children" => Json::Array(vec![
+                    object! { "label" => "5 小时", "value" => "已用 18%", "detail" => "重置于 18:00 · 比匀速少用 10%" }.into(),
+                    object! { "label" => "订阅月费…", "value" => "$20", "action" => Json::Array(vec!["set-price".into()]) }.into(),
+                    object! { "label" => "打开用量页面", "href" => "https://claude.ai" }.into(),
+                ]),
+            }
+            .into(),
+            object! {
+                "module" => "deepseek",
+                "label" => "DeepSeek API",
+                "value" => "余额 ¥223.30 (2)",
+                "usageLevel" => "normal",
+                "children" => Json::Array(vec![
+                    object! {
+                        "label" => "主账号",
+                        "value" => "余额 ¥180.00",
+                        "children" => Json::Array(vec![
+                            object! { "label" => "来源", "detail" => "/Users/alice/Library/Application Support/SwiftBarToken/keys/deepseek/1.key" }.into(),
+                            object! { "label" => "密钥", "value" => "sk-secret123456" }.into(),
+                            object! { "label" => "充值余额", "value" => "¥180.00" }.into(),
+                        ]),
+                    }
+                    .into(),
+                    object! { "label" => "备用", "value" => "余额 ¥43.30" }.into(),
+                    object! { "label" => "添加 Key…", "action" => Json::Array(vec!["add-api-key".into()]) }.into(),
+                ]),
+            }
+            .into(),
+            object! {
+                "module" => "chatgpt-api",
+                "label" => "ChatGPT API",
+                "value" => "Key 有效",
+                "children" => Json::Array(vec![
+                    object! {
+                        "label" => "默认",
+                        "value" => "Key 有效",
+                        "children" => Json::Array(vec![
+                            object! { "label" => "测试 Key", "value" => "有效 · 12:00", "action" => Json::Array(vec!["test-api-key".into()]) }.into(),
+                        ]),
+                    }
+                    .into(),
+                ]),
+            }
+            .into(),
+        ];
+
+        let (balances, subs) = extract_hub_balances_and_subscriptions(&entries);
+        assert_eq!(subs.len(), 1);
+        assert_eq!(subs[0].get("gauges").and_then(Json::as_array).map(Vec::len), Some(2));
+        let sub_details = subs[0].get("details").and_then(Json::as_array).expect("sub details");
+        assert_eq!(sub_details.len(), 1, "action and href rows must be stripped");
+        assert_eq!(sub_details[0].get("label").and_then(Json::as_str), Some("5 小时"));
+
+        assert_eq!(balances.len(), 2, "Hub includes both balance APIs and configured key-check APIs");
+        let ds_details = balances[0].get("details").and_then(Json::as_array).expect("deepseek key details");
+        assert_eq!(ds_details.len(), 2, "only the two named keys remain, add-api-key stripped");
+        let primary_children = ds_details[0].get("children").and_then(Json::as_array).expect("primary key sub-rows");
+        assert_eq!(primary_children.len(), 1, "local key path and sk- secret must be redacted");
+        assert_eq!(primary_children[0].get("label").and_then(Json::as_str), Some("充值余额"));
+
+        let gpt_children = balances[1].get("details").and_then(Json::as_array).unwrap()[0]
+            .get("children")
+            .and_then(Json::as_array)
+            .expect("chatgpt key sub-rows");
+        assert_eq!(gpt_children[0].get("label").and_then(Json::as_str), Some("Key 状态"));
+        assert_eq!(gpt_children[0].get("value").and_then(Json::as_str), Some("有效 · 12:00"));
     }
 }

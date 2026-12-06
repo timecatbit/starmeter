@@ -52,6 +52,8 @@
   const showHomeUsage = $derived(
     !!status && (machines.length > 0 || !!data?.providers.some((p) => p.available && p.tokens > 0)),
   );
+  /** Wait for initial snapshot on Hub Home so refresh paints Totals + Devices together without a `—` flash. */
+  const homeReady = $derived(!!status && (!!data || machines.length === 0 || reader.statsTrouble));
   const waiting: Dashboard = { date: '', dates: [], providers: [], rangeKey: '', rangeLabel: '', chartUnit: '', chartSpan: '', chartStatus: '' };
   const displayedRange = $derived(data?.rangeKey ?? range);
   const homeScopeLabel = $derived(machines.length > 1 ? t('含 {n} 台设备', { n: machines.length }) : undefined);
@@ -379,7 +381,7 @@
       <span>{t('统计加载失败，稍后自动重试')}</span>
     </div>
   {/if}
-  {#if !status}
+  {#if !status || (route === 'home' && !homeReady)}
     <div class="health unavailable" class:bad={reader.trouble} role="status">
       <i></i>{t(reader.trouble ? '连不上 Hub · 正在重试' : '正在获取最新数据…')}
     </div>
@@ -555,6 +557,7 @@
               canShare: false,
               showCollapsedBanner: !!status,
               onlanguage: lang,
+              onhome: () => goTab('home'),
             },
             top: !status || !!notice ? topBanner : undefined,
             headline: status ? liveHeadline : undefined,
@@ -576,6 +579,7 @@
                 canShare,
                 showCollapsedBanner: !!status,
                 onlanguage: lang,
+                onhome: () => goTab('home'),
               },
               top: !status || !!notice || !selected || showStatsTrouble ? topBanner : undefined,
               deviceHeader: status && selected ? deviceHeader : undefined,
@@ -600,14 +604,15 @@
                 canShare,
                 showCollapsedBanner: !!status,
                 onlanguage: lang,
+                onhome: () => goTab('home'),
               },
-              top: !status || !!notice || showStatsTrouble ? topBanner : undefined,
-              fleet,
+              top: !homeReady || !!notice || showStatsTrouble ? topBanner : undefined,
+              fleet: homeReady ? fleet : undefined,
               footer,
               route: stageRoute,
               restoreScroll,
               working: working > 0,
-              statistics: showHomeUsage && !!data,
+              statistics: homeReady && showHomeUsage && !!data,
               scopeLabel: homeScopeLabel,
               stale,
             }}
@@ -698,7 +703,9 @@
   }
   .health.bad { color: var(--warn); }
   .health.bad i { background: var(--warn); box-shadow: none; }
-  .hub :global(:focus-visible) { outline: 2px solid var(--star); outline-offset: 2px; }
+  .hub :global(:focus-visible:not([tabindex='-1'])) { outline: 2px solid var(--star); outline-offset: 2px; }
+  .hub :global([tabindex='-1']:focus),
+  .hub :global([tabindex='-1']:focus-visible) { outline: none; }
 
   .hub-notice {
     display: flex;

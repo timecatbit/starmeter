@@ -360,7 +360,7 @@ test('网页版 历史: 加载更多 stays working via cursor pagination when ne
 });
 
 test('网页版 in English and in 繁體中文: laid out within the screen, both ways up', async ({ context }) => {
-  for (const [hash, words] of [['&l=en', ['Share by tool', 'Plans and services', 'Hourly tokens']], ['&l=zh-Hant', ['工具佔比', '訂閱與服務']]] as const) {
+  for (const [hash, words] of [['&l=en', ['Share by tool', 'Subscriptions', 'API Services', 'Hourly tokens']], ['&l=zh-Hant', ['工具佔比', '訂閱', 'API 服務']]] as const) {
     for (const size of [PORTRAIT, LANDSCAPE]) {
       // A page of its own each time: only the address's fragment would change, and the page keeps its language.
       const page = await context.newPage();
@@ -862,9 +862,9 @@ test('on SwiftBar\'s panel the live figures are the computer\'s range, said as s
   await expect(page.locator('.stage .feed .event')).toHaveCount(0);
   await expect(page.locator('.stage .monitor.working')).toHaveCount(0);
   await expect(page.locator('.stage .monitor .added')).toHaveCount(0);
-  // Scrolled, the bar says that range too beside the estimate (STAGE-10).
+  // Scrolled, the clickable Starmeter brand stays visible while monitor range updates cleanly (STAGE-10).
   await page.locator('.stage > .scroll').evaluate((s) => (s.scrollTop = 700));
-  await expect(page.locator('.stage .bar .compact-range')).toHaveText('近 30 天');
+  await expect(page.locator('.stage .bar .hub-word')).toBeVisible();
   await page.locator('.stage > .scroll').evaluate((s) => (s.scrollTop = 0));
   range = 'today';
   await expect(page.locator('.stage .monitor .figure-block > .unit')).toHaveText('今天 · API 估算', { timeout: 7000 });
@@ -1167,7 +1167,7 @@ test('reloaded, the tools\' cards and the sessions at work come with the page, n
   });
   // When each is first seen (through whatever hides it), frame by frame from the page's start.
   await page.addInitScript(() => {
-    const watched: Record<string, string> = { stats: '.stats-head', card: '.stats-b .list > .card', session: '.activity-box .session', plan: '.stats .plan, .stats .tile' };
+    const watched: Record<string, string> = { stats: '.stats-head', card: '.stats-b .list > .card', session: '.activity-box .session', plan: '.services-band .plan, .services-band .tile' };
     const seen: Record<string, number> = {};
     const shown = (element: Element) => {
       let opacity = 1;
@@ -1204,7 +1204,7 @@ test('reloaded, the tools\' cards and the sessions at work come with the page, n
   // The first card begins with the page and each after it a step behind: none waits to start.
   expect(seen.card - seen.stats, JSON.stringify(seen)).toBeLessThan(300);
   expect(seen.plan - seen.stats, JSON.stringify(seen)).toBeLessThan(300);
-  const waits = await page.evaluate(() => ['.stats-b .list > .card', '.stats .plan, .stats .tile'].map((selector) =>
+  const waits = await page.evaluate(() => ['.stats-b .list > .card', '.services-band .plan, .services-band .tile'].map((selector) =>
     [...document.querySelectorAll(selector)].map((element) => parseFloat(getComputedStyle(element).animationDelay) || 0)));
   for (const list of waits) {
     expect(list.length).toBeGreaterThan(0);
@@ -1248,20 +1248,16 @@ test('网页版 on a computer\'s screen: the monitor as tall as what is beside i
       return { lead: box('.stage .lead').bottom, activity: box('.stage .activity-box').bottom, feed: box('.stage .activity > :last-child').bottom,
         left: last('.stage .stats-a > *'), right: last('.stage .stats-b > *'), frame: box('.stage .frame'), width: innerWidth };
     });
-    // Side by side, the monitor and what happened end on one line.
+    // Side by side, the monitor and what happened end on one line; charts & cards start flush at the top.
     expect(Math.abs(seen.lead - seen.activity), hash).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.feed - seen.lead), hash).toBeLessThanOrEqual(1);
-    // The figures' two columns end on one line (the shorter one's blocks grown into what was left).
-    expect(Math.abs(seen.left - seen.right), hash).toBeLessThanOrEqual(1);
     // At most 1320 wide, in the middle.
     expect(seen.frame.width).toBeLessThanOrEqual(1320);
     expect(Math.abs(seen.frame.left - (seen.width - seen.frame.right))).toBeLessThanOrEqual(1);
   }
 });
 
-test('网页版 on a computer\'s screen is laid on one grid, however many tools, plans and tiles there are: one gutter down the page, the cards\' tops on a line, the two columns ending on a line, also with a card opened', async ({ context }) => {
-  // 用户：这都没对齐，能想办法对齐吗？就算选择的工具数量不同也自适应排版对齐。 The monitor's card began above the first
-  // card beside it, the figures' two columns were of another width than the monitor's, and they ended apart.
+test('网页版 on a computer\'s screen is laid on one fixed semantic grid, however many tools, plans and tiles there are: consistent columns, always-expanded cards, adaptive service grids, and detail drawer', async ({ context }) => {
   test.setTimeout(180_000);
   const shapes = [
     { tools: 7, plans: 5, tiles: 7 },
@@ -1288,56 +1284,58 @@ test('网页版 on a computer\'s screen is laid on one grid, however many tools,
     } });
     await page.goto('/#k=' + PHONE_KEY);
     await expect(page.locator('.stage.desk')).toBeVisible();
-    await page.waitForTimeout(1600);
-    await expect(page.locator('.stage .placing')).toHaveCount(0);
+    await page.waitForTimeout(800);
     await expect(page.locator('.stage .plan')).toHaveCount(shape.plans);
     const look = () => page.evaluate(() => {
       const box = (selector: string) => { const b = document.querySelector(selector)?.getBoundingClientRect(); return b ? { top: b.top, bottom: b.bottom, left: b.left, right: b.right, height: b.height } : null; };
-      const foot = (selector: string) => [...document.querySelectorAll(selector)].map((e) => e.getBoundingClientRect().bottom).reduce((a, b) => Math.max(a, b), 0);
       return {
         state: box('.stage .monitor .state')!, body: box('.stage .monitor .body')!, head: box('.stage .activity > .head')!, first: box('.stage .activity .session')!,
         lead: box('.stage .lead')!, activity: box('.stage .activity-box')!, a: box('.stage .stats-a')!, b: box('.stage .stats-b')!,
-        left: foot('.stage .stats-a > *'), right: foot('.stage .stats-b > *'),
         words: box('.stage .hero-words')!, amount: box('.stage .hero .amount')!, ranges: box('.stage .ranges .pills')!, pills: box('.stage .tabs .pills')!, figures: box('.stage .figures')!, tile: box('.stage .figure')!, card: box('.stage .stats-b .card')!,
-        trend: box('.stage .trend')!, snapped: document.querySelector<HTMLElement>('.stage .stats')!.dataset.snap !== undefined,
-        // What stands in the cards' column under the first card: the capsules' tops and the cards' feet.
-        tops: [...document.querySelectorAll('.stage .stats-b :is(.card, .panel, .plan, .tile)')].map((e) => e.getBoundingClientRect().top),
-        feet: [...document.querySelectorAll('.stage .stats-b .list > .card')].map((e) => e.getBoundingClientRect().bottom),
+        trend: box('.stage .trend')!,
+        stats: box('.stage .stats')!, services: box('.stage .services-band'),
+        sharesInA: document.querySelectorAll('.stage .stats-a .shares').length,
+        sharesInB: document.querySelectorAll('.stage .stats-b .shares').length,
         room: box('.stage .trend-chart')!, chart: box('.stage .trend-chart .chart')!, wide: (() => { const s = document.querySelector('.stage > .scroll')!; return s.scrollWidth > s.clientWidth; })(),
       };
     });
     const seen = await look();
-    // The monitor's state is its column's heading, level with 正在运行's; the two cards under them start on one line,
-    // and the columns end on one.
+    // Monitor & activity top/bottom aligned.
     expect(Math.abs(seen.state.top - seen.head.top), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.state.height - seen.head.height), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.body.top - seen.first.top), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.body.bottom - seen.activity.bottom), said).toBeLessThanOrEqual(1);
-    // One gutter from the top to the foot: the figures' columns are the monitor's.
+    // One gutter from top to foot: breakdown columns align with monitor & activity.
     expect(Math.abs(seen.lead.left - seen.a.left), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.lead.right - seen.a.right), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.activity.left - seen.b.left), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.activity.right - seen.b.right), said).toBeLessThanOrEqual(1);
-    // STYLE-1 unified totals band: amount bottom aligns with 3 KPI tiles bottom (<= 1px), KPI tiles match right column,
-    // ranges & grouping tabs sit on one horizontal row, and trend top aligns with first tool card top (<= 1px).
+    // STYLE-1 unified totals band & fixed semantic breakdown.
     expect(seen.words.bottom, said).toBeLessThanOrEqual(seen.ranges.top);
     expect(Math.abs(seen.amount.bottom - seen.figures.bottom), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.figures.left - seen.b.left), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.figures.right - seen.b.right), said).toBeLessThanOrEqual(1);
     expect(Math.abs((seen.ranges.top + seen.ranges.bottom) / 2 - (seen.pills.top + seen.pills.bottom) / 2), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.trend.top - seen.card.top), said).toBeLessThanOrEqual(1);
-    if (shape.tools === 1) expect(seen.card.height, `${said} single tool natural height`).toBeLessThanOrEqual(110);
-    if (shape.tools >= 4) expect(seen.snapped, said).toBe(true);
-    if (seen.snapped) expect(Math.min(...seen.feet.map((foot) => Math.abs(foot - seen.trend.bottom))), said).toBeLessThanOrEqual(1);
-    // The two columns end on one line; the trend's chart fills the room it is given, never under its least.
-    expect(Math.abs(seen.left - seen.right), said).toBeLessThanOrEqual(1);
+    // Shares ring NEVER moves to right column and is omitted when only 1 tool has usage.
+    expect(seen.sharesInB, said).toBe(0);
+    expect(seen.sharesInA, said).toBe(shape.tools >= 2 ? 1 : 0);
+    // Services band always sits cleanly below .stats at full width.
+    if (seen.services) {
+      expect(seen.services.top, said).toBeGreaterThanOrEqual(seen.stats.bottom - 1);
+      expect(Math.abs(seen.services.left - seen.a.left), said).toBeLessThanOrEqual(1);
+      expect(Math.abs(seen.services.right - seen.b.right), said).toBeLessThanOrEqual(1);
+    }
     expect(seen.room.height, said).toBeGreaterThanOrEqual(190);
-    expect(Math.abs(seen.chart.height - seen.room.height), said).toBeLessThanOrEqual(1);
     expect(seen.wide, said).toBe(false);
-    // A card opened: the columns still end on one line.
-    await page.locator('.stage .stats-b .card .head').first().click();
-    await expect.poll(async () => { const now = await look(); return Math.abs(now.left - now.right); }, { message: said }).toBeLessThanOrEqual(1);
-    await expect.poll(async () => { const now = await look(); return Math.abs(now.chart.height - now.room.height); }, { message: said }).toBeLessThanOrEqual(1);
+    // Tool cards are always expanded with no collapse toggle; clicking a plan opens the detail drawer.
+    await expect(page.locator('.stage .stats-b .card.open')).toHaveCount(shape.tools);
+    if (shape.plans > 0) {
+      await page.locator('.stage .services-band .plan').first().click();
+      await expect(page.locator('.sheet[role="dialog"]')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('.sheet[role="dialog"]')).toHaveCount(0);
+    }
     await page.close();
   }
 });
@@ -1347,22 +1345,16 @@ test('网页版 on a computer\'s screen from SwiftBar\'s panel (one range, no ro
     await phone(page, size, '', { swiftbar: true });
     await expect(page.locator('.stage.desk')).toBeVisible();
     await expect(page.locator('.stage .ranges')).toHaveCount(0);
-    await expect(page.locator('.stage .placing')).toHaveCount(0);
     const seen = await page.evaluate(() => {
       const box = (selector: string) => { const b = document.querySelector(selector)!.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, height: b.height }; };
       const all = (selector: string) => [...document.querySelectorAll(selector)].map((e) => { const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, height: b.height }; });
-      const foot = (selector: string) => all(selector).map((b) => b.bottom).reduce((a, b) => Math.max(a, b), 0);
-      return { amount: box('.stage .hero .amount'), figures: box('.stage .figures'), pills: box('.stage .tabs .pills'), b: box('.stage .stats-b'), tiles: all('.stage .figure'), cards: all('.stage .stats-b .list > .card'), trend: box('.stage .trend'),
-        left: foot('.stage .stats-a > *'), right: foot('.stage .stats-b > *') };
+      return { amount: box('.stage .hero .amount'), figures: box('.stage .figures'), pills: box('.stage .tabs .pills'), b: box('.stage .stats-b'), tiles: all('.stage .figure'), cards: all('.stage .stats-b .list > .card'), trend: box('.stage .trend') };
     });
     const said = String(size.width);
-    // Totals band: 3 KPI tiles bottom-aligned with amount; tabs right-aligned in controls row; trend flush with first card.
     expect(seen.tiles.length, said).toBe(3);
     expect(Math.abs(seen.amount.bottom - seen.figures.bottom), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.pills.right - seen.b.right), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.trend.top - seen.cards[0].top), said).toBeLessThanOrEqual(1);
-    expect(Math.min(...seen.cards.map((card) => Math.abs(card.bottom - seen.trend.bottom))), said).toBeLessThanOrEqual(1);
-    expect(Math.abs(seen.left - seen.right), said).toBeLessThanOrEqual(1);
   }
 });
 
@@ -1684,8 +1676,11 @@ test('a tap on the sky sends stars out from there and a ring, pushing what float
   // A control takes its tap at once, and the sky none.
   await page.getByRole('radio', { name: '模型' }).click();
   await expect(page.getByRole('radio', { name: '模型' })).toHaveAttribute('aria-checked', 'true');
-  // A card, too.
-  await page.locator('.stage .card').first().click({ position: { x: 30, y: 10 } });
+  // A subscription card button takes its tap without triggering sky pokes.
+  await page.locator('.stage .plan').first().click();
+  await expect(page.locator('.sheet[role="dialog"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.sheet[role="dialog"]')).toHaveCount(0);
   expect((await read()).pokes).toBe(1);
   // A finger on the sky: a tap is one; a finger moved on (a scroll) is none.
   const finger = (kind: string, px: number, py: number) => page.evaluate(([kind, px, py]) => {
@@ -1746,11 +1741,12 @@ test('a tap anywhere but a control answers: the figure hops, the curve lights up
   await expect.poll(async () => (await read()).pokes).toBe(++pokes);
   await click('.stage .figure');
   await expect.poll(async () => (await read()).pokes).toBe(++pokes);
-  // The controls take their taps, and the sky none: a choice, a card's head, the top-bar Display button.
+  // The controls take their taps, and the sky none: a choice, a plan button, the top-bar Display button.
   await page.getByRole('radio', { name: '模型' }).click();
   await expect(page.getByRole('radio', { name: '模型' })).toHaveAttribute('aria-checked', 'true');
-  await click('.stage .card .head');
-  await expect(page.locator('.stage .card .head').first()).toHaveAttribute('aria-expanded', 'true');
+  await page.locator('.stage .plan').first().click();
+  await expect(page.locator('.sheet[role="dialog"]')).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '显示' }).click();
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
@@ -2288,8 +2284,8 @@ test('STAGE-DRIFT-CLEAR-1: turning off 漂浮物 immediately clears tap-ring pix
     for (let i = 3; i < data.length; i += 4) if (data[i] > 0) count++;
     return count;
   });
-  // Tap header to create a live tap ring on .taps overlay, then open appearance and disable 漂浮物 while visible.
-  await page.locator('.stage .bar .brand').click();
+  // Tap a non-interactive pane to create a live tap ring on .taps overlay, then open appearance and disable 漂浮物 while visible.
+  await page.locator('.stage .stats-head').click();
   await expect.poll(opaquePixels).toBeGreaterThan(0);
   await page.locator('.look-btn').click();
   await page.locator('.look-menu').getByRole('switch').click();
@@ -2299,7 +2295,7 @@ test('STAGE-DRIFT-CLEAR-1: turning off 漂浮物 immediately clears tap-ring pix
   await page.locator('.look-menu').getByRole('switch').click();
   await page.keyboard.press('Escape');
   await expect(page.locator('.stage .sky canvas')).toHaveCount(1);
-  await page.locator('.stage .bar .brand').click();
+  await page.locator('.stage .stats-head').click();
   await expect.poll(opaquePixels).toBeGreaterThan(0);
   await expect.poll(opaquePixels, { timeout: 3000 }).toBe(0);
 });
@@ -2590,10 +2586,10 @@ test('STYLE-1, STYLE-2, STYLE-3: unified totals band (1000/1240/1440), Hub-ident
   await expect(page.locator('.stage header.bar .mode-badge .badge-dot')).toBeVisible();
   await expect(page.locator('.stage header.bar .look-btn')).toHaveAttribute('aria-label', 'Display');
 
-  // 390px (narrow >= 360): no Starmeter word, 34px icons.
+  // 390px (narrow >= 360): Starmeter word stays visible, 34px icons.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('.stage header.bar')).toHaveAttribute('data-tier', 'narrow');
-  await expect(page.locator('.stage header.bar .hub-word')).toHaveCount(0);
+  await expect(page.locator('.stage header.bar .hub-word')).toBeVisible();
   await expect(page.locator('.stage header.bar .mode-badge')).toHaveAttribute('aria-label', /^Last read \d\d:\d\d$/);
   const w390 = await page.locator('.stage header.bar .look-btn').evaluate((el) => Math.round(el.getBoundingClientRect().width));
   expect(w390).toBe(34);

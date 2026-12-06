@@ -109,7 +109,7 @@ button {
   margin: 0;
   text-align: inherit;
 }
-button:focus, button:focus-visible { outline: none; }
+button:focus, button:focus-visible, [tabindex='-1']:focus, [tabindex='-1']:focus-visible { outline: none; }
 /* A focus ring only while the keyboard moves through the panel (Tab); a click, Esc or the window coming back never
    leaves one on a button. */
 :root.keyboard button:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: -2px; }

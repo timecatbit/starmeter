@@ -479,15 +479,38 @@ export class HubReader {
     const poll = async () => {
       let delay = watch ? 2000 : 5000;
       try {
-        const value = await readStatus(watch, first && fresh, this.cursor, watchDevice, abort.signal);
+        const isFirst = first;
+        const justOpened = isFirst && fresh;
+        // On initial open of a stats route without a cached snapshot, fetch status and snapshot in parallel so the
+        // page paints complete figures in a single tick instead of flashing an empty device table with `—`.
+        const parallelSnap = isFirst && wantStats && !this.snapshot
+          ? (loading = true, readSnapshot(range, group, statsDevice, abort.signal).then(
+              (value) => ({ ok: true as const, value }),
+              (error) => ({ ok: false as const, error }),
+            ).finally(() => { loading = false; }))
+          : null;
+        const value = await readStatus(watch, justOpened, this.cursor, watchDevice, abort.signal);
+        if (abort.signal.aborted) return;
+        const initialSnap = parallelSnap ? await parallelSnap : null;
         if (abort.signal.aborted) return;
         const receivedAt = Date.now();
-        const justOpened = first && fresh;
         first = false;
         failures = 0;
         this.trouble = false;
         this.auth = null;
         const initial = this.status?.now ?? value.now;
+        const stamp = [statsRoute, value.usageVersion, Math.floor(value.now / 3600)].join('/');
+        if (initialSnap) {
+          if (initialSnap.ok) {
+            this.snapshot = initialSnap.value;
+            this.lastSnapshots.set(statsRoute, initialSnap.value);
+            this.rangeOptions = initialSnap.value.rangeOptions ?? [];
+            this.snapshotKey = stamp;
+            this.statsTrouble = false;
+          } else if (!denied(initialSnap.error)) {
+            this.statsTrouble = true;
+          }
+        }
         this.status = value;
         // Poll faster while waiting for a freshly connected device or its initial usage upload to land.
         if (!watch && (value.devices.length === 0 || value.devices.some((d) => d.online && d.lastUsage <= 0))) {
@@ -515,8 +538,7 @@ export class HubReader {
           this.ingestLive(value, route, watchDevice, receivedAt, reset, wasInitialReplay || reset);
         }
 
-        const stamp = [statsRoute, value.usageVersion, Math.floor(value.now / 3600)].join('/');
-        if (wantStats && !loading && (!this.snapshot || stamp !== this.snapshotKey || justOpened)) {
+        if (!initialSnap && wantStats && !loading && (!this.snapshot || stamp !== this.snapshotKey || justOpened)) {
           void statistics(stamp);
         }
       } catch (e) {
