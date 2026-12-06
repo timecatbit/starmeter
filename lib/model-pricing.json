@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "c415dd4da37a7f1121d58081a9f6f36ec0be2e1d",
-  "committedAt": "2026-12-04T03:28:40Z",
+  "commit": "59e1eb55ad9961dd9c9c634fd99d8eefe87978a2",
+  "committedAt": "2026-12-05T13:06:45Z",
   "license": "MIT"
  },
  "models": {
@@ -1512,6 +1512,12 @@
    "cacheRead": 0.1625,
    "cacheWrite": 0.365625
   },
+  "qwen-4-35b-a3b": {
+   "input": 0.04,
+   "output": 0.3,
+   "cacheRead": 0.004,
+   "cacheWrite": 0.05
+  },
   "qwen-4-max": {
    "input": 1.875,
    "output": 5.625,
@@ -2209,6 +2215,12 @@
    "output": 0.3,
    "cacheRead": 0.0075,
    "cacheWrite": 0.09375
+  },
+  "qwen4-35b-a3b": {
+   "input": 0.06,
+   "output": 0.36,
+   "cacheRead": 0.003,
+   "cacheWrite": 0.075
   },
   "qwen4-max": {
    "input": 1.5,
