@@ -180,6 +180,7 @@ export class HubReader {
   private skew = 0;
   private hasSkew = false;
   private lastOutput = new Map<string, number>();
+  private lastDeviceTools = new Map<string, Record<string, number>>();
   private prevWorking = new Map<string, boolean>();
   private prevTools = new Set<string>();
   private sawPerTool = false;
@@ -195,6 +196,7 @@ export class HubReader {
     this.landings = [];
     this.runningStarted.clear();
     this.lastOutput.clear();
+    this.lastDeviceTools.clear();
     this.prevWorking.clear();
     this.prevTools.clear();
     this.sawPerTool = false;
@@ -235,15 +237,38 @@ export class HubReader {
       for (const pt of incoming) {
         const dev = byId.get(pt.device);
         if (dev && (dev.live === 'unsupported' || dev.live === 'off')) continue;
-        if (pt.output == null) continue;
+        const toolEntries = pt.outputs ? Object.entries(pt.outputs) : [];
+        if (pt.output == null && toolEntries.length === 0) continue;
         const at = this.toBrowserMs(pt.t);
         const prev = this.lastOutput.get(pt.device);
-        if (prev !== undefined && pt.output > prev + 0.5) {
-          landedIds.add(pt.device);
-          if (!replay) newLandings.push({ id: pt.device, tokens: pt.output - prev, at });
+        let effOutput = pt.output ?? 0;
+        if (toolEntries.length > 0) {
+          const prevTools = this.lastDeviceTools.get(pt.device);
+          const curTools: Record<string, number> = Object.fromEntries(toolEntries);
+          if (prevTools && prev !== undefined) {
+            // R13-2: only compare tools present in both readings so a newly enabled tool doesn't add its whole day total.
+            let sharedCount = 0;
+            let sharedDecreased = 0;
+            let delta = 0;
+            for (const [toolId, val] of toolEntries) {
+              if (Object.hasOwn(prevTools, toolId)) {
+                sharedCount++;
+                if (val < prevTools[toolId] - 0.5) sharedDecreased++;
+                else if (val > prevTools[toolId]) delta += val - prevTools[toolId];
+              }
+            }
+            effOutput = sharedCount > 0 && sharedDecreased === sharedCount ? (pt.output ?? 0) : prev + delta;
+          } else {
+            effOutput = pt.output ?? toolEntries.reduce((s, [, v]) => s + v, 0);
+          }
+          this.lastDeviceTools.set(pt.device, curTools);
         }
-        this.lastOutput.set(pt.device, pt.output);
-        this.feed.addParts(at, new Map<string, Part>([[pt.device, { tokens: pt.output, output: pt.output, cost: 0 }]]), {
+        if (prev !== undefined && effOutput > prev + 0.5) {
+          landedIds.add(pt.device);
+          if (!replay) newLandings.push({ id: pt.device, tokens: effOutput - prev, at });
+        }
+        this.lastOutput.set(pt.device, effOutput);
+        this.feed.addParts(at, new Map<string, Part>([[pt.device, { tokens: effOutput, output: effOutput, cost: 0 }]]), {
           perSource: true,
         });
       }

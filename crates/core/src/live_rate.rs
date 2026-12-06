@@ -102,25 +102,6 @@ impl RateWindow {
             return self.snapshot(now);
         }
 
-        // Cumulative drop on any tool (logs pruned/rotated): restart baseline and report 0 for this tick.
-        let prev_sum: i64 = self.tools.values().map(|t| t.last_total).sum();
-        let cur_sum: i64 = tool_outputs.values().copied().filter(|&v| v > 0).sum();
-        let mut decreased = cur_sum < prev_sum;
-        if !decreased {
-            for (tool, track) in &self.tools {
-                let cur_v = tool_outputs.get(tool).copied().unwrap_or(0).max(0);
-                if cur_v < track.last_total {
-                    decreased = true;
-                    break;
-                }
-            }
-        }
-        if decreased {
-            self.tools.clear();
-            self.reset_baseline(now, tool_outputs);
-            return self.snapshot(now);
-        }
-
         let dt = now - prev_read;
         if dt >= 0.5 {
             self.interval_secs = dt.clamp(1.0, 60.0);
@@ -128,11 +109,29 @@ impl RateWindow {
         let hold = self.hold_secs();
         let min_span = (self.interval_secs * 0.75).max(1.0);
 
+        // R13-2: disappearing tools only remove themselves without resetting sibling tools.
+        self.tools.retain(|tool, _| tool_outputs.contains_key(tool));
+
         for (tool, raw_v) in tool_outputs {
             let cur_v = raw_v.max(0);
-            let track = self.tools.entry(tool.clone()).or_default();
+            // R13-2: a tool appearing for the first time after baseline establishes its own baseline with 0 delta.
+            let Some(track) = self.tools.get_mut(&tool) else {
+                self.tools.insert(
+                    tool,
+                    ToolTrack { last_total: cur_v, last_output_at: None, last_delta: 0.0, holds: Vec::new() },
+                );
+                continue;
+            };
             track.holds.retain(|&(_, exp)| now < exp);
-            let delta = (cur_v - track.last_total).max(0);
+            if cur_v < track.last_total {
+                // Log file pruned/rotated for this tool: restart only this tool's baseline.
+                track.last_total = cur_v;
+                track.last_output_at = None;
+                track.last_delta = 0.0;
+                track.holds.clear();
+                continue;
+            }
+            let delta = cur_v - track.last_total;
             track.last_total = cur_v;
             if delta > 0 {
                 self.last_increase.insert(tool, now);
@@ -358,5 +357,26 @@ mod tests {
         win60.record(60.0, "2026-12-06", tools(&[("claude", 2_000)]));
         let s60 = win60.record(120.0, "2026-12-06", tools(&[("claude", 6_000)]));
         assert!(s60.output_rate > 0.0 && s60.output_rate <= round1(4_000.0 / 121.5) + 25.0, "got {}", s60.output_rate);
+    }
+
+    #[test]
+    fn tool_appearing_or_disappearing_mid_day_does_not_spike_or_zero_siblings() {
+        // R13-2: {claude: 1000} -> {claude: 1000, cursor: 50000} must NOT treat cursor's 50,000 as a live burst.
+        let mut win = RateWindow::new();
+        win.record(0.0, "2026-12-06", tools(&[("claude", 1_000)]));
+        let added = win.record(2.0, "2026-12-06", tools(&[("claude", 1_000), ("cursor", 50_000)]));
+        assert_eq!(added.output_rate, 0.0);
+        assert!(added.recent_tools.is_empty(), "new tool baseline must not mark recent activity");
+
+        // Subsequent real increase on both tools works normally.
+        win.record(4.0, "2026-12-06", tools(&[("claude", 1_200), ("cursor", 50_200)]));
+        let steady = win.record(6.0, "2026-12-06", tools(&[("claude", 1_400), ("cursor", 50_400)]));
+        assert_eq!(steady.tool_rates.get("claude"), Some(&100.0));
+        assert_eq!(steady.tool_rates.get("cursor"), Some(&100.0));
+
+        // Disappearing tool only removes itself without zeroing claude's ongoing stream.
+        let dropped = win.record(8.0, "2026-12-06", tools(&[("claude", 1_600)]));
+        assert_eq!(dropped.tool_rates.get("claude"), Some(&100.0));
+        assert!(!dropped.tool_rates.contains_key("cursor"));
     }
 }
