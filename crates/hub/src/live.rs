@@ -648,11 +648,8 @@ impl LiveState {
                 dev.last_db_write = now;
             }
 
-            let sample_ts = if sample_output.is_some() && dev.today_sample_at > 0.0 {
-                Some(dev.today_sample_at)
-            } else {
-                None
-            };
+            let sample_ts =
+                if sample_output.is_some() && dev.today_sample_at > 0.0 { Some(dev.today_sample_at) } else { None };
             let sample_coarse = !was_live_confirmed;
 
             (
@@ -1204,11 +1201,7 @@ mod tests {
         live.on_heartbeat(packet("dev-1", t0 + 45.0, 5_500), t0 + 45.0);
 
         let st = live.status(true, false, None, None, false, false, t0 + 45.5);
-        let pts = st
-            .get("samples")
-            .and_then(|s| s.get("points"))
-            .and_then(Json::as_array)
-            .expect("samples.points");
+        let pts = st.get("samples").and_then(|s| s.get("points")).and_then(Json::as_array).expect("samples.points");
         assert_eq!(pts.len(), 5);
         assert_eq!(pts[0].get("sampleAt").and_then(Json::number), Some(t0));
         assert_eq!(pts[0].get("coarse").and_then(Json::as_bool), Some(true));

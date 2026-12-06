@@ -443,7 +443,11 @@ mod tests {
         let mut run2 = RateWindow::new();
         run2.seed_baseline(day, at, outputs);
         let snap = run2.record(130.0, "2026-12-06", tools(&[("magpie", 2_230)]));
-        assert!(snap.output_rate > 0.0, "expected positive rate across one-shot SwiftBar runs, got {}", snap.output_rate);
+        assert!(
+            snap.output_rate > 0.0,
+            "expected positive rate across one-shot SwiftBar runs, got {}",
+            snap.output_rate
+        );
         assert_eq!(snap.recent_tools, vec!["magpie"]);
     }
 }

@@ -295,7 +295,6 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
 }
 
 impl Engine {
-
     /// First launch: choose the modules found on this machine, as 5.x's first run did.
     pub fn prepare(&self) {
         let runtime = self.runtime();
