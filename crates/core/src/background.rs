@@ -799,8 +799,16 @@ impl Runtime {
         }
         self.with_lock("range-refresh.lock", false, || {
             self.range_usage_local(Some(&self.selected_range()), Some(0.0));
-            let _ =
-                crate::history::sync_and_archive(Path::new(&self.state_dir), Path::new(&self.cache_dir), now(), false);
+            // The history's first fill after an update reads every index from the start, seconds during which the live
+            // figures stood still: the background refresh does it, and the live tick only keeps it up (UX-33).
+            if !crate::history::needs_backfill(Path::new(&self.state_dir)) {
+                let _ = crate::history::sync_and_archive(
+                    Path::new(&self.state_dir),
+                    Path::new(&self.cache_dir),
+                    now(),
+                    false,
+                );
+            }
         })
         .is_some()
     }

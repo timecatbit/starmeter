@@ -329,6 +329,28 @@ fn stable_magpie_id(
     format!("magpie:{}", crate::claude_usage::hex(&digest))
 }
 
+/// Whether the history has still to be filled from the start (a new sync version, or none yet): seconds of reading
+/// every index, which the background refresh does rather than a pinned panel's live tick (UX-33). Once filled it stays
+/// filled for the process, so the live tick doesn't open the database to ask again.
+pub fn needs_backfill(state_dir: &Path) -> bool {
+    static FILLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if FILLED.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let path = db_path(state_dir);
+    let filled = path.is_file()
+        && Database::open(&path, 1.0, Mode::ReadOnly)
+            .ok()
+            .and_then(|db| db.first("SELECT value FROM meta WHERE key='sync_version'", &[]).ok().flatten())
+            .and_then(|row| database::text(&row[0]).map(String::from))
+            .as_deref()
+            == Some(HISTORY_SYNC_VERSION);
+    if filled {
+        FILLED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    !filled
+}
+
 /// Syncs new requests from all local SQLite source indexes into `history-archive.sqlite3`, and periodically moves rows
 /// older than 30 days into `archived_requests` (still fully queryable).
 pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: bool) -> Fallible<()> {
