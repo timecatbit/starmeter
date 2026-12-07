@@ -67,14 +67,15 @@ export async function cutWords(page: Page, root = '.stage'): Promise<string[]> {
     const scrollers = all.filter((e) => /auto|scroll/.test(css(e).overflowY) && e.scrollHeight > e.clientHeight + 1);
     const sideways = all.filter((e) => /auto|scroll/.test(css(e).overflowX) && e.scrollWidth > e.clientWidth + 1);
     const seenHeight = () => window.visualViewport?.height ?? innerHeight;
-    /** What a scrolling ancestor shows of a piece: its box, under its sticky bar (unless the piece is on the bar), above
-     *  what the browser covers. */
-    const seenOf = (scroller: Element, piece: Piece) => {
+    /** What a scrolling ancestor shows of a piece: its box, under any sticky bar that horizontally overlaps the piece
+     *  (unless the piece is on the bar), above what the browser covers (`R14-15`). */
+    const seenOf = (scroller: Element, piece: Piece, rect: DOMRect = piece.element.getBoundingClientRect()) => {
       const box = scroller.getBoundingClientRect();
       let from = Math.max(box.top + scroller.clientTop, 0);
       for (const stuck of scroller.querySelectorAll('*')) {
         if (css(stuck).position !== 'sticky' || stuck.contains(piece.element)) continue;
         const b = stuck.getBoundingClientRect();
+        if (b.right <= rect.left + E || b.left >= rect.right - E) continue;
         if (b.top <= from + 1 && b.bottom > from) from = b.bottom;
       }
       return { from, to: Math.min(box.top + scroller.clientTop + scroller.clientHeight, seenHeight()) };
@@ -101,7 +102,7 @@ export async function cutWords(page: Page, root = '.stage'): Promise<string[]> {
           const style = css(a), box = a.getBoundingClientRect();
           const left = box.left + a.clientLeft, right = left + a.clientWidth, upper = box.top + a.clientTop, lower = upper + a.clientHeight;
           if (/auto|scroll/.test(style.overflowY) && a.scrollHeight > a.clientHeight + 1) {
-            const { from, to } = seenOf(a, piece);
+            const { from, to } = seenOf(a, piece, r);
             if (r.top < from - E || r.bottom > to + E) return;
           } else if (/hidden|clip/.test(style.overflowY)) {
             if (r.bottom <= upper + E || r.top >= lower - E) { hidden.add(piece); return; }
