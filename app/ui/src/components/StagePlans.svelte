@@ -52,12 +52,20 @@
     return after ? { lead: '', figure: after[1], tail: after[2] } : { lead: '', figure: value, tail: '' };
   }
 
+  /** A plan's own three limits share one line, none left alone under half the card, as on the panel's homepage; a
+   *  model group's line is its five hours and its week (Gemini 订阅), and four limits make two even lines. */
+  function across(e: Entry) {
+    const bars = e.gauges ?? [];
+    return bars.length === 3 && !bars.some((bar) => bar.group) ? 3 : 2;
+  }
+
   function lines(e: Entry) {
     const bars = e.gauges ?? [];
     if (!bars.length) return [];
-    const count = Math.max(...bars.map((bar) => Math.floor(bar.place / 2))) + 1;
+    const n = across(e);
+    const count = Math.max(...bars.map((bar) => Math.floor(bar.place / n))) + 1;
     return Array.from({ length: count }, (_, line) => {
-      const meters = [0, 1].map((column) => bars.find((bar) => bar.place === line * 2 + column));
+      const meters = Array.from({ length: n }, (_, column) => bars.find((bar) => bar.place === line * n + column));
       const named = meters.find((bar) => bar?.group);
       return { group: named?.group, marks: named?.marks ?? [], meters };
     });
@@ -164,7 +172,7 @@
                 {#if line.group}
                   <div class="group">{line.group}{#each line.marks as mark, m (m)}<Glyph image={mark.image} template={mark.template} size={10} {tint} />{/each}</div>
                 {/if}
-                <div class="windows" class:single={e.gauges.length === 1}>
+                <div class="windows" class:single={e.gauges.length === 1} style:--across={across(e)}>
                   {#each line.meters as g, k (k)}
                     {#if g || e.gauges.length > 1}
                       <div class="window">
@@ -349,7 +357,7 @@
   .said.tail { margin-left: 4px; }
   .plan-detail { font-size: 11.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
 
-  .windows { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
+  .windows { display: grid; grid-template-columns: repeat(var(--across, 2), minmax(0, 1fr)); gap: 6px 12px; }
   .windows.single { grid-template-columns: 1fr; }
   .window { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .window-bar { height: 4px; border-radius: 2px; background: var(--line-faint); overflow: hidden; }

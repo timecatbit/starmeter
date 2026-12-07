@@ -71,15 +71,19 @@
   /** A plan with more than one limit: a line of bars per model group, five hours on the left and the week on the
    *  right, each named under it; Gemini 订阅's lines end with their group's logos (Gemini's; Claude's and OpenAI's).
    *  The row's figure is the tightest. */
+  // A model group's line is its five hours and its week (Gemini 订阅). A plan's own three limits (Claude Max's 5 hours,
+  // week and Fable) share one line, none left alone on a second under half the row (the user: 订阅那里感觉没以前好看);
+  // four make two even lines.
+  const across = $derived((entry.gauges ?? []).length === 3 && !(entry.gauges ?? []).some((bar) => bar.group) ? 3 : 2);
   const lines = $derived.by(() => {
     const bars = entry.gauges ?? [];
     if (bars.length < 2) return null;
-    const count = Math.max(...bars.map((bar) => Math.floor(bar.place / 2))) + 1;
+    const count = Math.max(...bars.map((bar) => Math.floor(bar.place / across))) + 1;
     return Array.from({ length: count }, (_, line) => {
-      const meters = [0, 1].map((column) => bars.find((bar) => bar.place === line * 2 + column));
+      const meters = Array.from({ length: across }, (_, column) => bars.find((bar) => bar.place === line * across + column));
       const named = meters.find((bar) => bar?.group);
       // The logos go at the end of the line's last name (the week's, or five hours' when it has no week).
-      const last = meters[1] ? 1 : 0;
+      const last = meters.reduce((at, bar, column) => (bar ? column : at), 0);
       return { group: named?.group, marks: named?.marks, last, meters };
     });
   });
@@ -129,7 +133,7 @@
           {#each summary as bar, b (b)}{#if b > 0}<span class="dot">·</span>{/if}{#if bar.group}<span class="group">{bar.group}</span>{/if}<span class="gauge-label">{bar.label}</span><span class="num" style:color={usageColor(bar.level)}>{bar.used}%</span>{/each}
         </span>
       {:else if gauge && usage !== null && lines}
-        <span class="pair">
+        <span class="pair" style:--across={across}>
           {#each lines as line, i (i)}
             {#each line.meters as bar, column (column)}
               <span class="half" style:grid-row={i + 1} style:grid-column={column + 1}>
@@ -306,7 +310,7 @@
   }
   .pair {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(var(--across, 2), minmax(0, 1fr));
     column-gap: 12px;
     row-gap: 7px;
     margin-top: 6px;

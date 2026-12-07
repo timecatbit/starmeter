@@ -79,7 +79,7 @@ test('the homepage shows Summary, the trend, the heatmap, the cards and the rows
   // Usage rows carry their 3pt bar, coloured by level (Gemini 订阅's from Antigravity among them); a plan with more
   // than one limit has a bar per window, side by side, named under it: five hours on the left and the week on the
   // right, Gemini 订阅's two groups a line each, ended by their logos; the row's figure the week's (本周已用).
-  // A plan with three limits draws all three: ChatGPT's Codex Spark and Claude's Fable on a second line.
+  // A plan with three limits draws all three on one line: ChatGPT's Codex Spark and Claude's Fable beside the week.
   await expect(page.locator('.gauge')).toHaveCount(12);
   const plan = (name: string) => page.locator('button.row', { hasText: name });
   const names = (name: string) => plan(name).locator('.gauge-name');
@@ -105,12 +105,19 @@ test('the homepage shows Summary, the trend, the heatmap, the cards and the rows
   const box = (name: string, selector: string) => plan(name).locator(selector).evaluateAll((all) => all.map((one) => one.getBoundingClientRect().toJSON()));
   const columns = async (name: string) => (await box(name, '.gauge')).map((bar) => [Math.round(bar.left), Math.round(bar.right)]);
   const chatgpt = await columns('ChatGPT 订阅');
-  expect(chatgpt[0][1] - chatgpt[0][0]).toBe(chatgpt[1][1] - chatgpt[1][0]);
+  // A third limit takes a third column of the line, none left alone on a second under half the row (the user: 订阅那里
+  // 感觉没以前好看): three bars the same width, side by side, at one height.
+  expect(chatgpt).toHaveLength(3);
+  chatgpt.forEach((bar) => expect(Math.abs(bar[1] - bar[0] - (chatgpt[0][1] - chatgpt[0][0]))).toBeLessThanOrEqual(1));
   expect(chatgpt[0][1]).toBeLessThan(chatgpt[1][0]);
+  expect(chatgpt[1][1]).toBeLessThan(chatgpt[2][0]);
+  expect(new Set((await box('ChatGPT 订阅', '.gauge')).map((bar) => Math.round(bar.top))).size).toBe(1);
   expect(await columns('Claude 订阅')).toEqual(chatgpt);
-  // A third limit starts a second line in the five hours' column; Gemini 订阅's two lines fill both columns.
-  expect(chatgpt[2]).toEqual(chatgpt[0]);
-  expect(await columns('Gemini 订阅')).toEqual([chatgpt[0], chatgpt[1], chatgpt[0], chatgpt[1]]);
+  // Gemini 订阅's two lines, two to a line, over the same width.
+  const geminiColumns = await columns('Gemini 订阅');
+  expect(geminiColumns[0][0]).toBe(chatgpt[0][0]);
+  expect(Math.abs(geminiColumns[1][1] - chatgpt[2][1])).toBeLessThanOrEqual(1);
+  expect(geminiColumns.slice(2)).toEqual(geminiColumns.slice(0, 2));
   const gemini = await box('Gemini 订阅', '.gauge');
   expect(gemini[2].top).toBeGreaterThan(gemini[0].bottom + 10);
   const ends = await box('Gemini 订阅', '.marks');
