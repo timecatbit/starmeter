@@ -94,6 +94,7 @@ export const phrases: Record<string, string> = {
   'Hub 首次启动时打印的上报 Key': 'The agent key printed at the Hub\'s first start',
   '上报 Key 不对（HTTP 401）：要填 Hub 的上报 Key，不是看板 Key': 'Wrong agent key (HTTP 401): this takes the Hub\'s agent key, not its board key',
   '这个地址上没有找到 Hub（HTTP 404）：填 Hub 的网址本身；Hub 太旧时先更新它': 'No Hub at this address (HTTP 404): enter the Hub\'s own address; update the Hub if it is old',
+  '连不上 Hub · 最后读到：{status}': 'Can\'t reach the Hub · last read: {status}',
   合并方式: 'Ways of merging', 允许实时查看: 'Live view allowed', 已关闭实时查看: 'Live view off',
   '这些电脑已经合并；再连到同一个 Hub，还能在网页看板查看各设备。': 'These computers are merged already; connect them to one Hub too to see each on its web board.',
   '当前输出': 'Live output',

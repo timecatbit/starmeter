@@ -544,6 +544,8 @@ export class HubReader {
       } catch (e) {
         if (abort.signal.aborted || denied(e)) return;
         this.trouble = true;
+        // Nothing is on its way while the Hub is out of reach: the foot kept saying 正在获取最新数据… (UX-25).
+        this.fetching = false;
         delay = [5000, 10000, 20000, 30000][Math.min(failures++, 3)];
       }
       if (!abort.signal.aborted && this.auth === null) timer = setTimeout(poll, delay);

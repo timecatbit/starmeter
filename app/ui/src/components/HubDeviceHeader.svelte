@@ -62,7 +62,7 @@
   }
 
   const working = $derived(device.online && device.state === 'working');
-  const statusLine = $derived.by(() => {
+  const readLine = $derived.by(() => {
     if (!device.online) {
       const seen = formatOfflineTime(device.lastSeen, language.current);
       return seen ? t('离线 · 上次在线 {time}', { time: seen }) : t('离线');
@@ -70,9 +70,12 @@
     if (working) return workingSentence(device, t);
     return t('在线 · 空闲');
   });
+  // With the Hub out of reach, what was last read is said as such rather than as now (UX-25).
+  const statusLine = $derived(stale ? t('连不上 Hub · 最后读到：{status}', { status: readLine }) : readLine);
   const syncMeta = $derived.by(() => {
     if (device.lastUsage <= 0) return t('还没上传过用量');
-    const rel = relativeTime(device.lastUsage, now, t, language.current);
+    // The page's clock stops at the last good read; out of reach, "刚刚" would stay: the time itself instead.
+    const rel = stale ? formatOfflineTime(device.lastUsage, language.current) : relativeTime(device.lastUsage, now, t, language.current);
     return rel ? t('上次同步 {time}', { time: rel }) : '';
   });
   const metaLine = $derived(
