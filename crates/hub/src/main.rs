@@ -466,6 +466,13 @@ fn write_not_modified(stream: &mut TcpStream, etag: &str) {
     let _ = stream.flush();
 }
 
+/// Changes with every start of the Hub: its usage version counts from 1 again after a restart, so a statistics tag
+/// from before one could match a different snapshot and answer 304 with stale figures (UX-24).
+fn boot_id() -> &'static str {
+    static BOOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BOOT.get_or_init(|| format!("{:x}", (now() * 1000.0) as u64))
+}
+
 fn etag_matches(header: Option<&str>, etag: &str) -> bool {
     let Some(raw) = header else { return false };
     raw.split(',').any(|part| {
@@ -890,7 +897,11 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             };
             let hour = (ts as i64) / 3600;
             let dev_tag = device.unwrap_or("all");
-            let etag = format!("\"v{usage_ver}-{range}-{group}-{dev_tag}-h{hour}-{}\"", if can_delete { 1 } else { 0 });
+            let etag = format!(
+                "\"{}-v{usage_ver}-{range}-{group}-{dev_tag}-h{hour}-{}\"",
+                boot_id(),
+                if can_delete { 1 } else { 0 }
+            );
             if etag_matches(head.if_none_match.as_deref(), &etag) {
                 write_not_modified(&mut stream, &etag);
                 return;
