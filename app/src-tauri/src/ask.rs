@@ -3,7 +3,7 @@
 //! With the panel closed (an action from the star's menu) the caller falls back to a system dialog; closing the panel
 //! cancels whatever is still waiting.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock};
@@ -18,13 +18,25 @@ fn waiting() -> &'static Mutex<HashMap<u64, Sender<Value>>> {
     static WAITING: OnceLock<Mutex<HashMap<u64, Sender<Value>>>> = OnceLock::new();
     WAITING.get_or_init(|| Mutex::new(HashMap::new()))
 }
+/// The questions open that are typed into (a line of text, a form): only these keep the panel open while the user is in
+/// another app copying what to type. A yes or no (断开自建 Hub？) is answered in the panel, and a click elsewhere puts the
+/// panel away as ever (UX-20).
+fn typing() -> &'static Mutex<HashSet<u64>> {
+    static TYPING: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
+    TYPING.get_or_init(|| Mutex::new(HashSet::new()))
+}
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static SWIFTBAR_ASKING: AtomicBool = AtomicBool::new(false);
 
-/// True while the user has an inline question/form open in the panel (standalone or SwiftBar mode).
+/// Whether a question is typed into, so the panel stays while the user copies from another app.
+pub fn typed_into(question: &Value) -> bool {
+    matches!(question.get("kind").and_then(Value::as_str), Some("text" | "form"))
+}
+
+/// True while the user has an inline question/form to type into open in the panel (standalone or SwiftBar mode).
 /// While true, switching to another app to copy a URL, token, or password does not auto-close the panel.
 pub fn active() -> bool {
-    SWIFTBAR_ASKING.load(Ordering::SeqCst) || !waiting().lock().expect("the question lock").is_empty()
+    SWIFTBAR_ASKING.load(Ordering::SeqCst) || !typing().lock().expect("the question lock").is_empty()
 }
 
 pub fn set_swiftbar_asking(app: &AppHandle, asking: bool) {
@@ -41,16 +53,21 @@ pub fn ask(app: &AppHandle, question: Value) -> Option<Value> {
     let id = NEXT.fetch_add(1, Ordering::SeqCst);
     let (send, receive) = channel();
     waiting().lock().expect("the question lock").insert(id, send);
-    panel::sync_asking(app, true);
+    if typed_into(&question) {
+        typing().lock().expect("the question lock").insert(id);
+    }
+    panel::sync_asking(app, active());
     let mut payload = question;
     payload["id"] = json!(id);
     if app.emit("panel-ask", payload).is_err() {
         waiting().lock().expect("the question lock").remove(&id);
+        typing().lock().expect("the question lock").remove(&id);
         panel::sync_asking(app, active());
         return None;
     }
     let answer = receive.recv_timeout(Duration::from_secs(900)).unwrap_or(Value::Null);
     waiting().lock().expect("the question lock").remove(&id);
+    typing().lock().expect("the question lock").remove(&id);
     panel::sync_asking(app, active());
     Some(answer)
 }
@@ -64,6 +81,7 @@ pub fn tell(app: &AppHandle, title: &str, detail: &str) -> bool {
 /// Every question still open is answered as cancelled (the panel closed under it).
 pub fn cancel_all() {
     SWIFTBAR_ASKING.store(false, Ordering::SeqCst);
+    typing().lock().expect("the question lock").clear();
     for (_, waiting) in waiting().lock().expect("the question lock").drain() {
         let _ = waiting.send(Value::Null);
     }

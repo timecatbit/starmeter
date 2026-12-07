@@ -407,7 +407,7 @@ impl Files {
             });
             return;
         }
-        if question.get("kind").and_then(Value::as_str) != Some("notice") {
+        if crate::ask::typed_into(&question) {
             crate::ask::set_swiftbar_asking(app, true);
         }
         let _ = tauri::Emitter::emit(app, "panel-ask", question);
