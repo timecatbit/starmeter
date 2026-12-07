@@ -745,7 +745,39 @@ test('a live page left alone for ten minutes pauses the devices\' 实时, and a 
   await expect(page.locator('.live-paused')).toHaveText('实时已暂停 · 点一下继续');
   await page.clock.runFor(6_000);
   expect(h.calls.at(-1)?.get('watch')).toBe('0');
-  await page.locator('.live-paused').click();
+  // A tap, without the pointer moving first (a finger's): the banner itself resumes it.
+  await page.locator('.live-paused').dispatchEvent('click');
+  await expect(page.locator('.live-paused')).toHaveCount(0);
+  await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
+  // Someone looking and moving the pointer is there too: the pointer alone resumes it.
+  await page.clock.fastForward(10 * 60_000 + 20_000);
+  await expect(page.locator('.live-paused')).toBeVisible();
+  await page.mouse.move(40, 300);
+  await page.mouse.move(60, 320);
+  await expect(page.locator('.live-paused')).toHaveCount(0);
+  await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
+});
+
+test('a live page in a tab holding the upload key never pauses, and the key put in while paused goes on at once (UX-30)', async ({ page }) => {
+  const h = await hub(page);
+  h.live = true;
+  await page.clock.install();
+  await page.goto('/#l=zh&view=live&admin=agent-key');
+  await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
+  await page.clock.fastForward(25 * 60_000);
+  await page.clock.runFor(6_000);
+  await expect(page.locator('.live-paused')).toHaveCount(0);
+  expect(h.calls.at(-1)?.get('watch')).toBe('1');
+  // A visitor's tab paused, then given the key on a device's ⋯: 实时 goes on without a tap.
+  await page.evaluate(() => sessionStorage.clear());
+  await page.goto('about:blank');
+  const before = h.calls.length;
+  await page.goto('/#l=zh&view=live');
+  await expect.poll(() => h.calls.length > before && h.calls.at(-1)?.get('watch') === '1').toBe(true);
+  await page.clock.fastForward(10 * 60_000 + 20_000);
+  await expect(page.locator('.live-paused')).toBeVisible();
+  await page.evaluate(() => sessionStorage.setItem('starmeter.hub.admin', 'agent-key'));
+  await page.clock.runFor(6_000);
   await expect(page.locator('.live-paused')).toHaveCount(0);
   await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
 });

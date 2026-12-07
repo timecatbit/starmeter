@@ -21,8 +21,9 @@
   const reader = new HubReader();
   let visible = $state(false), resume = $state(0), seenResume = -1;
   // The board is open to anyone, and a live page left open kept every device reporting every 2 s for good. Ten minutes
-  // without a click, a touch, a key or a scroll, it pauses (the devices back to every 10 s); any of them resumes it
-  // (UX-30).
+  // without a click, a touch, a key, a scroll or the pointer moving, it pauses (the devices back to every 10 s); any of
+  // them resumes it (UX-30). A tab holding the upload key is the Hub's owner's, watching on purpose: it never pauses (the
+  // user: 有 Key 就不暂停).
   const LIVE_IDLE_MS = 10 * 60_000;
   let liveWake = $state(0);
   function wakeLive() {
@@ -36,9 +37,9 @@
       if (reader.livePaused) wakeLive();
     };
     const check = setInterval(() => {
-      if (!reader.livePaused && reader.watching && Date.now() - lastTouch > LIVE_IDLE_MS) reader.livePaused = true;
+      if (!reader.livePaused && reader.watching && !status?.hubCanDelete && Date.now() - lastTouch > LIVE_IDLE_MS) reader.livePaused = true;
     }, 15_000);
-    const kinds = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const;
+    const kinds = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const;
     for (const kind of kinds) window.addEventListener(kind, touched, { passive: true });
     return () => {
       clearInterval(check);
@@ -63,6 +64,8 @@
   const data = $derived(snap?.dashboard);
   const rangeOptions = $derived(reader.rangeOptions.map((o) => ({ ...o, label: shown(o.label), checked: o.action?.[1] === range })));
   const status = $derived(reader.status);
+  // The key put in while 实时 was paused: it goes on at once.
+  $effect(() => { if (status?.hubCanDelete && reader.livePaused) untrack(wakeLive); });
   const hubEntries = $derived(
     snap ? applyHubEntryTimes(snap.entries, status?.now ?? Date.now() / 1000, language.current) : [],
   );
