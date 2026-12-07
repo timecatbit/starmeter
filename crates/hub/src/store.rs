@@ -679,7 +679,9 @@ impl HubStore {
                     let mt = m.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
                     let mr = m.get("requests").and_then(Json::number).unwrap_or(0.0);
                     let mc = m.get("estimatedCostUsd").and_then(Json::number).unwrap_or(0.0);
-                    let slot = model_map.entry(mname.to_string()).or_insert((0.0, 0.0, 0.0));
+                    // One name per model, as the panel's: no date stamp or provider path (UX-8).
+                    let slot =
+                        model_map.entry(dashboard::model_key(Some(&Json::from(mname)))).or_insert((0.0, 0.0, 0.0));
                     slot.0 += mt;
                     slot.1 += mr;
                     slot.2 += mc;
@@ -938,7 +940,8 @@ impl HubStore {
             let credits = summary.get("credits").and_then(Json::number).filter(|credits| *credits != 0.0);
             let sessions = summary.get("sessions").and_then(Json::number).unwrap_or(0.0).round() as i64;
 
-            let mut models: Vec<(f64, Json)> = Vec::new();
+            // This tool's models by one name each, shown as the busiest spelling of it (UX-8).
+            let mut named: Vec<(String, f64, String, f64)> = Vec::new();
             if let Some(raw_models) = merged.get("models").and_then(Json::as_array) {
                 for m in raw_models.iter().filter_map(Json::as_object) {
                     let mname = m.get("model").and_then(Json::as_str).unwrap_or("").trim();
@@ -950,11 +953,22 @@ impl HubStore {
                     let mo = m.get("outputTokens").and_then(Json::number).unwrap_or(0.0);
                     let mc = dashboard::summary_cost_value(m).and_then(Json::number);
                     let mcache = cache_counts(m);
+                    // Two computers on different versions of a client write the same model with and without its date:
+                    // one model card, as on the panel, not two (UX-8).
+                    let key = dashboard::model_key(Some(&Json::from(mname)));
                     if mt > 0.0 {
-                        let share = if tokens > 0.0 { (mt / tokens).min(1.0) } else { 0.0 };
-                        models.push((mt, object! { "name" => mname, "tokens" => mt, "share" => share }.into()));
+                        match named.iter_mut().find(|(known, ..)| *known == key) {
+                            Some(slot) => {
+                                slot.1 += mt;
+                                if mt > slot.3 {
+                                    slot.2 = mname.to_string();
+                                    slot.3 = mt;
+                                }
+                            }
+                            None => named.push((key.clone(), mt, mname.to_string(), mt)),
+                        }
                     }
-                    let acc = model_acc.entry(mname.to_string()).or_default();
+                    let acc = model_acc.entry(key).or_default();
                     acc.tokens += mt;
                     acc.output += mo;
                     acc.requests += mr;
@@ -970,6 +984,13 @@ impl HubStore {
                     *acc.by_tool.entry(tool_label(source)).or_default() += mt;
                 }
             }
+            let mut models: Vec<(f64, Json)> = named
+                .into_iter()
+                .map(|(_, mt, name, _)| {
+                    let share = if tokens > 0.0 { (mt / tokens).min(1.0) } else { 0.0 };
+                    (mt, object! { "name" => name, "tokens" => mt, "share" => share }.into())
+                })
+                .collect();
             models.sort_by(|a, b| b.0.total_cmp(&a.0));
             let history = histories.get(source).cloned().unwrap_or_else(|| vec![Json::Int(0); dates.len()]);
 
@@ -1789,7 +1810,7 @@ mod chart_tests {
                     },
                     "models" => Json::Array(vec![
                         object! {
-                            "model" => "claude-sonnet-4-5",
+                            "model" => "claude-sonnet-4-5-20250929",
                             "totalTokens" => 110,
                             "inputTokens" => 100,
                             "cacheEligibleInputTokens" => 100,
@@ -1826,6 +1847,13 @@ mod chart_tests {
         let m_claude = find(cards, "model:claude-sonnet-4-5");
         assert!((m_claude.get("cache").and_then(Json::number).unwrap() - 0.9).abs() < 1e-6);
         assert_eq!(m_claude.get("cacheInputs").and_then(Json::number), Some(400.0));
+        // Device B writes the model with its date: still one card, by the panel's name (UX-8).
+        assert_eq!(m_claude.get("name").and_then(Json::as_str), Some("Claude Sonnet 4.5"));
+        assert_eq!(m_claude.get("tokens").and_then(Json::number), Some(510.0));
+        assert!(cards.iter().all(|c| c.get("id").and_then(Json::as_str) != Some("model:claude-sonnet-4-5-20250929")));
+        let claude_models = find(providers, "claude").get("models").and_then(Json::as_array).unwrap();
+        assert_eq!(claude_models.len(), 1, "one row for the model on the tool's card");
+        assert_eq!(claude_models[0].get("name").and_then(Json::as_str), Some("claude-sonnet-4-5"));
         let m_gpt = find(cards, "model:gpt-5");
         assert_eq!(m_gpt.get("cache").and_then(Json::number), Some(0.0));
         assert_eq!(m_gpt.get("cacheInputs").and_then(Json::number), Some(100.0));
