@@ -267,18 +267,20 @@
     padding: 0 2px;
   }
 
-  /* Quantity-aware full-width adaptive grids driven by container width (safe inside landscape phone's split pane too). */
-  .plans { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: stretch; }
-  .tiles { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: stretch; }
+  /* Quantity-aware full-width adaptive rows driven by container width (safe inside landscape phone's split pane too).
+     A last row that isn't full shares the whole width, so five plans read three and two, with no empty slot at the
+     end (用户：有时候还是有些空隙). */
+  .plans, .tiles { --cols: 1; display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; }
+  .plans > :global(*), .tiles > :global(*) { flex: 1 0 calc((100% - (var(--cols) - 1) * 12px) / var(--cols)); min-width: 0; }
 
   @container (min-width: 680px) {
-    .plans[data-cols='2'], .plans[data-cols='3'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .tiles[data-cols='2'], .tiles[data-cols='3'], .tiles[data-cols='4'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .plans[data-cols='2'], .plans[data-cols='3'] { --cols: 2; }
+    .tiles[data-cols='2'], .tiles[data-cols='3'], .tiles[data-cols='4'] { --cols: 2; }
   }
   @container (min-width: 1020px) {
-    .plans[data-cols='3'] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    .tiles[data-cols='3'] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    .tiles[data-cols='4'] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .plans[data-cols='3'] { --cols: 3; }
+    .tiles[data-cols='3'] { --cols: 3; }
+    .tiles[data-cols='4'] { --cols: 4; }
   }
 
   .plan {
