@@ -317,7 +317,8 @@ pub fn plan_bars(limits: &[(String, f64, bool)]) -> Vec<Bar> {
         by_use.truncate(2);
         rest.retain(|index| by_use.contains(index));
     }
-    let mut bars = vec![Bar::new(0, "", &limits[left].0, limits[left].1), Bar::new(1, "", &limits[right].0, limits[right].1)];
+    let mut bars =
+        vec![Bar::new(0, "", &limits[left].0, limits[left].1), Bar::new(1, "", &limits[right].0, limits[right].1)];
     for (offset, index) in rest.into_iter().enumerate() {
         bars.push(Bar::new(2 + offset, "", &limits[index].0, limits[index].1));
     }
@@ -628,9 +629,11 @@ mod tests {
         assert_eq!(pair, vec![Bar::new(0, "", "本周", 48.0), Bar::new(1, "", "Fable", 59.0)]);
         assert!(headline_pair(&[limit("本周", 48.0, false)]).is_empty(), "one limit keeps the single bar");
         // A Max plan's three limits all show: five hours and the week, Fable under them, though Fable is tighter.
-        let max =
-            plan_bars(&[limit("5 小时", 19.0, true), limit("本周", 3.0, false), limit("Fable", 6.0, false)]);
-        assert_eq!(max, vec![Bar::new(0, "", "5 小时", 19.0), Bar::new(1, "", "本周", 3.0), Bar::new(2, "", "Fable", 6.0)]);
+        let max = plan_bars(&[limit("5 小时", 19.0, true), limit("本周", 3.0, false), limit("Fable", 6.0, false)]);
+        assert_eq!(
+            max,
+            vec![Bar::new(0, "", "5 小时", 19.0), Bar::new(1, "", "本周", 3.0), Bar::new(2, "", "Fable", 6.0)]
+        );
         // ChatGPT with Spark's own limits: Spark's five hours and week on the second line, in the order read.
         let spark = plan_bars(&[
             limit("本周", 60.0, false),
