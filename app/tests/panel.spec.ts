@@ -1517,6 +1517,39 @@ for (const [lang, label, scope] of [['zh', '网络访问', '多设备'], ['zh-Ha
   });
 }
 
+test('网络访问: a Hub form half filled stays as it was while 单设备 is looked at (UX-11)', async ({ page }) => {
+  await open(page);
+  await page.evaluate(async () => {
+    const { backend } = await import('/src/lib/backend.ts');
+    const action = backend.action;
+    backend.action = async (args) => {
+      if (args[0] !== 'configure-hub') return action(args);
+      // As the engine asks: a form under the row, answered in the panel.
+      await new Promise((resolve) => {
+        const listener = (event: Event) => {
+          if ((event as CustomEvent<{ id: number }>).detail.id !== 900) return;
+          window.removeEventListener('panel-answer', listener);
+          resolve(null);
+        };
+        window.addEventListener('panel-answer', listener);
+        window.dispatchEvent(new CustomEvent('panel-ask', { detail: { id: 900, kind: 'form', title: '连接自建 Hub', detail: '', accept: '连接',
+          fields: [{ key: 'url', label: 'Hub 地址', value: '', placeholder: '', hidden: false }, { key: 'token', label: '上报 Key', value: '', placeholder: '', hidden: true }] } }));
+      });
+      return { status: 'done' };
+    };
+  });
+  await button(page, '网络访问').click();
+  await page.getByRole('radio', { name: '多设备', exact: true }).click();
+  const hub = page.getByRole('region', { name: 'Starmeter Hub' });
+  await hub.getByText('连接自建 Hub…').click();
+  const url = page.getByLabel('Hub 地址');
+  await url.fill('https://hub.example');
+  await page.getByRole('radio', { name: '单设备', exact: true }).click();
+  await expect(url).toBeHidden();
+  await page.getByRole('radio', { name: '多设备', exact: true }).click();
+  await expect(url).toHaveValue('https://hub.example');
+});
+
 test('网络访问: single-device sharing survives a visit to Hub and the Hub rows follow connection changes', async ({ page }) => {
   await open(page);
   await page.evaluate(async () => {

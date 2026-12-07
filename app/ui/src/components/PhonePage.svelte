@@ -29,13 +29,16 @@
   import QrCode from './QrCode.svelte';
   import Scroller from './Scroller.svelte';
 
-  let { hub, merging = [], busy: hubBusy, onentry, onleave, onback, onheight }: {
+  let { hub, merging = [], busy: hubBusy, onentry, onback, onheight }: {
     hub?: Entry; merging?: Entry[]; busy: string[] | null; onentry: (entry: Entry) => void; onleave: () => void; onback: () => void; onheight: (height: number) => void;
   } = $props();
   const scopes = ['single', 'multi'] as const;
   function chooseScope(next: typeof scopes[number]) {
     if (next === phone.scope) return;
-    onleave();
+    // A form open on 多设备 (连接自建 Hub…) stays as filled while 单设备 is looked at, and is there again on coming back:
+    // it was cancelled, the Key typed in lost (UX-11). Only a field's focus is let go; nothing asked is answered.
+    const field = document.activeElement;
+    if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) field.blur();
     phone.scope = next;
     phone.scopeChosen = true;
   }
@@ -723,7 +726,8 @@
   <div class="scroll">
     <Scroller onswipeback={onback}>
       <div class="content" bind:this={body}>
-        {#if phone.scope === 'multi'}
+        <!-- 多设备 stays laid out while 单设备 is shown, so a form open in it keeps what was typed (UX-11). -->
+        <div class="multi" hidden={phone.scope !== 'multi'}>
           {#if merging.length}
             <!-- Computers merged another way, through a folder or WebDAV: the Hub isn't the only way (UX-12). -->
             <section class="merging" aria-label={t('合并方式')}>
@@ -748,7 +752,8 @@
               <DetailList entries={hubActions} open={hubOpen} busy={hubBusy} rowWidth={panel.width - 32} onopen={onentry} onchoose={onentry} ontoggled={(next) => { hubOpen = next; }} />
             {/if}
           </section>
-        {:else}
+        </div>
+        {#if phone.scope !== 'multi'}
         <!-- The two pages: looking starts nothing and stops nothing; a green dot after each way that is on. -->
         <div class="reach" role="radiogroup" tabindex="-1" aria-label={t('手机在哪')} onkeydown={(event) => arrows(event, choices, reach, choose)}>
           <span class="pill" style:transform="translateX({reach === 'public' ? 100 : 0}%)"></span>
