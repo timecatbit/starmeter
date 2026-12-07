@@ -88,6 +88,7 @@ export const phrases: Record<string, string> = {
   '上线': 'Online',
   '全部设备': 'All devices',
   '单机': 'Local', '合并 {n} 台': '{n} combined', 另一台设备: 'Another device',
+  'SwiftBar 版随插件刷新上报，约几分钟一次，不支持在 Hub 上实时查看': 'The SwiftBar version reports when the plugin refreshes, every few minutes, without a live view on the Hub',
   合并方式: 'Ways of merging', 允许实时查看: 'Live view allowed', 已关闭实时查看: 'Live view off',
   '这些电脑已经合并；再连到同一个 Hub，还能在网页看板查看各设备。': 'These computers are merged already; connect them to one Hub too to see each on its web board.',
   '当前输出': 'Live output',

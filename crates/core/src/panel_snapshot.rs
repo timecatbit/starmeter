@@ -1235,6 +1235,9 @@ impl Runtime {
                     object! { "checked" => cfg.live,
                     "action" => action(&["set-hub-live", if cfg.live { "false" } else { "true" }]) },
                 ));
+            } else {
+                // Said here rather than only as 不支持实时 on the Hub's page (UX-22).
+                rows.push(leaf("SwiftBar 版随插件刷新上报，约几分钟一次，不支持在 Hub 上实时查看"));
             }
             rows.extend([
                 leaf(hub_guide_agent),
