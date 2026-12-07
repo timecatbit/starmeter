@@ -168,7 +168,7 @@ fn cmd_leave(runtime: &Runtime) -> i32 {
         println!("Starmeter agent is not configured.");
         return 0;
     }
-    match hub_sync::disconnect(runtime) {
+    let code = match hub_sync::disconnect(runtime) {
         Ok(()) => {
             println!(
                 "Removed '{}' ({}) from Hub and cleared local agent config.",
@@ -181,6 +181,32 @@ fn cmd_leave(runtime: &Runtime) -> i32 {
             eprintln!("Cleared local agent config, but failed to delete record from Hub: {err}");
             1
         }
+    };
+    print_service_removal();
+    code
+}
+
+/// After leaving, the service install-service wrote keeps restarting `agent run` every 10 s with "Hub not configured":
+/// say how to stop and remove it (UX-10).
+fn print_service_removal() {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let user_unit = Path::new(&home).join(".config/systemd/user/starmeter-agent.service");
+    let system_unit = Path::new("/etc/systemd/system/starmeter-agent.service");
+    let launch_agent = Path::new(&home).join("Library/LaunchAgents/com.timecatbit.starmeter-agent.plist");
+    if user_unit.is_file() {
+        println!(
+            "Stop and remove its service:\n  systemctl --user disable --now starmeter-agent && rm \"{}\"",
+            user_unit.display()
+        );
+    }
+    if system_unit.is_file() {
+        println!(
+            "Stop and remove its service:\n  sudo systemctl disable --now starmeter-agent && sudo rm \"{}\"",
+            system_unit.display()
+        );
+    }
+    if launch_agent.is_file() {
+        println!("Stop and remove its service:\n  launchctl unload -w \"{0}\" && rm \"{0}\"", launch_agent.display());
     }
 }
 
