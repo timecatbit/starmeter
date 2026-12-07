@@ -10,6 +10,10 @@ use starmeter_core::tally::local_day;
 use starmeter_core::time::days_from_civil;
 
 pub const LEGACY_ONLINE_TIMEOUT_SECS: f64 = 300.0;
+/// SwiftBar reports only when its plugin refreshes in the background: at least every 180 s on power and 300 s on
+/// battery, which at a refresh a minute comes to about 240 s and 360 s. Its 60 s pace times three would call it offline
+/// for part of every cycle (UX-5).
+pub const SWIFTBAR_ONLINE_TIMEOUT_SECS: f64 = 420.0;
 const WATCH_TTL_SECS: f64 = 20.0;
 const FRESH_TTL_SECS: f64 = 20.0;
 const SEND_USAGE_COOLDOWN_SECS: f64 = 30.0;
@@ -411,8 +415,13 @@ impl LiveState {
         if dev.last_seen <= 0.0 {
             return false;
         }
-        let timeout =
-            if dev.protocol_new { (dev.last_next.max(1) as f64) * 3.0 + 5.0 } else { LEGACY_ONLINE_TIMEOUT_SECS };
+        let timeout = if dev.live_reason.as_deref() == Some("swiftbar") {
+            SWIFTBAR_ONLINE_TIMEOUT_SECS
+        } else if dev.protocol_new {
+            (dev.last_next.max(1) as f64) * 3.0 + 5.0
+        } else {
+            LEGACY_ONLINE_TIMEOUT_SECS
+        };
         (now - dev.last_seen) <= timeout
     }
 
@@ -1288,5 +1297,26 @@ mod tests {
             .expect("device entry");
         assert_eq!(dev_after.get("live").and_then(Json::as_str), Some("unsupported"));
         assert_eq!(dev_after.get("liveReason").and_then(Json::as_str), Some("swiftbar"));
+    }
+
+    #[test]
+    fn swiftbar_stays_online_between_its_background_refreshes() {
+        let mut live = LiveState::new(10, 2, Vec::new());
+        let t0 = 1_765_000_000.0;
+        let mut sb = packet("bar-1", t0, 1_000);
+        sb.live = Some(false);
+        sb.live_reason = Some("swiftbar".to_string());
+        live.on_heartbeat(sb, t0);
+        let online = |live: &mut LiveState, at: f64| {
+            let st = live.status(false, false, None, None, false, false, at);
+            st.get("devices")
+                .and_then(Json::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|d| d.get("online"))
+                .and_then(Json::as_bool)
+        };
+        // On battery the plugin's next run comes about six minutes later.
+        assert_eq!(online(&mut live, t0 + 360.0), Some(true));
+        assert_eq!(online(&mut live, t0 + 430.0), Some(false));
     }
 }
