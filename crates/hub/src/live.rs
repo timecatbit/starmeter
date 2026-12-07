@@ -17,6 +17,9 @@ pub const SWIFTBAR_ONLINE_TIMEOUT_SECS: f64 = 420.0;
 const WATCH_TTL_SECS: f64 = 20.0;
 const FRESH_TTL_SECS: f64 = 20.0;
 const SEND_USAGE_COOLDOWN_SECS: f64 = 30.0;
+/// A page opened (`fresh=1`) asks a device whose usage is a minute old to upload it again; however many visits ask, a
+/// device does so at most once in five minutes. The board is open to anyone, and each visit could ask (UX-30).
+const FRESH_SEND_COOLDOWN_SECS: f64 = 300.0;
 const FRESH_USAGE_STALE_SECS: f64 = 60.0;
 /// While a live-capable primary reporter (standalone app / CLI agent) has heartbeated recently, ignore co-installed
 /// SwiftBar heartbeats for the same device so SwiftBar never downgrades live mode.
@@ -651,7 +654,9 @@ impl LiveState {
                 .filter(|s| !s.is_empty())
                 .is_some_and(|rev| dev.stored_usage_rev.as_deref() != Some(rev));
             let fresh_stale = fresh_active && (dev.last_usage <= 0.0 || now - dev.last_usage > FRESH_USAGE_STALE_SECS);
-            let send_usage = (rev_differs || fresh_stale) && (now - dev.last_send_usage_at >= SEND_USAGE_COOLDOWN_SECS);
+            let since_sent = now - dev.last_send_usage_at;
+            let send_usage = (rev_differs && since_sent >= SEND_USAGE_COOLDOWN_SECS)
+                || (fresh_stale && since_sent >= FRESH_SEND_COOLDOWN_SECS);
             if send_usage {
                 dev.last_send_usage_at = now;
             }

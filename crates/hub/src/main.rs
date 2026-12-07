@@ -1717,10 +1717,26 @@ mod tests {
         assert_eq!(ra_back.mode, "normal");
         assert_eq!(ra_back.next, 10);
 
-        // 5. fresh=1 triggers sendUsage when usage is > 60s old (last_usage=111, now=185 -> 74s > 60s).
-        let _ = live.status(false, true, None, None, false, false, 185.0);
-        let ra_fresh = live.on_heartbeat(mk("dev-a", "Node A", Some("rev1"), Some(true)), 186.0);
-        assert!(ra_fresh.send_usage, "fresh=1 with >60s stale usage must request sendUsage");
+        // 5. fresh=1 asks a device whose usage is > 60 s old to upload again, at most once in five minutes however
+        //    many visits ask (UX-30).
+        let mut fresh_live = LiveState::new(10, 2, Vec::new());
+        assert!(
+            fresh_live.on_heartbeat(mk("dev-f", "Node F", Some("rev1"), Some(true)), 100.0).send_usage,
+            "new revision"
+        );
+        fresh_live.on_usage("dev-f", "Node F", "linux", "x86_64", "6.0.37", Some("rev1".into()), None, 101.0);
+        let _ = fresh_live.status(false, true, None, None, false, false, 200.0);
+        assert!(
+            !fresh_live.on_heartbeat(mk("dev-f", "Node F", Some("rev1"), Some(true)), 201.0).send_usage,
+            "sent 101 s ago"
+        );
+        let _ = fresh_live.status(false, true, None, None, false, false, 405.0);
+        assert!(fresh_live.on_heartbeat(mk("dev-f", "Node F", Some("rev1"), Some(true)), 406.0).send_usage, "5 min on");
+        let _ = fresh_live.status(false, true, None, None, false, false, 420.0);
+        assert!(
+            !fresh_live.on_heartbeat(mk("dev-f", "Node F", Some("rev1"), Some(true)), 421.0).send_usage,
+            "not again"
+        );
 
         // 6. 100 consecutive heartbeats over 50 seconds -> SQLite writes <= 2!
         let mut db_writes = 0;
