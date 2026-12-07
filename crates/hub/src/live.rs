@@ -698,6 +698,12 @@ impl LiveState {
             self.push_event(now, &id, &name, kind, tools);
         }
 
+        // A heartbeat with no output counted and no speed (an old version, SwiftBar) gives the curve nothing: it was kept
+        // as a sample at 0 all the same (UX-28).
+        if sample_output.is_none() && sample_rate <= 0.0 {
+            return HeartbeatReply { next, mode, send_usage, persist_db };
+        }
+
         // Record speed + cumulative output sample in the 5-minute in-memory ring buffer (`HUB-CURVE-1`, `R13-3`).
         self.sample_seq += 1;
         self.samples.push_back(RateSample {
