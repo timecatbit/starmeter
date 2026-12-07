@@ -213,12 +213,14 @@ class DesktopTests(unittest.TestCase):
     return home(m.chatgpt_lines({'chatgpt':{'_fetchedAt':now,'windows':list(windows)}}))
   plan=lambda minutes,left:{'name':'codex','minutes':minutes,'remaining':left,'resetsAt':now+9000}
   spark=lambda left:{'name':'GPT-6-Codex-Spark','minutes':10080,'remaining':left,'resetsAt':now+86400}
-  # Five hours and the week; the row's figure is the week's (本周已用).
+  # Five hours and the week on the first line, the model's own limit on the second; the row's figure is the week's.
   row=chatgpt(plan(10080,40),plan(300,70),spark(96))
-  self.assertEqual(row['value'],'本周已用 60%');self.assertEqual(bars(row),[(0,'','5 小时',30.0,'normal'),(1,'','本周',60.0,'normal')])
-  # Another limit tighter than the week takes the second bar; the figure is still the week's.
+  self.assertEqual(row['value'],'本周已用 60%')
+  self.assertEqual(bars(row),[(0,'','5 小时',30.0,'normal'),(1,'','本周',60.0,'normal'),(2,'','GPT-6-Codex-Spark · 本周',4.0,'normal')])
+  # A limit tighter than the week keeps its own bar, the week still beside five hours; the figure is the week's.
   row=chatgpt(plan(300,70),plan(10080,40),spark(5.5))
-  self.assertEqual(row['value'],'本周已用 60%');self.assertEqual(bars(row),[(0,'','5 小时',30.0,'normal'),(1,'','GPT-6-Codex-Spark · 本周',94.5,'critical')])
+  self.assertEqual(row['value'],'本周已用 60%')
+  self.assertEqual(bars(row),[(0,'','5 小时',30.0,'normal'),(1,'','本周',60.0,'normal'),(2,'','GPT-6-Codex-Spark · 本周',94.5,'critical')])
   self.assertNotIn('gauges',chatgpt(plan(300,70)),'One limit keeps its single bar')
   # Claude: no five-hour limit here, so the first and the tightest of the rest; stale figures draw no bars.
   week=lambda label,used:{'label':label,'used':used,'span':604800,'resetsAt':datetime.fromtimestamp(now+86400,ZoneInfo('UTC')).isoformat()}
