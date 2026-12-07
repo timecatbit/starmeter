@@ -377,6 +377,12 @@ impl LiveState {
                 },
             );
         }
+        // Devices online when the Hub stopped are online still: their first heartbeat after a restart isn't 上线, and
+        // one that never comes back is said to go offline (UX-26).
+        let boot = starmeter_core::runtime::now();
+        for dev in devices.values_mut() {
+            dev.was_online = Self::is_online(dev, boot);
+        }
         Self {
             heartbeat_secs,
             live_interval_secs,
@@ -415,14 +421,18 @@ impl LiveState {
         if dev.last_seen <= 0.0 {
             return false;
         }
-        let timeout = if dev.live_reason.as_deref() == Some("swiftbar") {
+        (now - dev.last_seen) <= Self::online_timeout(dev)
+    }
+
+    /// How long after its last report a device counts as online.
+    fn online_timeout(dev: &DeviceLive) -> f64 {
+        if dev.live_reason.as_deref() == Some("swiftbar") {
             SWIFTBAR_ONLINE_TIMEOUT_SECS
         } else if dev.protocol_new {
             (dev.last_next.max(1) as f64) * 3.0 + 5.0
         } else {
             LEGACY_ONLINE_TIMEOUT_SECS
-        };
-        (now - dev.last_seen) <= timeout
+        }
     }
 
     fn wants_live_for(&self, device_id: &str, now: f64) -> bool {
@@ -451,18 +461,24 @@ impl LiveState {
     }
 
     fn sweep_offline_events(&mut self, now: f64) {
-        let mut went_offline: Vec<(String, String)> = Vec::new();
+        // Dated when the device went quiet past its pace, not when someone next read the status: hours later when
+        // nobody was watching (UX-26).
+        let mut went_offline: Vec<(String, String, f64)> = Vec::new();
         for dev in self.devices.values_mut() {
             let online = Self::is_online(dev, now);
             if dev.was_online && !online {
                 dev.was_online = false;
                 dev.live_commanded = false;
                 dev.live_confirmed = false;
-                went_offline.push((dev.id.clone(), dev.name.clone()));
+                went_offline.push((
+                    dev.id.clone(),
+                    dev.name.clone(),
+                    (dev.last_seen + Self::online_timeout(dev)).min(now),
+                ));
             }
         }
-        for (id, name) in went_offline {
-            self.push_event(now, &id, &name, "offline", Vec::new());
+        for (id, name, at) in went_offline {
+            self.push_event(at, &id, &name, "offline", Vec::new());
         }
     }
 
