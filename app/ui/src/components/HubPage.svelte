@@ -228,6 +228,12 @@
 
   /** An admin's upload key typed on a device page (UX-10): kept for this tab when the Hub then lets it manage devices,
    *  else dropped and the page reads on as before. */
+  /** 退出管理模式: the key forgotten in this tab; the board reads on as a visitor's, its 实时 pausing again. */
+  function leaveAdmin() {
+    setHubAdminKey('');
+    resume++;
+  }
+
   async function becomeAdmin(key: string): Promise<boolean> {
     setHubAdminKey(key);
     try {
@@ -571,7 +577,7 @@
           </div>
         </div>
         <h1>{t('输入访问密码')}</h1>
-        <p>{t('此 Hub 开启了访问密码，请输入密码查看看板。')}</p>
+        <p>{t('此 Hub 开启了访问密码，请输入部署时设置的访问密码（不是上报 Key）。')}</p>
         <input aria-label={t('输入访问密码')} type="password" bind:value={password} autocomplete="current-password" required />
         <button>{t('登录')}</button>
         {#if reader.auth}<p class="login-error" role="alert">{t(reader.auth)}</p>{/if}
@@ -603,6 +609,8 @@
             hubBar: {
               nav: hubNav,
               statusText: hubStatusText,
+              admin: !!status?.hubCanDelete,
+              onleaveadmin: leaveAdmin,
               statusTone: hubStatusTone,
               canShare: false,
               showCollapsedBanner: !!status,
@@ -625,6 +633,8 @@
               hubBar: {
                 nav: hubNav,
                 statusText: hubStatusText,
+                admin: !!status?.hubCanDelete,
+                onleaveadmin: leaveAdmin,
                 statusTone: hubStatusTone,
                 canShare,
                 showCollapsedBanner: !!status,
@@ -650,6 +660,8 @@
               hubBar: {
                 nav: hubNav,
                 statusText: hubStatusText,
+                admin: !!status?.hubCanDelete,
+                onleaveadmin: leaveAdmin,
                 statusTone: hubStatusTone,
                 canShare,
                 showCollapsedBanner: !!status,

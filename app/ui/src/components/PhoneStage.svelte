@@ -74,6 +74,10 @@
         showCollapsedBanner: boolean;
         onlanguage: (next: string) => void;
         onhome?: () => void;
+        /** This tab holds the upload key (管理模式): marked, with a way out; a visitor's tab says nothing of it (the
+         *  user: 管理模式，普通的话就不打标). */
+        admin?: boolean;
+        onleaveadmin?: () => void;
       };
       top?: Snippet;
       deviceHeader?: Snippet;
@@ -290,6 +294,9 @@
   let lookPos = $state<{ top: number; left: number } | null>(null);
   let barWidth = $state(typeof window === 'undefined' ? 1200 : window.innerWidth);
   const barTier = $derived<'wide' | 'mid' | 'narrow'>(barWidth >= 760 ? 'wide' : barWidth >= 440 ? 'mid' : 'narrow');
+  /** 管理模式 in the bar beside the Hub's state where the bar has room for it; else a line under the bar, as the Hub
+   *  out of reach is said on a narrow one. */
+  const adminInBar = $derived(barTier === 'wide' && barWidth >= 880);
   let prevBarTier: 'wide' | 'mid' | 'narrow' | null = null;
   $effect(() => {
     const tier = barTier;
@@ -806,6 +813,14 @@
                 <i class="health-dot {hb.statusTone}" aria-hidden="true"></i>
                 <span>{hb.statusText}</span>
               </span>
+              {#if hb.admin && adminInBar}
+                <span class="admin-chip" title={t('这个标签页可以移除设备，实时不会暂停；关掉标签页就退出')}>
+                  {t('管理模式')}
+                  <button type="button" class="admin-leave" aria-label={t('退出管理模式')} title={t('退出管理模式')} onclick={() => hb.onleaveadmin?.()}>
+                    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5" /></svg>
+                  </button>
+                </span>
+              {/if}
               <label class="hub-lang" title={t('切换语言')}>
                 {language.current === 'en' ? 'EN' : language.current === 'zh-Hant' ? '繁' : '中'}
                 <select aria-label={t('切换语言')} value={language.current} onchange={(e) => hb.onlanguage(e.currentTarget.value)}>
@@ -1069,6 +1084,11 @@
         <div class="hub-offline-bar" role="status">
           <i aria-hidden="true"></i>
           <span>{sections.hubBar.statusText}</span>
+        </div>
+      {:else if sections?.hubBar?.admin && !adminInBar}
+        <div class="hub-admin-bar" role="status" title={t('这个标签页可以移除设备，实时不会暂停；关掉标签页就退出')}>
+          <span><b>{t('管理模式')}</b> · {t('可以移除设备，实时不会暂停')}</span>
+          <button type="button" onclick={() => sections?.hubBar?.onleaveadmin?.()}>{t('退出管理')}</button>
         </div>
       {:else if !sections && barTier !== 'wide' && webTrouble}
         <div class="hub-offline-bar" role="status">
@@ -1638,6 +1658,64 @@
     color: var(--warn);
   }
   .hub-offline-bar i { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); flex: none; }
+  .hub-admin-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 6px;
+    padding: 6px 6px 6px 14px;
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--star) 12%, var(--glass));
+    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--star) 40%, var(--glass-edge));
+    font-size: 12.5px;
+    color: var(--ink);
+  }
+  .hub-admin-bar span { flex: 1; min-width: 0; line-height: 1.4; }
+  .hub-admin-bar b { font-weight: 600; color: var(--star); }
+  .hub-admin-bar button {
+    flex: none;
+    height: 28px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 99px;
+    background: var(--glass-strong);
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+    font: inherit;
+    font-size: 12px;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .desk .hub-admin-bar { grid-column: 1 / -1; }
+  .admin-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 28px;
+    padding: 0 4px 0 11px;
+    border-radius: 99px;
+    background: color-mix(in srgb, var(--star) 16%, var(--glass));
+    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--star) 45%, var(--glass-edge));
+    color: var(--star);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    flex: none;
+  }
+  .admin-leave {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+  }
+  .admin-leave svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+  .admin-leave:hover { background: color-mix(in srgb, var(--star) 20%, transparent); }
   .desk .hub-offline-bar { grid-column: 1 / -1; }
   .hub-top { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin-top: 6px; }
   .desk .hub-top { grid-column: 1 / -1; margin-bottom: 14px; }

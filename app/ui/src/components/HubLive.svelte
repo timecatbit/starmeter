@@ -149,6 +149,11 @@
             <StageLiveChart source={chartSource} height={240} />
           </div>
         </div>
+        {#if !status.hubCanDelete}
+          <!-- A visitor's: when 实时 stops and how it wouldn't (the user: 要在合适的地方提醒用户实时一定时间会停，如果不停，就怎么样);
+               a tab in 管理模式 never pauses (UX-30). -->
+          <p class="pause-note">{t('实时 10 分钟没人操作会暂停，点一下继续。进入管理模式就一直开着：在设备页 ⋯ 里填上报 Key，或从已连上 Hub 的电脑打开看板。')}</p>
+        {/if}
       {:else}
         <div class="empty-card live-unavailable-card">
           <b>{t('暂时没有能实时查看的设备')}</b>
@@ -316,6 +321,7 @@
   .metric span, time { color: var(--ink-2); font-size: 12px; }
   .metric-sub { margin: 0; font-size: 13px; color: var(--ink-2); }
   .chart-wrap { width: 100%; min-width: 0; }
+  .pause-note { margin: 10px 2px 0; font-size: 11.5px; line-height: 1.5; color: var(--ink-2); }
 
   .details { display: flex; flex-direction: column; gap: 20px; width: 100%; }
   .details > section { display: flex; flex-direction: column; width: 100%; min-width: 0; }

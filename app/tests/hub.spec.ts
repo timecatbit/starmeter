@@ -782,6 +782,40 @@ test('a live page in a tab holding the upload key never pauses, and the key put 
   await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
 });
 
+test('管理模式 is marked only in a tab holding the key, beside the Hub\'s state on a wide bar or under a narrow one, and leaves on a click; a visitor is told when 实时 pauses and how it wouldn\'t', async ({ page }) => {
+  const h = await hub(page);
+  h.live = true;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh&view=live');
+  // A visitor's tab: no mark, and under the live chart when it pauses and how to keep it on.
+  await expect(page.locator('.pause-note')).toContainText('10 分钟没人操作会暂停');
+  await expect(page.locator('.pause-note')).toContainText('管理模式');
+  await expect(page.locator('.admin-chip, .hub-admin-bar')).toHaveCount(0);
+  await page.goto('about:blank');
+  await page.goto('/#l=zh&view=live&admin=agent-key');
+  const chip = page.locator('header.bar .admin-chip');
+  await expect(chip).toContainText('管理模式');
+  await expect(page.locator('.pause-note')).toHaveCount(0);
+  // Beside the Hub's state, the bar still one line.
+  const mids = await page.locator('header.bar .hub-bar-right > *').evaluateAll((all) => [...new Set(all.map((one) => { const b = one.getBoundingClientRect(); return Math.round(b.top + b.height / 2); }))]);
+  expect(mids).toHaveLength(1);
+  await page.getByRole('button', { name: '退出管理模式' }).click();
+  await expect(chip).toHaveCount(0);
+  await expect(page.locator('.pause-note')).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem('starmeter.hub.admin'))).toBeNull();
+  // A phone's bar has no room for it: a line under the bar, with its own way out.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('about:blank');
+  await page.goto('/#l=zh&device=Desktop&admin=agent-key');
+  const strip = page.locator('.hub-admin-bar');
+  await expect(strip).toContainText('管理模式');
+  await expect(page.locator('header.bar .admin-chip')).toHaveCount(0);
+  await strip.getByRole('button', { name: '退出管理' }).click();
+  await expect(strip).toHaveCount(0);
+  await page.locator('.more-btn').click();
+  await expect(page.getByRole('menuitem', { name: '移除设备' })).toHaveCount(0);
+});
+
 test('a visitor puts the upload key in on a device page to manage devices; a key that can\'t leaves the page as it was (UX-10)', async ({ page }) => {
   await hub(page);
   await page.goto('/#l=zh&device=Desktop');
