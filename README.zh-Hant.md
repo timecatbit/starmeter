@@ -32,12 +32,12 @@
 
 ## 核心功能
 
-- **本機工具用量** — 自動讀取 Claude Code、ChatGPT/Codex、Cursor、Gemini CLI、Antigravity、DeepSeek、Kimi、OpenCode、Qoder、WorkBuddy 及 Magpie、OpenCodex 網關的本機記錄，展示 Token、請求數、緩存命中率、API 等值估算、熱力圖，支持按工具、模型或項目分組。
-- **訂閱額度與多賬號** — 統一展示 ChatGPT、Claude、Cursor、Gemini（Antigravity）、Grok、Kimi、MiniMax、Qoder 的時間窗口、儲備額度、重置節奏與回本倍數；支持多把命名 API Key、本機多配置目錄（`CODEX_HOME`、`CLAUDE_CONFIG_DIR`）、賬號備注及多設備賬號去重合併，不托管登錄憑證。
+- **本機工具用量** — 自動讀取 Claude Code、ChatGPT/Codex、Grok Build（原名 Cursor）、Gemini CLI、Antigravity、DeepSeek、Kimi、OpenCode、Qoder、WorkBuddy 及 Magpie、OpenCodex 網關的本機記錄，展示 Token、請求數、緩存命中率、API 等值估算、熱力圖，支持按工具、模型或項目分組。
+- **訂閱額度與多賬號** — 統一展示 ChatGPT、Claude、Gemini（Antigravity）、Grok、Grok Build、Kimi、MiniMax、Qoder 的各個時間窗口（5 小時、本週，以及 Claude Max 的 Fable、ChatGPT 的 Codex Spark 等，畫在第二行）、儲備額度、重置節奏與回本倍數；支持多把命名 API Key、本機多配置目錄（`CODEX_HOME`、`CLAUDE_CONFIG_DIR`）、賬號備注及多設備賬號去重合併，不托管登錄憑證。
 - **API 餘額與花費** — 支持 DeepSeek、Kimi、Grok、Claude Admin、Qoder 組織 API 的官方餘額/花費查詢，以及 ChatGPT、Gemini、MiniMax 的只讀 Key 校驗。
 - **實時監控與網頁版** — 實時 Token/s 速率曲線、活躍會話列表、多種風格分享圖，支持在手機或瀏覽器通過局域網、反代、Tailscale/WireGuard 或臨時 Cloudflare 鏈接查看。
 - **多設備匯總與自建 Hub** — 支持通過同步文件夾、WebDAV 或自建 [Starmeter Hub](docker/hub/README.md) 匯總多台 Mac、Windows、Linux 與無界面服務器的數據，並在統一網頁看板查看。
-- **自動語言與主題** — 默認跟隨系統或瀏覽器語言（支持 **English**、**簡體中文**、**繁體中文**，未覆蓋的語言默認顯示英文），內置淺色、深色與手繪風格。
+- **自動語言與主題** — 默認跟隨系統或瀏覽器語言（支持 **English**、**簡體中文**、**繁體中文**，未覆蓋的語言默認顯示英文），內置淺色、深色與手繪風格。打開“允許折疊”後，工具卡片和訂閱、API、服務行都收起，點一下就地展開，右側箭頭進入詳情頁。
 
 ## 安裝
 

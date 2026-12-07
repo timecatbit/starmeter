@@ -32,12 +32,12 @@
 
 ## Highlights
 
-- **Local Tool Usage** — Reads existing local logs for Claude Code, ChatGPT/Codex, Cursor, Gemini CLI, Antigravity, DeepSeek, Kimi, OpenCode, Qoder, WorkBuddy, plus Magpie and OpenCodex gateways. Tracks tokens, requests, cache hit rate, API-equivalent cost, heatmaps, and breakdowns by tool, model, or project.
-- **Subscriptions & Multi-Account** — Shows quota windows, credits/extra usage, reset pacing, and payback ratio for ChatGPT, Claude, Cursor, Gemini (Antigravity), Grok, Kimi, MiniMax, and Qoder. Supports multiple API keys, extra local profile folders (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`), account aliases, and multi-device account union without storing OAuth credentials.
+- **Local Tool Usage** — Reads existing local logs for Claude Code, ChatGPT/Codex, Grok Build (formerly Cursor), Gemini CLI, Antigravity, DeepSeek, Kimi, OpenCode, Qoder, WorkBuddy, plus Magpie and OpenCodex gateways. Tracks tokens, requests, cache hit rate, API-equivalent cost, heatmaps, and breakdowns by tool, model, or project.
+- **Subscriptions & Multi-Account** — Shows every quota window (5 hours, the week, and extras such as Claude Max's Fable or ChatGPT's Codex Spark on a second line), credits/extra usage, reset pacing, and payback ratio for ChatGPT, Claude, Gemini (Antigravity), Grok, Grok Build, Kimi, MiniMax, and Qoder. Supports multiple API keys, extra local profile folders (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`), account aliases, and multi-device account union without storing OAuth credentials.
 - **API Balances** — Official balance/spend tracking for DeepSeek, Kimi, Grok, Claude Admin, and Qoder Org, plus read-only key verification for ChatGPT, Gemini, and MiniMax.
 - **Live Monitor & Web View** — Real-time token/s throughput curve, active sessions, shareable usage cards, and mobile/browser access over LAN, reverse proxy, Tailscale/WireGuard, or a temporary Cloudflare tunnel.
 - **Multi-Device Sync & Hub** — Merge usage across macOS, Windows, Linux, and headless servers via Sync Folder, WebDAV, or self-hosted [Starmeter Hub](docker/hub/README.md) with a unified web dashboard.
-- **Adaptive Language & Themes** — Automatically follows your system or browser language (**English**, **简体中文**, **繁體中文**, falling back to **English** for other locales) with Light, Dark, and Sketch themes.
+- **Adaptive Language & Themes** — Automatically follows your system or browser language (**English**, **简体中文**, **繁體中文**, falling back to **English** for other locales) with Light, Dark, and Sketch themes. Turn on **Allow folding** and the tool cards and the plan, API and service rows fold, each opening where it is with a click, the arrow on the right going to its detail page.
 
 ## Install
 
