@@ -921,7 +921,9 @@ impl HubStore {
             };
             let unpriced = summary.get("unpricedRequests").and_then(Json::number).unwrap_or(0.0).round() as i64;
             let cost = dashboard::summary_cost_value(summary).and_then(Json::number);
-            let credits = summary.get("credits").and_then(Json::number);
+            // No Credits is no Credits, as on the panel: a tool whose upload carries 0 (Magpie, which also counts Qoder's
+            // Credits when there are any) doesn't read "· 0.0 Credits".
+            let credits = summary.get("credits").and_then(Json::number).filter(|credits| *credits != 0.0);
             let sessions = summary.get("sessions").and_then(Json::number).unwrap_or(0.0).round() as i64;
 
             let mut models: Vec<(f64, Json)> = Vec::new();
@@ -1733,6 +1735,7 @@ mod chart_tests {
                         "outputTokens" => 20,
                         "requests" => 1,
                         "estimatedCostUsd" => 0.2,
+                        "credits" => 0,
                     },
                     "models" => Json::Array(vec![
                         object! {
@@ -1799,6 +1802,8 @@ mod chart_tests {
         assert_eq!(claude.get("cacheInputs").and_then(Json::number), Some(400.0));
         let codex = find(providers, "codex");
         assert_eq!(codex.get("cache").and_then(Json::number), Some(0.0));
+        // An upload's 0 Credits is no Credits on the card, as on the panel; Qoder's 5 stay.
+        assert!(codex.get("credits").is_none_or(Json::is_null));
         assert_eq!(codex.get("cacheInputs").and_then(Json::number), Some(100.0));
         let qoder = find(providers, "qoder");
         assert!(qoder.get("cache").is_none_or(Json::is_null));
