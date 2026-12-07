@@ -90,6 +90,21 @@ export function migrateFolded(allowCollapse: boolean) {
   save();
 }
 
+/** A homepage row (a plan, an API, a service) opened in place while 允许折叠 is on, as a tool card opens: kept with
+ *  the lists as `row:<module>`, so it stays open across a reopened panel; they all start folded again when 允许折叠 is
+ *  turned on, as the tool cards do. */
+export const rowOpen = (key: string) => expanded.lists.includes(`row:${key}`);
+
+export function toggleRow(key: string) {
+  if (rowOpen(key)) closeList(`row:${key}`); else openList(`row:${key}`);
+}
+
+export function foldAllRows() {
+  if (!expanded.lists.some((name) => name.startsWith('row:'))) return;
+  expanded.lists = expanded.lists.filter((name) => !name.startsWith('row:'));
+  save();
+}
+
 export const sessionOpen = (key: string) => expanded.sessions.includes(key);
 
 export function toggleSession(key: string) {

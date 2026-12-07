@@ -6,7 +6,7 @@
   import { onPhone } from '../lib/backend';
   import { usageColor } from '../lib/colors';
   import { entryKey, usageShare } from '../lib/detail';
-  import { migrateFolded, sectionFolded, toggleSection } from '../lib/expanded.svelte';
+  import { foldAllRows, migrateFolded, rowOpen, sectionFolded, toggleRow, toggleSection } from '../lib/expanded.svelte';
   import { english, t } from '../lib/i18n.svelte';
   import type { Entry } from '../lib/types';
   import { panel } from '../lib/ui.svelte';
@@ -19,6 +19,12 @@
   } = $props();
 
   $effect(() => { if (collapsible) migrateFolded(true); });
+  // Turning 允许折叠 on folds every row again, as it folds the tool cards; a reopened panel keeps what was open.
+  let wasCollapsible: boolean | null = null;
+  $effect(() => {
+    if (collapsible && wasCollapsible === false) foldAllRows();
+    wasCollapsible = collapsible;
+  });
 
   type SectionId = 'home-plans' | 'home-apis' | 'home-services';
   type PreviewItem = { label?: string; value: string; level?: string };
@@ -239,7 +245,7 @@
               <span class="fold-preview">
                 <span class="fold-summary">
                   {#if section.preview.length}
-                    {#each section.preview as item, pIdx (pIdx)}{#if pIdx > 0}<span class="fold-dot"> · </span>{/if}{#if item.label}{item.label} {/if}<span class="num" style:color={usageColor(item.level)}>{item.value}</span>{/each}
+                    {#each section.preview as item, pIdx (pIdx)}{#if pIdx > 0}<span class="fold-dot">·</span>{/if}{#if item.label}<span class="fold-label">{item.label}</span>{/if}<span class="num" style:color={usageColor(item.level)}>{item.value}</span>{/each}
                   {:else}
                     {section.items.length === 1 ? t('共 1 项') : t('共 {n} 项', { n: section.items.length })}
                   {/if}
@@ -259,7 +265,7 @@
               <div class="slot" class:lifted={lifted?.key === key} data-module={key} bind:this={slots[key]} style:transform="translateY({offset(key)}px)"
                 role="presentation" onpointerdown={(event) => down(event, entry)}
                 onclickcapture={(event) => { if (swallow) { event.stopPropagation(); event.preventDefault(); } }} onkeydown={(event) => keydown(event, entry)}>
-                <HomeRow {entry} {column} rowWidth={panel.width - 16} {onactivate} />
+                <HomeRow {entry} {column} rowWidth={panel.width - 16} {collapsible} open={rowOpen(key)} ontoggle={() => toggleRow(key)} {onactivate} />
               </div>
             {:else}
               <HomeRow {entry} {column} rowWidth={panel.width - 16} {onactivate} />
@@ -312,7 +318,7 @@
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16), 0 0 0 0.5px var(--separator);
     cursor: grabbing;
   }
-  .dragging :global(.row) { pointer-events: none; }
+  .dragging :global(.row), .dragging :global(.enter) { pointer-events: none; }
   .rows-fold {
     display: flex;
     align-items: center;
@@ -356,7 +362,8 @@
     text-overflow: ellipsis;
     text-align: right;
   }
-  .fold-dot { margin: 0 3px; opacity: 0.45; }
+  .fold-dot { margin: 0 4px; opacity: 0.45; }
+  .fold-label { margin-right: 3px; }
   .fold-ping {
     flex: none;
     width: 6px;

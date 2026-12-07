@@ -2519,6 +2519,49 @@ test('a folded card unfolds where it is, and its arrow opens the tool', async ({
   await expect(page.getByRole('heading', { name: 'Claude', exact: true })).toBeVisible();
 });
 
+test('folded, a plan or API row opens where it is as a tool card does, and its arrow opens its page (FOLD-3)', async ({ page }) => {
+  await open(page);
+  // Not folding, a click on the row opens its page; a Max plan's three limits all show as bars (5 小时, 本周, Fable).
+  const claude = page.locator('.slot[data-module="claude-subscription"]');
+  await expect(claude.locator('.gauge-label')).toHaveText(['5 小时', '本周', 'Fable']);
+  await expect(claude.locator('.enter')).toHaveCount(0);
+  await claude.locator('.row').click();
+  await expect(page.getByRole('heading', { name: 'Claude 订阅', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.dashboard')).toBeVisible();
+
+  await button(page, '主页模块与设置').click();
+  await page.getByText('外观', { exact: true }).click();
+  await page.getByRole('switch', { name: /^允许折叠/ }).click();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.locator('.rows-fold[data-section="home-plans"]').click();
+  // Folded: the title and one line of every window's share, no bars and none of the page's facts.
+  const row = page.getByRole('button', { name: '展开 Claude 订阅 明细' });
+  await expect(row).toHaveAttribute('aria-expanded', 'false');
+  await expect(claude.locator('.summary')).toContainText('Fable');
+  await expect(claude.locator('.pair')).toHaveCount(0);
+  await expect(claude.locator('.facts')).toHaveCount(0);
+  // A click unfolds it in place, the same click folds it again: the page isn't opened.
+  await row.click();
+  await expect(page.getByRole('button', { name: '收起 Claude 订阅 明细' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(claude.locator('.pair .gauge-label')).toHaveText(['5 小时', '本周', 'Fable']);
+  await expect(claude.locator('.fact-label')).toContainText(['本周', 'Fable', '5 小时', '额外用量']);
+  await expect(page.locator('.dashboard')).toBeVisible();
+  await page.getByRole('button', { name: '收起 Claude 订阅 明细' }).click();
+  await expect(claude.locator('.facts')).toHaveCount(0);
+  // An API row too: its keys read in place.
+  await page.locator('.rows-fold[data-section="home-apis"]').click();
+  await page.getByRole('button', { name: '展开 DeepSeek API 明细' }).click();
+  await expect(page.locator('.slot[data-module="deepseek"] .fact-label')).toHaveText(['默认', 'demo']);
+  // The arrow is the page's own button; back on the homepage, what was open stays open.
+  await button(page, 'Claude 订阅 详情').click();
+  await expect(page.getByRole('heading', { name: 'Claude 订阅', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.slot[data-module="deepseek"] .facts')).toBeVisible();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('starmeter.expanded') ?? '{}').lists)).toContain('row:deepseek');
+});
+
 test('a tool card opens its page: figures, its trend, every model, without settings', async ({ page }) => {
   await open(page);
   await button(page, 'Claude 详情').click();

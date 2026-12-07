@@ -8,15 +8,30 @@
   import { actionable, configured, gauge as hasGauge, usageShare } from '../lib/detail';
   import { font, width } from '../lib/measure';
   import { panel } from '../lib/ui.svelte';
+  import { t } from '../lib/i18n.svelte';
   import type { Entry } from '../lib/types';
   import Glyph from './Glyph.svelte';
   import StatusLight from './StatusLight.svelte';
 
-  let { entry, column, rowWidth = 344, onactivate }: { entry: Entry; column: number; rowWidth?: number; onactivate: (e: Entry) => void } = $props();
+  let { entry, column, rowWidth = 344, collapsible = false, open = true, ontoggle, onactivate }: {
+    entry: Entry; column: number; rowWidth?: number; collapsible?: boolean; open?: boolean; ontoggle?: () => void; onactivate: (e: Entry) => void;
+  } = $props();
 
   const marked = $derived(entry.checked !== undefined && (entry.image !== undefined || entry.symbol !== undefined));
   const left = $derived(entry.section ? 12 : column + (marked ? 20 : 0));
   const canAct = $derived(actionable(entry));
+  /** With 允许折叠 on, a row with a page opens where it is, as a tool card does: a click unfolds it (its windows' resets,
+   *  the extra usage, the keys…) and folds it again, and the arrow at its right is a button of its own that opens the
+   *  page (用户：工具和订阅逻辑点击后逻辑不一致，一个是展开，一个是进入二级菜单). Not folding, a click opens the page. */
+  const foldable = $derived(collapsible && !onPhone && !entry.section && entry.children.length > 0 && ontoggle !== undefined);
+  const folded = $derived(foldable && !open);
+  /** What the page says, read in place when the row is open: the facts (a window and its reset, the extra usage, a key
+   *  and its balance, a server), not its actions or plain links. */
+  const facts = $derived(
+    foldable && open
+      ? entry.children.filter((c) => !c.separator && !c.section && !c.action && c.label && (c.href === undefined || c.detail !== undefined)).slice(0, 8)
+      : [],
+  );
   /** On a phone the rows' insides stay on the computer: they read as they do there, and don't open. */
   const full = $derived(canAct || onPhone);
   const trailing = $derived(entry.children.length ? 32 : 12);
@@ -68,6 +83,8 @@
       return { group: named?.group, marks: named?.marks, last, meters };
     });
   });
+  /** Folded, a plan's bars read as one line of words: each window and its share. */
+  const summary = $derived(folded && lines ? (entry.gauges ?? []).slice().sort((a, b) => a.place - b.place) : null);
   const configuredState = $derived(configured(value));
   const labelColor = $derived(entry.action?.[0] === 'stop' ? 'var(--red)' : full || entry.usageLevel !== undefined || entry.checked === true ? 'var(--label)' : 'var(--secondary)');
   const valueColor = $derived(usageColor(entry.usageLevel) ?? (full ? 'var(--label)' : 'var(--secondary)'));
@@ -76,9 +93,12 @@
 {#if entry.section}
   <div class="section" style:padding-left="{left}px">{entry.label}</div>
 {:else}
-  <button class="row pressable" class:detailed={entry.detail !== undefined} class:tall={full} disabled={!canAct} data-key={entry.onOpenAction?.[1]}
+  <div class="wrap" class:foldable>
+  <button class="row pressable" class:detailed={entry.detail !== undefined && !folded} class:tall={full} disabled={!canAct} data-key={entry.onOpenAction?.[1]}
     style:padding-left="{left}px" style:padding-right="{trailing}px" style:--title-size={full ? '12px' : '10.5px'}
-    onclick={() => onactivate(entry)}>
+    aria-expanded={foldable ? open : undefined}
+    aria-label={foldable ? t(open ? '收起 {name} 明细' : '展开 {name} 明细', { name: entry.label }) : undefined}
+    onclick={() => (foldable ? ontoggle?.() : onactivate(entry))}>
     {#if entry.checked !== undefined}
       <span class="box" class:radio={entry.radio} class:on={entry.checked}>
         {#if entry.checked && !entry.radio}<svg viewBox="0 0 12 12" width="12" height="12"><path d="M2.5 6 5 8.8 9.5 3" fill="none" style="stroke: var(--on-accent)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>{/if}
@@ -104,7 +124,11 @@
           {/if}
         {/if}
       </span>
-      {#if gauge && usage !== null && lines}
+      {#if summary}
+        <span class="summary">
+          {#each summary as bar, b (b)}{#if b > 0}<span class="dot">·</span>{/if}{#if bar.group}<span class="group">{bar.group}</span>{/if}<span class="gauge-label">{bar.label}</span><span class="num" style:color={usageColor(bar.level)}>{bar.used}%</span>{/each}
+        </span>
+      {:else if gauge && usage !== null && lines}
         <span class="pair">
           {#each lines as line, i (i)}
             {#each line.meters as bar, column (column)}
@@ -129,18 +153,39 @@
         <span class="gauge"><span class="gauge-fill" style:width="max(3px, {usage * 100}%)" style:background={barColor(barLevel, panel.dark)}
           style:--pen={barColor(barLevel, panel.dark)}></span></span>
       {/if}
-      {#if named}
+      {#if folded && !lines && !gauge && entry.detail}
+        <span class="detail one">{entry.detail.split('\n')[0]}</span>
+      {:else if folded}
+        <!-- Folded: the title, and the bars or one line under it. -->
+      {:else if named}
         {#if named.first}
           <span class="gauge-name"><span class="num" style:color={usageColor(barLevel)}>{named.share}</span> <span class="gauge-label">{named.label}</span></span>
         {:else}
           <span class="gauge-name"><span class="gauge-label">{named.label}</span> <span class="num" style:color={usageColor(barLevel)}>{named.share}</span></span>
         {/if}
       {:else if entry.detail}<span class="detail">{entry.detail}</span>{/if}
+      {#if facts.length}
+        <span class="facts">
+          {#each facts as fact, f (f)}
+            <span class="fact">
+              <span class="fact-line"><span class="fact-label">{fact.label}</span>{#if fact.value}<span class="fact-value num" style:color={usageColor(fact.usageLevel) ?? 'var(--label)'}>{fact.value}</span>{/if}</span>
+              {#if fact.detail}<span class="fact-detail">{fact.detail}</span>{/if}
+            </span>
+          {/each}
+        </span>
+      {/if}
     </span>
-    {#if entry.children.length}
+    {#if entry.children.length && !foldable}
       <svg class="arrow" width="8" height="10" viewBox="0 0 8 10" aria-hidden="true"><path d="M2 1 6 5 2 9" fill="none" stroke="var(--label)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" /></svg>
     {/if}
   </button>
+  {#if foldable}
+    <!-- The page's own door, apart from the row's unfolding: drawn as a button where the arrow was. -->
+    <button class="enter pressable" class:low={entry.detail !== undefined || gauge || summary !== null || facts.length > 0} aria-label={t('{name} 详情', { name: entry.label })} onclick={() => onactivate(entry)}>
+      <svg width="8" height="10" viewBox="0 0 8 10" aria-hidden="true"><path d="M2 1 6 5 2 9" fill="none" stroke="var(--label)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+    </button>
+  {/if}
+  </div>
 {/if}
 
 <style>
@@ -310,6 +355,68 @@
     overflow-wrap: anywhere;
     white-space: pre-line;
   }
+  .wrap { position: relative; }
+  .summary {
+    display: block;
+    margin-top: 4px;
+    font-size: 10px;
+    line-height: 1.2;
+    color: var(--secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .summary .num { margin-left: 3px; font-weight: 500; }
+  .summary .dot { margin: 0 4px; opacity: 0.5; }
+  .summary .group { margin-right: 3px; color: var(--label); }
+  .detail.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .facts {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-top: 8px;
+    padding-top: 7px;
+    border-top: 0.5px solid var(--separator);
+  }
+  .fact { display: flex; flex-direction: column; min-width: 0; }
+  .fact-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .fact-label {
+    flex: 1;
+    min-width: 0;
+    font-size: 10.5px;
+    line-height: 1.25;
+    color: var(--label);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fact-value { flex: none; font-size: 10.5px; line-height: 1.25; white-space: nowrap; }
+  .fact-detail {
+    margin-top: 1px;
+    font-size: 9.5px;
+    line-height: 1.25;
+    color: var(--secondary);
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+  }
+  /* The page's own door on a foldable row, where the arrow is on the others. */
+  .enter {
+    --press-scale: 0.9;
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    margin-top: -12px;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  /* With lines under the title, beside the title (centred where the other rows' arrow is). */
+  .enter.low { top: calc(6px + 0.6 * 12px - 12px); margin-top: 0; }
+  .enter:hover { background: color-mix(in srgb, var(--label) 9%, transparent); }
+  .enter:active { background: color-mix(in srgb, var(--label) 14%, transparent); }
   .arrow {
     position: absolute;
     right: 14px;
@@ -319,4 +426,7 @@
   .row.detailed .arrow, .row:has(.gauge) .arrow { top: calc(6px + 0.6 * var(--title-size)); }
   /* Beside the name and the first line of bars, as on a row with one bar, not down by the names under them. */
   .row:has(.pair) .icon { top: 15px; }
+  /* Open in place, its icon stays by its title (or its bars), not down by the facts under them. */
+  .row:has(.facts) .icon { top: calc(4px + 0.6 * var(--title-size)); }
+  .row.detailed:has(.facts) .icon, .row:has(.facts):has(.gauge) .icon { top: 15px; }
 </style>
