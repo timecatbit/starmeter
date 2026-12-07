@@ -1301,7 +1301,8 @@ impl Runtime {
                         .collect()
                 })
                 .unwrap_or_default();
-            let detail = if tools.is_empty() { ago } else { format!("{ago} · {}", tools.join("、")) };
+            // Joined as the time is, so an English panel doesn't show a Chinese 、 between the names.
+            let detail = if tools.is_empty() { ago } else { format!("{ago} · {}", tools.join(" · ")) };
             children.push(with(
                 &py::str(device.get("name")),
                 object! {
