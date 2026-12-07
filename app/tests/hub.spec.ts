@@ -760,11 +760,20 @@ test('a visitor puts the upload key in on a device page to manage devices; a key
   await key.fill('wrong-key');
   await page.locator('.admin-form button[type="submit"]').click();
   await expect(page.locator('.admin-problem')).toHaveText('这个 Key 不能管理设备');
-  expect(await page.evaluate(() => localStorage.getItem('starmeter.hub.token'))).toBeNull();
+  expect(await page.evaluate(() => sessionStorage.getItem('starmeter.hub.admin'))).toBeNull();
   await key.fill('agent-key');
   await key.press('Enter');
   await expect(page.getByRole('menuitem', { name: '移除设备' })).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem('starmeter.hub.token'))).toBe('agent-key');
+  // Kept for this tab only, never in the browser's lasting storage.
+  expect(await page.evaluate(() => sessionStorage.getItem('starmeter.hub.admin'))).toBe('agent-key');
+  expect(await page.evaluate(() => localStorage.getItem('starmeter.hub.token'))).toBeNull();
+  // The desktop app's link hands it over in the address, taken out of it at once.
+  await page.evaluate(() => sessionStorage.clear());
+  await page.goto('about:blank');
+  await page.goto('/#l=zh&device=Desktop&admin=agent-key');
+  await expect(page).not.toHaveURL(/admin=/);
+  await page.locator('.more-btn').click();
+  await expect(page.getByRole('menuitem', { name: '移除设备' })).toBeVisible();
 });
 
 test('authentication gate, hash token stripping, and Hub unreachable dimming (UX-25)', async ({ page }) => {

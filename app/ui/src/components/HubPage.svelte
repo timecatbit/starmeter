@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { HubReader, relativeTime, type HubRoute } from '../lib/hubStatus.svelte';
-  import { acceptHashToken, applyHubEntryTimes, clearHubToken, deleteHubDevice, hasHubToken, hubToken, prepareHubSnapshot, readStatus, setHubToken } from '../lib/hubBackend';
+  import { acceptHashToken, applyHubEntryTimes, clearHubToken, deleteHubDevice, hasHubToken, prepareHubSnapshot, readStatus, setHubAdminKey, setHubToken } from '../lib/hubBackend';
   import { language, chooseLanguage, NAMES, localize, shown, t } from '../lib/i18n.svelte';
   import { paintEdges } from '../lib/edges';
   import { PROJECT_URL } from '../lib/project';
@@ -133,7 +133,7 @@
   }
 
   function fromHash(fromPop = false) {
-    acceptHashToken();
+    if (acceptHashToken()) liveWake++;
     lastHash = location.hash;
     const hash = new URLSearchParams(location.hash.slice(1));
     const viewParam = hash.get('view');
@@ -223,11 +223,10 @@
     history.replaceState(history.state, '', location.pathname + location.search + '#' + hash);
   }
 
-  /** An admin's upload key typed on a device page (UX-10): kept when the Hub then lets it manage devices, else the
-   *  key the page had comes back and it reads on as before. */
+  /** An admin's upload key typed on a device page (UX-10): kept for this tab when the Hub then lets it manage devices,
+   *  else dropped and the page reads on as before. */
   async function becomeAdmin(key: string): Promise<boolean> {
-    const before = hubToken();
-    setHubToken(key);
+    setHubAdminKey(key);
     try {
       const answer = await readStatus(false, false, 0, '', new AbortController().signal);
       if (answer.hubCanDelete) {
@@ -237,8 +236,7 @@
     } catch {
       // A key the Hub refuses can't manage either.
     }
-    if (before) setHubToken(before);
-    else clearHubToken();
+    setHubAdminKey('');
     return false;
   }
 

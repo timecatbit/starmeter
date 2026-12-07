@@ -5,21 +5,43 @@ import type { Dashboard, Entry, Snapshot } from './types';
 import type { Language } from './i18n.svelte';
 
 const STORAGE_KEY = 'starmeter.hub.token';
+/** The upload key an admin gave, which can write and remove devices: kept only until this tab closes, so whoever uses
+ *  the browser later can't (UX-10). */
+const ADMIN_KEY = 'starmeter.hub.admin';
 
 function consumeHashToken(): string {
-  if (typeof location !== 'undefined' && location.hash) {
-    const params = new URLSearchParams(location.hash.slice(1));
-    const hashToken = params.get('token')?.trim();
-    if (hashToken) {
-      try { localStorage.setItem(STORAGE_KEY, hashToken); } catch { /* ignore */ }
-      // Preserve other hash params such as `#l=en` when stripping `#token=` (`HUB-18`).
-      params.delete('token');
-      const rest = params.toString();
-      try { window.history.replaceState(null, '', location.pathname + location.search + (rest ? '#' + rest : '')); } catch { /* ignore */ }
-      return hashToken;
-    }
+  if (typeof location === 'undefined' || !location.hash) return '';
+  const params = new URLSearchParams(location.hash.slice(1));
+  const hashToken = params.get('token')?.trim() ?? '';
+  // An admin's upload key handed over by the desktop app (设置 → Hub → 在网页看板管理设备), for this tab only.
+  const adminGiven = params.get('admin')?.trim() ?? '';
+  if (!hashToken && !adminGiven) return '';
+  if (hashToken) {
+    try { localStorage.setItem(STORAGE_KEY, hashToken); } catch { /* ignore */ }
   }
-  return '';
+  if (adminGiven) {
+    // Not setHubAdminKey: this runs as the module loads, before the snapshots it clears exist.
+    try { sessionStorage.setItem(ADMIN_KEY, adminGiven); } catch { /* ignore */ }
+  }
+  // Preserve other hash params such as `#l=en` when stripping the keys (`HUB-18`).
+  params.delete('token');
+  params.delete('admin');
+  const rest = params.toString();
+  try { window.history.replaceState(null, '', location.pathname + location.search + (rest ? '#' + rest : '')); } catch { /* ignore */ }
+  return hashToken;
+}
+
+function adminKey(): string {
+  try { return sessionStorage.getItem(ADMIN_KEY)?.trim() ?? ''; } catch { return ''; }
+}
+
+/** An admin's upload key for this tab, or none (UX-10). */
+export function setHubAdminKey(next: string) {
+  try {
+    if (next.trim()) sessionStorage.setItem(ADMIN_KEY, next.trim());
+    else sessionStorage.removeItem(ADMIN_KEY);
+  } catch { /* ignore */ }
+  snapshots.clear();
 }
 
 function readInitialToken(): string {
@@ -30,9 +52,12 @@ function readInitialToken(): string {
 
 let token = readInitialToken();
 const snapshots = new Map<string, {etag: string; value: Snapshot}>();
-export function acceptHashToken() {
+/** A key put in the address of a page already open: taken, and whether one was (the page reads again with it). */
+export function acceptHashToken(): boolean {
+  const before = adminKey();
   const next = consumeHashToken();
   if (next) setHubToken(next);
+  return !!next || adminKey() !== before;
 }
 
 /** Thrown when no token is saved yet or the Hub rejects it with 401 so App.svelte shows the Hub login gate. */
@@ -50,11 +75,6 @@ export class HubProblem extends Error {}
 
 export function hasHubToken(): boolean {
   return token.length > 0;
-}
-
-/** The key the page reads with now (an admin's upload key tried on top of it may give way to it again). */
-export function hubToken(): string {
-  return token;
 }
 
 export function setHubToken(next: string) {
@@ -136,7 +156,8 @@ async function request<T>(
   method: string, path: string, signal: AbortSignal, read: (response: Response) => Promise<T>, etag?: string,
 ): Promise<T> {
   const headers: Record<string, string> = {};
-  if (token) headers['X-Starmeter-Token'] = encodeURIComponent(token);
+  const key = adminKey() || token;
+  if (key) headers['X-Starmeter-Token'] = encodeURIComponent(key);
   if (etag) headers['If-None-Match'] = etag;
 
   // Keep navigation cancellation and a budget for reading the whole response on Safari 16 as well.
