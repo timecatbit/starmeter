@@ -252,6 +252,20 @@ fn cmd_status(runtime: &Runtime) -> i32 {
     0
 }
 
+/// Seconds given for an option, held within what the agent allows; a number outside it, or none, is said rather than
+/// silently changed (UX-34).
+fn seconds(option: &str, value: Option<&String>, default: u64, low: u64, high: u64) -> u64 {
+    let Some(given) = value.and_then(|value| value.parse::<u64>().ok()) else {
+        eprintln!("starmeter agent run: {option} needs a number of seconds; using {default}");
+        return default;
+    };
+    let held = given.clamp(low, high);
+    if held != given {
+        eprintln!("starmeter agent run: {option} {given} is outside {low}–{high}; using {held}");
+    }
+    held
+}
+
 fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
     let mut heartbeat_secs = 10u64;
     let mut usage_secs = 60u64;
@@ -262,11 +276,11 @@ fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
         match args[i].as_str() {
             "--interval" => {
                 i += 1;
-                heartbeat_secs = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(10).clamp(5, 60);
+                heartbeat_secs = seconds("--interval", args.get(i), 10, 5, 60);
             }
             "--usage-interval" => {
                 i += 1;
-                usage_secs = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(60).clamp(60, 1800);
+                usage_secs = seconds("--usage-interval", args.get(i), 60, 60, 1800);
             }
             "--no-live" => no_live = true,
             "--once" => once = true,
@@ -511,7 +525,13 @@ fn cmd_install_service(args: &[String]) -> i32 {
 
     #[cfg(target_os = "macos")]
     {
-        let _ = system_wide;
+        // A LaunchAgent is per user; --system meant for Linux was written as one without a word (UX-34).
+        if system_wide {
+            eprintln!(
+                "starmeter agent install-service: --system is for Linux (systemd); on macOS the agent runs as your own LaunchAgent. Run it without --system."
+            );
+            return 2;
+        }
         let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
         let plist_path =
             std::path::PathBuf::from(&home).join("Library/LaunchAgents/com.timecatbit.starmeter-agent.plist");

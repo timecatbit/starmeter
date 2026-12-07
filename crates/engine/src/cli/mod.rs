@@ -138,7 +138,7 @@ Usage:
   starmeter usage [range] [options]    usage: Summary, the trend, each tool (or model, or project)
   starmeter quota [options]            plans and APIs, with each limit and when it resets
   starmeter detect [--yes]             find the tools on this computer and add new ones to the homepage
-  starmeter agent <init|run|status|install-service>
+  starmeter agent <init|run|live|status|leave|install-service>
                                        headless probe reporting this host to a self-hosted Starmeter Hub
 
 Options:
@@ -168,7 +168,7 @@ The settings, connections and caches are the Starmeter app's on this computer; t
   starmeter usage [范围] [选项]    用量：Summary、趋势、各工具（或模型、项目）的明细
   starmeter quota [选项]           订阅与 API：每个额度窗口和重置时间
   starmeter detect [--yes]         检测本机的工具，把新找到的加到主页
-  starmeter agent <init|run|status|install-service>
+  starmeter agent <init|run|live|status|leave|install-service>
                                    无头探针：向自建 Starmeter Hub 上报本机用量与心跳
 
 选项：
