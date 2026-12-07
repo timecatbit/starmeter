@@ -15,6 +15,10 @@ use crate::object;
 use crate::runtime::{Runtime, now};
 
 const SYNC_INTERVAL_SECS: f64 = 60.0;
+/// A sync is due a little before the full interval: the loops check every 60 s, and the last sync's time is taken
+/// after the ranges were read, so without this every other check was a few seconds short and uploads went every 120 s
+/// (UX-4).
+const SYNC_SLACK_SECS: f64 = 10.0;
 const PRIMARY_LEASE_TTL_SECS: f64 = 90.0;
 const HTTP_TIMEOUT_SECS: f64 = 8.0;
 const MAX_RESPONSE_BYTES: usize = 8 << 20;
@@ -179,7 +183,7 @@ pub fn is_due(cache_root: &Path, force: bool) -> bool {
     let current_now = now();
     !matches!(
         sync_state.get("lastSyncAt").and_then(Json::number),
-        Some(last) if current_now - last >= 0.0 && current_now - last < SYNC_INTERVAL_SECS
+        Some(last) if current_now - last >= 0.0 && current_now - last < SYNC_INTERVAL_SECS - SYNC_SLACK_SECS
     )
 }
 
@@ -537,7 +541,7 @@ fn sync_with_readings(runtime: &Runtime, payload_obj: &Object, readings: Object,
         if !force
             && let Some(last) = sync_state.get("lastSyncAt").and_then(Json::number)
             && current_now - last >= 0.0
-            && current_now - last < SYNC_INTERVAL_SECS
+            && current_now - last < SYNC_INTERVAL_SECS - SYNC_SLACK_SECS
         {
             return Ok(sync_state.get("remoteCount").and_then(Json::integer).unwrap_or(0).max(0) as usize);
         }
@@ -716,6 +720,23 @@ pub fn disconnect(runtime: &Runtime) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sync_a_few_seconds_short_of_a_minute_ago_is_due() {
+        let cache = std::env::temp_dir().join(format!("starmeter-hub-due-{}", crate::runtime::random_hex(8)));
+        std::fs::create_dir_all(&cache).unwrap();
+        assert!(is_due(&cache, false), "never synced");
+        let at = |ago: f64| {
+            let mut state = Object::new();
+            state.insert("lastSyncAt", now() - ago);
+            save_sync_state(&cache, &state);
+        };
+        at(55.0);
+        assert!(is_due(&cache, false), "the loop's next check, a few seconds short of a minute");
+        at(20.0);
+        assert!(!is_due(&cache, false));
+        let _ = std::fs::remove_dir_all(&cache);
+    }
 
     #[test]
     fn primary_lease_blocks_swiftbar_while_active_and_releases_cleanly() {
