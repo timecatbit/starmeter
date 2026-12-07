@@ -30,7 +30,7 @@
   // sweeps the shares round (a whole). Working, the curve flows and each request lands on it; a turn done is said at the
   // top with a tick; waking, a light runs down the page and the headline turns from the estimate to the speed. The sky
   // drifts, and stops while the page is hidden. Reduced motion: everything simply shows.
-  import { onMount, untrack, type Snippet } from 'svelte';
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
   import { byUsage } from '../lib/order';
   import { currency, grouped, summaryPart, tokens } from '../lib/format';
   import { summaryProviders } from '../lib/chart';
@@ -519,6 +519,131 @@
   const listed = $derived(whole ? cardList : cardList.slice(0, SHOWN));
   const unlisted = $derived(cardList.length - listed.length);
   const folds = $derived(!!data.cards && !unlisted && cardList.length > SHOWN);
+
+  // MARK: Two columns without a gap
+  /** On a computer's screen the cards beside the charts stop where the charts do: as many as reach the charts' foot stay
+   *  in the right column, the trend growing the rest of the way down; the others go on in two columns under both (three
+   *  where a card is as wide there), each card to the shorter (用户：有时候还是有些空隙，滑动可以解决一定的问题但看起来还是
+   *  别扭). Decided again only when the cards,
+   *  the grouping, the range or the width change, so a reading never moves a card; the trend follows every reading. */
+  const GROW_MOST = 220;
+  const GROW_LIMIT = 360;
+  /** …or a little shorter, when the cards beside it end just above its foot (never under 190, STAGE-GRID-1). */
+  const SHRINK_MOST = 20;
+  let statsBox = $state<HTMLElement>();
+  let statsA = $state<HTMLElement>();
+  let statsB = $state<HTMLElement>();
+  let rightList = $state<HTMLElement>();
+  let statsWidth = $state(0);
+  /** Cards kept beside the charts (null: all of them), and which of the columns under both each of the others is in. */
+  let besideKeep = $state<number | null>(null);
+  let laneOf = $state(new Map<string, number>());
+  let laneCount = $state(2);
+  let grow = $state(0);
+  const balancing = $derived(desk && summary && !showingSessions && !showingHistory && !sections?.emptyUsageOnly && listed.length > 0);
+  const besideCount = $derived(balancing && besideKeep !== null ? Math.min(besideKeep, listed.length) : listed.length);
+  const beside = $derived(listed.slice(0, besideCount));
+  const under = $derived.by(() => {
+    const lanes: (typeof listed)[] = Array.from({ length: laneCount }, () => []);
+    listed.slice(besideCount).forEach((p, i) => lanes[Math.min(laneCount - 1, laneOf.get(p.id) ?? i % laneCount)].push(p));
+    return lanes;
+  });
+  const balanceKey = $derived(balancing ? [
+    listed.map((p) => `${p.id}:${p.available ? p.models.length : -1}:${p.status}:${!!p.subtitle}${!!p.serviceNote}${!!p.priceNote}:${p.clients?.length ?? 0}`).join(','),
+    data.rangeKey, data.grouping ?? 'tool', unlisted || folds, countedWithTokens,
+    tabs.length, language.current, sketch, Math.round(statsWidth / 24),
+  ].join('|') : '');
+  $effect(() => {
+    const key = balanceKey;
+    untrack(() => {
+      if (!key) {
+        besideKeep = null;
+        grow = 0;
+        return;
+      }
+      balance();
+      void tick().then(fit);
+    });
+  });
+  /** How many cards stay beside the charts, and where the others go: the choice that leaves the least gap, a few pixels
+   *  of trend growing being cheaper than a gap and a lone card under the charts dearer still. */
+  function balance() {
+    if (!statsA || !statsB || !rightList || !statsBox) return;
+    const heights = new Map<string, number>();
+    for (const card of statsBox.querySelectorAll<HTMLElement>('[data-card]')) heights.set(card.dataset.card ?? '', card.offsetHeight);
+    const left = statsA.offsetHeight - grow;
+    const head = rightList.getBoundingClientRect().top - statsB.getBoundingClientRect().top;
+    const sizes = listed.map((p) => heights.get(p.id) ?? 160);
+    const n = sizes.length;
+    const GAP = 10;
+    const more = unlisted || folds ? GAP + 34 : 0;
+    /** Three columns under the charts only where a card is as wide there as beside them. */
+    const most = (statsBox.clientWidth - 2 * 12) / 3 >= 340 ? 3 : 2;
+    let best = { cost: Infinity, k: n, lanes: new Map<string, number>(), count: 2 };
+    let top = head - GAP;
+    for (let k = 1; k <= n; k++) {
+      top += GAP + sizes[k - 1];
+      const d = top + (k === n ? more : 0) - left;
+      // The trend growing a little costs least; a gap beside the charts the most (what scrolling used to hide).
+      const side = d >= 0 ? (d <= GROW_MOST ? d : GROW_MOST + (d - GROW_MOST) * 4) : -d <= SHRINK_MOST ? -d * 1.5 : SHRINK_MOST * 1.5 + (-d - SHRINK_MOST) * 3;
+      if (k === n) {
+        if (side < best.cost) best = { cost: side, k, lanes: new Map(), count: 2 };
+        continue;
+      }
+      for (let count = 2; count <= most; count++) {
+        const { lanes, ragged } = spread(sizes.slice(k), count, GAP);
+        // The columns under both ending unevenly, as a wall of cards does, costs less than a gap beside the charts.
+        const cost = side + ragged * 0.6 + 8;
+        if (cost < best.cost) best = { cost, k, count, lanes: new Map(lanes.map((lane, i) => [listed[k + i].id, lane])) };
+      }
+    }
+    const next = best.k >= n ? null : best.k;
+    if (next !== besideKeep) besideKeep = next;
+    if (best.count !== laneCount) laneCount = best.count;
+    const same = best.lanes.size === laneOf.size && [...best.lanes].every(([id, lane]) => laneOf.get(id) === lane);
+    if (!same) laneOf = best.lanes;
+  }
+  /** Cards into columns: each in turn to the shortest, keeping their order across the rows; when a few cards would end
+   *  much more evenly another way, that way. How unevenly they end: the room left under each column but the longest. */
+  function spread(sizes: number[], count: number, gap: number): { lanes: number[]; ragged: number } {
+    const measure = (lanes: number[]) => {
+      const tall = new Array(count).fill(0);
+      lanes.forEach((lane, i) => (tall[lane] += (tall[lane] ? gap : 0) + sizes[i]));
+      const end = Math.max(...tall);
+      return tall.reduce((sum, t) => sum + end - t, 0);
+    };
+    const tall = new Array(count).fill(0);
+    const inTurn = sizes.map((size) => {
+      const lane = tall.indexOf(Math.min(...tall));
+      tall[lane] += (tall[lane] ? gap : 0) + size;
+      return lane;
+    });
+    const kept = { lanes: inTurn, ragged: measure(inTurn) };
+    if (sizes.length > 9) return kept;
+    let even = kept;
+    const lanes = new Array(sizes.length).fill(0);
+    for (let code = 0; code < count ** sizes.length; code++) {
+      let rest = code;
+      for (let i = 0; i < sizes.length; i++) { lanes[i] = rest % count; rest = Math.floor(rest / count); }
+      if (lanes[0] !== 0) continue;
+      const ragged = measure(lanes);
+      if (ragged < even.ragged) even = { lanes: [...lanes], ragged };
+    }
+    return even.ragged < kept.ragged - 40 ? even : kept;
+  }
+  /** The trend as tall as the right column beside it, within reason; only its height changes, so it settles at once. */
+  function fit() {
+    if (!balancing || !statsA || !statsB) return;
+    const want = Math.round(Math.max(-SHRINK_MOST, Math.min(GROW_LIMIT, statsB.offsetHeight - (statsA.offsetHeight - grow))));
+    if (Math.abs(want - grow) >= 1) grow = want;
+  }
+  $effect(() => {
+    if (!statsA || !statsB || typeof ResizeObserver === 'undefined') return;
+    const watch = new ResizeObserver(() => fit());
+    watch.observe(statsA);
+    watch.observe(statsB);
+    return () => watch.disconnect();
+  });
   /** Each card's share: a tool's of what Summary counts (as the share picture says it), a model's or a project's of
    *  the list. */
   const parts = $derived.by(() => {
@@ -1061,7 +1186,7 @@
         {/if}
 
         {#if !sections || sections.statistics}
-        <div class="stats" class:hub-breakdown={hubSplit} class:stale={!!sections?.stale} class:history-full={desk && showingHistory} class:empty-only={!!sections?.emptyUsageOnly}>
+        <div class="stats" bind:this={statsBox} bind:clientWidth={statsWidth} class:split={balancing && besideCount < listed.length} class:hub-breakdown={hubSplit} class:stale={!!sections?.stale} class:history-full={desk && showingHistory} class:empty-only={!!sections?.emptyUsageOnly}>
           {#if desk && showingHistory}
             <div class="history-full-pane">
               <div class="history-full-bar">
@@ -1086,13 +1211,13 @@
                 <StagePills options={tabs} chosen={wantedGrouping} label={t('卡片分组')} onpick={pickTab} small />
               </div>
             {/if}
-            <div class="stats-a">
+            <div class="stats-a" bind:this={statsA}>
               {#if summary}
                 <div class="part figures-part">
                   <div class="trend" class:reading>
                     <div class="trend-head"><span>{t('{unit} Token', { unit: data.chartUnit })}</span><span class="span num">{data.chartSpan}</span></div>
                     <div class="trend-chart">
-                      <StageChart {data} height={desk ? 210 : 156} draw={intro} />
+                      <StageChart {data} height={desk ? 210 + (balancing ? grow : 0) : 156} draw={intro} />
                     </div>
                   </div>
                 </div>
@@ -1105,7 +1230,7 @@
               {/if}
             </div>
 
-            <div class="stats-b">
+            <div class="stats-b" bind:this={statsB}>
               <div class="part cards">
                 {#if !desk}
                   {@render groupTabs()}
@@ -1129,6 +1254,20 @@
                 {/if}
               </div>
             </div>
+            {#if balancing && besideCount < listed.length}
+              <div class="stats-c">
+                <div class="lanes" style:--lanes={laneCount}>
+                  {#each under as lane, n (n)}
+                    <div class="list lane" class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
+                      {#each lane as p (p.id)}
+                        <StageCard {p} part={parts.get(p.id) ?? 0} order={listed.indexOf(p)} enter={entering} glow={glowing.has(p.id)} />
+                      {/each}
+                    </div>
+                  {/each}
+                </div>
+                {@render moreCards()}
+              </div>
+            {/if}
           {/if}
         </div>
         {#if shownRows.length && !(desk && showingHistory)}
@@ -1138,16 +1277,19 @@
         {/if}
         {/if}
         {#snippet providerList()}
-          <div class="list" class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
+          <div class="list" bind:this={rightList} class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
             {#if !cardList.length}<p class="note center">{sections?.emptyUsage ?? t('此时段暂无调用')}</p>{/if}
-            {#each listed as p, i (p.id)}
+            {#each beside as p, i (p.id)}
               <StageCard {p} part={parts.get(p.id) ?? 0} order={i} enter={entering} glow={glowing.has(p.id)} />
             {/each}
-            {#if unlisted || folds}
-              <button class="more" onclick={() => (folds ? closeList : openList)(data.grouping ?? '')}>
-                {folds ? t('收起') : t(data.grouping === 'project' ? '查看更多 {n} 个项目' : '查看更多 {n} 个模型', { n: unlisted })}</button>
-            {/if}
+            {#if besideCount >= listed.length}{@render moreCards()}{/if}
           </div>
+        {/snippet}
+        {#snippet moreCards()}
+          {#if unlisted || folds}
+            <button class="more" onclick={() => (folds ? closeList : openList)(data.grouping ?? '')}>
+              {folds ? t('收起') : t(data.grouping === 'project' ? '查看更多 {n} 个项目' : '查看更多 {n} 个模型', { n: unlisted })}</button>
+          {/if}
         {/snippet}
 
         <footer class="foot">
@@ -1463,6 +1605,11 @@
      right column ALWAYS holds expanded tool/model cards; cards keep natural heights with zero stretching. */
   .desk .stats { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: var(--columns); column-gap: 28px; align-items: start; margin-top: 12px; }
   .desk .stats-a { position: sticky; top: calc(72px + var(--safe-top) + 12px); align-self: start; }
+  /* The cards that didn't fit beside the charts: two or three columns under both, each card to the shorter. The charts end
+     where the cards beside them do and hold still: held on screen they would slide down over these. */
+  .desk .stats.split .stats-a { position: static; }
+  .stats-c { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .lanes { display: grid; grid-template-columns: repeat(var(--lanes, 2), minmax(0, 1fr)); column-gap: 12px; align-items: start; }
   .desk .stats.history-full, .desk .stats.empty-only { margin-top: 22px; }
   .services-band { display: flex; flex-direction: column; min-width: 0; margin-top: 22px; }
   .services-band.stale { opacity: 0.68; }
@@ -1543,7 +1690,7 @@
   .history-tabs { display: flex; align-items: center; }
   .part { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
   .desk .trend { display: flex; flex-direction: column; }
-  .desk .trend-chart { position: relative; min-height: 210px; }
+  .desk .trend-chart { position: relative; min-height: 190px; }
   .desk .shares { display: flex; flex-direction: column; }
   .desk .shares-ring { padding: 4px 0; }
   .desk .foot { grid-column: 1 / -1; margin-top: 30px; }

@@ -997,7 +997,7 @@ test('HUB-TEST-1: fixed semantic bands stay consistent across 1, 3, 6, and 10 to
     for (const hash of ['/#l=zh', '/#l=zh&device=Desktop']) {
       await page.goto(hash);
       await page.reload();
-      await expect(page.locator('.stats-b .card')).toHaveCount(count);
+      await expect(page.locator('.stats .card')).toHaveCount(count);
       // Fixed band consistency: trend top aligns with first card top; share ring stays in .stats-a (hidden for 1 tool).
       await expect.poll(async () => page.evaluate(() => {
         const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
@@ -1007,8 +1007,22 @@ test('HUB-TEST-1: fixed semantic bands stay consistent across 1, 3, 6, and 10 to
       await expect(page.locator('.stats-b .shares')).toHaveCount(0);
       await expect(page.locator('.stats-a .shares')).toHaveCount(count >= 2 ? 1 : 0);
       // Every tool card is expanded by default with no collapse chevron.
-      await expect(page.locator('.stats-b .card.open')).toHaveCount(count);
-      await expect(page.locator('.stats-b .card .chevron')).toHaveCount(0);
+      await expect(page.locator('.stats .card.open')).toHaveCount(count);
+      await expect(page.locator('.stats .card .chevron')).toHaveCount(0);
+      // No gap beside the charts: when the cards are taller than the charts, the right column ends where the charts do and
+      // the rest go on in two columns under both, neither column much shorter than the other.
+      const band = await page.evaluate(() => {
+        document.getAnimations().forEach((a) => { if (a.effect?.getTiming().iterations !== Infinity) a.finish(); });
+        const a = document.querySelector('.stats-a')!.getBoundingClientRect();
+        const b = document.querySelector('.stats-b')!.getBoundingClientRect();
+        const lanes = [...document.querySelectorAll('.stats-c .lane')].map((l) => l.getBoundingClientRect().height);
+        return { beside: document.querySelectorAll('.stats-b .card').length, under: document.querySelectorAll('.stats-c .card').length, bottoms: Math.abs(a.bottom - b.bottom), lanes };
+      });
+      if (band.under) {
+        expect(band.bottoms, `charts and cards end together count=${count} ${hash}`).toBeLessThanOrEqual(2);
+        expect(band.beside + band.under).toBe(count);
+        expect(Math.max(...band.lanes) - Math.min(...band.lanes), `columns under the charts end near each other count=${count} ${hash}`).toBeLessThanOrEqual(180);
+      }
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       expect(overflow, `fixed band overflow count=${count} ${hash}`).toBeLessThanOrEqual(1);
     }

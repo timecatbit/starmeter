@@ -24,7 +24,7 @@
   const entering = untrack(() => enter) && !panel.reduceMotion;
 </script>
 
-<div class="card open" class:glow class:off={!p.available} class:enter={entering} style:--tint={colour} style:--pen={colour}
+<div class="card open" data-card={p.id} class:glow class:off={!p.available} class:enter={entering} style:--tint={colour} style:--pen={colour}
   style:--halo={alpha(colour, panel.dark ? 0.22 : 0.16)} style:--order={order}>
   <div class="head">
     <span class="mark">{#if p.image || p.symbol}<Glyph image={p.image} template={p.template} symbol={p.symbol} size={18} tint={colour} />{:else}<span

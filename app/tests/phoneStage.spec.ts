@@ -1332,7 +1332,20 @@ test('网页版 on a computer\'s screen is laid on one fixed semantic grid, howe
     expect(seen.room.height, said).toBeGreaterThanOrEqual(190);
     expect(seen.wide, said).toBe(false);
     // Tool cards are always expanded with no collapse toggle; clicking a plan opens the detail drawer.
-    await expect(page.locator('.stage .stats-b .card.open')).toHaveCount(shape.tools);
+    await expect(page.locator('.stage .stats .card.open')).toHaveCount(shape.tools);
+    // No gap beside the charts: cards that would run past them go on in two columns under both, the right column
+    // ending where the charts do (用户：有时候还是有些空隙，滑动可以解决一定的问题但看起来还是别扭).
+    const band = await page.evaluate(() => {
+      document.getAnimations().forEach((a) => { if (a.effect?.getTiming().iterations !== Infinity) a.finish(); });
+      const a = document.querySelector('.stage .stats-a')!.getBoundingClientRect();
+      const b = document.querySelector('.stage .stats-b')!.getBoundingClientRect();
+      const lanes = [...document.querySelectorAll('.stage .stats-c .lane')].map((l) => l.getBoundingClientRect().height);
+      return { under: document.querySelectorAll('.stage .stats-c .card').length, bottoms: Math.abs(a.bottom - b.bottom), lanes };
+    });
+    if (band.under) {
+      expect(band.bottoms, said).toBeLessThanOrEqual(2);
+      expect(Math.max(...band.lanes) - Math.min(...band.lanes), said).toBeLessThanOrEqual(180);
+    }
     if (shape.plans > 0) {
       await page.locator('.stage .services-band .plan').first().click();
       await expect(page.locator('.sheet[role="dialog"]')).toBeVisible();
