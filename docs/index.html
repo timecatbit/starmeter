@@ -21,7 +21,7 @@
       var root = document.documentElement, known = { zh: 1, 'zh-Hant': 1, en: 1 };
       var asked = new URLSearchParams(location.search).get('lang'), saved = null;
       try { saved = localStorage.getItem('starmeter-lang'); } catch (e) {}
-      var browser = (navigator.language || '').toLowerCase();
+      var browser = ((navigator.languages && navigator.languages[0]) || navigator.language || '').toLowerCase();
       var lang = known[asked] ? asked : known[saved] ? saved : /^zh-(tw|hk|mo|hant)/.test(browser) ? 'zh-Hant' : browser.indexOf('zh') === 0 ? 'zh' : 'en';
       if (lang === 'en') { root.classList.add('en'); root.lang = 'en'; }
       // 繁體中文 is the Simplified text converted in place by site.js with hant.js (scripts/make_hant.py writes it, from

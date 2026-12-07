@@ -7,7 +7,8 @@ const target = document.getElementById('app')!;
 
 function showLoadFailure() {
   const hashLang = new URLSearchParams(location.hash.slice(1)).get('l');
-  const en = hashLang ? hashLang === 'en' : (navigator.language || '').toLowerCase().startsWith('en');
+  const nav = (navigator.languages?.[0] || navigator.language || '').trim().toLowerCase();
+  const en = hashLang ? hashLang === 'en' : !nav.startsWith('zh');
   const wrap = document.createElement('div');
   wrap.style.cssText = 'min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;font-family:-apple-system,BlinkMacSystemFont,sans-serif;color:inherit';
   const msg = document.createElement('p');

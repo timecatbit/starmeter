@@ -23,7 +23,24 @@ function isHubPage(): boolean {
   return typeof document !== 'undefined' && !!document.querySelector('meta[name="starmeter-hub"]');
 }
 
-/** The language passed by the host computer in the URL fragment (`&l=`), or Simplified Chinese if none. */
+/** Detect the system/browser primary language: Simplified Chinese, Traditional Chinese, or English fallback for any unsupported language. */
+export function detectBrowserLanguage(): Language {
+  try {
+    if (typeof navigator === 'undefined') return 'en';
+    const primary = (navigator.languages?.[0] || navigator.language || '').trim().toLowerCase();
+    if (!primary) return 'en';
+    if (primary.startsWith('zh')) {
+      // The script first (zh-Hans-TW is Simplified, as the shell reads it), then the region.
+      if (primary.includes('hans')) return 'zh';
+      return primary.includes('hant') || /[-_](tw|hk|mo)\b/.test(primary) ? 'zh-Hant' : 'zh';
+    }
+    return 'en';
+  } catch {
+    return 'en';
+  }
+}
+
+/** The language passed by the host computer in the URL fragment (`&l=`), or the system/browser language (English fallback). */
 export function computerLanguage(): Language {
   try {
     const asked = typeof location === 'undefined' ? null : new URLSearchParams(location.hash.slice(1)).get('l');
@@ -31,7 +48,7 @@ export function computerLanguage(): Language {
     const kept = typeof localStorage !== 'undefined' ? localStorage.getItem(KEY) : null;
     if (known(kept)) return kept;
   } catch {}
-  return 'zh';
+  return detectBrowserLanguage();
 }
 
 function stored(): Language {
@@ -46,15 +63,10 @@ function stored(): Language {
     if (known(asked)) return asked;
     const kept = typeof localStorage !== 'undefined' ? localStorage.getItem(KEY) : null;
     if (known(kept)) return kept;
-    // On self-hosted Hub, follow the browser's preferred language when no explicit language was chosen (`HUB-18`).
-    if (isHubPage()) {
-      const nav = (typeof navigator !== 'undefined' ? navigator.language : '').toLowerCase();
-      if (nav.startsWith('en')) return 'en';
-      if (nav.includes('hant') || nav.includes('tw') || nav.includes('hk') || nav.includes('mo')) return 'zh-Hant';
-    }
-    return 'zh';
+    // Follow the system/browser language on first launch or web visit; fall back to English for unsupported locales.
+    return detectBrowserLanguage();
   } catch {
-    return 'zh';
+    return 'en';
   }
 }
 
@@ -70,6 +82,18 @@ markPage();
 
 /** Switch the rendered language in this browser tab without overwriting the desktop panel's language preference. */
 export function applyStageLanguage(next: Language) {
+  language.current = next;
+  markPage();
+}
+
+/** The desktop's language, from the shell: a choice made in any of its panels (one file for the app's, SwiftBar's and
+ *  the star's menu), else the system's. A panel that never chose here takes it, so the two panels, each with storage
+ *  of its own, and the menu say the same; a choice made here stays. */
+export function followShell(next: string | undefined) {
+  if (!next || !known(next)) return;
+  let chosen = false;
+  try { chosen = localStorage.getItem(KEY) !== null; } catch { /* nothing kept */ }
+  if (chosen || language.current === next) return;
   language.current = next;
   markPage();
 }

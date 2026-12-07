@@ -312,3 +312,37 @@ test('语言 in 通用 turns the panel English at once, on the same page, and th
   await page.reload();
   await expect(page.locator('.figure-label').first()).toHaveText('Known API estimate');
 });
+
+// The first visit, nothing chosen yet: the system's language (the browser's here), English for any other than Chinese;
+// Simplified Chinese with Taiwan's formats is Simplified, as macOS's web view and the star's menu read it.
+for (const [locale, lang] of [['en-US', 'en'], ['ja-JP', 'en'], ['de-DE', 'en'], ['zh-CN', 'zh-Hans'], ['zh-TW', 'zh-Hant'], ['zh-Hans-TW', 'zh-Hans'], ['zh-HK', 'zh-Hant']]) {
+  test.describe(`a first visit in ${locale}`, () => {
+    test.use({ locale });
+    test(`shows ${lang}`, async ({ page }) => {
+      await page.goto('/');
+      await expect(page.locator('.dashboard')).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.lang)).toBe(lang);
+    });
+  });
+}
+
+test.describe('a panel that never chose', () => {
+  test.use({ locale: 'en-US' });
+  test('takes the language chosen in the other panel or the system\'s, from the shell; one chosen here stays', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('.dashboard')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.lang)).toBe('en');
+    await page.evaluate(async () => {
+      const { followShell } = await import('/src/lib/i18n.svelte.ts');
+      followShell('zh');
+    });
+    expect(await page.evaluate(() => document.documentElement.lang)).toBe('zh-Hans');
+    await expect(page.getByRole('button', { name: '网络访问', exact: true })).toBeVisible();
+    await page.evaluate(async () => {
+      localStorage.setItem('starmeter.language', 'zh');
+      const { followShell } = await import('/src/lib/i18n.svelte.ts');
+      followShell('zh-Hant');
+    });
+    expect(await page.evaluate(() => document.documentElement.lang)).toBe('zh-Hans');
+  });
+});

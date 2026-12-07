@@ -17,6 +17,6 @@ export default defineConfig({
   timeout: 30_000,
   fullyParallel: true,
   reporter: [['list']],
-  projects: [{ name: 'webkit', use: { ...devices['Desktop Safari'], baseURL, viewport: { width: 700, height: 1700 }, deviceScaleFactor: 1 } }],
+  projects: [{ name: 'webkit', use: { ...devices['Desktop Safari'], locale: 'zh-CN', baseURL, viewport: { width: 700, height: 1700 }, deviceScaleFactor: 1 } }],
   webServer: given ? undefined : { command: 'npx vite --host 127.0.0.1 --port 1431 --strictPort', url: baseURL, reuseExistingServer: true, timeout: 60_000 },
 });

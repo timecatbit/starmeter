@@ -639,6 +639,8 @@ pub struct ShellInfo {
     /** The window on screen as the page asks: hidden at the app's start (as at login), the page doesn't take itself as
      * opened (STAGE-11: it did, and 实时 read the logs in the background until the panel was opened and closed). */
     visible: bool,
+    /** The language chosen in any of this computer's panels, else the system's: a panel that never chose takes it. */
+    language: &'static str,
 }
 
 #[tauri::command]
@@ -657,6 +659,7 @@ pub fn shell_info(app: AppHandle) -> ShellInfo {
         max_height: max_height(&app),
         modules: state.modules.load(Ordering::SeqCst),
         visible: visible(&app),
+        language: crate::language::current().key(),
     }
 }
 

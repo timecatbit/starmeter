@@ -343,6 +343,8 @@ export interface ShellInfo {
   modules: boolean;
   /** The window on screen as the page loads; hidden at the app's start (absent outside the app: shown). */
   visible?: boolean;
+  /** The language chosen in any of this computer's panels, else the system's (absent outside the app). */
+  language?: 'zh' | 'zh-Hant' | 'en';
 }
 
 export interface FormField {

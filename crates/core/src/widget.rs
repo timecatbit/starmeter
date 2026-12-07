@@ -37,9 +37,10 @@ fn format_money(cost_usd: Option<f64>, unit: &Object) -> String {
 
 fn read_language(state_dir: &Path) -> String {
     match std::fs::read_to_string(state_dir.join("language")).ok().as_deref().map(str::trim) {
-        Some("en") => "en".into(),
+        Some("zh") => "zh".into(),
         Some("zh-Hant") => "zh-Hant".into(),
-        _ => "zh".into(),
+        Some("en") => "en".into(),
+        _ => crate::desktop::system_language().into(),
     }
 }
 

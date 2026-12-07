@@ -20,13 +20,13 @@ pub enum Language {
 impl Language {
     fn parse(text: &str) -> Language {
         match text.trim() {
-            "en" => Language::English,
+            "zh" => Language::Simplified,
             "zh-Hant" => Language::Traditional,
-            _ => Language::Simplified,
+            _ => Language::English,
         }
     }
 
-    fn key(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
             Language::Simplified => "zh",
             Language::Traditional => "zh-Hant",
@@ -40,19 +40,20 @@ fn file() -> PathBuf {
     PathBuf::from(desktop::state_dir(Shell::current(), &environment)).join("language")
 }
 
-/// The language a panel last chose on this computer; Simplified Chinese until one says otherwise.
+/// The language a panel last chose on this computer, or the system language (English fallback when unsupported).
 pub fn current() -> Language {
-    std::fs::read_to_string(file()).map_or(Language::Simplified, |text| Language::parse(&text))
+    std::fs::read_to_string(file())
+        .map_or_else(|_| Language::parse(desktop::system_language()), |text| Language::parse(&text))
 }
 
 /// The panel's language, as it loads (when one was ever chosen there) and at each choice: "zh", "zh-Hant" or "en".
 #[tauri::command]
 pub fn set_language(app: AppHandle, language: String) {
     let chosen = Language::parse(&language);
-    if chosen == current() {
+    let path = file();
+    if path.exists() && chosen == current() {
         return;
     }
-    let path = file();
     if let Some(folder) = path.parent() {
         let _ = std::fs::create_dir_all(folder);
     }

@@ -225,9 +225,87 @@ pub fn environment(shell: Shell, base: HashMap<String, String>, resources: &str)
     environment
 }
 
+/// The language a locale asks for: "zh", "zh-Hant" (Taiwan, Hong Kong, Macau, or Hant written out) or "en" (anything
+/// not Chinese); none for C and POSIX, which say nothing.
+pub fn locale_name(locale: &str) -> Option<&'static str> {
+    let name = locale.trim().to_ascii_lowercase();
+    if name.is_empty() || name == "c" || name == "posix" || name.starts_with("c.") {
+        return None;
+    }
+    if !name.starts_with("zh") {
+        return Some("en");
+    }
+    // The script says it first: zh-Hans-TW is Simplified Chinese with Taiwan's formats, as macOS's web view reads it
+    // (zh-CN), so the panel and the star's menu agree; the region only for a locale without a script (zh_TW.UTF-8).
+    let traditional = !name.contains("hans")
+        && ["hant", "_tw", "-tw", "_hk", "-hk", "_mo", "-mo"].iter().any(|mark| name.contains(mark));
+    Some(if traditional { "zh-Hant" } else { "zh" })
+}
+
+/// The language the system asks for: STARMETER_LANG, then the POSIX locale variables, then the OS display language
+/// (macOS AppleLanguages, Windows GetUserDefaultUILanguage). Falls back to English when unknown or unsupported.
+pub fn system_language() -> &'static str {
+    if let Some(chosen) = std::env::var("STARMETER_LANG").ok().and_then(|value| locale_name(&value)) {
+        return chosen;
+    }
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Some(chosen) = std::env::var(key).ok().and_then(|value| locale_name(&value)) {
+            return chosen;
+        }
+    }
+    os_language().unwrap_or("en")
+}
+
+#[cfg(target_os = "macos")]
+fn os_language() -> Option<&'static str> {
+    static OS_LANG: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *OS_LANG.get_or_init(|| {
+        let output = crate::shell::run(&["/usr/bin/defaults", "read", "-g", "AppleLanguages"], 2.0, None, None)?;
+        let first = output.split(['(', ',', '"', '\n', ' ', ')']).find(|part| !part.trim().is_empty())?;
+        locale_name(first)
+    })
+}
+
+#[cfg(windows)]
+fn os_language() -> Option<&'static str> {
+    // SAFETY: a plain query of the user's display language.
+    let language = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    // The primary language is the low ten bits (0x04 is Chinese), the region the rest: 1 Taiwan, 3 Hong Kong, 5 Macau.
+    Some(match (language & 0x3ff, language >> 10) {
+        (0x04, 1 | 3 | 5) => "zh-Hant",
+        (0x04, _) => "zh",
+        _ => "en",
+    })
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn os_language() -> Option<&'static str> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locale_name_follows_system_language_with_english_fallback() {
+        assert_eq!(locale_name("zh_CN.UTF-8"), Some("zh"));
+        assert_eq!(locale_name("zh-Hans-CN"), Some("zh"));
+        assert_eq!(locale_name("zh_SG.UTF-8"), Some("zh"));
+        assert_eq!(locale_name("zh_TW.UTF-8"), Some("zh-Hant"));
+        assert_eq!(locale_name("zh-Hant-HK"), Some("zh-Hant"));
+        assert_eq!(locale_name("zh-MO"), Some("zh-Hant"));
+        assert_eq!(locale_name("zh-Hans-TW"), Some("zh"));
+        assert_eq!(locale_name("zh-Hans-HK"), Some("zh"));
+        assert_eq!(locale_name("zh-Hant-CN"), Some("zh-Hant"));
+        assert_eq!(locale_name("en_US.UTF-8"), Some("en"));
+        assert_eq!(locale_name("ja_JP.UTF-8"), Some("en"));
+        assert_eq!(locale_name("ko_KR.UTF-8"), Some("en"));
+        assert_eq!(locale_name("fr_FR.UTF-8"), Some("en"));
+        assert_eq!(locale_name("C.UTF-8"), None);
+        assert_eq!(locale_name("POSIX"), None);
+        assert_eq!(locale_name(""), None);
+    }
 
     #[test]
     fn json_overrides_keep_only_paths_and_cleared_secrets() {

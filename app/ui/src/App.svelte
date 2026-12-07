@@ -11,7 +11,7 @@
   import { font, width as measure } from './lib/measure';
   import { pageIn, pageOut } from './lib/motion';
   import { answer as answerQuestion, ask, show as showQuestion } from './lib/ask.svelte';
-  import { chooseLanguage, localize, reads, restoreLanguage, source, t } from './lib/i18n.svelte';
+  import { chooseLanguage, followShell, localize, reads, restoreLanguage, source, t } from './lib/i18n.svelte';
   import { chooseUpdateHints, markUpdatesSeen, pendingUpdates, updateHints } from './lib/updateHints.svelte';
   import { chooseStyle, followStyle, restoreStyle, style } from './lib/style.svelte';
   import { applyStageTheme, stageLook } from './lib/stageLook.svelte';
@@ -983,6 +983,7 @@
     if (inTauri) restoreStyle();
     void shell.info().then((value) => {
       info = value;
+      followShell(value.language);
       // A phone link without its key reads nothing (PHONE-13).
       if (keyless) return;
       // Started hidden (the app's start, at login): the figures are read, the panel is not taken as opened; the app
