@@ -1134,7 +1134,8 @@ impl Runtime {
                 // What was typed stays when something is wrong, the reason written in the form (UX-11).
                 let (mut url_value, mut user_value, mut pass_value) = (default_url, prev_user, String::new());
                 let mut message =
-                    "将自动创建 starmeter-devices/，凭据仅存于本机 0600 文件；切去复制时面板不会关闭".to_string();
+                    "填 WebDAV 目录的地址和它的应用密码；里面会建一个 starmeter-devices/（切去复制时面板不会关闭）"
+                        .to_string();
                 let cfg = loop {
                     let fields = vec![
                         crate::host::FormField {
@@ -1252,7 +1253,9 @@ impl Runtime {
                 // closing and the Key having to be copied from the server again (UX-11).
                 let mut url_value = prev.as_ref().map(|c| c.url.clone()).unwrap_or_default();
                 let mut token_value = String::new();
-                let mut message = "仅存于本机 0600 文件；切去其他窗口复制时面板不会关闭".to_string();
+                // What to fill and where the Key is, rather than how it is kept (UX-21).
+                let mut message =
+                    "地址填 Hub 的网址；上报 Key 在 Hub 首次启动的日志里（切去复制时面板不会关闭）".to_string();
                 let cfg = loop {
                     let fields = vec![
                         crate::host::FormField {
@@ -1269,7 +1272,7 @@ impl Runtime {
                             placeholder: if editing {
                                 "留空沿用当前 Key（更换地址时需重填）".into()
                             } else {
-                                "查看 /data/agent-token".into()
+                                "Hub 首次启动时打印的上报 Key".into()
                             },
                             hidden: true,
                         },

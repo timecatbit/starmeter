@@ -115,7 +115,7 @@ fn cmd_init(runtime: &Runtime, args: &[String]) -> i32 {
     let live = live_flag.unwrap_or_else(|| hub_sync::load_config(Path::new(&runtime.state_dir)).is_none_or(|c| c.live));
     let cfg = HubConfig { url, token, pull, live };
     if let Err(err) = hub_sync::test_connection(&cfg) {
-        eprintln!("starmeter agent init: failed to reach Hub: {err}");
+        eprintln!("starmeter agent init: failed to reach Hub: {}", super::english::translate(&err));
         return 1;
     }
     if let Err(err) = hub_sync::save_config(Path::new(&runtime.state_dir), &cfg) {

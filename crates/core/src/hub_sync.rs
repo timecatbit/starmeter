@@ -33,7 +33,10 @@ pub struct HubConfig {
 
 impl HubConfig {
     pub fn base_url(&self) -> String {
-        self.url.trim().trim_end_matches('/').to_string()
+        // An address copied from the board's address bar carries #view=…, #device=… or a ?…: the Hub is the part before.
+        // It was sent on as it was, and the Hub's answer said to update the Hub (UX-21).
+        let url = self.url.trim();
+        url.split(['#', '?']).next().unwrap_or(url).trim_end_matches('/').to_string()
     }
 
     pub fn display_url(&self) -> String {
@@ -302,8 +305,9 @@ pub fn test_connection(cfg: &HubConfig) -> Result<(), String> {
         return Ok(());
     }
     match resp.status {
-        401 | 403 => Err("Hub Agent Token 无效（HTTP 401）".into()),
-        404 => Err("找不到 Hub 鉴权接口，请确认 Hub 已更新到最新版本（HTTP 404）".into()),
+        // The names the panel uses: a board Key, or a Key changed on the Hub, is turned away just the same (UX-21).
+        401 | 403 => Err("上报 Key 不对（HTTP 401）：要填 Hub 的上报 Key，不是看板 Key".into()),
+        404 => Err("这个地址上没有找到 Hub（HTTP 404）：填 Hub 的网址本身；Hub 太旧时先更新它".into()),
         code => Err(format!("连接 Hub 失败（HTTP {code}）")),
     }
 }
