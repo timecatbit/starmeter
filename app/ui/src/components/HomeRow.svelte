@@ -23,15 +23,15 @@
   /** With 允许折叠 on, a row with a page opens where it is, as a tool card does: a click unfolds it (its windows' resets,
    *  the extra usage, the keys…) and folds it again, and the arrow at its right is a button of its own that opens the
    *  page (用户：工具和订阅逻辑点击后逻辑不一致，一个是展开，一个是进入二级菜单). Not folding, a click opens the page. */
-  const foldable = $derived(collapsible && !onPhone && !entry.section && entry.children.length > 0 && ontoggle !== undefined);
-  const folded = $derived(foldable && !open);
   /** What the page says, read in place when the row is open: the facts (a window and its reset, the extra usage, a key
-   *  and its balance, a server), not its actions or plain links. */
-  const facts = $derived(
-    foldable && open
-      ? entry.children.filter((c) => !c.separator && !c.section && !c.action && c.label && (c.href === undefined || c.detail !== undefined)).slice(0, 8)
-      : [],
+   *  and its balance, a server), not its actions or plain links. A page with none (only actions) still opens on a
+   *  click: unfolding would show nothing more. */
+  const details = $derived(
+    entry.children.filter((c) => !c.separator && !c.section && !c.action && c.label && (c.href === undefined || c.detail !== undefined)).slice(0, 8),
   );
+  const foldable = $derived(collapsible && !onPhone && !entry.section && details.length > 0 && ontoggle !== undefined);
+  const folded = $derived(foldable && !open);
+  const facts = $derived(foldable && open ? details : []);
   /** On a phone the rows' insides stay on the computer: they read as they do there, and don't open. */
   const full = $derived(canAct || onPhone);
   const trailing = $derived(entry.children.length ? 32 : 12);
