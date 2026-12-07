@@ -124,7 +124,8 @@ impl Writer<'_> {
         if let Some(name) = &report.device_name {
             right = if right.is_empty() { name.clone() } else { format!("{right} · {name}") };
         } else if report.devices > 0 {
-            let devices = report.words.say("含 {n} 台电脑", &[("n", &report.devices.to_string())]);
+            // The computers counted, this one with the others, as the panel's 含 N 台设备 (UX-32).
+            let devices = report.words.say("含 {n} 台电脑", &[("n", &(report.devices + 1).to_string())]);
             right = if right.is_empty() { devices } else { format!("{right} · {devices}") };
         }
         let joined = |parts: &[String]| parts.join("  ");
