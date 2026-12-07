@@ -430,7 +430,7 @@ function subscriptionRows(state) {
   const price = (key, value) => entry('订阅月费…', { symbol: 'dollarsign.circle', value, action: ['set-subscription-price', key] });
   return [
     entry('ChatGPT 订阅', { ...moduleIcon('chatgpt'), ...(pending ? {} : { usageLevel: 'normal' }), value: pending ? '待同步' : '本周已用 38%',
-      ...gauges(['5 小时', 12], ['本周', 38]), onOpenAction: ['refresh-source', 'chatgpt'] }, pending ? [entry('来源 · 本机登录 · 编程工具额度'), updated('', 'chatgpt')] : [
+      ...gauges(['5 小时', 12], ['本周', 38], ['Codex Spark', 4]), onOpenAction: ['refresh-source', 'chatgpt'] }, pending ? [entry('来源 · 本机登录 · 编程工具额度'), updated('', 'chatgpt')] : [
       entry('来源 · 本机登录 · 编程工具额度'),
       window('5 小时', 12, '重置于 18:20 · 比匀速少用 9%'),
       window('本周', 38, '重置于 11/23 09:00 · 比匀速多用 6%'),
@@ -441,7 +441,7 @@ function subscriptionRows(state) {
       entry('本月回本 6.2 倍', { detail: '本月 API 等值 $124.40 · 月费 $20.00' }),
     ]),
     entry('Claude 订阅', { ...moduleIcon('claude-subscription'), ...(pending || failed ? {} : { usageLevel: 'warning' }),
-      value: pending ? '待同步' : failed ? '本周已用 76% · 刷新失败' : '本周已用 76%', ...(failed ? { fallbacks: ['刷新失败'] } : {}), ...gauges(['5 小时', 22], ['本周', 76]),
+      value: pending ? '待同步' : failed ? '本周已用 76% · 刷新失败' : '本周已用 76%', ...(failed ? { fallbacks: ['刷新失败'] } : {}), ...gauges(['5 小时', 22], ['本周', 76], ['Fable', 41]),
       onOpenAction: ['refresh-source', 'claude-subscription'] }, [
       entry('来源 · Code 登录'),
       window('本周', 76, '重置于 11/20 22:00 · 比匀速多用 12%'),

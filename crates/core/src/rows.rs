@@ -296,6 +296,34 @@ pub fn headline_pair(limits: &[(String, f64, bool)]) -> Vec<Bar> {
     vec![Bar::new(0, "", &limits[first].0, limits[first].1), Bar::new(1, "", &tightest.0, tightest.1)]
 }
 
+/// A plan's homepage bars. Two limits draw headline_pair. Three or more draw every limit, up to four: the plan's own
+/// five hours (left) and week (right) on the first line, the rest (a model's own limits, Fable's or Spark's) on a
+/// second line in the order read, so a Max plan's 5 小时, 本周 and Fable all show (用户：只显示五小时和Fable，本周没有显示
+/// 出来). Past four, the second line keeps the tightest two of the rest, so the tightest of all is always drawn.
+pub fn plan_bars(limits: &[(String, f64, bool)]) -> Vec<Bar> {
+    if limits.len() < 3 {
+        return headline_pair(limits);
+    }
+    let five = limits.iter().position(|limit| limit.2);
+    let week = (0..limits.len()).find(|&index| Some(index) != five && limits[index].0 == "本周");
+    let mut free = (0..limits.len()).filter(|index| Some(*index) != five && Some(*index) != week);
+    let left = five.or_else(|| free.next()).expect("a first limit");
+    let right = week.or_else(|| free.next()).expect("a second limit");
+    let mut rest: Vec<usize> = (0..limits.len()).filter(|index| *index != left && *index != right).collect();
+    if rest.len() > 2 {
+        // The tightest two, the earlier on a tie, kept in the order read.
+        let mut by_use = rest.clone();
+        by_use.sort_by(|a, b| limits[*b].1.partial_cmp(&limits[*a].1).unwrap_or(std::cmp::Ordering::Equal));
+        by_use.truncate(2);
+        rest.retain(|index| by_use.contains(index));
+    }
+    let mut bars = vec![Bar::new(0, "", &limits[left].0, limits[left].1), Bar::new(1, "", &limits[right].0, limits[right].1)];
+    for (offset, index) in rest.into_iter().enumerate() {
+        bars.push(Bar::new(2 + offset, "", &limits[index].0, limits[index].1));
+    }
+    bars
+}
+
 /// The panel's bars under a homepage row, each its name, share, level, place, group and marks (image:1 for a
 /// template, :0 otherwise, split by commas); none while the figures are stale or the last read failed, as a single bar
 /// isn't drawn then either.
@@ -570,7 +598,7 @@ impl Runtime {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bar, FALLBACK_SEPARATOR, GAUGE_FIELD, as_option, gauges, headline_pair};
+    use super::{Bar, FALLBACK_SEPARATOR, GAUGE_FIELD, as_option, gauges, headline_pair, plan_bars};
     use crate::json::Json;
 
     /// A value with a backslash or a single quote reads back as it was written: a Windows path keeps its separators,
@@ -599,6 +627,40 @@ mod tests {
             headline_pair(&[limit("本周", 48.0, false), limit("Fable", 59.0, false), limit("Opus", 59.0, false)]);
         assert_eq!(pair, vec![Bar::new(0, "", "本周", 48.0), Bar::new(1, "", "Fable", 59.0)]);
         assert!(headline_pair(&[limit("本周", 48.0, false)]).is_empty(), "one limit keeps the single bar");
+        // A Max plan's three limits all show: five hours and the week, Fable under them, though Fable is tighter.
+        let max =
+            plan_bars(&[limit("5 小时", 19.0, true), limit("本周", 3.0, false), limit("Fable", 6.0, false)]);
+        assert_eq!(max, vec![Bar::new(0, "", "5 小时", 19.0), Bar::new(1, "", "本周", 3.0), Bar::new(2, "", "Fable", 6.0)]);
+        // ChatGPT with Spark's own limits: Spark's five hours and week on the second line, in the order read.
+        let spark = plan_bars(&[
+            limit("本周", 60.0, false),
+            limit("5 小时", 30.0, true),
+            limit("Spark · 5 小时", 10.0, false),
+            limit("Spark · 本周", 94.5, false),
+        ]);
+        assert_eq!(
+            spark,
+            vec![
+                Bar::new(0, "", "5 小时", 30.0),
+                Bar::new(1, "", "本周", 60.0),
+                Bar::new(2, "", "Spark · 5 小时", 10.0),
+                Bar::new(3, "", "Spark · 本周", 94.5),
+            ]
+        );
+        // Past four, the tightest two of the rest, in their order, so the tightest of all is drawn.
+        let many = plan_bars(&[
+            limit("5 小时", 1.0, true),
+            limit("本周", 2.0, false),
+            limit("Opus", 50.0, false),
+            limit("Fable", 9.0, false),
+            limit("Haiku", 70.0, false),
+        ]);
+        assert_eq!(many[2..], [Bar::new(2, "", "Opus", 50.0), Bar::new(3, "", "Haiku", 70.0)]);
+        // No five hours and no 本周: the first two read on the first line.
+        let plain = plan_bars(&[limit("A", 1.0, false), limit("B", 2.0, false), limit("C", 3.0, false)]);
+        assert_eq!(plain, vec![Bar::new(0, "", "A", 1.0), Bar::new(1, "", "B", 2.0), Bar::new(2, "", "C", 3.0)]);
+        // Two limits draw as before.
+        assert_eq!(plan_bars(&[limit("本周", 48.0, false), limit("Fable", 59.0, false)]).len(), 2);
         let field = GAUGE_FIELD;
         assert_eq!(
             gauges(&[Bar::new(0, "", "5 小时", 100.0 - 94.4), Bar::new(1, "Claude 和 GPT", "本周", 91.0)], false),

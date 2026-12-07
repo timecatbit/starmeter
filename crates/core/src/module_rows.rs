@@ -205,7 +205,7 @@ impl Runtime {
                 0,
                 merged(&[
                     &object! {
-                        "badge" => value, "panelgauges" => rows::gauges(&rows::headline_pair(&limits), stale || failed),
+                        "badge" => value, "panelgauges" => rows::gauges(&rows::plan_bars(&limits), stale || failed),
                         "paneldetail" => rows::reserve_week(on_reserve, &limits),
                     },
                     &self.brand_icon("claude-subscription"),
@@ -894,7 +894,7 @@ impl Runtime {
             merged(&[
                 &object! {
                     "badge" => with_failure(&badge, !visible.is_empty(), failed),
-                    "panelgauges" => rows::gauges(&rows::headline_pair(&limits), failed),
+                    "panelgauges" => rows::gauges(&rows::plan_bars(&limits), failed),
                     "paneldetail" => rows::reserve_week(on_reserve, &limits),
                 },
                 &self.brand_icon("chatgpt"),

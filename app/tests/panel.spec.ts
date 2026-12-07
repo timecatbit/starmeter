@@ -79,14 +79,15 @@ test('the homepage shows Summary, the trend, the heatmap, the cards and the rows
   // Usage rows carry their 3pt bar, coloured by level (Gemini 订阅's from Antigravity among them); a plan with more
   // than one limit has a bar per window, side by side, named under it: five hours on the left and the week on the
   // right, Gemini 订阅's two groups a line each, ended by their logos; the row's figure the week's (本周已用).
-  await expect(page.locator('.gauge')).toHaveCount(10);
+  // A plan with three limits draws all three: ChatGPT's Codex Spark and Claude's Fable on a second line.
+  await expect(page.locator('.gauge')).toHaveCount(12);
   const plan = (name: string) => page.locator('button.row', { hasText: name });
   const names = (name: string) => plan(name).locator('.gauge-name');
   await expect(plan('ChatGPT 订阅').locator('.value')).toHaveText('本周已用 38%');
   await expect(plan('Claude 订阅').locator('.value')).toHaveText('本周已用 76%');
   await expect(plan('Gemini 订阅').locator('.value')).toHaveText('本周已用 9%');
-  await expect(names('ChatGPT 订阅')).toHaveText(['5 小时 12%', '本周 38%']);
-  await expect(names('Claude 订阅')).toHaveText(['5 小时 22%', '本周 76%']);
+  await expect(names('ChatGPT 订阅')).toHaveText(['5 小时 12%', '本周 38%', 'Codex Spark 4%']);
+  await expect(names('Claude 订阅')).toHaveText(['5 小时 22%', '本周 76%', 'Fable 41%']);
   await expect(names('Gemini 订阅')).toHaveText(['5 小时 24%', '本周 9%', '5 小时 6%', '本周 18%']);
   const marks = plan('Gemini 订阅').locator('.marks');
   expect(await marks.evaluateAll((all) => all.map((one) => [one.getAttribute('aria-label'), one.children.length]))).toEqual([['Gemini', 1], ['Claude 和 GPT', 2]]);
@@ -97,7 +98,7 @@ test('the homepage shows Summary, the trend, the heatmap, the cards and the rows
     const fill = bar.firstElementChild as HTMLElement;
     return { share: Math.round((fill.getBoundingClientRect().width / bar.getBoundingClientRect().width) * 100), colour: getComputedStyle(fill).backgroundColor };
   }));
-  expect(claude.map((bar) => bar.share)).toEqual([22, 76]);
+  expect(claude.map((bar) => bar.share)).toEqual([22, 76, 41]);
   expect(claude[0].colour).not.toBe(claude[1].colour);
   // Side by side and the same width; every plan's five hours in one column and its week in another, Gemini 订阅's
   // second line too; each line's logos at the right end of its names, under the end of its week's bar.
@@ -107,7 +108,9 @@ test('the homepage shows Summary, the trend, the heatmap, the cards and the rows
   expect(chatgpt[0][1] - chatgpt[0][0]).toBe(chatgpt[1][1] - chatgpt[1][0]);
   expect(chatgpt[0][1]).toBeLessThan(chatgpt[1][0]);
   expect(await columns('Claude 订阅')).toEqual(chatgpt);
-  expect(await columns('Gemini 订阅')).toEqual([...chatgpt, ...chatgpt]);
+  // A third limit starts a second line in the five hours' column; Gemini 订阅's two lines fill both columns.
+  expect(chatgpt[2]).toEqual(chatgpt[0]);
+  expect(await columns('Gemini 订阅')).toEqual([chatgpt[0], chatgpt[1], chatgpt[0], chatgpt[1]]);
   const gemini = await box('Gemini 订阅', '.gauge');
   expect(gemini[2].top).toBeGreaterThan(gemini[0].bottom + 10);
   const ends = await box('Gemini 订阅', '.marks');
@@ -269,7 +272,8 @@ test('a row dragged while the homepage scrolls drops where it is let go (ORDER-2
   const held = (await row('chatgpt').boundingBox())!;
   expect(Math.abs(held.y - chatgpt.y)).toBeLessThan(2);
   // Taken past where Gemini 订阅's middle is on screen now, and let go: it lands after Gemini 订阅.
-  const past = gemini.y - scrolled + gemini.height / 2 + (chatgpt.height / 2 - 10) + 12;
+  // The pointer holds the row 10 px below its top: its middle is half its height less 10 below the pointer.
+  const past = gemini.y - scrolled + gemini.height / 2 - (chatgpt.height / 2 - 10) + 12;
   await page.mouse.move(chatgpt.x + 80, past, { steps: 12 });
   await page.mouse.up();
   await expect.poll(order).toEqual(['claude-subscription', 'cursor-subscription', 'gemini-subscription', 'chatgpt', 'qoder-subscription',

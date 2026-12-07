@@ -2040,6 +2040,25 @@ def headline_pair(limits):
     return [(0,'',limits[first][0],limits[first][1]),(1,'',tightest[0],tightest[1])]
 
 
+def plan_bars(limits):
+    """A plan's homepage bars, as headline_pair gives them. Two limits draw headline_pair. Three or more draw every
+    limit, up to four: the plan's own five hours (left) and week (right) on the first line, the rest (a model's own
+    limits, Fable's or Spark's) on a second line in the order read, so a Max plan's 5 小时, 本周 and Fable all show.
+    Past four, the second line keeps the tightest two of the rest, so the tightest of all is always drawn."""
+    if len(limits)<3:return headline_pair(limits)
+    five=next((i for i,limit in enumerate(limits) if limit[2]),None)
+    week=next((i for i,limit in enumerate(limits) if i!=five and limit[0]=='本周'),None)
+    free=iter(i for i in range(len(limits)) if i not in (five,week))
+    left=five if five is not None else next(free)
+    right=week if week is not None else next(free)
+    rest=[i for i in range(len(limits)) if i not in (left,right)]
+    if len(rest)>2:
+        keep=sorted(rest,key=lambda i:-limits[i][1])[:2]
+        rest=[i for i in rest if i in keep]
+    bars=[(0,'',limits[left][0],limits[left][1]),(1,'',limits[right][0],limits[right][1])]
+    return bars+[(2+offset,'',limits[i][0],limits[i][1]) for offset,i in enumerate(rest)]
+
+
 def gauges(bars,stale):
     """The panel's bars under a homepage row, each its name, share, level, place, group and marks (image:1 for a
     template, :0 otherwise, split by commas: the group's logos, drawn at the right end of its line's names); none
@@ -2090,7 +2109,7 @@ def claude_subscription_lines(data):
     value=with_failure(value,bool(windows) and not stale,failed)
     source={'claude-oauth':'Code 登录','live':'App 登录 · 手动查询','claude-code':'Code 本机回传','app-snapshot':'App 本机快照'}.get(payload.get('source'),'Claude App 本机快照')
     limits=[(w['label'],w['used'],claude_span(w)==5*3600) for w in windows]
-    rows=[item('Claude 订阅',badge=value,panelgauges=gauges(headline_pair(limits),stale or failed),paneldetail=reserve_week(on_reserve,limits),**brand_icon('claude-subscription'),panelusagelevel=reserve_level(failed) if on_reserve else usage_level(headline[0] if headline else 0,stale or failed or not windows),
+    rows=[item('Claude 订阅',badge=value,panelgauges=gauges(plan_bars(limits),stale or failed),paneldetail=reserve_week(on_reserve,limits),**brand_icon('claude-subscription'),panelusagelevel=reserve_level(failed) if on_reserve else usage_level(headline[0] if headline else 0,stale or failed or not windows),
                panelshare=reserve_share(on_reserve,max((w['used'] for w in windows),default=None)),
                panelsharelevel=reserve_share_level(on_reserve,max((w['used'] for w in windows),default=None),stale or failed)),
           item('来源 · '+source,level=1,color=MUTED,size=10)]
@@ -3497,7 +3516,7 @@ def chatgpt_lines(data):
     resets=payload.get('resets') if isinstance(payload.get('resets'),dict) else {}
     offered=resets.get('count') or 0
     limits=[(chatgpt_window_label(w),100-w['remaining'],chatgpt_window_label(w)=='5 小时') for w in visible]
-    lines=[item(label,badge=with_failure(badge,bool(visible),failed),panelgauges=gauges(headline_pair(limits),failed),paneldetail=reserve_week(on_reserve,limits),**brand_icon('chatgpt'),
+    lines=[item(label,badge=with_failure(badge,bool(visible),failed),panelgauges=gauges(plan_bars(limits),failed),paneldetail=reserve_week(on_reserve,limits),**brand_icon('chatgpt'),
                 panelusagelevel=(reserve_level(failed) if on_reserve else usage_level(headline[0] if headline else None,failed)) if visible else None,panelshare=reserve_share(on_reserve,most),panelsharelevel=reserve_share_level(on_reserve,most,failed))]
     lines.append(item('来源 · 本机登录 · 编程工具额度',level=1,color=MUTED,size=10))
     for w in visible:
