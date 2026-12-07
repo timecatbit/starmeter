@@ -502,6 +502,27 @@ impl HubStore {
         Ok(out)
     }
 
+    /// A tag of the other computers' payloads, changing when any of them uploads, joins or is removed, so a desktop
+    /// that already has them is answered 304 (UX-6).
+    pub fn device_payloads_tag(&self, exclude_id: Option<&str>) -> Result<String, String> {
+        let db = self.db()?;
+        let rows = db
+            .rows("SELECT device_id, last_usage_at FROM devices WHERE usage_json != '{}' ORDER BY device_id", &[])
+            .map_err(|e| e.to_string())?;
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for row in rows {
+            let id = database::text(&row[0]).unwrap_or("");
+            if exclude_id.is_some_and(|ex| ex == id) {
+                continue;
+            }
+            let at = database::double(&row[1]).unwrap_or(0.0);
+            for byte in format!("{id}={at};").bytes() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        Ok(format!("\"d-{hash:016x}\""))
+    }
+
     /// Full multi-machine overview for scripting / overview API consumers.
     pub fn overview(
         &self,

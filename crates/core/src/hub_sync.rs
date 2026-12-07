@@ -198,6 +198,17 @@ fn save_sync_state(cache_root: &Path, state: &Object) {
 }
 
 fn send_hub(cfg: &HubConfig, method: &str, path: &str, body: Option<Vec<u8>>) -> Result<http::Response, String> {
+    send_hub_with(cfg, method, path, body, None)
+}
+
+/// send_hub with the tag of what was read last, so an answer that hasn't changed comes back empty (304).
+fn send_hub_with(
+    cfg: &HubConfig,
+    method: &str,
+    path: &str,
+    body: Option<Vec<u8>>,
+    if_none_match: Option<&str>,
+) -> Result<http::Response, String> {
     let url = format!("{}{path}", cfg.base_url());
     let direct = crate::host::local_address(&url);
     let mut headers = vec![
@@ -206,6 +217,9 @@ fn send_hub(cfg: &HubConfig, method: &str, path: &str, body: Option<Vec<u8>>) ->
     ];
     if body.is_some() {
         headers.push(("Content-Type", "application/json; charset=utf-8".into()));
+    }
+    if let Some(tag) = if_none_match {
+        headers.push(("If-None-Match", tag.to_string()));
     }
     http::send_explained(
         &url,
@@ -571,11 +585,31 @@ fn sync_with_readings(runtime: &Runtime, payload_obj: &Object, readings: Object,
             let mut count = 0usize;
             if cfg.pull {
                 let my_id = runtime.device_id();
-                let pull_resp = send_hub(&cfg, "GET", &format!("/api/v1/devices?exclude={my_id}"), None)?;
-                if pull_resp.status == 200
+                // Read again only when another computer uploaded since: the Hub answers 304 to the tag of what was
+                // read last and the copies here stay as they are, instead of every computer's whole history being
+                // downloaded and rewritten each minute (UX-6).
+                let known = sync_state.get("pullTag").and_then(Json::as_str).map(str::to_string);
+                let path = format!("/api/v1/devices?exclude={my_id}");
+                let pull_resp = send_hub_with(&cfg, "GET", &path, None, known.as_deref())?;
+                if pull_resp.status == 304 && known.is_some() {
+                    count = std::fs::read_dir(cache_dir(cache_root))
+                        .map(|entries| {
+                            entries
+                                .flatten()
+                                .filter(|entry| entry.file_name().to_string_lossy().ends_with(".json"))
+                                .count()
+                        })
+                        .unwrap_or(0);
+                } else if pull_resp.status == 200
                     && let Ok(Json::Object(obj)) = Json::parse(&pull_resp.body)
                     && let Some(arr) = obj.get("devices").and_then(Json::as_array)
                 {
+                    match pull_resp.header("ETag") {
+                        Some(tag) => sync_state.insert("pullTag", tag),
+                        None => {
+                            sync_state.remove("pullTag");
+                        }
+                    }
                     let mirror = cache_dir(cache_root);
                     let _ = files::make_directory(&mirror, 0o700);
                     let mut active_files = HashSet::new();

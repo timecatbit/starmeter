@@ -836,9 +836,21 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 return;
             }
             let exclude = query_param(&head.query, "exclude");
+            // The other computers' payloads only when one of them uploaded since the caller last read them (UX-6).
+            let tag = state.store.device_payloads_tag(exclude).ok();
+            if let (Some(tag), Some(given)) = (tag.as_deref(), head.if_none_match.as_deref())
+                && given == tag
+            {
+                write_not_modified(&mut stream, tag);
+                return;
+            }
             match state.store.device_payloads(exclude) {
                 Ok(devices) => {
-                    write_json(&mut stream, 200, "OK", &Json::Object(object! { "devices" => Json::Array(devices) }))
+                    let body = Json::Object(object! { "devices" => Json::Array(devices) });
+                    match tag.as_deref() {
+                        Some(tag) => write_json_etag(&mut stream, tag, &body),
+                        None => write_json(&mut stream, 200, "OK", &body),
+                    }
                 }
                 Err(err) => {
                     write_json(&mut stream, 500, "Internal Server Error", &Json::Object(object! { "error" => err }))
@@ -1145,7 +1157,25 @@ mod tests {
         assert_eq!(get("/api/v1/overview", None).status, 401);
         assert_eq!(get("/api/v1/devices", None).status, 401);
         assert_eq!(get("/api/v1/devices", Some("secret-view-tok")).status, 401);
-        assert_eq!(get("/api/v1/devices", Some("secret-agent-tok")).status, 200);
+        let devices = get("/api/v1/devices", Some("secret-agent-tok"));
+        assert_eq!(devices.status, 200);
+        // UX-6: the same payloads read again come back empty.
+        let devices_tag = devices.header("ETag").expect("the devices carry a tag").to_string();
+        let again = |tag: &str| {
+            http::send(
+                &format!("{base}/api/v1/devices"),
+                Request {
+                    method: "GET",
+                    headers: vec![("Authorization", "Bearer secret-agent-tok".into()), ("If-None-Match", tag.into())],
+                    timeout: 5.0,
+                    direct: true,
+                    ..Request::default()
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(again(&devices_tag).status, 304);
+        assert_eq!(again("\"d-other\"").status, 200);
         assert_eq!(post("/api/v1/auth/check", "wrong", Json::Object(object! {})).status, 401);
         assert_eq!(post("/api/v1/auth/check", "secret-view-tok", Json::Object(object! {})).status, 401);
         assert_eq!(post("/api/v1/auth/check", "secret-agent-tok", Json::Object(object! {})).status, 200);
@@ -1395,6 +1425,11 @@ mod tests {
         let st1 = Json::parse(&st1_resp.body).unwrap();
         assert!(st1.get("samples").and_then(|s| s.get("points")).and_then(Json::as_array).is_some());
         assert!(st1.get("events").and_then(Json::as_array).is_some());
+
+        // A computer uploaded since: the devices' tag from before reads them again (UX-6).
+        let after = again(&devices_tag);
+        assert_eq!(after.status, 200);
+        assert_ne!(after.header("ETag"), Some(devices_tag.as_str()));
 
         // Uploading usage bumps usageVersion so the old ETag returns 200 again.
         let snap_after = http::send(
