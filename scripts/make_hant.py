@@ -27,7 +27,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = [ROOT / 'crates', ROOT / 'app/src-tauri/src', ROOT / 'app/ui/src', ROOT / 'app/ui/fixtures/make-fixtures.mjs',
-           ROOT / 'starmeter.30s.sh', ROOT / 'README.md', ROOT / 'CHANGELOG.md', ROOT / 'docs/index.html', ROOT / 'docs/site.js']
+           ROOT / 'starmeter.30s.sh', ROOT / 'README.zh-CN.md', ROOT / 'CHANGELOG.md', ROOT / 'docs/index.html', ROOT / 'docs/site.js']
 OUTPUTS = (ROOT / 'app/ui/src/lib/hant.ts', ROOT / 'crates/core/src/hant.rs', ROOT / 'docs/hant.js')
 CHINESE = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff]+')
 
@@ -403,11 +403,11 @@ def convert(text, chars, phrases):
 
 
 def readme():
-    """README.zh-Hant.md: README.md in Traditional Chinese, with its language links and its own screenshots."""
+    """README.zh-Hant.md: README.zh-CN.md in Traditional Chinese, with its language links and its own screenshots."""
     chars, phrases = tables()
-    text = convert((ROOT / 'README.md').read_text(encoding='utf-8'), chars, phrases)
-    text = text.replace('<b>簡體中文</b> · <a href="README.zh-Hant.md">繁體中文</a> · <a href="README.en.md">English</a>',
-                        '<a href="README.md">简体中文</a> · <b>繁體中文</b> · <a href="README.en.md">English</a>')
+    text = convert((ROOT / 'README.zh-CN.md').read_text(encoding='utf-8'), chars, phrases)
+    text = text.replace('<a href="README.md">English</a> · <b>簡體中文</b> · <a href="README.zh-Hant.md">繁體中文</a>',
+                        '<a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <b>繁體中文</b>')
     text = text.replace('docs/images/', 'docs/images/zh-Hant/')
     return text
 

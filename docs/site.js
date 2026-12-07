@@ -48,7 +48,7 @@
   function traditional(name, value) {
     if (name === 'alt') return window.toHant(value);
     if (/^images\/(?!en\/|zh-Hant\/)/.test(value)) return value.replace(/^images\//, 'images/zh-Hant/');
-    var readme = 'https://github.com/timecatbit/starmeter#';
+    var readme = 'https://github.com/timecatbit/starmeter/blob/main/README.zh-CN.md#';
     if (name === 'href' && value.indexOf(readme) === 0) return 'https://github.com/timecatbit/starmeter/blob/main/README.zh-Hant.md#' + window.toHant(value.slice(readme.length));
     return null;
   }

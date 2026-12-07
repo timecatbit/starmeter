@@ -14,7 +14,7 @@ spec.loader.exec_module(make_hant)
 class HantTests(unittest.TestCase):
     def test_the_traditional_readme_is_readme_md_converted(self):
         self.assertEqual((ROOT / 'README.zh-Hant.md').read_text(encoding='utf-8'), make_hant.readme(),
-                         'README.md changed: run python3 scripts/make_hant.py --readme')
+                         'README.zh-CN.md changed: run python3 scripts/make_hant.py --readme')
 
     def test_characters_in_their_context_and_never_words(self):
         chars, phrases = make_hant.tables()
