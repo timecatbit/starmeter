@@ -11,6 +11,8 @@ struct WidgetSnapshot: Decodable {
         let tokensText: String
         let requests: Int
         let devices: Int?
+        /// Today's figures not read yet (after midnight): said as such, not as a day with no use (UX-23).
+        let pending: Bool?
     }
     struct BalanceItem: Decodable, Identifiable {
         let id: String
@@ -34,6 +36,8 @@ struct WidgetSnapshot: Decodable {
 
     let updatedAt: Double?
     let day: String?
+    /// When today ends in Starmeter's counting zone, which may not be the system's (UX-23).
+    let dayEnds: Double?
     let lang: String?
     let today: Today?
     let apiBalances: [BalanceItem]?
@@ -82,8 +86,9 @@ struct StarmeterProvider: TimelineProvider {
         WidgetSnapshot(
             updatedAt: Date().timeIntervalSince1970,
             day: nil,
+            dayEnds: nil,
             lang: nil,
-            today: .init(costText: "$6.40", costPartial: false, tokensText: "1.8M", requests: 28, devices: 1),
+            today: .init(costText: "$6.40", costPartial: false, tokensText: "1.8M", requests: 28, devices: 1, pending: nil),
             apiBalances: [
                 .init(id: "deepseek", label: "DeepSeek", value: "余额 ¥42.00", level: "normal"),
                 .init(id: "kimi-api", label: "Kimi API", value: "余额 ¥18.50", level: "normal"),
@@ -182,6 +187,7 @@ struct StarmeterWidgetView: View {
             if isHant {
                 return value
                     .replacingOccurrences(of: "本周", with: "本週")
+                    .replacingOccurrences(of: "小时", with: "小時")
                     .replacingOccurrences(of: "本周期", with: "本週期")
                     .replacingOccurrences(of: "余 ", with: "餘 ")
                     .replacingOccurrences(of: "额外用量剩 ", with: "額外用量剩 ")
@@ -193,9 +199,12 @@ struct StarmeterWidgetView: View {
             }
             return value
         }
+        // A window's name, then its share: "5 小时已用 100%", "Codex Spark已用 42.5%" (UX-23).
         return value
             .replacingOccurrences(of: "本周已用 ", with: "Week ")
             .replacingOccurrences(of: "本周期已用 ", with: "Cycle ")
+            .replacingOccurrences(of: "5 小时已用 ", with: "5h ")
+            .replacingOccurrences(of: #"(\S)已用 "#, with: "$1 ", options: .regularExpression)
             .replacingOccurrences(of: "已用 ", with: "")
             .replacingOccurrences(of: "额外用量剩 ", with: "Extra ")
             .replacingOccurrences(of: "在用额外用量", with: "Extra active")
@@ -221,6 +230,10 @@ struct StarmeterWidgetView: View {
     }
 
     private func isSnapshotFromToday(_ snap: WidgetSnapshot?) -> Bool {
+        if let ends = snap?.dayEnds, ends > 0 {
+            let now = Date().timeIntervalSince1970
+            return now < ends && now >= ends - 90_000
+        }
         guard let day = snap?.day, !day.isEmpty else { return true }
         return day == todayLocalDay()
     }
@@ -314,6 +327,9 @@ struct StarmeterWidgetView: View {
     }
 
     private func costDisplay(_ today: WidgetSnapshot.Today) -> String {
+        if today.pending == true {
+            return tr("读取中…", "讀取中…", "Reading…")
+        }
         if today.costPartial == true {
             return tr("已知 \(today.costText)", "已知 \(today.costText)", "Known \(today.costText)")
         }
@@ -366,7 +382,7 @@ struct StarmeterWidgetView: View {
                         .monospacedDigit()
                         .minimumScaleFactor(0.65)
                         .lineLimit(1)
-                    Text("\(today.tokensText) · \(today.requests) \(tr("次", "次", "req"))")
+                    Text(today.pending == true ? "" : "\(today.tokensText) · \(today.requests) \(tr("次", "次", "req"))")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -441,10 +457,10 @@ struct StarmeterWidgetView: View {
                             .monospacedDigit()
                             .minimumScaleFactor(0.7)
                             .lineLimit(1)
-                        Text("\(today.tokensText) Token")
+                        Text(today.pending == true ? "…" : "\(today.tokensText) Token")
                             .font(.system(size: 11, weight: .medium, design: .rounded))
                             .foregroundStyle(.secondary)
-                        Text("\(today.requests) \(tr("次请求", "次請求", "requests"))")
+                        Text(today.pending == true ? "" : "\(today.requests) \(tr("次请求", "次請求", "requests"))")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }
@@ -526,10 +542,10 @@ struct StarmeterWidgetView: View {
                         .minimumScaleFactor(0.7)
                     Spacer()
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text("\(today.tokensText) Token")
+                        Text(today.pending == true ? "…" : "\(today.tokensText) Token")
                             .font(.system(size: 12, weight: .semibold, design: .rounded))
                             .monospacedDigit()
-                        Text("\(today.requests) \(tr("次请求", "次請求", "requests"))")
+                        Text(today.pending == true ? "" : "\(today.requests) \(tr("次请求", "次請求", "requests"))")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }

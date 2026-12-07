@@ -57,8 +57,12 @@ pub fn build_snapshot(runtime: &Runtime, dashboard: &Object, entries: &[Json]) -
     let mut partial = false;
     let mut tools_rows: Vec<(f64, f64, Object)> = Vec::new();
     let mut devices = 1i64;
+    // Whether today's figures were read at all: after midnight, before the day's first read, they weren't, and the
+    // widget said "— · 0 次" with a fresh time, as a day with no use (UX-23).
+    let mut known = false;
 
     if is_today && scope_is_all {
+        known = true;
         let parts = summary_parts(dashboard);
         for part in &parts {
             if part.get("available") != Some(&Json::Bool(true)) {
@@ -96,6 +100,7 @@ pub fn build_snapshot(runtime: &Runtime, dashboard: &Object, entries: &[Json]) -
         }
         devices = dashboard.get("devices").and_then(Json::integer).map(|n| n + 1).unwrap_or(1);
     } else if let Some((dev_count, rows, any_error)) = runtime.today_widget_breakdown() {
+        known = true;
         // Panel is viewing another range (7d/month) or a single remote computer: compute today's complete merged
         // summary + per-tool rows directly from today's verified calendar-day cache (`WID-5`, `WID-6`).
         devices = dev_count;
@@ -134,12 +139,18 @@ pub fn build_snapshot(runtime: &Runtime, dashboard: &Object, entries: &[Json]) -
 
     let (balances, subscriptions) = extract_balances_and_subscriptions(entries);
     let lang = read_language(Path::new(&runtime.state_dir));
-    let today_day = crate::tally::local_day(now(), &runtime.local_zone());
+    let zone = runtime.local_zone();
+    let today_day = crate::tally::local_day(now(), &zone);
+    // When today ends in the counting zone: the widget judged today by the system's zone, which can differ
+    // (OCX_TIMEZONE), so for hours of each day its title became a date and its time turned orange (UX-23).
+    let day_ends =
+        crate::range_usage::next_local_midnight(crate::range_usage::range_bounds("today", now(), &zone).0, &zone);
 
     object! {
         "schema" => 1,
         "updatedAt" => now(),
         "day" => today_day,
+        "dayEnds" => day_ends,
         "lang" => lang,
         "today" => object! {
             "costText" => format_money(has_cost.then_some(total_cost), &unit),
@@ -147,6 +158,7 @@ pub fn build_snapshot(runtime: &Runtime, dashboard: &Object, entries: &[Json]) -
             "tokensText" => format_tokens(total_tokens),
             "requests" => total_requests,
             "devices" => devices,
+            "pending" => !known,
         },
         "apiBalances" => Json::Array(balances),
         "subscriptions" => Json::Array(subscriptions),
