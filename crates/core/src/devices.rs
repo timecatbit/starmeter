@@ -172,36 +172,13 @@ fn without_first_day(entry: &Object, first: &str, cut: f64) -> Option<Object> {
             continue;
         };
         let mut usage = usage.clone();
-        let used = usage
-            .get("summary")
-            .and_then(|summary| summary.get("requests").or_else(|| summary.get("totalTokens")))
-            .and_then(Json::number)
-            .is_some_and(|count| count > 0.0);
         let days = usage.get("days").and_then(Json::as_array).cloned().unwrap_or_default();
-        if used && days.is_empty() {
+        if was_used(&usage) && days.is_empty() {
             return None;
         }
         let (gone, kept): (Vec<Json>, Vec<Json>) =
             days.into_iter().partition(|row| row.get("date").and_then(Json::as_str) == Some(first));
-        if let Some(mut summary) = usage.get("summary").and_then(Json::as_object).cloned() {
-            for row in gone.iter().filter_map(Json::as_object) {
-                for (field, value) in row.iter() {
-                    if matches!(field.as_str(), "date" | "coverageRatio" | "sessions") {
-                        continue;
-                    }
-                    let left = match (summary.get(field), value) {
-                        (Some(Json::Int(total)), Json::Int(less)) => Json::Int(total - less),
-                        (Some(total), less) => match (total.number(), less.number()) {
-                            (Some(total), Some(less)) => Json::Double(total - less),
-                            _ => continue,
-                        },
-                        _ => continue,
-                    };
-                    summary.insert(field.clone(), left);
-                }
-            }
-            usage.insert("summary", Json::Object(summary));
-        }
+        take_off(&mut usage, &gone);
         usage.insert("days", Json::Array(kept));
         if let Some(hours) = usage.get("hours").and_then(Json::as_array) {
             let kept: Vec<Json> = hours
@@ -217,6 +194,73 @@ fn without_first_day(entry: &Object, first: &str, cut: f64) -> Option<Object> {
     Some(entry)
 }
 
+/// Whether a source's record of a range counts any use.
+fn was_used(usage: &Object) -> bool {
+    usage
+        .get("summary")
+        .and_then(|summary| summary.get("requests").or_else(|| summary.get("totalTokens")))
+        .and_then(Json::number)
+        .is_some_and(|count| count > 0.0)
+}
+
+/// Each row's counts off a source's summary (its date, hour, coverage and sessions aren't counts).
+fn take_off(usage: &mut Object, rows: &[Json]) {
+    let Some(mut summary) = usage.get("summary").and_then(Json::as_object).cloned() else { return };
+    for row in rows.iter().filter_map(Json::as_object) {
+        for (field, value) in row.iter() {
+            if matches!(field.as_str(), "date" | "timestamp" | "coverageRatio" | "sessions") {
+                continue;
+            }
+            let left = match (summary.get(field), value) {
+                (Some(Json::Int(total)), Json::Int(less)) => Json::Int(total - less),
+                (Some(total), less) => match (total.number(), less.number()) {
+                    (Some(total), Some(less)) => Json::Double(total - less),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            summary.insert(field.clone(), left);
+        }
+    }
+    usage.insert("summary", Json::Object(summary));
+}
+
+/// A last-24-hours record without its hours before `cut`: their rows come off each source's summary. Its models aren't
+/// kept by hour and stay whole. None when a source that was used keeps no hours.
+fn without_hours_before(entry: &Object, cut: f64) -> Option<Object> {
+    let mut entry = entry.clone();
+    let Some(sources) = entry.get("sources").and_then(Json::as_object).cloned() else { return Some(entry) };
+    let mut trimmed = Object::new();
+    for (source, usage) in sources.iter() {
+        let Some(usage) = usage.as_object() else {
+            trimmed.insert(source.clone(), usage.clone());
+            continue;
+        };
+        let mut usage = usage.clone();
+        let hours = usage.get("hours").and_then(Json::as_array).cloned().unwrap_or_default();
+        if was_used(&usage) && hours.is_empty() {
+            return None;
+        }
+        let (gone, kept): (Vec<Json>, Vec<Json>) = hours
+            .into_iter()
+            .partition(|row| row.get("timestamp").and_then(Json::number).is_some_and(|at| at + 3600.0 <= cut));
+        take_off(&mut usage, &gone);
+        usage.insert("hours", Json::Array(kept));
+        trimmed.insert(source.clone(), Json::Object(usage));
+    }
+    entry.insert("sources", Json::Object(trimmed));
+    Some(entry)
+}
+
+/// Another computer's last 24 hours written a while ago (asleep since, or not yet synced again): the hours from before
+/// this computer's last 24 come off and the rest counts, as its today still does. It was left out once it was two
+/// hours old (UX-9).
+fn last_day_behind(ranges: &Object, start: f64) -> Option<Object> {
+    let entry = ranges.get("24h").and_then(Json::as_object)?;
+    let theirs = entry.get("start").and_then(Json::number).filter(|theirs| theirs.is_finite() && *theirs > 0.0)?;
+    if theirs < start && start - theirs < 86_400.0 { without_hours_before(entry, start) } else { None }
+}
+
 /// Another computer's record of a range when its days are one behind this computer's: asleep since before midnight,
 /// or in a time zone that hasn't reached it yet. Its today is this computer's yesterday; its last 7 or 30 days start a
 /// day earlier and lose that first day. Without this a laptop closed overnight was left out of 昨天, 近 7 天 and
@@ -224,6 +268,9 @@ fn without_first_day(entry: &Object, first: &str, cut: f64) -> Option<Object> {
 fn behind_entry(ranges: &Object, key: &str, start: f64, day: Option<&str>, written: f64, now: f64) -> Option<Object> {
     if now - written > STALE || written - now > 600.0 {
         return None;
+    }
+    if key == "24h" {
+        return last_day_behind(ranges, start);
     }
     let mine = day?;
     match key {
@@ -256,6 +303,9 @@ fn entry_for(device: &Object, key: &str, start: f64, day: Option<&str>, written:
 pub fn behind_entry_by_window(ranges: &Object, key: &str, written: f64, now: f64) -> Option<Object> {
     if now - written > STALE || written - now > 600.0 {
         return None;
+    }
+    if key == "24h" {
+        return last_day_behind(ranges, now - 86_400.0);
     }
     let source = match key {
         "yesterday" => "today",
@@ -1153,6 +1203,36 @@ mod tests {
         assert!(
             entry_for(&device, "yesterday", 60_000.0, Some("2026-11-19"), written, written + 3.0 * 86_400.0).is_none()
         );
+    }
+
+    #[test]
+    fn a_last_24_hours_written_hours_ago_counts_without_the_hours_before_this_ones() {
+        // Another computer wrote its last 24 hours three hours ago: its two hours before this computer's last 24 come
+        // off, the rest counts, on the desktop and on the Hub (UX-9).
+        let written = 200_000.0;
+        let now = written + 3.0 * 3600.0;
+        let (theirs, start) = (written - 86_400.0, now - 86_400.0);
+        let device = parse(&format!(
+            r#"{{"ranges": {{"24h": {{"start": {theirs}, "sources": {{"claude": {{
+                "summary": {{"totalTokens": 600, "requests": 6, "estimatedCostUsd": 3.0}},
+                "hours": [{{"timestamp": {theirs}, "totalTokens": 100, "requests": 1, "estimatedCostUsd": 0.5}},
+                          {{"timestamp": {}, "totalTokens": 200, "requests": 2, "estimatedCostUsd": 1.0}},
+                          {{"timestamp": {}, "totalTokens": 300, "requests": 3, "estimatedCostUsd": 1.5}}]}}}}}}}}}}"#,
+            theirs + 3600.0,
+            start + 3600.0,
+        ));
+        let summary = |entry: Object| {
+            entry.get("sources").and_then(|s| s.get("claude")).and_then(|c| c.get("summary")).cloned().unwrap()
+        };
+        let desk = summary(entry_for(&device, "24h", start, None, written, now).expect("counted"));
+        assert_eq!(desk.get("totalTokens"), Some(&Json::Int(300)));
+        assert_eq!(desk.get("requests"), Some(&Json::Int(3)));
+        assert!((desk.get("estimatedCostUsd").and_then(Json::number).unwrap() - 1.5).abs() < 1e-9);
+        let ranges = device.get("ranges").and_then(Json::as_object).unwrap();
+        let hub = summary(behind_entry_by_window(ranges, "24h", written, now).expect("counted on the Hub"));
+        assert_eq!(hub.get("totalTokens"), Some(&Json::Int(300)));
+        // A day old, nothing of it is in this computer's last 24 hours.
+        assert!(entry_for(&device, "24h", start + 86_400.0, None, written, now + 86_400.0).is_none());
     }
 
     #[test]
