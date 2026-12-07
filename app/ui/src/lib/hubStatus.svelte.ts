@@ -9,7 +9,7 @@ export type HubRoute = 'home' | 'live' | 'device';
 export const TOTAL_ONLY_ID = '__total__';
 
 const toolNames: Record<string, string> = {
-  claude: 'Claude', codex: 'ChatGPT', opencodex: 'OpenCodex', magpie: 'Magpie', cursor: 'Cursor',
+  claude: 'Claude', codex: 'ChatGPT', opencodex: 'OpenCodex', magpie: 'Magpie', cursor: 'Grok Build',
   'deepseek-harness': 'DeepSeek Harness', gemini: 'Gemini', opencode: 'OpenCode', qoder: 'Qoder', workbuddy: 'WorkBuddy',
 };
 export const toolName = (id: string) => toolNames[id] ?? id;

@@ -23,7 +23,7 @@ class CatalogTests(unittest.TestCase):
         code=(ROOT/'lib/swiftbar_plugin.py').read_text()
         exec(compile(code,'plugin','exec'),self.m.__dict__)
     def test_catalog_exact_order_and_independent_service_ids(self):
-        self.assertEqual([s.brand for s in catalog.SERVICES if s.category=='订阅'],['ChatGPT','Claude','Cursor','Gemini','Grok','Kimi','MiniMax','Qoder'])
+        self.assertEqual([s.brand for s in catalog.SERVICES if s.category=='订阅'],['ChatGPT','Claude','Grok Build','Gemini','Grok','Kimi','MiniMax','Qoder'])
         self.assertEqual([s.brand for s in catalog.SERVICES if s.category=='API'],['ChatGPT','Claude','DeepSeek','Gemini','Grok','Kimi','MiniMax','Qoder'])
         self.assertEqual(len(catalog.BY_KEY),16)
         self.assertNotIn('codex-quota',preferences.KNOWN)

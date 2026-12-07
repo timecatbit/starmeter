@@ -218,7 +218,7 @@ pub fn tool_name(source: &str) -> &'static str {
         "claude" => "Claude",
         "codex" => "ChatGPT",
         "gemini" => "Gemini",
-        "cursor" => "Cursor",
+        "cursor" => "Grok Build",
         "opencode" => "OpenCode",
         "qoder" => "Qoder",
         "workbuddy" => "WorkBuddy",

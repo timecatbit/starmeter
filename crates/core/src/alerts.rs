@@ -321,7 +321,7 @@ impl Runtime {
                     self.reading_current(Some(&payload), failure(data, "cursor_subscription").as_deref(), now);
                 add(
                     "cursor-subscription",
-                    "Cursor 订阅",
+                    "Grok Build 订阅",
                     "本周期",
                     percent.python_float().unwrap_or(0.0),
                     end.cloned().unwrap_or(Json::Null),

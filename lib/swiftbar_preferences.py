@@ -15,7 +15,7 @@ MODULES = (
     ('magpie', 'Magpie', 'Harness'),
     ('codex', 'ChatGPT', 'Harness'),
     ('claude', 'Claude', 'Harness'),
-    ('cursor', 'Cursor', 'Harness'),
+    ('cursor', 'Grok Build', 'Harness'),
     ('deepseek-harness', 'DeepSeek Harness', 'Harness'),
     ('gemini', 'Gemini', 'Harness'),
     ('opencode', 'OpenCode', 'Harness'),

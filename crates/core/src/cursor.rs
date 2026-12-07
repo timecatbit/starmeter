@@ -46,19 +46,21 @@ fn summary_url() -> String {
 }
 
 pub fn app_root(home: &str, environment: &HashMap<String, String>) -> String {
-    if cfg!(windows) {
-        let roaming = environment.get("APPDATA").cloned().unwrap_or_else(|| format!("{home}\\AppData\\Roaming"));
-        format!("{roaming}\\Cursor\\User\\globalStorage")
+    let (base, separator) = if cfg!(windows) {
+        (environment.get("APPDATA").cloned().unwrap_or_else(|| format!("{home}\\AppData\\Roaming")), "\\")
     } else if cfg!(target_os = "linux") {
-        let config = environment
-            .get("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .cloned()
-            .unwrap_or_else(|| format!("{home}/.config"));
-        format!("{config}/Cursor/User/globalStorage")
+        let config = environment.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).cloned();
+        (config.unwrap_or_else(|| format!("{home}/.config")), "/")
     } else {
-        format!("{home}/Library/Application Support/Cursor/User/globalStorage")
-    }
+        (format!("{home}/Library/Application Support"), "/")
+    };
+    // Cursor became Grok Build (2026-11-30): an app updated in place keeps Cursor's folder; a new install may have
+    // its own, used when Cursor's isn't there.
+    let folder = ["Cursor", "Grok Build"]
+        .into_iter()
+        .find(|name| std::path::Path::new(&format!("{base}{separator}{name}")).is_dir())
+        .unwrap_or("Cursor");
+    format!("{base}{separator}{folder}{separator}User{separator}globalStorage")
 }
 
 pub fn cli_auth(home: &str, environment: &HashMap<String, String>) -> String {
@@ -184,24 +186,28 @@ fn keychain_password() -> Result<Vec<u8>, Failure> {
     if !cfg!(target_os = "macos") {
         return fail(KEYCHAIN_DENIED);
     }
-    let output = std::process::Command::new("/usr/bin/security")
-        .args(["find-generic-password", "-s", "Cursor Safe Storage", "-w"])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .map_err(|_| Failure(KEYCHAIN_DENIED.into()))?;
-    match output.status.code() {
-        Some(0) => Ok(output.stdout.trim_ascii_end().to_vec()),
-        Some(44) => fail("钥匙串里没有 Cursor 的密钥，请打开 Cursor 重新登录"),
-        _ => fail(KEYCHAIN_DENIED),
+    // An app updated in place from Cursor keeps “Cursor Safe Storage”; a new Grok Build install may name its own.
+    for service in ["Cursor Safe Storage", "Grok Build Safe Storage"] {
+        let output = std::process::Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-s", service, "-w"])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map_err(|_| Failure(KEYCHAIN_DENIED.into()))?;
+        match output.status.code() {
+            Some(0) => return Ok(output.stdout.trim_ascii_end().to_vec()),
+            Some(44) => continue,
+            _ => return fail(KEYCHAIN_DENIED),
+        }
     }
+    fail("钥匙串里没有 Grok Build 的密钥，请打开 Grok Build 重新登录")
 }
 
 /// The desktop login is encrypted and reading it isn't allowed yet: what to do (用户：在 cursor 里我自己点，然后系统弹出授权).
 pub const ENCRYPTED_LOGIN: &str =
-    "这个版本的 Cursor 把登录加密存进了钥匙串；打开下面的“从钥匙串读取登录”，系统询问时选“始终允许”";
+    "这个版本的 Grok Build 把登录加密存进了钥匙串；打开下面的“从钥匙串读取登录”，系统询问时选“始终允许”";
 
 const KEYCHAIN_DENIED: &str =
-    "钥匙串没有允许读取 Cursor 登录；关掉再打开下面的“从钥匙串读取登录”，系统询问时选“始终允许”";
+    "钥匙串没有允许读取 Grok Build 登录；关掉再打开下面的“从钥匙串读取登录”，系统询问时选“始终允许”";
 
 /// AES and PBKDF2 from the system's CommonCrypto (macOS); elsewhere nothing to decrypt with.
 mod safe_storage {
@@ -312,7 +318,7 @@ fn session(
     let mut problems: HashSet<&str> = HashSet::new();
     let mut denied: Option<Failure> = None;
     let found = [
-        ("Cursor 桌面版", app_token(&app_root(home, environment))),
+        ("Grok Build 桌面版", app_token(&app_root(home, environment))),
         ("Cursor CLI", file_token(&cli_auth(home, environment))),
     ];
     for (place, token) in found {
@@ -348,21 +354,21 @@ fn session(
         return Ok((subject, token, place.to_string()));
     }
     if problems.contains("expired") {
-        return fail("Cursor 登录已过期，请打开 Cursor 重新登录");
+        return fail("Grok Build 登录已过期，请打开 Grok Build 重新登录");
     }
     if let Some(failure) = denied {
         return Err(failure);
     }
     if problems.contains("undecrypted") {
-        return fail("钥匙串里的密钥打不开 Cursor 登录，请打开 Cursor 重新登录");
+        return fail("钥匙串里的密钥打不开 Grok Build 登录，请打开 Grok Build 重新登录");
     }
     if problems.contains("encrypted") {
         return fail(ENCRYPTED_LOGIN);
     }
     if problems.contains("format") {
-        return fail("无法识别 Cursor 登录信息");
+        return fail("无法识别 Grok Build 登录信息");
     }
-    fail("未找到 Cursor 登录，请先登录 Cursor 桌面版或 Cursor CLI")
+    fail("未找到 Grok Build 登录，请先登录 Grok Build 桌面版或 Cursor CLI")
 }
 
 /// POSTs the body to a cursor.com endpoint (GET when there is none) with the session cookie; no redirects.
@@ -387,7 +393,7 @@ fn post(body: Option<&Json>, user: &str, token: &str, url: &str) -> Result<Objec
     let Ok(response) = http::send(url, request) else { return fail("无法连接 cursor.com") };
     match response.status {
         200..=299 => {}
-        301 | 302 | 303 | 307 | 308 | 401 => return fail("Cursor 登录已失效，请打开 Cursor 重新登录"),
+        301 | 302 | 303 | 307 | 308 | 401 => return fail("Grok Build 登录已失效，请打开 Grok Build 重新登录"),
         403 => return fail("cursor.com 拒绝读取用量记录"),
         429 => return fail("cursor.com 请求过于频繁，稍后重试"),
         status => return Err(Failure(format!("cursor.com 暂时不可用（HTTP {status}）"))),
@@ -603,7 +609,7 @@ pub fn tally(
 ) -> Object {
     let carriers = if carriers.is_empty() { None } else { Some(carriers) };
     let mut result = tally::aggregate(events, start, end, zone, false, Some(&pricing::model_cost), carriers);
-    result.insert("source", "Cursor 账户用量记录");
+    result.insert("source", "Grok Build 账户用量记录");
     result.insert("login", login);
     if !complete {
         result.insert("partial", true);

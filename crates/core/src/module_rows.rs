@@ -563,7 +563,7 @@ impl Runtime {
                     },
                 ]),
             ),
-            item("来源 · Cursor 账户（cursor.com）", 1, muted(10)),
+            item("来源 · Grok Build 账户（cursor.com）", 1, muted(10)),
         ];
         if let Some(percent) = percent {
             let span = match (end, start) {
@@ -604,9 +604,9 @@ impl Runtime {
             let keychain = self.settings().get("cursorKeychain").is_some_and(Json::is_truthy);
             if cfg!(target_os = "macos") && (keychain || cursor::login_encrypted(&self.home, &self.environment)) {
                 let detail = if keychain {
-                    "用钥匙串里的“Cursor Safe Storage”解开 Cursor 的登录，令牌只在内存中使用"
+                    "用钥匙串里的“Cursor Safe Storage”解开 Grok Build 的登录，令牌只在内存中使用"
                 } else {
-                    "这个版本的 Cursor 把登录加密存进了钥匙串；打开后 macOS 会询问是否允许，选“始终允许”"
+                    "这个版本的 Grok Build 把登录加密存进了钥匙串；打开后 macOS 会询问是否允许，选“始终允许”"
                 };
                 rows.push(item(
                     "从钥匙串读取登录",
@@ -619,19 +619,19 @@ impl Runtime {
             }
         } else {
             rows.push(item(
-                "读取 Cursor 用量记录…",
+                "读取 Grok Build 用量记录…",
                 1,
                 merged(&[
                     &object! {
                         "sfimage" => "arrow.triangle.2.circlepath",
-                        "paneldetail" => "用本机 Cursor 登录查询 cursor.com，令牌只在内存中使用",
+                        "paneldetail" => "用本机 Grok Build 登录查询 cursor.com，令牌只在内存中使用",
                     },
                     &self.act("set-cursor-usage", &["true"]),
                 ]),
             ));
         }
         if let Some(app) = self.update_app_path("cursor") {
-            rows.push(item("打开 Cursor", 1, object! { "sfimage" => "macwindow", "href" => self.file_href(&app) }));
+            rows.push(item("打开 Grok Build", 1, object! { "sfimage" => "macwindow", "href" => self.file_href(&app) }));
         }
         rows.push(item("打开用量与账单", 1, object! { "sfimage" => "arrow.up.right", "href" => service.url }));
         rows

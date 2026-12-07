@@ -503,15 +503,17 @@ impl Runtime {
 
     fn cursor_connection_entry(&self) -> Json {
         let enabled = self.settings().get("cursorUsage").is_some_and(Json::is_truthy);
+        // Cursor became Grok Build on 2026-11-30: said first while people still know it by the old name.
         let mut children = vec![
+            leaf("原名 Cursor，2026 年 11 月 30 日改名"),
             with(
-                "读取 Cursor 用量记录",
+                "读取 Grok Build 用量记录",
                 object! {
-                    "detail" => "用本机 Cursor 登录查询 cursor.com，令牌只在内存中使用", "checked" => enabled,
+                    "detail" => "用本机 Grok Build 登录查询 cursor.com，令牌只在内存中使用", "checked" => enabled,
                     "action" => action(&["set-cursor-usage", if enabled { "false" } else { "true" }]),
                 },
             ),
-            leaf("来源 · Cursor 桌面版与 Cursor CLI"),
+            leaf("来源 · Grok Build 桌面版与 Cursor CLI"),
             leaf("两者同一账户，用量都在账户记录里"),
             location_entry(
                 "登录来源",
@@ -527,14 +529,14 @@ impl Runtime {
         if enabled && cfg!(target_os = "macos") && (keychain || cursor::login_encrypted(&self.home, &self.environment))
         {
             children.insert(
-                1,
+                2,
                 with(
                     "从钥匙串读取登录",
                     object! {
                         "detail" => if keychain {
-                            "用钥匙串里的“Cursor Safe Storage”解开 Cursor 的登录，令牌只在内存中使用"
+                            "用钥匙串里的“Cursor Safe Storage”解开 Grok Build 的登录，令牌只在内存中使用"
                         } else {
-                            "这个版本的 Cursor 把登录加密存进了钥匙串；打开后 macOS 会询问是否允许，选“始终允许”"
+                            "这个版本的 Grok Build 把登录加密存进了钥匙串；打开后 macOS 会询问是否允许，选“始终允许”"
                         },
                         "symbol" => "lock", "checked" => keychain,
                         "action" => action(&["set-cursor-keychain", if keychain { "false" } else { "true" }]),
@@ -543,10 +545,10 @@ impl Runtime {
             );
         }
         if let Some(app) = self.update_app_path("cursor") {
-            children.push(with("打开 Cursor", object! { "symbol" => "macwindow", "href" => self.file_href(&app) }));
+            children.push(with("打开 Grok Build", object! { "symbol" => "macwindow", "href" => self.file_href(&app) }));
         }
         object! {
-            "label" => "Cursor", "value" => if enabled { "已配置" } else { "未配置" }, "symbol" => "key",
+            "label" => "Grok Build", "value" => if enabled { "已配置" } else { "未配置" }, "symbol" => "key",
             "children" => Json::Array(children),
         }
         .into()
@@ -996,7 +998,7 @@ impl Runtime {
             with(
                 "服务状态",
                 object! {
-                    "detail" => "每 5 分钟查一次 Claude、OpenAI、Cursor 的官方状态页，出问题时标在卡片上", "symbol" => "waveform.path.ecg",
+                    "detail" => "每 5 分钟查一次 Claude、OpenAI、Grok Build 的官方状态页，出问题时标在卡片上", "symbol" => "waveform.path.ecg",
                     "checked" => service, "action" => action(&["set-service-status", if service { "false" } else { "true" }]),
                 },
             ),

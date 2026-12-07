@@ -55,7 +55,7 @@ class Server:
         return [r for r in self.rows if begin * 1000 <= int(r['timestamp']) <= end * 1000], True
 
 
-LOGIN = ('user_01ABC', 'tok', 'Cursor 桌面版')
+LOGIN = ('user_01ABC', 'tok', 'Grok Build 桌面版')
 
 
 class CursorTests(unittest.TestCase):
@@ -75,12 +75,12 @@ class CursorTests(unittest.TestCase):
         path.write_text(json.dumps({'accessToken': token}))
 
     def test_the_desktop_login_comes_first_and_the_cli_login_stands_in(self):
-        with self.assertRaisesRegex(cursor.CursorError, '未找到 Cursor 登录'):cursor.session(self.home)
+        with self.assertRaisesRegex(cursor.CursorError, '未找到 Grok Build 登录'):cursor.session(self.home)
         self.cli(jwt('github|cli_user'))
         self.assertEqual(cursor.session(self.home)[::2], ('cli_user', 'Cursor CLI'))
         self.app(jwt())
         user, token, where = cursor.session(self.home)
-        self.assertEqual((user, where), ('user_01ABC', 'Cursor 桌面版'));self.assertEqual(token, jwt())
+        self.assertEqual((user, where), ('user_01ABC', 'Grok Build 桌面版'));self.assertEqual(token, jwt())
 
     def test_expired_or_encrypted_logins_are_not_sent_and_say_why(self):
         self.app(jwt(exp=1000))
@@ -105,7 +105,7 @@ class CursorTests(unittest.TestCase):
         with patch.object(cursor, 'keychain_password', side_effect=AssertionError('asked the keychain')):
             with self.assertRaisesRegex(cursor.CursorError, '从钥匙串读取登录'):cursor.session(self.home)
         with patch.object(cursor, 'keychain_password', return_value=b'keychain-password'):
-            self.assertEqual(cursor.session(self.home, keychain=True), ('user_01ABC', token, 'Cursor 桌面版'))
+            self.assertEqual(cursor.session(self.home, keychain=True), ('user_01ABC', token, 'Grok Build 桌面版'))
         with patch.object(cursor, 'keychain_password', side_effect=cursor.CursorError(cursor.KEYCHAIN_DENIED)):
             with self.assertRaisesRegex(cursor.CursorError, '始终允许'):cursor.session(self.home, keychain=True)
         with patch.object(cursor, 'keychain_password', return_value=b'another password'):
@@ -150,7 +150,7 @@ class CursorTests(unittest.TestCase):
         # Cursor's input excludes the cache: 100 input + 1000 read + 50 written + 20 output.
         self.assertEqual((summary['requests'], summary['totalTokens'], summary['inputTokens'], summary['cachedInputTokens']), (2, 2340, 2300, 2000))
         self.assertAlmostEqual(summary['estimatedCostUsd'], 0.015);self.assertEqual(summary['unpricedRequests'], 1)
-        self.assertEqual(summary['sessions'], 2);self.assertEqual(result['login'], 'Cursor 桌面版')
+        self.assertEqual(summary['sessions'], 2);self.assertEqual(result['login'], 'Grok Build 桌面版')
         self.assertEqual([h['timestamp'] for h in result['hours']], [noon // 1000 // 3600 * 3600])
 
     def test_the_store_reads_only_what_it_lacks(self):
@@ -250,12 +250,12 @@ class CursorPluginTests(unittest.TestCase):
             self.m.cursor_range_usage(start, end, later)
             self.assertEqual(len(server.windows), reads + 1, 'A store behind the range reads the time since')
             self.assertEqual(server.windows[-1][1], later.timestamp())
-        self.assertEqual((first['summary']['requests'], first['summary']['totalTokens'], first['login']), (1, 170, 'Cursor 桌面版'))
+        self.assertEqual((first['summary']['requests'], first['summary']['totalTokens'], first['login']), (1, 170, 'Grok Build 桌面版'))
         names = [n for n in os.listdir(self.m.CACHE_DIR) if n.startswith('cursor_usage_')]
         self.assertEqual(names, ['cursor_usage_events.json'])
-        with patch.object(self.m.cursor, 'session', side_effect=self.m.cursor.CursorError('Cursor 登录已失效，请打开 Cursor 重新登录')):
+        with patch.object(self.m.cursor, 'session', side_effect=self.m.cursor.CursorError('Grok Build 登录已失效，请打开 Grok Build 重新登录')):
             later = self.now.replace(day=19);start, end = self.m.range_bounds('today', later)
-            self.assertEqual(self.m.cursor_range_usage(start, end, later), {'error': 'Cursor 登录已失效，请打开 Cursor 重新登录'})
+            self.assertEqual(self.m.cursor_range_usage(start, end, later), {'error': 'Grok Build 登录已失效，请打开 Grok Build 重新登录'})
 
     def test_a_call_cursor_reported_to_magpie_counts_once_from_magpie(self):
         preferences.update(self.m.STATE_DIR, 'cursor-usage', 'true')
@@ -264,7 +264,7 @@ class CursorPluginTests(unittest.TestCase):
         other = dict(reported, timestamp=start + 7200, input=451, output=235, cached=1152, cost=0.0029)
         # Magpie logs input with cache reads: 11535 + 5760.
         magpie = [('Magpie', {(17295, 5760, 0, 95): [start + 3610]})]
-        store = {'events': [reported, other], 'complete': True, 'login': 'Cursor 桌面版', 'from': start, 'through': end}
+        store = {'events': [reported, other], 'complete': True, 'login': 'Grok Build 桌面版', 'from': start, 'through': end}
         with patch.object(self.m.cursor, 'session', return_value=LOGIN), patch.object(self.m.cursor, 'refresh', return_value=store):
             result = self.m.cursor_range_usage(start, end, self.now, magpie)
         self.assertEqual(result['summary']['requests'], 2, 'The card keeps every Cursor call')
@@ -296,13 +296,15 @@ class CursorPluginTests(unittest.TestCase):
         self.assertEqual(rows['summary']['symbol'], 'chart.xyaxis.line')
         self.assertEqual(base64.b64decode(rows['cursor']['image'])[:4], b'<svg')
         sidebar = rows['cursor']['children']
-        # Its page leads with whether it shows on the homepage, then reading Cursor's usage.
+        # Its page leads with whether it shows on the homepage, then its old name (Cursor until 2026-11-30), then reading
+        # Grok Build's usage.
         self.assertEqual((sidebar[0]['label'], sidebar[0]['action']), ('在主页显示', ['set-module', 'cursor', 'true']));self.assertTrue(sidebar[1]['separator'])
-        self.assertEqual(sidebar[2]['action'], ['set-cursor-usage', 'true']);self.assertFalse(sidebar[2]['checked'])
+        self.assertEqual(sidebar[2]['label'], '原名 Cursor，2026 年 11 月 30 日改名')
+        self.assertEqual(sidebar[3]['action'], ['set-cursor-usage', 'true']);self.assertFalse(sidebar[3]['checked'])
         self.m.preferences.write(self.m.STATE_DIR, dict(self.m.view_settings(), visible=['summary', 'cursor']))
         with patch.object(self.m, 'usage_now', return_value=self.now):
             card = self.m.dashboard_payload({'range_usage': {'range': 'today', 'cursor': {'summary': {'requests': 1, 'totalTokens': 9}}}})['providers'][0]
-        self.assertEqual((card['id'], card['name'], card['template']), ('cursor', 'Cursor', True))
+        self.assertEqual((card['id'], card['name'], card['template']), ('cursor', 'Grok Build', True))
 
 
 if __name__ == '__main__':

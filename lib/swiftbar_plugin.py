@@ -70,7 +70,7 @@ LOGO_DIR = os.path.join(ASSET_DIR, "logos")
 # Monochrome logos are template images so they follow light and dark menus.
 BRAND_LOGOS = {'ChatGPT': ('openai.svg', True), 'Claude': ('claude.svg', False), 'MiniMax': ('minimax.svg', False),
                'Gemini': ('gemini.svg', False), 'Grok': ('grok.svg', True), 'Kimi': ('kimi.svg', True),
-               'Qoder': ('qoder.svg', True), 'Cursor': ('cursor.svg', True)}
+               'Qoder': ('qoder.svg', True), 'Grok Build': ('cursor.svg', True)}
 # Every module's mark in the module list and on its homepage card: the tool's logo where LobeHub has one,
 # a system symbol for the rest (the Windows panel shows only the logos).
 MODULE_LOGOS = {'magpie': ('magpie.svg', True), 'claude': ('claude.svg', False), 'codex': ('openai.svg', True),
@@ -332,7 +332,7 @@ def connection_fingerprint(name):
 def connection_digest(name):
     parts=[]
     if name=='app_updates':
-        selected=selected_update_ids();parts.extend(selected);parts.extend([module_enabled('updates'),'channels-v5'])
+        selected=selected_update_ids();parts.extend(selected);parts.extend([module_enabled('updates'),'channels-v6'])
         for key in selected:
             product=update_channels.product(key)
             if not product:continue
@@ -2200,7 +2200,7 @@ def cursor_subscription_lines(data):
     rows=[item(service.label,badge=with_failure(badge,percent is not None,failed),paneldetail=reserve_week(on_reserve,[('本周期',percent or 0,False)]),**brand_icon('cursor-subscription'),
                panelusagelevel=(reserve_level(failed) if on_reserve else usage_level(percent,failed)) if percent is not None else None,
                panelshare=reserve_share(on_reserve,percent),panelsharelevel=reserve_share_level(on_reserve,percent,failed)),
-          item('来源 · Cursor 账户（cursor.com）',level=1,color=MUTED,size=10)]
+          item('来源 · Grok Build 账户（cursor.com）',level=1,color=MUTED,size=10)]
     if percent is not None:
         # Like every window: the share, then 重置于 … · pace on its second line; the dollars get their own row.
         rows.append(item('本周期',badge=used_text(percent),paneldetail=window_detail(percent,end,end-start if end and start else None,payload.get('_fetchedAt'),failed),
@@ -2213,12 +2213,12 @@ def cursor_subscription_lines(data):
         # An encrypted desktop login: read from the keychain once the user allows it here, macOS asking them.
         keychain=view_settings()['cursorKeychain']
         if sys.platform=='darwin' and (keychain or cursor.login_encrypted(HOME)):
-            detail=('用钥匙串里的“Cursor Safe Storage”解开 Cursor 的登录，令牌只在内存中使用' if keychain
-                    else '这个版本的 Cursor 把登录加密存进了钥匙串；打开后 macOS 会询问是否允许，选“始终允许”')
+            detail=('用钥匙串里的“Cursor Safe Storage”解开 Grok Build 的登录，令牌只在内存中使用' if keychain
+                    else '这个版本的 Grok Build 把登录加密存进了钥匙串；打开后 macOS 会询问是否允许，选“始终允许”')
             rows.append(item('从钥匙串读取登录',level=1,sfimage='lock',checked=keychain,paneldetail=detail,**act('set-cursor-keychain','false' if keychain else 'true')))
-    else:rows.append(item('读取 Cursor 用量记录…',level=1,sfimage='arrow.triangle.2.circlepath',paneldetail='用本机 Cursor 登录查询 cursor.com，令牌只在内存中使用',**act('set-cursor-usage','true')))
+    else:rows.append(item('读取 Grok Build 用量记录…',level=1,sfimage='arrow.triangle.2.circlepath',paneldetail='用本机 Grok Build 登录查询 cursor.com，令牌只在内存中使用',**act('set-cursor-usage','true')))
     app=update_app_path('cursor')
-    if app:rows.append(item('打开 Cursor',level=1,sfimage='macwindow',href='file://'+urllib.parse.quote(app)))
+    if app:rows.append(item('打开 Grok Build',level=1,sfimage='macwindow',href='file://'+urllib.parse.quote(app)))
     rows.append(item('打开用量与账单',level=1,sfimage='arrow.up.right',href=service.url))
     return rows
 
@@ -2400,7 +2400,7 @@ def magpie_price(event):
 # How Magpie's clients read on the card: the homepage's names where the plugin has a card for them.
 MAGPIE_CLIENT_NAMES = {'codex':'ChatGPT', 'claude':'Claude Code', 'claude-code':'Claude Code', 'claude-desktop':'Claude',
                        'opencode':'OpenCode', 'dsh':'DeepSeek Harness', 'gemini':'Gemini CLI', 'gemini-cli':'Gemini CLI',
-                       'agy':'Antigravity', 'antigravity':'Antigravity', 'pi':'Pi', 'cursor':'Cursor', '':'未标注'}
+                       'agy':'Antigravity', 'antigravity':'Antigravity', 'pi':'Pi', 'cursor':'Grok Build', '':'未标注'}
 
 def client_rows(clients):
     """A gateway's clients by their share of its tokens, largest first; one name per client."""
@@ -2755,7 +2755,7 @@ def alert_windows(data):
         payload=data.get('cursor_subscription') or {}
         if payload.get('percent') is not None:
             end,start=payload.get('cycleEnd'),payload.get('cycleStart')
-            add('cursor-subscription','Cursor 订阅','本周期',payload['percent'],end,end-start if end and start else None,reading_current(payload,data.get('cursor_subscription_error')))
+            add('cursor-subscription','Grok Build 订阅','本周期',payload['percent'],end,end-start if end and start else None,reading_current(payload,data.get('cursor_subscription_error')))
     return out
 
 
@@ -3676,20 +3676,22 @@ def module_connections(data=None):
 
 def cursor_connection_entry(installed):
     enabled=view_settings()['cursorUsage']
-    children=[{'label':'读取 Cursor 用量记录','detail':'用本机 Cursor 登录查询 cursor.com，令牌只在内存中使用','checked':enabled,
+    # Cursor became Grok Build on 2026-11-30: said first while people still know it by the old name.
+    children=[{'label':'原名 Cursor，2026 年 11 月 30 日改名','children':[]},
+              {'label':'读取 Grok Build 用量记录','detail':'用本机 Grok Build 登录查询 cursor.com，令牌只在内存中使用','checked':enabled,
                'action':['set-cursor-usage','false' if enabled else 'true'],'children':[]},
-              {'label':'来源 · Cursor 桌面版与 Cursor CLI','children':[]},
+              {'label':'来源 · Grok Build 桌面版与 Cursor CLI','children':[]},
               {'label':'两者同一账户，用量都在账户记录里','children':[]},
               location_entry('登录来源',[os.path.join(source_path('cursor'),'state.vscdb'),str(cursor.cli_auth(HOME))])]
     # The keychain switch the Cursor page has, here too.
     keychain=view_settings()['cursorKeychain']
     if enabled and sys.platform=='darwin' and (keychain or cursor.login_encrypted(HOME)):
-        children.insert(1,{'label':'从钥匙串读取登录','detail':('用钥匙串里的“Cursor Safe Storage”解开 Cursor 的登录，令牌只在内存中使用' if keychain
-                           else '这个版本的 Cursor 把登录加密存进了钥匙串；打开后 macOS 会询问是否允许，选“始终允许”'),
+        children.insert(2,{'label':'从钥匙串读取登录','detail':('用钥匙串里的“Cursor Safe Storage”解开 Grok Build 的登录，令牌只在内存中使用' if keychain
+                           else '这个版本的 Grok Build 把登录加密存进了钥匙串；打开后 macOS 会询问是否允许，选“始终允许”'),
                            'symbol':'lock','checked':keychain,'action':['set-cursor-keychain','false' if keychain else 'true'],'children':[]})
     app=update_app_path('cursor')
-    if app:children.append({'label':'打开 Cursor','symbol':'macwindow','href':'file://'+urllib.parse.quote(app),'children':[]})
-    return {'label':'Cursor','value':'已配置' if enabled else '未配置','symbol':'key','children':children}
+    if app:children.append({'label':'打开 Grok Build','symbol':'macwindow','href':'file://'+urllib.parse.quote(app),'children':[]})
+    return {'label':'Grok Build','value':'已配置' if enabled else '未配置','symbol':'key','children':children}
 
 
 def service_connection_entry(key,data=None):
@@ -3989,7 +3991,7 @@ def module_options(data=None):
                           {'label':'高级配置文件…','symbol':'doc.text','action':['open-settings'],'children':[]},
                           {'label':'恢复默认模块','action':['reset-modules'],'children':[]}]
     alert_page=[{'label':'用量提醒','detail':'订阅窗口用到所选比例时通知一次','symbol':'bell','value':'%d%%'%settings['usageAlert'] if settings['usageAlert'] else '关闭','children':alert_rows},
-                          {'label':'服务状态','detail':'每 5 分钟查一次 Claude、OpenAI、Cursor 的官方状态页，出问题时标在卡片上','symbol':'waveform.path.ecg',
+                          {'label':'服务状态','detail':'每 5 分钟查一次 Claude、OpenAI、Grok Build 的官方状态页，出问题时标在卡片上','symbol':'waveform.path.ecg',
                            'checked':settings['serviceStatus'],'action':['set-service-status','false' if settings['serviceStatus'] else 'true'],'children':[]}]
     data_rows=[{'label':'保留已清理记录的用量','detail':'工具删掉旧记录后仍计入“全部”等统计','symbol':'archivebox','checked':settings['keepCleanedUsage'],'action':['set-keep-usage','false' if settings['keepCleanedUsage'] else 'true'],'children':[]},
                           {'label':'导出用量','symbol':'square.and.arrow.up','value':RANGES[selected_range()],
@@ -5062,7 +5064,7 @@ def run_action(name, extra):
         value=extra[0] if len(extra)==1 else ''
         if value not in ('true','false'):raise ValueError('invalid Cursor usage preference')
         if value=='true' and not view_settings()['cursorUsage']:
-            if not confirm('读取 Cursor 用量记录？','Cursor 不在本机记录 Token。开启后，插件读取 Cursor 桌面版或 Cursor CLI 已保存的登录，只用它向 cursor.com 查询本账户的用量记录（模型、Token 与费用），桌面版和 CLI 的用量都包括在内。\n令牌只在内存中使用，不保存、不刷新、不改写，也不发往其他地址。',accept='开启'):return
+            if not confirm('读取 Grok Build 用量记录？','Grok Build 不在本机记录 Token。开启后，插件读取 Grok Build 桌面版或 Cursor CLI 已保存的登录，只用它向 cursor.com 查询本账户的用量记录（模型、Token 与费用），桌面版和 CLI 的用量都包括在内。\n令牌只在内存中使用，不保存、不刷新、不改写，也不发往其他地址。',accept='开启'):return
         preferences.update(STATE_DIR,'cursor-usage',value)
         if value=='true':preferences.update(STATE_DIR,'module','cursor','true')
         else:

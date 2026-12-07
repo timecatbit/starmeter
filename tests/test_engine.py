@@ -1095,7 +1095,7 @@ class FakeServices:
         self.base = 'http://127.0.0.1:%d' % self.server.server_address[1]
         hosts = ['https://api.deepseek.com', 'https://management-api.x.ai', 'https://api.qoder.com.cn', 'https://www.minimax.io', 'https://api.minimaxi.com',
                  'https://api.moonshot.cn', 'https://api.moonshot.ai', 'https://api.anthropic.com', 'https://api.openai.com', 'https://generativelanguage.googleapis.com',
-                 'https://cursor.com', 'https://status.claude.com', 'https://status.openai.com', 'https://status.cursor.com', 'https://api.frankfurter.dev']
+                 'https://cursor.com', 'https://status.claude.com', 'https://status.openai.com', 'https://status.x.ai', 'https://api.frankfurter.dev']
         self.routes = {host: self.base + '/' + host.split('//')[1] for host in hosts}
         original = urllib.request.OpenerDirector.open
         routes = self.routes
@@ -2219,7 +2219,7 @@ class BackgroundParityTests(OpenCodexParityTests):
                   'components': [{'name': 'claude.ai', 'status': 'degraded_performance'}, {'name': 'API', 'status': 'operational'},
                                  {'name': 'Group', 'status': 'major_outage', 'group': True}, {'name': 'Console', 'status': 'partial_outage'}]}
         self.answers = {'/status.claude.com/': self.ok(claude),
-                        '/status.openai.com/': self.ok({'status': {'indicator': 'odd'}}), '/status.cursor.com/': (500, b'', {}),
+                        '/status.openai.com/': self.ok({'status': {'indicator': 'odd'}}), '/status.x.ai/': (500, b'', {}),
                         '/api.frankfurter.dev/': self.ok({'rates': {'CNY': '7.1234'}, 'date': '2026-11-18T00:00'})}
         read = self.swift('status', ['claude', 'openai', 'cursor', 'nowhere'])
         self.assertEqual(self.python('status', ['claude', 'openai', 'cursor', 'nowhere']), read)
@@ -2665,7 +2665,7 @@ class EngineRunParityTests(PanelParityTests):
         for key in expected:
             self.assertEqual(expected[key], got.get(key), key)
         rows = {entry['label']: entry for entry in got['entries'] if entry.get('label')}
-        chatgpt, claude, cursor = rows['ChatGPT 订阅'], rows['Claude 订阅'], rows['Cursor 订阅']
+        chatgpt, claude, cursor = rows['ChatGPT 订阅'], rows['Claude 订阅'], rows['Grok Build 订阅']
         # What is left is the value; the week's share is named under its single bar, as paired bars name theirs.
         self.assertEqual((chatgpt['value'], chatgpt.get('fallbacks'), chatgpt.get('detail'), chatgpt.get('usageLevel')),
                          ('余 45,934 Credits', None, '本周已用 100%', 'warning'))
@@ -2712,14 +2712,14 @@ class EngineRunParityTests(PanelParityTests):
                         bare = {key: value for key, value in payload.items() if key not in ('credits', 'extraUsage', 'onDemand')}
                         (self.cache_dir(engine) / (name + '.json')).write_text(json.dumps({'schema': 1, 'fetchedAt': now - 30, 'payload': bare}, ensure_ascii=False))
                 without = {entry['label']: entry for entry in self.swift('snapshot', now)['entries'] if entry.get('label')}
-                for label in ('ChatGPT 订阅', 'Claude 订阅', 'Cursor 订阅'):
+                for label in ('ChatGPT 订阅', 'Claude 订阅', 'Grok Build 订阅'):
                     row = spent[label]
                     self.assertNotIn('剩', row['value'], label)
                     self.assertNotIn('余', row['value'], label)
                     self.assertEqual((row['value'], row.get('usageLevel'), row.get('detail')),
                                      (without[label]['value'], without[label].get('usageLevel'), without[label].get('detail')), label)
                 # The ones used up whole are the red 已用 100%.
-                for label in ('ChatGPT 订阅', 'Cursor 订阅'):
+                for label in ('ChatGPT 订阅', 'Grok Build 订阅'):
                     self.assertTrue(spent[label]['value'].endswith('已用 100%'), (label, spent[label]['value']))
                     self.assertEqual(spent[label].get('usageLevel'), 'critical', label)
 

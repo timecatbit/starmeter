@@ -43,6 +43,15 @@ class StatusPageTests(unittest.TestCase):
         both = status.read_all(['openai', 'cursor', 'unknown'], '1', opener({'status': {'indicator': 'none', 'description': 'All Systems Operational'}})[0])
         self.assertEqual(sorted(both), ['cursor', 'openai'])
 
+    def test_grok_builds_page_is_x_ais_and_its_parts_read_without_its_name(self):
+        # Cursor became Grok Build: its page moved to x.ai, which names Grok Build's parts "Grok Build: Dashboard".
+        document = {'status': {'indicator': 'minor', 'description': 'Minor Service Outage'},
+                    'components': [{'name': 'Grok Build: Dashboard', 'status': 'partial_outage'}, {'name': 'IDE', 'status': 'degraded_performance'}]}
+        read, seen = opener(document)
+        self.assertEqual(status.read('cursor', '1', read)['components'], [{'name': 'Dashboard', 'status': 'partial_outage'}, {'name': 'IDE', 'status': 'degraded_performance'}])
+        self.assertEqual(seen[0].full_url, 'https://status.x.ai/api/compat/summary.json')
+        self.assertEqual(status.PAGES['cursor'][0], 'Grok Build')
+
     def test_cards_hear_only_of_trouble(self):
         pages = {'claude': {'indicator': 'major', 'description': 'Major Outage'}, 'openai': {'indicator': 'none', 'description': 'ok'}, 'cursor': {'error': 'OSError'}}
         self.assertEqual(status.note(pages, 'claude'), '服务大范围故障')

@@ -21,7 +21,8 @@ pub mod service_status {
     pub const PAGES: [(&str, &str, &str, &str); 3] = [
         ("claude", "Claude", "https://status.claude.com/api/v2/summary.json", "https://status.claude.com"),
         ("openai", "OpenAI", "https://status.openai.com/api/v2/summary.json", "https://status.openai.com"),
-        ("cursor", "Cursor", "https://status.cursor.com/api/v2/summary.json", "https://status.cursor.com"),
+        // Cursor's page moved with its name to x.ai (status.cursor.com redirects there).
+        ("cursor", "Grok Build", "https://status.x.ai/api/compat/summary.json", "https://status.x.ai"),
     ];
     pub const MODULE_PAGES: [(&str, &str); 9] = [
         ("claude", "claude"),
@@ -146,7 +147,11 @@ pub mod service_status {
             .filter_map(|part| {
                 let state = part.get("status").and_then(Json::as_str)?;
                 COMPONENT_STATES.iter().find(|pair| pair.0 == state)?;
-                let name = part.get("name").and_then(Json::as_str).map(|name| clipped(name, 60))?;
+                // x.ai's page names Grok Build's parts "Grok Build: Dashboard"; the card already says whose they are.
+                let name = part.get("name").and_then(Json::as_str).map(|name| {
+                    let name = name.trim();
+                    clipped(name.strip_prefix("Grok Build: ").unwrap_or(name), 60)
+                })?;
                 Some(object! { "name" => name, "status" => state }.into())
             })
             .take(5)

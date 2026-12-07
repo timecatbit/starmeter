@@ -72,10 +72,10 @@ test('the homepage shows Summary, the trend, the heatmap, the cards and the rows
   await expect(page.locator('.chart path')).not.toHaveCount(0);
   await expect(page.locator('.squares .cell')).toHaveCount(24);
   // The tools that used the most first (as the models and projects are): the costliest, then tokens, then Credits.
-  await expect(page.locator('.card .name')).toHaveText(['Claude', 'ChatGPT', 'Magpie', 'Cursor', 'Gemini', 'OpenCode', 'Qoder']);
+  await expect(page.locator('.card .name')).toHaveText(['Claude', 'ChatGPT', 'Magpie', 'Grok Build', 'Gemini', 'OpenCode', 'Qoder']);
   await expect(page.getByRole('button', { name: /^其余 \d+ 个/ })).toHaveCount(0);
   await expect(page.locator('.card-note').filter({ hasText: '次已由 Magpie 计入' })).toBeVisible();
-  await expect(page.locator('.row .title')).toContainText(['ChatGPT 订阅', 'Claude 订阅', 'Cursor 订阅']);
+  await expect(page.locator('.row .title')).toContainText(['ChatGPT 订阅', 'Claude 订阅', 'Grok Build 订阅']);
   // Usage rows carry their 3pt bar, coloured by level (Gemini 订阅's from Antigravity among them); a plan with more
   // than one limit has a bar per window, side by side, named under it: five hours on the left and the week on the
   // right, Gemini 订阅's two groups a line each, ended by their logos; the row's figure the week's (本周已用).
@@ -92,7 +92,7 @@ test('the homepage shows Summary, the trend, the heatmap, the cards and the rows
   const marks = plan('Gemini 订阅').locator('.marks');
   expect(await marks.evaluateAll((all) => all.map((one) => [one.getAttribute('aria-label'), one.children.length]))).toEqual([['Gemini', 1], ['Claude 和 GPT', 2]]);
   await expect(plan('ChatGPT 订阅').locator('.marks')).toHaveCount(0);
-  await expect(names('Cursor 订阅')).toHaveCount(0);
+  await expect(names('Grok Build 订阅')).toHaveCount(0);
   // Each bar its own share and colour: the week's orange at 76%, five hours' the accent.
   const claude = await plan('Claude 订阅').locator('.gauge').evaluateAll((bars) => bars.map((bar) => {
     const fill = bar.firstElementChild as HTMLElement;
@@ -1281,7 +1281,7 @@ test('a service in trouble: the note on its card opens the status page, the card
 test('立即刷新 turns while its source is read again, and stops once it is in', async ({ page }) => {
   // The row is pressed for an action that redraws nothing by itself: it still shows it is working.
   await open(page);
-  await page.locator('.row', { hasText: 'Cursor 订阅' }).click();
+  await page.locator('.row', { hasText: 'Grok Build 订阅' }).click();
   const again = page.locator('.detail-row', { hasText: '立即刷新' });
   await again.click();
   await expect(again.locator('.spinner')).toBeVisible();
@@ -2943,7 +2943,7 @@ test('the share picture gives rows to as many tools as asked, the ones that used
   expect(posters[1].names).toEqual(['Claude']);
   expect(posters[1].other).toBe('$9.13');
   expect(posters[3].names).toEqual(['Claude', 'ChatGPT', 'Magpie']);
-  expect(posters[3].members).toEqual(['Cursor', 'Gemini', 'OpenCode', 'Qoder']);
+  expect(posters[3].members).toEqual(['Grok Build', 'Gemini', 'OpenCode', 'Qoder']);
   expect(posters[6].names).toHaveLength(6);
   expect(posters[6].members).toEqual(['Qoder']);
   // On the page: a stepper, 3 until changed, each click redraws, no further than the tools used (7 here, six at most),

@@ -233,7 +233,7 @@ async fn fixture_action(app: &AppHandle, action: &[String]) -> Receipt {
     let name = action.first().cloned().unwrap_or_default();
     match name.as_str() {
         "detect-modules" => {
-            let message = "将启用：Summary、用量热力图、Claude、ChatGPT、Magpie、Cursor 等检测到的模块。\n将取消：没有检测到的模块。\n\n确认后覆盖当前的模块选择；检测不读取对话正文，不显示 Key。";
+            let message = "将启用：Summary、用量热力图、Claude、ChatGPT、Magpie、Grok Build 等检测到的模块。\n将取消：没有检测到的模块。\n\n确认后覆盖当前的模块选择；检测不读取对话正文，不显示 Key。";
             if host::confirm(app, "自动检测主页模块", message, "检测并替换").await {
                 apply(app, action)
             } else {

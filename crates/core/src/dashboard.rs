@@ -53,7 +53,7 @@ fn magpie_client_name(agent: &str) -> Option<&'static str> {
         "gemini" | "gemini-cli" => "Gemini CLI",
         "agy" | "antigravity" => "Antigravity",
         "pi" => "Pi",
-        "cursor" => "Cursor",
+        "cursor" => "Grok Build",
         "" => "未标注",
         _ => return None,
     })
@@ -71,7 +71,7 @@ pub fn brand_logo(brand: &str) -> Option<(&'static str, bool)> {
         "Grok" => ("grok.svg", true),
         "Kimi" => ("kimi.svg", true),
         "Qoder" => ("qoder.svg", true),
-        "Cursor" => ("cursor.svg", true),
+        "Grok Build" => ("cursor.svg", true),
         _ => return None,
     })
 }

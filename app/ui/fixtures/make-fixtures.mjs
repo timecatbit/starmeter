@@ -14,14 +14,14 @@ const assetExists = (file) => readFileSync(new URL('assets/' + file, root)).leng
 // MARK: Icons, as moduleIcon() gives them
 
 const brandLogos = { ChatGPT: ['openai.svg', true], Claude: ['claude.svg', false], MiniMax: ['minimax.svg', false], Gemini: ['gemini.svg', false],
-  Grok: ['grok.svg', true], Kimi: ['kimi.svg', true], Qoder: ['qoder.svg', true], Cursor: ['cursor.svg', true] };
+  Grok: ['grok.svg', true], Kimi: ['kimi.svg', true], Qoder: ['qoder.svg', true], 'Grok Build': ['cursor.svg', true] };
 const moduleLogos = { magpie: ['magpie.svg', true], claude: ['claude.svg', false], codex: ['openai.svg', true], opencode: ['opencode.svg', true],
   workbuddy: ['workbuddy.svg', true], qoder: ['qoder.svg', true], gemini: ['gemini.svg', false], cursor: ['cursor.svg', true] };
 const moduleSymbols = { summary: 'chart.xyaxis.line', heatmap: 'square.grid.3x3.fill', opencodex: 'network', komari: 'server.rack', updates: 'arrow.down.circle', sessions: 'terminal' };
 // In the engine's order (catalog.rs, preferences.rs): the gateways first, then every brand by its name, the same in
 // each group.
 const services = [
-  ['chatgpt', 'ChatGPT', '订阅'], ['claude-subscription', 'Claude', '订阅'], ['cursor-subscription', 'Cursor', '订阅'], ['gemini-subscription', 'Gemini', '订阅'],
+  ['chatgpt', 'ChatGPT', '订阅'], ['claude-subscription', 'Claude', '订阅'], ['cursor-subscription', 'Grok Build', '订阅'], ['gemini-subscription', 'Gemini', '订阅'],
   ['grok-subscription', 'Grok', '订阅'], ['kimi-subscription', 'Kimi', '订阅'], ['minimax', 'MiniMax', '订阅'], ['qoder-subscription', 'Qoder', '订阅'],
   ['chatgpt-api', 'ChatGPT', 'API'], ['claude-api', 'Claude', 'API'], ['deepseek', 'DeepSeek', 'API'], ['gemini-api', 'Gemini', 'API'],
   ['grok', 'Grok', 'API'], ['kimi-api', 'Kimi', 'API'], ['minimax-api', 'MiniMax', 'API'], ['qoder-api', 'Qoder', 'API'],
@@ -91,7 +91,7 @@ const tools = [
     models: [['qfmodel-pro', 0.72], ['qwen3-coder-plus', 0.28]], projects: [['harbor-api', 1]] },
   { id: 'gemini', name: 'Gemini', start: '2026-05-12', base: 4.2e6, rate: 0.3e-6, perM: 5, output: 0.04, cache: 0.62, sessions: 1, quiet: 0.3, unpriced: 0.07,
     models: [['gemini-3-pro', 0.74], ['gemini-3-flash', 0.19], ['gemini-3.5-preview', 0.07]] },
-  { id: 'cursor', name: 'Cursor', start: '2026-08-15', base: 9e6, rate: 0.4e-6, perM: 3.6, output: 0.026, cache: 0.84, sessions: 1, quiet: 0.25,
+  { id: 'cursor', name: 'Grok Build', start: '2026-08-15', base: 9e6, rate: 0.4e-6, perM: 3.6, output: 0.026, cache: 0.84, sessions: 1, quiet: 0.25,
     models: [['composer-2', 0.6], ['claude-sonnet-5-5', 0.4]] },
 ];
 const profile = [0.12, 0.05, 0.02, 0, 0, 0, 0, 0.08, 0.45, 0.9, 1, 1, 0.65, 0.8, 1, 1, 0.92, 0.8, 0.55, 0.62, 0.8, 0.72, 0.5, 0.3];
@@ -455,14 +455,14 @@ function subscriptionRows(state) {
       price('claude-subscription', '$100.00'),
       entry('本月回本 4.8 倍', { detail: '本月 API 等值 $482.10 · 月费 $100.00' }),
     ]),
-    entry('Cursor 订阅', { ...moduleIcon('cursor-subscription'), ...(pending ? {} : { usageLevel: 'critical' }), value: pending ? '待同步' : '已用 91%',
+    entry('Grok Build 订阅', { ...moduleIcon('cursor-subscription'), ...(pending ? {} : { usageLevel: 'critical' }), value: pending ? '待同步' : '已用 91%',
       onOpenAction: ['refresh-source', 'cursor-subscription'] }, [
-      entry('来源 · Cursor 账户（cursor.com）'),
+      entry('来源 · Grok Build 账户（cursor.com）'),
       window('本周期', 91, '重置于 12/03 16:50 · 比匀速多用 43%'),
       entry('套餐额度', { value: '$18.20 / $20.00 · 剩余 $1.80', fallbacks: ['$18.20 / $20.00'] }),
       entry('按需用量', { value: '未开启' }),
       updated('4 分钟前更新', 'cursor-subscription'),
-      entry('打开 Cursor', { ...moduleIcon('cursor-subscription'), href: 'file:///Applications/Cursor.app' }),
+      entry('打开 Grok Build', { ...moduleIcon('cursor-subscription'), href: 'file:///Applications/Cursor.app' }),
       entry('打开用量与账单', { symbol: 'arrow.up.right', href: 'https://cursor.com/dashboard' }),
       price('cursor-subscription', '未填写'),
     ]),
@@ -627,7 +627,7 @@ function updateRows(state) {
     failed
       ? entry('Codex · 检查失败，稍后重试', { statusLight: 'issue', detail: '0.170.0 · Homebrew Cask · formulae.brew.sh 返回 HTTP 503' })
       : null,
-    entry('Cursor · 已是最新', { statusLight: 'ok', detail: '3.31.15', href: 'file:///Applications/Cursor.app' }),
+    entry('Grok Build · 已是最新', { statusLight: 'ok', detail: '3.31.15', href: 'file:///Applications/Cursor.app' }),
     entry('Cursor CLI · 已是最新', { statusLight: 'ok', detail: '2026.11.22-e9042b2 · 官方安装', href: 'https://cursor.com/cli' }),
     entry('Gemini CLI · 已是最新', { statusLight: 'ok', detail: '0.70.0 · npm', href: 'https://github.com/google-gemini/gemini-cli/releases' }),
     entry('Antigravity · 已是最新', { statusLight: 'ok', detail: '2.34.0', href: 'file:///Applications/Antigravity.app' }),
@@ -656,7 +656,7 @@ function selfUpdateRow(state) {
 const modules = [
   ['summary', 'Summary', '概览'], ['heatmap', '用量热力图', '概览'],
   ['opencodex', 'OpenCodex', 'Harness'], ['magpie', 'Magpie', 'Harness'], ['codex', 'ChatGPT', 'Harness'], ['claude', 'Claude', 'Harness'],
-  ['cursor', 'Cursor', 'Harness'], ['deepseek-harness', 'DeepSeek Harness', 'Harness'], ['gemini', 'Gemini', 'Harness'], ['opencode', 'OpenCode', 'Harness'],
+  ['cursor', 'Grok Build', 'Harness'], ['deepseek-harness', 'DeepSeek Harness', 'Harness'], ['gemini', 'Gemini', 'Harness'], ['opencode', 'OpenCode', 'Harness'],
   ['qoder', 'Qoder', 'Harness'], ['workbuddy', 'WorkBuddy', 'Harness'],
   ...services.map(([key]) => [key, serviceByKey[key].label, serviceByKey[key].category]),
   ['sessions', '会话', '其他'], ['komari', 'Komari 监控', '其他'], ['updates', '工具更新', '其他'],
@@ -679,10 +679,11 @@ function connection(key, home) {
     entry('修改管理地址…', { action: ['set-proxy-address'] }), entry('选择管理令牌文件…', { action: ['choose-admin-token'] }),
     entry('恢复自动读取', { action: ['reset-client-connection', 'opencodex'] }), entry('在 Finder 中打开', { symbol: 'folder', action: ['reveal-client-home', 'opencodex'] })];
   if (key === 'cursor' || key === 'cursor-subscription') return [
-    entry('读取 Cursor 用量记录', { detail: '用本机 Cursor 登录查询 cursor.com，令牌只在内存中使用', checked: true, action: ['set-cursor-usage', 'false'] }),
-    entry('来源 · Cursor 桌面版与 Cursor CLI'), entry('两者同一账户，用量都在账户记录里'),
+    entry('原名 Cursor，2026 年 11 月 30 日改名'),
+    entry('读取 Grok Build 用量记录', { detail: '用本机 Grok Build 登录查询 cursor.com，令牌只在内存中使用', checked: true, action: ['set-cursor-usage', 'false'] }),
+    entry('来源 · Grok Build 桌面版与 Cursor CLI'), entry('两者同一账户，用量都在账户记录里'),
     location('登录来源', [HOME + '/Library/Application Support/Cursor/User/globalStorage/state.vscdb', HOME + '/.cursor/cli-config/auth.json']),
-    entry('打开 Cursor', { symbol: 'macwindow', href: 'file:///Applications/Cursor.app' })];
+    entry('打开 Grok Build', { symbol: 'macwindow', href: 'file:///Applications/Cursor.app' })];
   if (key === 'chatgpt') return [entry('当前来源 · 本机 ChatGPT 登录'), entry('勾选 OpenCodex 后改用 OpenCodex 账户'), separator(),
     location('本机登录目录', [HOME + '/.codex']), entry('选择配置目录…', { symbol: 'folder', action: ['choose-client-home', 'chatgpt'] }),
     entry('恢复自动读取', { action: ['reset-client-connection', 'chatgpt'] }), entry('在 Finder 中打开', { symbol: 'folder', action: ['reveal-client-home', 'chatgpt'] })];
@@ -750,7 +751,7 @@ function settingsPages(prefs) {
     entry('用量提醒', { detail: '订阅窗口用到所选比例时通知一次', symbol: 'bell', value: '90%' }, [
       ...[70, 80, 90, 0].map((v) => radio(v ? `${v}%` : '关闭', ['set-usage-alert', String(v)], v === 90)), separator(),
       entry('重置前提醒', { detail: '每周窗口用了不到 85%，重置前 12 小时提醒', checked: false, action: ['set-reset-reminder', 'true'] })]),
-    entry('服务状态', { detail: '每 5 分钟查一次 Claude、OpenAI、Cursor 的官方状态页，出问题时标在卡片上', symbol: 'waveform.path.ecg', checked: false,
+    entry('服务状态', { detail: '每 5 分钟查一次 Claude、OpenAI、Grok Build 的官方状态页，出问题时标在卡片上', symbol: 'waveform.path.ecg', checked: false,
       action: ['set-service-status', 'true'] }),
   ];
   const data = [

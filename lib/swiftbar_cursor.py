@@ -40,11 +40,13 @@ class CursorError(Exception):
 def app_root(home):
     """The desktop app's global state folder, where it keeps its login."""
     home = Path(home)
-    if os.name == 'nt':
-        return Path(os.environ.get('APPDATA') or home / 'AppData/Roaming') / 'Cursor/User/globalStorage'
-    if os.uname().sysname == 'Darwin':
-        return home / 'Library/Application Support/Cursor/User/globalStorage'
-    return Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config') / 'Cursor/User/globalStorage'
+    if os.name == 'nt':base = Path(os.environ.get('APPDATA') or home / 'AppData/Roaming')
+    elif os.uname().sysname == 'Darwin':base = home / 'Library/Application Support'
+    else:base = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config')
+    # Cursor became Grok Build (2026-11-30): an app updated in place keeps Cursor's folder; a new install may have
+    # its own, used when Cursor's isn't there.
+    folder = next((name for name in ('Cursor', 'Grok Build') if (base / name).is_dir()), 'Cursor')
+    return base / folder / 'User/globalStorage'
 
 
 def cli_auth(home):
@@ -87,8 +89,8 @@ def claims(token):
     except (IndexError, ValueError, TypeError):return {}
 
 
-ENCRYPTED_LOGIN = '这个版本的 Cursor 把登录加密存进了钥匙串；打开下面的“从钥匙串读取登录”，系统询问时选“始终允许”'
-KEYCHAIN_DENIED = '钥匙串没有允许读取 Cursor 登录；关掉再打开下面的“从钥匙串读取登录”，系统询问时选“始终允许”'
+ENCRYPTED_LOGIN = '这个版本的 Grok Build 把登录加密存进了钥匙串；打开下面的“从钥匙串读取登录”，系统询问时选“始终允许”'
+KEYCHAIN_DENIED = '钥匙串没有允许读取 Grok Build 登录；关掉再打开下面的“从钥匙串读取登录”，系统询问时选“始终允许”'
 
 
 def login_encrypted(home):
@@ -131,18 +133,21 @@ def decrypt_login(stored, password):
 
 def keychain_password():
     """The keychain's “Cursor Safe Storage” password, through the security tool (macOS asks the user the first time)."""
-    try:run = subprocess.run(['/usr/bin/security', 'find-generic-password', '-s', 'Cursor Safe Storage', '-w'], capture_output=True)
-    except OSError:raise CursorError(KEYCHAIN_DENIED) from None
-    if run.returncode == 44:raise CursorError('钥匙串里没有 Cursor 的密钥，请打开 Cursor 重新登录')
-    if run.returncode:raise CursorError(KEYCHAIN_DENIED)
-    return run.stdout.rstrip(b'\r\n\t ')
+    # An app updated in place from Cursor keeps “Cursor Safe Storage”; a new Grok Build install may name its own.
+    for service in ('Cursor Safe Storage', 'Grok Build Safe Storage'):
+        try:run = subprocess.run(['/usr/bin/security', 'find-generic-password', '-s', service, '-w'], capture_output=True)
+        except OSError:raise CursorError(KEYCHAIN_DENIED) from None
+        if run.returncode == 44:continue
+        if run.returncode:raise CursorError(KEYCHAIN_DENIED)
+        return run.stdout.rstrip(b'\r\n\t ')
+    raise CursorError('钥匙串里没有 Grok Build 的密钥，请打开 Grok Build 重新登录')
 
 
 def session(home, now=None, keychain=False):
     """(user ID, token, where it came from) for the first usable login, desktop app first, then the CLI. An encrypted
     desktop login is opened with the keychain's key only when the user has allowed it (keychain)."""
     now = time.time() if now is None else now;problems = [];denied = None
-    for where, token in (('Cursor 桌面版', app_token(app_root(home))), ('Cursor CLI', file_token(cli_auth(home)))):
+    for where, token in (('Grok Build 桌面版', app_token(app_root(home))), ('Cursor CLI', file_token(cli_auth(home)))):
         if not token:continue
         if token.startswith(ENCRYPTED):
             if not keychain:problems.append('encrypted');continue
@@ -154,12 +159,12 @@ def session(home, now=None, keychain=False):
         if not subject:problems.append('format');continue
         if not isinstance(info.get('exp'), (int, float)) or info['exp'] <= now + 60:problems.append('expired');continue
         return subject, token, where
-    if 'expired' in problems:raise CursorError('Cursor 登录已过期，请打开 Cursor 重新登录')
+    if 'expired' in problems:raise CursorError('Grok Build 登录已过期，请打开 Grok Build 重新登录')
     if denied is not None:raise denied
-    if 'undecrypted' in problems:raise CursorError('钥匙串里的密钥打不开 Cursor 登录，请打开 Cursor 重新登录')
+    if 'undecrypted' in problems:raise CursorError('钥匙串里的密钥打不开 Grok Build 登录，请打开 Grok Build 重新登录')
     if 'encrypted' in problems:raise CursorError(ENCRYPTED_LOGIN)
-    if 'format' in problems:raise CursorError('无法识别 Cursor 登录信息')
-    raise CursorError('未找到 Cursor 登录，请先登录 Cursor 桌面版或 Cursor CLI')
+    if 'format' in problems:raise CursorError('无法识别 Grok Build 登录信息')
+    raise CursorError('未找到 Grok Build 登录，请先登录 Grok Build 桌面版或 Cursor CLI')
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -177,7 +182,7 @@ def post(body, user, token, opener=None, url=EVENTS_URL):
     try:
         with opener.open(request, timeout=20) as response:raw = response.read(32 * 1024 * 1024 + 1)
     except urllib.error.HTTPError as exc:
-        if exc.code in (301, 302, 303, 307, 308, 401):raise CursorError('Cursor 登录已失效，请打开 Cursor 重新登录') from None
+        if exc.code in (301, 302, 303, 307, 308, 401):raise CursorError('Grok Build 登录已失效，请打开 Grok Build 重新登录') from None
         if exc.code == 403:raise CursorError('cursor.com 拒绝读取用量记录') from None
         if exc.code == 429:raise CursorError('cursor.com 请求过于频繁，稍后重试') from None
         raise CursorError('cursor.com 暂时不可用（HTTP %d）' % exc.code) from None
@@ -298,6 +303,6 @@ def tally(found, start, end, zone, carriers=None):
     import swiftbar_sources as sources
     rows, complete, where = found
     result = sources.aggregate(rows, start, end, zone, price=sources.model_cost, carriers=carriers)
-    result.update(source='Cursor 账户用量记录', login=where)
+    result.update(source='Grok Build 账户用量记录', login=where)
     if not complete:result.update(partial=True, warning='用量记录过多，只读取了一部分')
     return result

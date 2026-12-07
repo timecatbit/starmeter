@@ -148,10 +148,10 @@ export const phrases: Record<string, string> = {
   用量记录暂不可用: 'Usage records unavailable for now', 不支持的日志版本: 'Unsupported log version', 未开启用量读取: 'Usage reading is off', 用量记录格式异常: 'The usage records are in an unexpected format',
   用量记录过大: 'The usage records are too large', '无法连接 cursor.com': 'Can\'t reach cursor.com',
   'cursor.com 拒绝读取用量记录': 'cursor.com refused to share the usage records', 'cursor.com 请求过于频繁，稍后重试': 'Too many requests to cursor.com; trying again later',
-  '未找到 Cursor 登录，请先登录 Cursor 桌面版或 Cursor CLI': 'No Cursor sign-in found: sign in to the Cursor app or Cursor CLI first',
-  'Cursor 登录已失效，请打开 Cursor 重新登录': 'Cursor\'s sign-in no longer works: open Cursor and sign in again',
-  'Cursor 登录已过期，请打开 Cursor 重新登录': 'Cursor\'s sign-in has expired: open Cursor and sign in again',
-  '这个版本的 Cursor 把登录加密存进了钥匙串；打开下面的“从钥匙串读取登录”，系统询问时选“始终允许”': 'This version of Cursor keeps its sign-in encrypted in the keychain; turn on Read the sign-in from the keychain below and choose Always Allow when macOS asks', '钥匙串没有允许读取 Cursor 登录；关掉再打开下面的“从钥匙串读取登录”，系统询问时选“始终允许”': 'The keychain didn\'t allow reading Cursor\'s sign-in; turn Read the sign-in from the keychain off and on again below and choose Always Allow when macOS asks', '钥匙串里没有 Cursor 的密钥，请打开 Cursor 重新登录': 'The keychain has no key for Cursor; open Cursor and sign in again', '钥匙串里的密钥打不开 Cursor 登录，请打开 Cursor 重新登录': 'The keychain\'s key doesn\'t open Cursor\'s sign-in; open Cursor and sign in again', 从钥匙串读取登录: 'Read the sign-in from the keychain', '用钥匙串里的“Cursor Safe Storage”解开 Cursor 的登录，令牌只在内存中使用': 'Opens Cursor\'s sign-in with “Cursor Safe Storage” in the keychain; the token stays in memory', '这个版本的 Cursor 把登录加密存进了钥匙串；打开后 macOS 会询问是否允许，选“始终允许”': 'This version of Cursor keeps its sign-in encrypted in the keychain; turned on, macOS asks whether to allow it: choose Always Allow', '无法识别 Cursor 登录信息': 'Cursor\'s sign-in couldn\'t be recognized',
+  '未找到 Grok Build 登录，请先登录 Grok Build 桌面版或 Cursor CLI': 'No Grok Build sign-in found: sign in to the Grok Build app or Cursor CLI first',
+  'Grok Build 登录已失效，请打开 Grok Build 重新登录': 'Grok Build\'s sign-in no longer works: open Grok Build and sign in again',
+  'Grok Build 登录已过期，请打开 Grok Build 重新登录': 'Grok Build\'s sign-in has expired: open Grok Build and sign in again',
+  '这个版本的 Grok Build 把登录加密存进了钥匙串；打开下面的“从钥匙串读取登录”，系统询问时选“始终允许”': 'This version of Grok Build keeps its sign-in encrypted in the keychain; turn on Read the sign-in from the keychain below and choose Always Allow when macOS asks', '钥匙串没有允许读取 Grok Build 登录；关掉再打开下面的“从钥匙串读取登录”，系统询问时选“始终允许”': 'The keychain didn\'t allow reading Grok Build\'s sign-in; turn Read the sign-in from the keychain off and on again below and choose Always Allow when macOS asks', '钥匙串里没有 Grok Build 的密钥，请打开 Grok Build 重新登录': 'The keychain has no key for Grok Build; open Grok Build and sign in again', '钥匙串里的密钥打不开 Grok Build 登录，请打开 Grok Build 重新登录': 'The keychain\'s key doesn\'t open Grok Build\'s sign-in; open Grok Build and sign in again', 从钥匙串读取登录: 'Read the sign-in from the keychain', '用钥匙串里的“Cursor Safe Storage”解开 Grok Build 的登录，令牌只在内存中使用': 'Opens Grok Build\'s sign-in with “Cursor Safe Storage” in the keychain; the token stays in memory', '这个版本的 Grok Build 把登录加密存进了钥匙串；打开后 macOS 会询问是否允许，选“始终允许”': 'This version of Grok Build keeps its sign-in encrypted in the keychain; turned on, macOS asks whether to allow it: choose Always Allow', '无法识别 Grok Build 登录信息': 'Grok Build\'s sign-in couldn\'t be recognized',
   客户端接口不可用: 'The client\'s interface is unavailable', '无法启动 ChatGPT 编程客户端': 'Couldn\'t start the ChatGPT coding client',
   无法读取客户端登录状态: 'Couldn\'t read the client\'s sign-in', 额度暂不可用: 'Limits unavailable for now', 暂时无法读取数据: 'Can\'t read the data for now',
   // Heatmap
@@ -160,7 +160,7 @@ export const phrases: Record<string, string> = {
   // Subscriptions
   来源: 'Source', 本机登录: 'local sign-in', 编程工具额度: 'coding limits', '5 小时': '5 hours', 更新时间: 'Updated',
   '订阅月费…': 'Monthly price…', 'Code 登录': 'Code sign-in', 额外用量: 'Extra usage', 立即刷新用量: 'Refresh usage now', 立即刷新: 'Refresh now',
-  打开订阅用量: 'Open plan usage', 'Cursor 账户（cursor.com）': 'Cursor account (cursor.com)', 本周期: 'This cycle',
+  打开订阅用量: 'Open plan usage', 'Grok Build 账户（cursor.com）': 'Grok Build account (cursor.com)', 本周期: 'This cycle',
   套餐额度: 'Plan allowance', 按需用量: 'On-demand usage', 'Credits 不限': 'Unlimited credits', 对数: 'log', 免费重置: 'Free resets', 不限: 'Unlimited',
   窗口用完后按用量扣除: 'Spent once the windows are used up', '一次补满窗口 · 在 Codex 里使用': 'Refills the windows at once · use it in Codex',
   在用额外用量: 'On extra usage', 在用按需用量: 'On on-demand usage', 打开用量与账单: 'Open usage and billing',
@@ -261,7 +261,7 @@ export const phrases: Record<string, string> = {
   'API 等值估算按这个汇率换成人民币；订阅月费与 API 实际花费仍是美元': 'API-equivalent estimates use this rate for yuan; subscription prices and actual API spend stay in dollars',
   '每周窗口用了不到 85%，重置前 12 小时提醒': 'A reminder 12 hours before a weekly window resets with under 85% used',
   订阅窗口用到所选比例时通知一次: 'A notification once a subscription window reaches the chosen share',
-  '每 5 分钟查一次 Claude、OpenAI、Cursor 的官方状态页，出问题时标在卡片上': 'Checks the Claude, OpenAI and Cursor status pages every 5 minutes and marks problems on the cards',
+  '每 5 分钟查一次 Claude、OpenAI、Grok Build 的官方状态页，出问题时标在卡片上': 'Checks the Claude, OpenAI and Grok Build status pages every 5 minutes and marks problems on the cards',
   '工具删掉旧记录后仍计入“全部”等统计': 'Usage stays in All time and the other ranges after a tool deletes its old logs',
   点卡片就地展开: 'Cards open in place',
   // Module setup
@@ -273,9 +273,10 @@ export const phrases: Record<string, string> = {
   'Claude 桌面 App 与 Claude Code': 'the Claude desktop app and Claude Code', '含 VS Code、JetBrains 与终端里的会话': 'Including sessions in VS Code, JetBrains and the terminal',
   '选择 Claude 数据目录…': 'Choose Claude data folder…', 编程客户端的本机记录: 'the coding clients\' local records',
   '仅编程会话，不含普通聊天': 'Coding sessions only, not regular chats', 自动读取本机客户端: 'local clients, read automatically',
-  未发现客户端或用量记录: 'No client or usage records found', '读取 Cursor 用量记录': 'Read Cursor usage records',
-  'Cursor 桌面版与 Cursor CLI': 'Cursor desktop and Cursor CLI', '两者同一账户，用量都在账户记录里': 'Both use one account, and its records hold the usage',
-  '用本机 Cursor 登录查询 cursor.com，令牌只在内存中使用': 'Asks cursor.com with the local Cursor sign-in; the token stays in memory',
+  '原名 Cursor，2026 年 11 月 30 日改名': 'Formerly Cursor, renamed on November 30, 2026',
+  未发现客户端或用量记录: 'No client or usage records found', '读取 Grok Build 用量记录': 'Read Grok Build usage records',
+  'Grok Build 桌面版与 Cursor CLI': 'Grok Build desktop and Cursor CLI', '两者同一账户，用量都在账户记录里': 'Both use one account, and its records hold the usage',
+  '用本机 Grok Build 登录查询 cursor.com，令牌只在内存中使用': 'Asks cursor.com with the local Grok Build sign-in; the token stays in memory',
   登录来源: 'Sign-in source', 当前来源: 'Current source', '本机 ChatGPT 登录': 'local ChatGPT sign-in',
   '勾选 OpenCodex 后改用 OpenCodex 账户': 'Uses the OpenCodex account once OpenCodex is on', 本机登录目录: 'Local sign-in folder',
   'Claude Code 登录查询': 'Ask with the Claude Code sign-in', 'Code 登录来源': 'Code sign-in source', '启用本机用量回传…': 'Turn on local usage relay…',
@@ -309,8 +310,8 @@ export const phrases: Record<string, string> = {
   '最上面是这段时间的 API 等值估算、Token 和请求数，下面是趋势和热力图。第一次读取要一点时间，读到以后数字会自己出现。':
     'At the top: the API-equivalent estimate, tokens and requests for the range; below, the trend and the heatmap. The first reading takes a moment; the figures appear by themselves.',
   还没有用量: 'No usage yet',
-  '这台电脑上还没找到 AI 编程工具的用量记录。Starmeter 读的是 Claude Code、Codex、Cursor、Gemini 等工具自己留在本机的记录：装好其中一个、用过一次，这里就会出现数字。':
-    'No AI coding tool has left usage records on this computer yet. Starmeter reads the records Claude Code, Codex, Cursor, Gemini and others keep here: install one and use it once, and the figures appear.',
+  '这台电脑上还没找到 AI 编程工具的用量记录。Starmeter 读的是 Claude Code、Codex、Grok Build、Gemini 等工具自己留在本机的记录：装好其中一个、用过一次，这里就会出现数字。':
+    'No AI coding tool has left usage records on this computer yet. Starmeter reads the records Claude Code, Codex, Grok Build, Gemini and others keep here: install one and use it once, and the figures appear.',
   选择要读的工具: 'Choose your tools',
   '点齿轮打开“主页模块”，勾选你在用的工具；工具的记录不在默认位置时，点它的名字选文件夹。“通用”里的“自动检测”会把这台电脑上找得到的都勾上。':
     'The gear opens Home modules: tick the tools you use, and click a tool\'s name to pick its folder when its records live elsewhere. Auto-detect in General ticks every tool it finds on this computer.',

@@ -23,7 +23,9 @@ PRODUCTS=[
     _product('codex-cli','codex','Codex','https://github.com/openai/codex/releases','cli',commands=('codex',)),
     _product('claude','claude','Claude','https://claude.ai/download','app',('Claude',)),
     _product('claude-code','claude','Claude Code','https://github.com/anthropics/claude-code/releases','cli',commands=('claude',)),
-    _product('cursor','cursor','Cursor','https://cursor.com/downloads','app',('Cursor',)),
+    _product('cursor','cursor','Grok Build','https://grok.com/product/download','app',('Cursor','Grok Build')),
+    # Grok Build's own CLI (Grok CLI and Cursor CLI in one, 2026-11-30), installed by x.ai's script; only where it is.
+    _product('grok-build-cli','cursor','Grok Build CLI','https://docs.grok.com/build/whats-new','cli',commands=('grok',),always=False),
     _product('cursor-cli','cursor','Cursor CLI','https://cursor.com/cli','cli',commands=('cursor-agent',),always=False),
     _product('deepseek-harness','deepseek-harness','DeepSeek Harness','https://www.npmjs.com/package/@deepseek-ai/dsh','cli',commands=('dsh',)),
     _product('gemini-app','gemini','Gemini App','https://gemini.google/mac/','app',('Gemini',),always=False,manual='由 Google 更新程序自动更新'),
@@ -94,6 +96,8 @@ def available(id,latest,current):
     install script's newest one, so another build of the same day is newer too."""
     if id=='cursor-cli':
         a,b=release_version(latest),release_version(current)
+        # `cursor-agent update --channel grok` swaps it for Grok Build's CLI (2.x): never "updated" back to Cursor's.
+        if b is not None and b[0]<1000:return False
         return bool(a is not None and b is not None and (a>b or (a==b and str(latest).strip()!=str(current).strip())))
     return release_order(latest,current)==1
 
@@ -125,6 +129,7 @@ def own_channel(id):
              'opencode':('官方安装','github','https://api.github.com/repos/anomalyco/opencode/releases/latest'),
              'qoder-cli':('官方安装','qoder-manifest','https://static.qoder.com.cn/qoder-cli-cn/channels/manifest.json'),
              'cursor-cli':('官方安装','cursor-script','https://cursor.com/install'),
+             'grok-build-cli':('官方安装','text','https://x.ai/cli/unified/latest'),
              'antigravity-cli':('官方安装','agy-manifest','https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/%s.json'%agy_platform())}
     if id not in sources:return None
     name,kind,url=sources[id]
@@ -287,7 +292,7 @@ def manager(binary,name):
 
 
 # The CLI's own update, for its vendor's installer or an install from somewhere unknown (the CLI tells it apart itself).
-OWN_UPDATES={'claude-code':'update','codex-cli':'update','cursor-cli':'update','antigravity-cli':'update','qoder-cli':'update','opencode':'upgrade'}
+OWN_UPDATES={'claude-code':'update','codex-cli':'update','cursor-cli':'update','grok-build-cli':'update','antigravity-cli':'update','qoder-cli':'update','opencode':'upgrade'}
 
 
 def update_plan(id,binary,channel):

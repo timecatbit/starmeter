@@ -77,9 +77,14 @@ pub fn detect(inputs: &Inputs) -> Vec<String> {
     if app(&["WorkBuddy.app"]) {
         found.insert("workbuddy");
     }
-    // Cursor keeps no usage on disk; the module only offers to read the account's records once turned on.
+    // Grok Build (Cursor until 2026-11-30) keeps no usage on disk; the module only offers to read the account's records
+    // once turned on. An app updated in place is still Cursor.app; a new install is Grok Build.app, its terminal command
+    // grok-build (grokbuild on Linux).
     let cursor_state = format!("{}/state.vscdb", path("cursor").unwrap_or_else(|| home.to_string()));
-    if which("cursor-agent") || app(&["Cursor.app"]) || Path::new(&cursor_state).exists() {
+    if ["cursor-agent", "grok-build", "grokbuild"].into_iter().any(&which)
+        || app(&["Cursor.app", "Grok Build.app"])
+        || Path::new(&cursor_state).exists()
+    {
         found.extend(["cursor", "cursor-subscription"]);
     }
     let qoder_root = path("qoder")

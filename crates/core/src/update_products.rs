@@ -72,7 +72,7 @@ const fn cli(id: &'static str, tool: &'static str, name: &'static str, link: &'s
 
 /// In the homepage's order (by Harness), an app before its CLI. OpenCodex keeps a row of its own (more_rows.rs): it
 /// updates itself through its own installer.
-pub const PRODUCTS: [Product; 18] = [
+pub const PRODUCTS: [Product; 19] = [
     Product {
         apps: &["magpie", "Magpie"],
         commands: &["magpie"],
@@ -86,7 +86,16 @@ pub const PRODUCTS: [Product; 18] = [
         commands: &["claude"],
         ..cli("claude-code", "claude", "Claude Code", "https://github.com/anthropics/claude-code/releases")
     },
-    Product { apps: &["Cursor"], ..app("cursor", "cursor", "Cursor", "https://cursor.com/downloads") },
+    Product {
+        apps: &["Cursor", "Grok Build"],
+        ..app("cursor", "cursor", "Grok Build", "https://grok.com/product/download")
+    },
+    // Grok Build's own CLI (Grok CLI and Cursor CLI in one, 2026-11-30), installed by x.ai's script; only where it is.
+    Product {
+        commands: &["grok"],
+        always: false,
+        ..cli("grok-build-cli", "cursor", "Grok Build CLI", "https://docs.grok.com/build/whats-new")
+    },
     Product {
         commands: &["cursor-agent"],
         always: false,
@@ -204,6 +213,11 @@ pub fn release_order(a: Option<&Json>, b: Option<&Json>) -> Option<Ordering> {
 pub fn available(id: &str, latest: Option<&Json>, current: Option<&Json>) -> bool {
     if id == "cursor-cli" {
         let (a, b) = (crate::updates::release_version(latest), crate::updates::release_version(current));
+        // `cursor-agent update --channel grok` swaps it for Grok Build's CLI (2.x): not a dated build to compare with
+        // Cursor's, and never to be "updated" back to one.
+        if b.is_some_and(|version| version[0] < 1000) {
+            return false;
+        }
         return match (a, b) {
             (Some(a), Some(b)) => a > b || (a == b && py::str(latest).trim() != py::str(current).trim()),
             _ => false,
@@ -249,6 +263,7 @@ fn own_channel(id: &str) -> Option<Object> {
             ("官方安装", "qoder-manifest", "https://static.qoder.com.cn/qoder-cli-cn/channels/manifest.json".into())
         }
         "cursor-cli" => ("官方安装", "cursor-script", "https://cursor.com/install".into()),
+        "grok-build-cli" => ("官方安装", "text", "https://x.ai/cli/unified/latest".into()),
         "antigravity-cli" => (
             "官方安装",
             "agy-manifest",
@@ -544,7 +559,9 @@ fn manager(binary: &str, name: &str, environment: &HashMap<String, String>) -> O
 /// CLI's own update tells apart itself).
 fn own_update(id: &str) -> Option<&'static str> {
     match id {
-        "claude-code" | "codex-cli" | "cursor-cli" | "antigravity-cli" | "qoder-cli" => Some("update"),
+        "claude-code" | "codex-cli" | "cursor-cli" | "grok-build-cli" | "antigravity-cli" | "qoder-cli" => {
+            Some("update")
+        }
         "opencode" => Some("upgrade"),
         _ => None,
     }
@@ -612,6 +629,14 @@ mod tests {
         assert!(cursor("2026.11.13-e9042b2", "2026.11.13-eacade1"));
         assert!(!cursor("2026.11.13-eacade1", "2026.11.13-eacade1"));
         assert!(!cursor("2026.11.12-e9042b2", "2026.11.13-eacade1"));
+        // Switched to Grok Build's CLI (`cursor-agent update --channel grok`): 2.x is never offered Cursor's build.
+        assert!(!cursor("2026.12.04-e9042b2", "2.0.13"));
+        // Grok Build CLI: x.ai's plain-text latest, its own update command.
+        assert!(available("grok-build-cli", Some(&version("2.0.14")), Some(&version("2.0.13"))));
+        assert_eq!(latest_version("text", b"2.0.13\n").unwrap(), "2.0.13");
+        let channel = own_channel("grok-build-cli").unwrap();
+        assert_eq!(channel.get("releaseURL").and_then(Json::as_str), Some("https://x.ai/cli/unified/latest"));
+        assert_eq!(own_update("grok-build-cli"), Some("update"));
     }
 
     #[test]

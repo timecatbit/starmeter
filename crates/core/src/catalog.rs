@@ -35,7 +35,7 @@ pub const GROUP_LABELS: [(&str, &str); 3] = [("Harness", "工具 Token 用量"),
 pub const SERVICES: [Service; 16] = [
     service("chatgpt", "ChatGPT", "订阅", "https://chatgpt.com", "", "client"),
     service("claude-subscription", "Claude", "订阅", "https://claude.ai/settings/usage", "", "desktop-usage"),
-    service("cursor-subscription", "Cursor", "订阅", "https://cursor.com/dashboard", "", "account-usage"),
+    service("cursor-subscription", "Grok Build", "订阅", "https://cursor.com/dashboard", "", "account-usage"),
     service("gemini-subscription", "Gemini", "订阅", "https://gemini.google.com", "", "antigravity"),
     service("grok-subscription", "Grok", "订阅", "https://grok.com", "", "portal"),
     service("kimi-subscription", "Kimi", "订阅", "https://www.kimi.com", "", "portal"),

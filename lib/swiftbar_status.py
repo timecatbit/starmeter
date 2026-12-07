@@ -11,7 +11,8 @@ import urllib.request
 PAGES = {
     'claude': ('Claude', 'https://status.claude.com/api/v2/summary.json', 'https://status.claude.com'),
     'openai': ('OpenAI', 'https://status.openai.com/api/v2/summary.json', 'https://status.openai.com'),
-    'cursor': ('Cursor', 'https://status.cursor.com/api/v2/summary.json', 'https://status.cursor.com'),
+    # Cursor's page moved with its name to x.ai (status.cursor.com redirects there).
+    'cursor': ('Grok Build', 'https://status.x.ai/api/compat/summary.json', 'https://status.x.ai'),
 }
 # Which page speaks for each module.
 MODULE_PAGES = {'claude': 'claude', 'claude-subscription': 'claude', 'claude-api': 'claude',
@@ -54,7 +55,8 @@ def summary(document):
         incidents.append({'name': name.strip()[:120], 'status': state,
                           'link': link.strip()[:300] if isinstance(link, str) and link.startswith('https://') else None})
     if incidents:result['incidents'] = incidents[:3]
-    parts = [{'name': part['name'].strip()[:60], 'status': part['status']} for part in listed('components')
+    # x.ai's page names Grok Build's parts "Grok Build: Dashboard"; the card already says whose they are.
+    parts = [{'name': part['name'].strip().removeprefix('Grok Build: ')[:60], 'status': part['status']} for part in listed('components')
              if part.get('group') is not True and isinstance(part.get('status'), str) and part['status'] in COMPONENT_STATES
              and isinstance(part.get('name'), str)]
     if parts:result['components'] = parts[:5]

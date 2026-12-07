@@ -1426,8 +1426,8 @@ impl Runtime {
                 if value == "true"
                     && !self.settings().get("cursorUsage").is_some_and(Json::is_truthy)
                     && !self.confirm(
-                        "读取 Cursor 用量记录？",
-                        "Cursor 不在本机记录 Token。开启后，插件读取 Cursor 桌面版或 Cursor CLI 已保存的登录，只用它向 cursor.com 查询本账户的用量记录（模型、Token 与费用），桌面版和 CLI 的用量都包括在内。\n令牌只在内存中使用，不保存、不刷新、不改写，也不发往其他地址。",
+                        "读取 Grok Build 用量记录？",
+                        "Grok Build 不在本机记录 Token。开启后，插件读取 Grok Build 桌面版或 Cursor CLI 已保存的登录，只用它向 cursor.com 查询本账户的用量记录（模型、Token 与费用），桌面版和 CLI 的用量都包括在内。\n令牌只在内存中使用，不保存、不刷新、不改写，也不发往其他地址。",
                         "开启",
                     )
                 {

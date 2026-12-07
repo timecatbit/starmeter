@@ -26,7 +26,7 @@ pub static MODULES: LazyLock<Vec<Module>> = LazyLock::new(|| {
         module("magpie", "Magpie", "Harness"),
         module("codex", "ChatGPT", "Harness"),
         module("claude", "Claude", "Harness"),
-        module("cursor", "Cursor", "Harness"),
+        module("cursor", "Grok Build", "Harness"),
         module("deepseek-harness", "DeepSeek Harness", "Harness"),
         module("gemini", "Gemini", "Harness"),
         module("opencode", "OpenCode", "Harness"),
