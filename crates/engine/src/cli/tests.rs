@@ -87,7 +87,8 @@ fn the_overview_shows_the_homepages_figures_at_every_width() {
     assert!(wide.contains("今日 AI 用量"), "{wide}");
     assert!(wide.contains("已知 API 估算"), "{wide}");
     assert!(wide.contains("92.0%"), "{wide}");
-    assert!(wide.contains("已用 5 小时 12% · 本周 38%"), "{wide}");
+    assert!(wide.contains("已用 5 小时 12% · 本周 38% · Codex Spark 4%"), "{wide}");
+    assert!(wide.contains("已用 5 小时 22% · 本周 76% · Fable 41%"), "{wide}");
     // The costliest tool first, as on the homepage.
     let claude = wide.find("Claude Code").or_else(|| wide.find("Claude")).expect("Claude's row");
     let gemini = wide.find("Gemini").expect("Gemini's row");
@@ -103,7 +104,8 @@ fn english_reads_as_the_panel_writes_it() {
     assert!(text.contains("Known API estimate"), "{text}");
     assert!(text.contains("Plans and balances"), "{text}");
     assert!(text.contains("ChatGPT plan"), "{text}");
-    assert!(text.contains("Used: 5 hours 12% · this week 38%"), "{text}");
+    assert!(text.contains("Used: 5 hours 12% · this week 38% · Codex Spark 4%"), "{text}");
+    assert!(text.contains("Used: 5 hours 22% · this week 76% · Fable 41%"), "{text}");
     // Gemini 订阅's four windows don't fit one figure: its own week's, each window listed under it in the quota view.
     assert!(text.lines().any(|line| line.contains("Gemini plan") && line.contains("9% used this week")), "{text}");
     let quota = render(&report, View::Quota, 100, &Paint { colour: false });

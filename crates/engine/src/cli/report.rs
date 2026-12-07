@@ -356,11 +356,12 @@ fn quotas(entries: &[Json], words: Words) -> Vec<Quota> {
                     detail: child.get("detail").and_then(Json::as_str).map(|detail| words.text(detail)),
                 })
                 .collect();
-            // The panel's bars, which a terminal has no room to draw: a single line of two plain windows (5 小时,
-            // 本周) as both figures, the tighter alone when the column is narrow; more, or names with their own " · "
-            // (Gemini 订阅's groups), as the tightest, every window listed under it.
+            // The panel's bars, which a terminal has no room to draw: a single line of two or three plain windows
+            // (5 小时, 本周, and Claude Max's Fable or ChatGPT's Codex Spark) as all their figures, the plan's own
+            // figure alone when the column is narrow; more, or names with their own " · " (Gemini 订阅's groups), as
+            // the tightest, every window listed under it.
             let gauges: Vec<&Json> = entry.get("gauges").and_then(Json::as_array).into_iter().flatten().collect();
-            let plain = gauges.len() == 2
+            let plain = (2..=3).contains(&gauges.len())
                 && gauges.iter().all(|bar| bar.get("group").is_none() && !text(bar.get("label")).contains(" · "));
             let bars: Vec<String> = gauges
                 .iter()
@@ -370,7 +371,7 @@ fn quotas(entries: &[Json], words: Words) -> Vec<Quota> {
                 })
                 .collect();
             // On the reserve the value is what is left to spend (余 45,934 Credits): kept, not traded for the bars' shares.
-            let (value, short) = if bars.len() == 2 && entry.get("share").is_none() {
+            let (value, short) = if bars.len() >= 2 && entry.get("share").is_none() {
                 (format!("已用 {}", bars.join(" · ")), Some(text(entry.get("value"))))
             } else {
                 let short =
