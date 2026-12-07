@@ -10,6 +10,10 @@ use crate::{
     runtime::{Runtime, now},
 };
 
+/// How old a SwiftBar run's saved reading may be and still give the next run a speed: SwiftBar refreshes in the
+/// background every three to five minutes, on battery about six (R13-6).
+const SWIFTBAR_BASELINE_SECS: f64 = 600.0;
+
 #[derive(Default)]
 pub struct Reporter {
     window: RateWindow,
@@ -62,6 +66,7 @@ impl Reporter {
         let day = crate::tally::local_day(moment, &zone);
         // R13-6: SwiftBar constructs a fresh Reporter per run; restore its previous reading so gateway/tool output
         // produces real speed and marks the device working across plugin ticks.
+        let mut seeded: Option<(f64, BTreeMap<String, i64>)> = None;
         if swiftbar && self.last_read.is_none() {
             let saved = runtime.read_cache("hub-swiftbar-rate");
             if let (Some(saved_day), Some(saved_at), Some(map)) = (
@@ -71,13 +76,15 @@ impl Reporter {
             ) && saved_day == day
                 && saved_at.is_finite()
                 && moment > saved_at
-                && moment - saved_at <= 300.0
+                && moment - saved_at <= SWIFTBAR_BASELINE_SECS
             {
                 let prev_outputs: BTreeMap<String, i64> =
                     map.iter().filter_map(|(k, v)| Some((k.clone(), v.integer()?.max(0)))).collect();
+                seeded = Some((saved_at, prev_outputs.clone()));
                 self.window.seed_baseline(saved_day, saved_at, prev_outputs);
             }
         }
+        let mut average: Option<(f64, BTreeMap<String, f64>)> = None;
         if self.fast_first_beat && !swiftbar {
             self.fast_first_beat = false;
             let cached = runtime.read_cache(&runtime.range_cache_name(Some("today")));
@@ -106,6 +113,9 @@ impl Reporter {
             if let Some(bundle) = bundle.filter(|b| crate::devices::range_day(b, &zone).as_deref() == Some(&day)) {
                 let (today, outputs) = today_from_bundle(runtime, &day, moment, &bundle, &zone);
                 self.today = Some(today);
+                if let Some((since, before)) = seeded.as_ref() {
+                    average = Some(average_rates(moment - since, before, &outputs));
+                }
                 self.window.record(moment, &day, outputs);
                 if swiftbar && let Some((saved_day, saved_at, saved_outputs)) = self.window.export_baseline() {
                     let outputs_obj: Object = saved_outputs.into_iter().map(|(k, v)| (k, Json::from(v))).collect();
@@ -125,7 +135,12 @@ impl Reporter {
                 self.last_read = Some(moment);
             }
         }
-        let rates = self.window.snapshot(moment);
+        let mut rates = self.window.snapshot(moment);
+        // A SwiftBar run comes minutes after the last: what it says is the average since then, not a moment's step.
+        if let Some((output_rate, tool_rates)) = average {
+            rates.output_rate = output_rate;
+            rates.tool_rates = tool_rates;
+        }
         let mut active: BTreeSet<String> = rates.recent_tools.into_iter().collect();
         let mut running = 0;
         let sessions = runtime.read_cache("sessions");
@@ -182,6 +197,25 @@ impl Reporter {
         }
         Ok(Instruction { next, send_usage: reply.get("sendUsage").and_then(Json::as_bool).unwrap_or(false) })
     }
+}
+
+/// The output each tool wrote between two SwiftBar runs, spread over the time between them; a tool whose count went
+/// back (a new day, a pruned log) or that is new since says nothing.
+fn average_rates(
+    seconds: f64,
+    before: &BTreeMap<String, i64>,
+    after: &BTreeMap<String, i64>,
+) -> (f64, BTreeMap<String, f64>) {
+    let mut tools = BTreeMap::new();
+    if seconds.is_finite() && seconds >= 1.0 {
+        for (tool, now) in after {
+            let Some(then) = before.get(tool) else { continue };
+            if now > then {
+                tools.insert(tool.clone(), (now - then) as f64 / seconds);
+            }
+        }
+    }
+    (tools.values().sum(), tools)
 }
 
 fn today_from_bundle(
@@ -248,6 +282,28 @@ fn build_today_object(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_swiftbar_run_says_the_average_output_since_the_last_one() {
+        let before = BTreeMap::from([
+            ("claude".to_string(), 1_000_i64),
+            ("magpie".to_string(), 500),
+            ("codex".to_string(), 900),
+        ]);
+        // Four minutes later: Claude wrote 24,000, Magpie nothing, ChatGPT's count went back (a pruned log), Gemini is new.
+        let after = BTreeMap::from([
+            ("claude".to_string(), 25_000_i64),
+            ("magpie".to_string(), 500),
+            ("codex".to_string(), 100),
+            ("gemini".to_string(), 7_000),
+        ]);
+        let (total, tools) = average_rates(240.0, &before, &after);
+        assert_eq!(total, 100.0);
+        assert_eq!(tools, BTreeMap::from([("claude".to_string(), 100.0)]));
+        // Six minutes apart (on battery) still gives a speed; a run less than a second after the last says nothing.
+        assert_eq!(average_rates(360.0, &before, &after).0, 24_000.0 / 360.0);
+        assert!(average_rates(0.5, &before, &after).1.is_empty());
+    }
 
     #[test]
     fn heartbeat_today_includes_per_tool_outputs_map() {
