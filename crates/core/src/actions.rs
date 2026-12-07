@@ -131,6 +131,22 @@ fn python_g(value: Option<&Json>) -> String {
     value.and_then(Json::number).map(g).unwrap_or_default()
 }
 
+/// An address typed without http:// or https://: http for one on this network (an IP address, localhost, a .local
+/// name), as a Hub or a NAS's WebDAV there usually is, https otherwise (UX-11).
+fn with_scheme(text: &str) -> String {
+    if text.is_empty() || text.contains("://") {
+        return text.to_string();
+    }
+    let host = text.split(['/', '?', '#']).next().unwrap_or("");
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) => name,
+        _ => host,
+    };
+    let name = name.trim_matches(['[', ']']);
+    let local = name.parse::<std::net::IpAddr>().is_ok() || name == "localhost" || name.ends_with(".local");
+    format!("{}://{text}", if local { "http" } else { "https" })
+}
+
 fn plain(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
@@ -1115,71 +1131,85 @@ impl Runtime {
                         }
                     })
                     .unwrap_or_default();
-                let fields = vec![
-                    crate::host::FormField {
-                        key: "url".into(),
-                        label: "WebDAV 地址".into(),
-                        value: default_url,
-                        placeholder: "https://dav.jianguoyun.com/dav/starmeter".into(),
-                        hidden: false,
-                    },
-                    crate::host::FormField {
-                        key: "username".into(),
-                        label: "账号（可选）".into(),
-                        value: prev_user,
-                        placeholder: "如无需认证可留空".into(),
-                        hidden: false,
-                    },
-                    crate::host::FormField {
-                        key: "password".into(),
-                        label: "应用密码（可选）".into(),
-                        value: String::new(),
-                        placeholder: if editing {
-                            "留空沿用当前密码（更换服务器时需重填）".into()
-                        } else {
-                            "如无需认证可留空".into()
+                // What was typed stays when something is wrong, the reason written in the form (UX-11).
+                let (mut url_value, mut user_value, mut pass_value) = (default_url, prev_user, String::new());
+                let mut message =
+                    "将自动创建 starmeter-devices/，凭据仅存于本机 0600 文件；切去复制时面板不会关闭".to_string();
+                let cfg = loop {
+                    let fields = vec![
+                        crate::host::FormField {
+                            key: "url".into(),
+                            label: "WebDAV 地址".into(),
+                            value: url_value.clone(),
+                            placeholder: "https://dav.jianguoyun.com/dav/starmeter".into(),
+                            hidden: false,
                         },
-                        hidden: true,
-                    },
-                ];
-                let Some(values) = self.host.form_dialog(
-                    if editing { "修改 WebDAV 配置" } else { "配置 WebDAV 同步" },
-                    "将自动创建 starmeter-devices/，凭据仅存于本机 0600 文件；切去复制时面板不会关闭",
-                    &fields,
-                    if editing { "保存" } else { "连接" },
-                ) else {
-                    return Ok(0);
+                        crate::host::FormField {
+                            key: "username".into(),
+                            label: "账号（可选）".into(),
+                            value: user_value.clone(),
+                            placeholder: "如无需认证可留空".into(),
+                            hidden: false,
+                        },
+                        crate::host::FormField {
+                            key: "password".into(),
+                            label: "应用密码（可选）".into(),
+                            value: pass_value.clone(),
+                            placeholder: if editing {
+                                "留空沿用当前密码（更换服务器时需重填）".into()
+                            } else {
+                                "如无需认证可留空".into()
+                            },
+                            hidden: true,
+                        },
+                    ];
+                    let Some(values) = self.host.form_dialog(
+                        if editing { "修改 WebDAV 配置" } else { "配置 WebDAV 同步" },
+                        &message,
+                        &fields,
+                        if editing { "保存" } else { "连接" },
+                    ) else {
+                        return Ok(0);
+                    };
+                    url_value = with_scheme(values.get("url").map(|s| s.trim()).unwrap_or(""));
+                    user_value = values.get("username").map(|s| s.trim()).unwrap_or("").to_string();
+                    pass_value = values.get("password").cloned().unwrap_or_default();
+                    let url = url_value.clone();
+                    if reqwest::Url::parse(&url).ok().and_then(|parsed| parsed.host_str().map(str::to_string)).is_none()
+                    {
+                        message =
+                            "WebDAV 地址无效：请填写 WebDAV 目录的地址，如 https://dav.jianguoyun.com/dav/starmeter"
+                                .into();
+                        continue;
+                    }
+                    let same_host = prev.as_ref().is_some_and(|p| crate::webdav::same_origin(&p.url, &url));
+                    let username = user_value.clone();
+                    let password = pass_value.clone();
+                    // Only reuse previous password when (scheme, host, port) is unchanged (`DAV-2`).
+                    let resolved_password = if password.is_empty() && same_host { prev_pass.clone() } else { password };
+                    let cfg = crate::webdav::WebDavConfig {
+                        url: crate::webdav::strip_userinfo(&url),
+                        username,
+                        password: resolved_password,
+                    };
+                    if cfg.url.starts_with("http://")
+                        && !crate::host::local_address(&cfg.url)
+                        && (!cfg.username.is_empty() || !cfg.password.is_empty())
+                        && !self.confirm(
+                            "使用明文 HTTP 发送 WebDAV 凭据？",
+                            "当前地址不是 https://，账号密码将在网络上明文传输，建议改用 https://。",
+                            "仍要连接",
+                        )
+                    {
+                        message = "未连接：可改用 https:// 地址".into();
+                        continue;
+                    }
+                    if let Err(err) = crate::webdav::test_connection(&cfg) {
+                        message = format!("WebDAV 连接失败：{err}");
+                        continue;
+                    }
+                    break cfg;
                 };
-                let url = values.get("url").map(|s| s.trim()).unwrap_or("").to_string();
-                if !(url.starts_with("http://") || url.starts_with("https://")) {
-                    self.host.error("WebDAV 地址无效", "请输入以 http:// 或 https:// 开头的 WebDAV 目录地址。");
-                    return Ok(0);
-                }
-                let same_host = prev.as_ref().is_some_and(|p| crate::webdav::same_origin(&p.url, &url));
-                let username = values.get("username").map(|s| s.trim()).unwrap_or("").to_string();
-                let password = values.get("password").cloned().unwrap_or_default();
-                // Only reuse previous password when (scheme, host, port) is unchanged (`DAV-2`).
-                let resolved_password = if password.is_empty() && same_host { prev_pass } else { password };
-                let cfg = crate::webdav::WebDavConfig {
-                    url: crate::webdav::strip_userinfo(&url),
-                    username,
-                    password: resolved_password,
-                };
-                if cfg.url.starts_with("http://")
-                    && !crate::host::local_address(&cfg.url)
-                    && (!cfg.username.is_empty() || !cfg.password.is_empty())
-                    && !self.confirm(
-                        "使用明文 HTTP 发送 WebDAV 凭据？",
-                        "当前地址不是 https://，账号密码将在网络上明文传输，建议改用 https://。",
-                        "仍要连接",
-                    )
-                {
-                    return Ok(0);
-                }
-                if let Err(err) = crate::webdav::test_connection(&cfg) {
-                    self.host.error("WebDAV 连接失败", &err);
-                    return Ok(0);
-                }
                 if let Err(err) = crate::webdav::save_config(state, &cfg) {
                     self.host.error("保存 WebDAV 配置失败", &err);
                     return Ok(0);
@@ -1218,66 +1248,82 @@ impl Runtime {
                 let state = Path::new(&self.state_dir);
                 let prev = crate::hub_sync::load_config(state);
                 let editing = prev.is_some();
-                let default_url = prev.as_ref().map(|c| c.url.clone()).unwrap_or_default();
-                let fields = vec![
-                    crate::host::FormField {
-                        key: "url".into(),
-                        label: "Hub 地址".into(),
-                        value: default_url,
-                        placeholder: "https://hub.example.com 或 http://IP:9870".into(),
-                        hidden: false,
-                    },
-                    crate::host::FormField {
-                        key: "token".into(),
-                        label: "上报 Key".into(),
-                        value: String::new(),
-                        placeholder: if editing {
-                            "留空沿用当前 Key（更换地址时需重填）".into()
-                        } else {
-                            "查看 /data/agent-token".into()
+                // What was typed stays when something is wrong, the reason written in the form, instead of the form
+                // closing and the Key having to be copied from the server again (UX-11).
+                let mut url_value = prev.as_ref().map(|c| c.url.clone()).unwrap_or_default();
+                let mut token_value = String::new();
+                let mut message = "仅存于本机 0600 文件；切去其他窗口复制时面板不会关闭".to_string();
+                let cfg = loop {
+                    let fields = vec![
+                        crate::host::FormField {
+                            key: "url".into(),
+                            label: "Hub 地址".into(),
+                            value: url_value.clone(),
+                            placeholder: "https://hub.example.com 或 http://IP:9870".into(),
+                            hidden: false,
                         },
-                        hidden: true,
-                    },
-                ];
-                let Some(values) = self.host.form_dialog(
-                    if editing { "修改 Hub 连接" } else { "连接自建 Hub" },
-                    "仅存于本机 0600 文件；切去其他窗口复制时面板不会关闭",
-                    &fields,
-                    if editing { "保存" } else { "连接" },
-                ) else {
-                    return Ok(0);
+                        crate::host::FormField {
+                            key: "token".into(),
+                            label: "上报 Key".into(),
+                            value: token_value.clone(),
+                            placeholder: if editing {
+                                "留空沿用当前 Key（更换地址时需重填）".into()
+                            } else {
+                                "查看 /data/agent-token".into()
+                            },
+                            hidden: true,
+                        },
+                    ];
+                    let Some(values) = self.host.form_dialog(
+                        if editing { "修改 Hub 连接" } else { "连接自建 Hub" },
+                        &message,
+                        &fields,
+                        if editing { "保存" } else { "连接" },
+                    ) else {
+                        return Ok(0);
+                    };
+                    url_value = with_scheme(values.get("url").map(|s| s.trim()).unwrap_or(""));
+                    token_value = values.get("token").map(|s| s.trim()).unwrap_or("").to_string();
+                    let url = url_value.clone();
+                    if reqwest::Url::parse(&url).ok().and_then(|parsed| parsed.host_str().map(str::to_string)).is_none()
+                    {
+                        message =
+                            "Hub 地址无效：请填写 Hub 的地址，如 https://hub.example.com 或 http://IP:9870".into();
+                        continue;
+                    }
+                    let same_host = prev.as_ref().is_some_and(|p| crate::webdav::same_origin(&p.url, &url));
+                    let token = if token_value.is_empty() && same_host {
+                        prev.as_ref().map(|c| c.token.clone()).unwrap_or_default()
+                    } else {
+                        token_value.clone()
+                    };
+                    if token.is_empty() {
+                        message = "上报 Key 不能为空：请填写服务端生成的上报 Key".into();
+                        continue;
+                    }
+                    if url.starts_with("http://")
+                        && !crate::host::local_address(&url)
+                        && !self.confirm(
+                            "使用明文 HTTP 连接远程 Hub？",
+                            "当前地址不是 https://，上报 Key 将在网络上明文传输，建议配合反代使用 https://。",
+                            "仍要连接",
+                        )
+                    {
+                        message = "未连接：可改用 https:// 地址".into();
+                        continue;
+                    }
+                    let cfg = crate::hub_sync::HubConfig {
+                        url,
+                        token,
+                        pull: true,
+                        live: prev.as_ref().is_none_or(|c| c.live),
+                    };
+                    if let Err(err) = crate::hub_sync::test_connection(&cfg) {
+                        message = format!("连接 Starmeter Hub 失败：{err}");
+                        continue;
+                    }
+                    break cfg;
                 };
-                let url = values.get("url").map(|s| s.trim()).unwrap_or("").to_string();
-                if !(url.starts_with("http://") || url.starts_with("https://")) {
-                    self.host.error("Hub 地址无效", "请输入以 http:// 或 https:// 开头的地址。");
-                    return Ok(0);
-                }
-                let same_host = prev.as_ref().is_some_and(|p| crate::webdav::same_origin(&p.url, &url));
-                let raw_token = values.get("token").map(|s| s.trim()).unwrap_or("");
-                let token = if raw_token.is_empty() && same_host {
-                    prev.as_ref().map(|c| c.token.clone()).unwrap_or_default()
-                } else {
-                    raw_token.to_string()
-                };
-                if token.is_empty() {
-                    self.host.error("上报 Key 不能为空", "请填写服务端生成的上报 Key。");
-                    return Ok(0);
-                }
-                if url.starts_with("http://")
-                    && !crate::host::local_address(&url)
-                    && !self.confirm(
-                        "使用明文 HTTP 连接远程 Hub？",
-                        "当前地址不是 https://，上报 Key 将在网络上明文传输，建议配合反代使用 https://。",
-                        "仍要连接",
-                    )
-                {
-                    return Ok(0);
-                }
-                let cfg = crate::hub_sync::HubConfig { url, token, pull: true, live: prev.is_none_or(|c| c.live) };
-                if let Err(err) = crate::hub_sync::test_connection(&cfg) {
-                    self.host.error("连接 Starmeter Hub 失败", &err);
-                    return Ok(0);
-                }
                 if let Err(err) = crate::hub_sync::save_config(state, &cfg) {
                     self.host.error("保存 Hub 配置失败", &err);
                     return Ok(0);
@@ -2116,6 +2162,22 @@ impl Runtime {
                 .into(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod scheme_tests {
+    use super::with_scheme;
+
+    #[test]
+    fn an_address_without_its_scheme_gets_one() {
+        assert_eq!(with_scheme("192.168.1.10:9870"), "http://192.168.1.10:9870");
+        assert_eq!(with_scheme("nas.local:5005/dav"), "http://nas.local:5005/dav");
+        assert_eq!(with_scheme("[::1]:9870"), "http://[::1]:9870");
+        assert_eq!(with_scheme("hub.example.com"), "https://hub.example.com");
+        assert_eq!(with_scheme("dav.jianguoyun.com/dav/starmeter"), "https://dav.jianguoyun.com/dav/starmeter");
+        assert_eq!(with_scheme("http://hub.example.com"), "http://hub.example.com");
+        assert_eq!(with_scheme(""), "");
     }
 }
 
