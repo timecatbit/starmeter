@@ -164,6 +164,10 @@ export class HubReader {
   points = $state.raw<Point[]>([]);
   events = $state.raw<Activity[]>([]);
   trouble = $state(false);
+  /** The page shows 实时 (the devices asked to report every 2 s); and that it is paused, after ten minutes without a
+   *  click, a touch or a key (UX-30). */
+  watching = $state(false);
+  livePaused = $state(false);
   statsTrouble = $state(false);
   fetching = $state(false);
   auth = $state<string | null>(null);
@@ -414,6 +418,12 @@ export class HubReader {
   }
 
   // Each route / visibility lifetime owns its requests. A slow response from an old route cannot replace the new one.
+  /** Whether this read asks the devices for 实时: while the page shows it and it isn't paused (UX-30). */
+  private live(watch: boolean) {
+    this.watching = watch;
+    return watch && !this.livePaused;
+  }
+
   start(route: HubRoute, device: string, range: string, group: string, fresh: boolean) {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -489,7 +499,7 @@ export class HubReader {
               (error) => ({ ok: false as const, error }),
             ).finally(() => { loading = false; }))
           : null;
-        const value = await readStatus(watch, justOpened, this.cursor, watchDevice, abort.signal);
+        const value = await readStatus(this.live(watch), justOpened, this.cursor, watchDevice, abort.signal);
         if (abort.signal.aborted) return;
         const initialSnap = parallelSnap ? await parallelSnap : null;
         if (abort.signal.aborted) return;

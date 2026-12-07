@@ -20,6 +20,31 @@
 
   const reader = new HubReader();
   let visible = $state(false), resume = $state(0), seenResume = -1;
+  // The board is open to anyone, and a live page left open kept every device reporting every 2 s for good. Ten minutes
+  // without a click, a touch, a key or a scroll, it pauses (the devices back to every 10 s); any of them resumes it
+  // (UX-30).
+  const LIVE_IDLE_MS = 10 * 60_000;
+  let liveWake = $state(0);
+  function wakeLive() {
+    reader.livePaused = false;
+    liveWake++;
+  }
+  onMount(() => {
+    let lastTouch = Date.now();
+    const touched = () => {
+      lastTouch = Date.now();
+      if (reader.livePaused) wakeLive();
+    };
+    const check = setInterval(() => {
+      if (!reader.livePaused && reader.watching && Date.now() - lastTouch > LIVE_IDLE_MS) reader.livePaused = true;
+    }, 15_000);
+    const kinds = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const;
+    for (const kind of kinds) window.addEventListener(kind, touched, { passive: true });
+    return () => {
+      clearInterval(check);
+      for (const kind of kinds) window.removeEventListener(kind, touched);
+    };
+  });
   let route = $state<HubRoute>('home');
   let deviceId = $state('');
   let from = $state<'home' | 'live'>('home');
@@ -326,6 +351,7 @@
 
   $effect(() => {
     const [rt, dev, r, g, epoch] = [route, deviceId, range, group, resume] as const;
+    void liveWake;
     if (!visible) return;
     const fresh = seenResume !== epoch;
     seenResume = epoch;
@@ -394,6 +420,9 @@
       <span>{notice.text}</span>
       <button type="button" class="notice-close" aria-label={t('关闭提示')} onclick={() => (notice = null)}>×</button>
     </div>
+  {/if}
+  {#if reader.livePaused && reader.watching}
+    <button type="button" class="hub-notice live-paused" onclick={wakeLive}>{t('实时已暂停 · 点一下继续')}</button>
   {/if}
   {#if showStatsTrouble}
     <div class="hub-notice stats-trouble" role="status">
@@ -579,7 +608,7 @@
               onlanguage: lang,
               onhome: () => goTab('home'),
             },
-            top: !status || !!notice ? topBanner : undefined,
+            top: !status || !!notice || reader.livePaused ? topBanner : undefined,
             headline: status ? liveHeadline : undefined,
             activity: status ? liveActivity : undefined,
             footer,
@@ -601,7 +630,7 @@
                 onlanguage: lang,
                 onhome: () => goTab('home'),
               },
-              top: !status || !!notice || !selected || showStatsTrouble ? topBanner : undefined,
+              top: !status || !!notice || !selected || showStatsTrouble || reader.livePaused ? topBanner : undefined,
               deviceHeader: status && selected ? deviceHeader : undefined,
               headline: status && selected ? deviceNow : undefined,
               footer,
@@ -739,6 +768,7 @@
     font-size: 13px;
     color: var(--ink);
   }
+  .live-paused { width: 100%; justify-content: center; border: none; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer; }
   .notice-close {
     width: 24px;
     height: 24px;

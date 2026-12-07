@@ -734,6 +734,22 @@ test('switcher uses replaceState keeping range/group, legacy hash redirects, lan
   await expect(page.locator('.hub-notice')).toContainText('已移除 LinuxOffline');
 });
 
+test('a live page left alone for ten minutes pauses the devices\' 实时, and a tap resumes it (UX-30)', async ({ page }) => {
+  const h = await hub(page);
+  h.live = true;
+  await page.clock.install();
+  await page.goto('/#l=zh&view=live');
+  await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
+  await expect(page.locator('.live-paused')).toHaveCount(0);
+  await page.clock.fastForward(10 * 60_000 + 20_000);
+  await expect(page.locator('.live-paused')).toHaveText('实时已暂停 · 点一下继续');
+  await page.clock.runFor(6_000);
+  expect(h.calls.at(-1)?.get('watch')).toBe('0');
+  await page.locator('.live-paused').click();
+  await expect(page.locator('.live-paused')).toHaveCount(0);
+  await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
+});
+
 test('a visitor puts the upload key in on a device page to manage devices; a key that can\'t leaves the page as it was (UX-10)', async ({ page }) => {
   await hub(page);
   await page.goto('/#l=zh&device=Desktop');
