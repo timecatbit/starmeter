@@ -1178,7 +1178,7 @@ impl Runtime {
                     if reqwest::Url::parse(&url).ok().and_then(|parsed| parsed.host_str().map(str::to_string)).is_none()
                     {
                         message =
-                            "WebDAV 地址无效：请填写 WebDAV 目录的地址，如 https://dav.jianguoyun.com/dav/starmeter"
+                            "WebDAV 地址无效 · 请填写 WebDAV 目录的地址，如 https://dav.jianguoyun.com/dav/starmeter"
                                 .into();
                         continue;
                     }
@@ -1201,11 +1201,11 @@ impl Runtime {
                             "仍要连接",
                         )
                     {
-                        message = "未连接：可改用 https:// 地址".into();
+                        message = "未连接 · 可改用 https:// 地址".into();
                         continue;
                     }
                     if let Err(err) = crate::webdav::test_connection(&cfg) {
-                        message = format!("WebDAV 连接失败：{err}");
+                        message = format!("WebDAV 连接失败 · {err}");
                         continue;
                     }
                     break cfg;
@@ -1288,7 +1288,7 @@ impl Runtime {
                     if reqwest::Url::parse(&url).ok().and_then(|parsed| parsed.host_str().map(str::to_string)).is_none()
                     {
                         message =
-                            "Hub 地址无效：请填写 Hub 的地址，如 https://hub.example.com 或 http://IP:9870".into();
+                            "Hub 地址无效 · 请填写 Hub 的地址，如 https://hub.example.com 或 http://IP:9870".into();
                         continue;
                     }
                     let same_host = prev.as_ref().is_some_and(|p| crate::webdav::same_origin(&p.url, &url));
@@ -1298,7 +1298,7 @@ impl Runtime {
                         token_value.clone()
                     };
                     if token.is_empty() {
-                        message = "上报 Key 不能为空：请填写服务端生成的上报 Key".into();
+                        message = "上报 Key 不能为空 · 请填写服务端生成的上报 Key。".into();
                         continue;
                     }
                     if url.starts_with("http://")
@@ -1309,7 +1309,7 @@ impl Runtime {
                             "仍要连接",
                         )
                     {
-                        message = "未连接：可改用 https:// 地址".into();
+                        message = "未连接 · 可改用 https:// 地址".into();
                         continue;
                     }
                     let cfg = crate::hub_sync::HubConfig {
@@ -1319,11 +1319,22 @@ impl Runtime {
                         live: prev.as_ref().is_none_or(|c| c.live),
                     };
                     if let Err(err) = crate::hub_sync::test_connection(&cfg) {
-                        message = format!("连接 Starmeter Hub 失败：{err}");
+                        message = format!("连接 Starmeter Hub 失败 · {err}");
                         continue;
                     }
                     break cfg;
                 };
+                // Another Hub: the old one would keep this computer as an offline device for good (UX-10).
+                if let Some(old) = prev.as_ref().filter(|old| !crate::webdav::same_origin(&old.url, &cfg.url))
+                    && self.confirm(
+                        "从原来的 Hub 移除这台电脑？",
+                        &format!("{}\n否则原来的 Hub 上会一直留着它的离线记录。", old.display_url()),
+                        "移除",
+                    )
+                    && let Err(err) = crate::hub_sync::delete_device_on(old, &self.device_id())
+                {
+                    self.host.error("没能从原来的 Hub 移除这台电脑", &err);
+                }
                 if let Err(err) = crate::hub_sync::save_config(state, &cfg) {
                     self.host.error("保存 Hub 配置失败", &err);
                     return Ok(0);

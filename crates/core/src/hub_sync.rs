@@ -722,7 +722,12 @@ fn sync_with_readings(runtime: &Runtime, payload_obj: &Object, readings: Object,
 
 pub fn delete_remote_device(state_dir: &Path, device_id: &str) -> Result<(), String> {
     let Some(cfg) = load_config(state_dir) else { return Ok(()) };
-    let resp = send_hub(&cfg, "DELETE", &format!("/api/v1/devices/{device_id}"), None)?;
+    delete_device_on(&cfg, device_id)
+}
+
+/// Removes a device's record from a given Hub (the one being left for another, UX-10).
+pub fn delete_device_on(cfg: &HubConfig, device_id: &str) -> Result<(), String> {
+    let resp = send_hub(cfg, "DELETE", &format!("/api/v1/devices/{device_id}"), None)?;
     if matches!(resp.status, 200 | 204 | 404) {
         Ok(())
     } else {
