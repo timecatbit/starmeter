@@ -1032,9 +1032,16 @@ fn main() {
         eprintln!("  Starmeter Hub 首次启动，已自动生成并保存上报 Key（重启不变）:");
         eprintln!("  上报 Key (各设备连接 Hub 用): {}", cfg.agent_token);
         eprintln!("    文件: {}", agent_path.display());
-        eprintln!("  打开看板: {display_url}（浏览器直接打开，无需 Key）");
+        // With a view password set the board asks for it; the log said it opened without one (UX-27).
+        if cfg.view_source.is_some() {
+            eprintln!("  打开看板: {display_url}（已设访问密码，打开后输入 STARMETER_HUB_VIEW_TOKEN）");
+        } else {
+            eprintln!("  打开看板: {display_url}（浏览器直接打开，无需 Key）");
+        }
         eprintln!("  Linux 上报: starmeter agent init --hub <你的Hub地址> --token {}", cfg.agent_token);
-        eprintln!("  如需给网页看板加访问密码，可设置 STARMETER_HUB_VIEW_TOKEN");
+        if cfg.view_source.is_none() {
+            eprintln!("  如需给网页看板加访问密码，可设置 STARMETER_HUB_VIEW_TOKEN");
+        }
         eprintln!("================================================================");
     } else {
         match cfg.agent_source {
