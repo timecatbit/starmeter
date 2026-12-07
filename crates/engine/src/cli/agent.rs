@@ -17,6 +17,7 @@ pub fn run_agent_command(runtime: &Runtime, args: &[String]) -> i32 {
         Some("init") => cmd_init(runtime, &args[1..]),
         Some("run") => cmd_run(runtime, &args[1..]),
         Some("status") => cmd_status(runtime),
+        Some("live") => cmd_live(runtime, &args[1..]),
         Some("leave") => cmd_leave(runtime),
         Some("install-service") => cmd_install_service(&args[1..]),
         Some("-h" | "--help" | "help") | None => {
@@ -34,11 +35,12 @@ fn print_help() {
     println!(
         "starmeter agent {} — background reporter for self-hosted Starmeter Hub\n\n\
          Usage:\n  \
-           starmeter agent init --hub <URL> --token <TOKEN> [--name <NAME>] [--pull | --push-only]\n  \
+           starmeter agent init --hub <URL> --token <TOKEN> [--name <NAME>] [--pull | --push-only] [--no-live]\n  \
            starmeter agent run [--interval <SECS>] [--usage-interval <SECS>] [--no-live] [--once]\n  \
+           starmeter agent live [on | off]\n  \
            starmeter agent status\n  \
            starmeter agent leave\n  \
-           starmeter agent install-service [--system]\n\n\
+           starmeter agent install-service [--system] [--no-live] [--interval <SECS>] [--usage-interval <SECS>]\n\n\
          Example (Linux server):\n  \
            starmeter agent init --hub https://hub.example.com --token <AGENT_TOKEN> --name gpu-node-01\n  \
            starmeter agent install-service",
@@ -58,6 +60,7 @@ fn cmd_init(runtime: &Runtime, args: &[String]) -> i32 {
     let mut token = String::new();
     let mut name: Option<String> = None;
     let mut pull_flag: Option<bool> = None;
+    let mut live_flag: Option<bool> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -81,6 +84,9 @@ fn cmd_init(runtime: &Runtime, args: &[String]) -> i32 {
             }
             "--pull" => pull_flag = Some(true),
             "--push-only" => pull_flag = Some(false),
+            // Kept with the connection: the Hub's 实时 never speeds this computer up (UX-13).
+            "--no-live" => live_flag = Some(false),
+            "--live" => live_flag = Some(true),
             other => {
                 eprintln!("starmeter agent init: unknown option '{other}'");
                 return 2;
@@ -106,7 +112,7 @@ fn cmd_init(runtime: &Runtime, args: &[String]) -> i32 {
     // Preserve `pull: true` when re-running `agent init` on a desktop machine that already pulls from Hub (`DEV-6`).
     let existing_pull = hub_sync::load_config(Path::new(&runtime.state_dir)).map(|c| c.pull).unwrap_or(false);
     let pull = pull_flag.unwrap_or(existing_pull);
-    let live = hub_sync::load_config(Path::new(&runtime.state_dir)).is_none_or(|c| c.live);
+    let live = live_flag.unwrap_or_else(|| hub_sync::load_config(Path::new(&runtime.state_dir)).is_none_or(|c| c.live));
     let cfg = HubConfig { url, token, pull, live };
     if let Err(err) = hub_sync::test_connection(&cfg) {
         eprintln!("starmeter agent init: failed to reach Hub: {err}");
@@ -125,6 +131,34 @@ fn cmd_init(runtime: &Runtime, args: &[String]) -> i32 {
     println!(
         "Run `starmeter agent run --once` to test immediately, or `starmeter agent install-service` to generate a background service file."
     );
+    0
+}
+
+/// Whether the Hub may ask this computer for 实时 (every 2 s while someone watches), kept until changed: as the app's
+/// 允许在 Hub 上实时查看, for a computer with the command line alone (UX-13).
+fn cmd_live(runtime: &Runtime, args: &[String]) -> i32 {
+    let state = Path::new(&runtime.state_dir);
+    let Some(mut cfg) = hub_sync::load_config(state) else {
+        println!("Starmeter agent is not configured. Run `starmeter agent init --hub <URL> --token <TOKEN>`.");
+        return 1;
+    };
+    match args.first().map(String::as_str) {
+        None => {
+            println!("Live   : {}", if cfg.live { "allowed" } else { "off" });
+            return 0;
+        }
+        Some("on") => cfg.live = true,
+        Some("off") => cfg.live = false,
+        Some(other) => {
+            eprintln!("starmeter agent live: expected on or off, not '{other}'");
+            return 2;
+        }
+    }
+    if let Err(err) = hub_sync::save_config(state, &cfg) {
+        eprintln!("starmeter agent live: failed to save config: {err}");
+        return 1;
+    }
+    println!("Live view on the Hub: {}", if cfg.live { "allowed" } else { "off" });
     0
 }
 
@@ -167,6 +201,7 @@ fn cmd_status(runtime: &Runtime) -> i32 {
     println!("Device : {} ({})", runtime.device_name(), runtime.device_id());
     println!("Hub    : {}", cfg.base_url());
     println!("Pull   : {}", if cfg.pull { "enabled" } else { "push-only" });
+    println!("Live   : {}", if cfg.live { "allowed" } else { "off (this computer declined)" });
     // A failed heartbeat is the error to show, and an agent that stopped says so: the sync's state kept saying
     // "ok (last synced …)" after the Hub went away or its Key changed (UX-3).
     let now = starmeter_core::runtime::now();
@@ -348,9 +383,41 @@ fn xml_escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
+/// install-service's options: whether for the whole system, and the service's own `agent run` options, so a server
+/// can keep 实时 off or set its pace (UX-13). One not known is an error, not dropped.
+fn service_options(args: &[String]) -> Result<(bool, Vec<String>), String> {
+    let mut system_wide = false;
+    let mut run_args = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--system" => system_wide = true,
+            "--no-live" => run_args.push("--no-live".to_string()),
+            flag @ ("--interval" | "--usage-interval") => {
+                i += 1;
+                let value = args
+                    .get(i)
+                    .filter(|value| value.parse::<u64>().is_ok())
+                    .ok_or_else(|| format!("{flag} needs a number of seconds"))?;
+                run_args.extend([flag.to_string(), value.clone()]);
+            }
+            other => return Err(format!("unknown option '{other}'")),
+        }
+        i += 1;
+    }
+    Ok((system_wide, run_args))
+}
+
 fn cmd_install_service(args: &[String]) -> i32 {
-    let system_wide = args.iter().any(|a| a == "--system");
+    let (system_wide, run_args) = match service_options(args) {
+        Ok(options) => options,
+        Err(err) => {
+            eprintln!("starmeter agent install-service: {err}");
+            return 2;
+        }
+    };
     let (exe_str, sub_args) = resolve_service_command();
+    let sub_args: Vec<String> = sub_args.iter().map(|arg| arg.to_string()).chain(run_args).collect();
 
     #[cfg(target_os = "linux")]
     {
@@ -463,5 +530,21 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
         s.as_str()
     } else {
         "unknown panic"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_service_keeps_the_run_options_and_refuses_unknown_ones() {
+        let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        let (system, run) = service_options(&args(&["--no-live", "--interval", "30", "--system"])).unwrap();
+        assert!(system);
+        assert_eq!(run, args(&["--no-live", "--interval", "30"]));
+        assert!(service_options(&args(&["--interval"])).is_err());
+        assert!(service_options(&args(&["--interval", "soon"])).is_err());
+        assert!(service_options(&args(&["--once"])).is_err(), "not for a service");
     }
 }
