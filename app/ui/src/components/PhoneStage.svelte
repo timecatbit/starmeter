@@ -725,9 +725,7 @@
       {/each}
     </div>
     <!-- Things floating in the sky, more and faster as the models write (StageDrift.svelte). -->
-    {#if stageLook.drift}
-      <StageDrift {live} look={driftLook} still={panel.reduceMotion} {asleep} burst={live.done && doneShown === live.done.at ? live.done.at : 0} overlay={tapLayer} />
-    {/if}
+    <StageDrift floating={stageLook.drift} {live} look={driftLook} still={panel.reduceMotion} {asleep} burst={live.done && doneShown === live.done.at ? live.done.at : 0} overlay={tapLayer} />
   </div>
   <!-- What is fixed at the screen's edges, in the edges' colour: Safari 26 tints its bars from it. -->
   <div class="edge top" aria-hidden="true"></div>

@@ -17,8 +17,11 @@
   import type { PhoneLive } from '../lib/phoneLive.svelte';
 
   type Look = 'light' | 'dark' | 'sketch-light' | 'sketch-dark';
-  let { live, look, still = false, asleep = false, burst = 0, overlay }: {
+  let { live, look, still = false, asleep = false, burst = 0, overlay, floating = true }: {
     live: PhoneLive; look: Look; still?: boolean; asleep?: boolean;
+    /** The logos and stars drifting in the sky (外观 › 漂浮物). Off, none drift, but a tap still answers: its stars and
+     *  ring, the figure's hop, the curve's light. Turning them off took every tap's answer away with them (UX-17). */
+    floating?: boolean;
     /** A turn done (its moment): a small burst under the banner, once each. */
     burst?: number;
     /** Over the page (PhoneStage places it, above the panes, letting every touch through): a tap's stars, its ring and
@@ -219,8 +222,13 @@
       mark, pen: Math.floor(random(0, 4)), ox: 0, oy: 0, vx: 0, vy: 0, glint: 0 };
   }
   /** As many as the screen holds: stars a few dozen, logos small and a score or so (more on a computer's screen). */
-  const starsFor = () => Math.max(22, Math.min(44, Math.round((width * height) / 9_000)));
-  const logosFor = () => (width >= 1000 ? 32 : width > height ? 24 : 20);
+  const starsFor = () => (floating ? Math.max(22, Math.min(44, Math.round((width * height) / 9_000))) : 0);
+  const logosFor = () => (floating ? (width >= 1000 ? 32 : width > height ? 24 : 20) : 0);
+  // Turned on or off: as many drifting as there should be now.
+  $effect(() => {
+    void floating;
+    untrack(() => size());
+  });
   /** The most of a burst's stars at once, however fast the taps come. */
   const SPARKS = 140;
 

@@ -2325,11 +2325,15 @@ test('STAGE-DRIFT-CLEAR-1: turning off 漂浮物 immediately clears tap-ring pix
   await page.locator('.look-btn').click();
   await page.locator('.look-menu').getByRole('switch').click();
   await expect.poll(opaquePixels).toBe(0);
-  await expect(page.locator('.stage .sky canvas')).toHaveCount(0);
+  // Off, nothing drifts but a tap still answers, its stars and ring fading as ever (UX-17).
+  await page.keyboard.press('Escape');
+  await page.locator('.stage .stats-head').click();
+  await expect.poll(opaquePixels).toBeGreaterThan(0);
+  await expect.poll(opaquePixels, { timeout: 3000 }).toBe(0);
   // Re-enable 漂浮物: tapping draws again and naturally fades back to 0.
+  await page.locator('.look-btn').click();
   await page.locator('.look-menu').getByRole('switch').click();
   await page.keyboard.press('Escape');
-  await expect(page.locator('.stage .sky canvas')).toHaveCount(1);
   await page.locator('.stage .stats-head').click();
   await expect.poll(opaquePixels).toBeGreaterThan(0);
   await expect.poll(opaquePixels, { timeout: 3000 }).toBe(0);
