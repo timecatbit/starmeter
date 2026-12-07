@@ -154,6 +154,127 @@ fn usable(entry: &Object, key: &str, start: f64, day: Option<&str>, written: f64
     }
 }
 
+/// The day before a "YYYY-MM-DD" day.
+fn previous_day(day: &str) -> Option<String> {
+    day.parse::<jiff::civil::Date>().ok()?.yesterday().ok().map(|date| date.to_string())
+}
+
+/// A range's record without its first day: that day's row comes off each source's summary, days and hours (before
+/// `cut`). Its models aren't kept by day and stay whole. None when a source that was used keeps no days, so its first
+/// day can't come off and would be counted twice.
+fn without_first_day(entry: &Object, first: &str, cut: f64) -> Option<Object> {
+    let mut entry = entry.clone();
+    let Some(sources) = entry.get("sources").and_then(Json::as_object).cloned() else { return Some(entry) };
+    let mut trimmed = Object::new();
+    for (source, usage) in sources.iter() {
+        let Some(usage) = usage.as_object() else {
+            trimmed.insert(source.clone(), usage.clone());
+            continue;
+        };
+        let mut usage = usage.clone();
+        let used = usage
+            .get("summary")
+            .and_then(|summary| summary.get("requests").or_else(|| summary.get("totalTokens")))
+            .and_then(Json::number)
+            .is_some_and(|count| count > 0.0);
+        let days = usage.get("days").and_then(Json::as_array).cloned().unwrap_or_default();
+        if used && days.is_empty() {
+            return None;
+        }
+        let (gone, kept): (Vec<Json>, Vec<Json>) =
+            days.into_iter().partition(|row| row.get("date").and_then(Json::as_str) == Some(first));
+        if let Some(mut summary) = usage.get("summary").and_then(Json::as_object).cloned() {
+            for row in gone.iter().filter_map(Json::as_object) {
+                for (field, value) in row.iter() {
+                    if matches!(field.as_str(), "date" | "coverageRatio" | "sessions") {
+                        continue;
+                    }
+                    let left = match (summary.get(field), value) {
+                        (Some(Json::Int(total)), Json::Int(less)) => Json::Int(total - less),
+                        (Some(total), less) => match (total.number(), less.number()) {
+                            (Some(total), Some(less)) => Json::Double(total - less),
+                            _ => continue,
+                        },
+                        _ => continue,
+                    };
+                    summary.insert(field.clone(), left);
+                }
+            }
+            usage.insert("summary", Json::Object(summary));
+        }
+        usage.insert("days", Json::Array(kept));
+        if let Some(hours) = usage.get("hours").and_then(Json::as_array) {
+            let kept: Vec<Json> = hours
+                .iter()
+                .filter(|row| row.get("timestamp").and_then(Json::number).is_none_or(|at| at >= cut))
+                .cloned()
+                .collect();
+            usage.insert("hours", Json::Array(kept));
+        }
+        trimmed.insert(source.clone(), Json::Object(usage));
+    }
+    entry.insert("sources", Json::Object(trimmed));
+    Some(entry)
+}
+
+/// Another computer's record of a range when its days are one behind this computer's: asleep since before midnight,
+/// or in a time zone that hasn't reached it yet. Its today is this computer's yesterday; its last 7 or 30 days start a
+/// day earlier and lose that first day. Without this a laptop closed overnight was left out of 昨天, 近 7 天 and
+/// 近 30 天 until it woke (UX-1).
+fn behind_entry(ranges: &Object, key: &str, start: f64, day: Option<&str>, written: f64, now: f64) -> Option<Object> {
+    if now - written > STALE || written - now > 600.0 {
+        return None;
+    }
+    let mine = day?;
+    match key {
+        "yesterday" => ranges
+            .get("today")
+            .and_then(Json::as_object)
+            .filter(|entry| entry.get("day").and_then(Json::as_str) == Some(mine))
+            .cloned(),
+        "7d" | "30d" => {
+            let entry = ranges.get(key).and_then(Json::as_object)?;
+            let first = entry.get("day").and_then(Json::as_str)?;
+            if previous_day(mine).as_deref() == Some(first) { without_first_day(entry, first, start) } else { None }
+        }
+        _ => None,
+    }
+}
+
+/// The record of a range to count from another computer's file: its own when it is the same range as this computer's,
+/// else one a day behind (see behind_entry).
+fn entry_for(device: &Object, key: &str, start: f64, day: Option<&str>, written: f64, now: f64) -> Option<Object> {
+    let ranges = device.get("ranges").and_then(Json::as_object)?;
+    match ranges.get(key).and_then(Json::as_object) {
+        Some(entry) if usable(entry, key, start, day, written, now) => Some(entry.clone()),
+        _ => behind_entry(ranges, key, start, day, written, now),
+    }
+}
+
+/// The same for the Hub, which counts each computer by its own days: a computer's today whose day ended less than a
+/// day ago is its yesterday, and its 7 or 30 days a day old lose their first day (UX-1).
+pub fn behind_entry_by_window(ranges: &Object, key: &str, written: f64, now: f64) -> Option<Object> {
+    if now - written > STALE || written - now > 600.0 {
+        return None;
+    }
+    let source = match key {
+        "yesterday" => "today",
+        "7d" | "30d" => key,
+        _ => return None,
+    };
+    let entry = ranges.get(source).and_then(Json::as_object)?;
+    let start = entry.get("start").and_then(Json::number).filter(|start| start.is_finite() && *start > 0.0)?;
+    let (_, until) = range_window_bounds(entry, source, start);
+    if now < until || now >= until + 90_000.0 {
+        return None;
+    }
+    if key == "yesterday" {
+        return Some(entry.clone());
+    }
+    let first = entry.get("day").and_then(Json::as_str)?;
+    without_first_day(entry, first, start + 86_400.0)
+}
+
 /// Strict device ID validation shared across Hub, WebDAV, and local mirrors (`DAV-1`, `HUB-9`).
 pub fn is_safe_device_id(id: &str) -> bool {
     !id.is_empty()
@@ -610,12 +731,8 @@ impl Runtime {
                     bundle.remove(source);
                 }
                 bundle.remove("devices");
-                let usable_entry = device
-                    .get("ranges")
-                    .and_then(|ranges| ranges.get(key))
-                    .and_then(Json::as_object)
-                    .filter(|entry| usable(entry, key, start, day.as_deref(), written, now));
-                if let Some(entry) = usable_entry {
+                let usable_entry = entry_for(device, key, start, day.as_deref(), written, now);
+                if let Some(entry) = usable_entry.as_ref() {
                     for (source, usage) in
                         entry.get("sources").and_then(Json::as_object).into_iter().flat_map(Object::iter)
                     {
@@ -666,12 +783,9 @@ impl Runtime {
         let mut merged = 0;
         for device in &devices {
             let written = device.get("updatedAt").and_then(Json::number).unwrap_or(0.0);
-            let Some(entry) = device.get("ranges").and_then(|ranges| ranges.get(key)).and_then(Json::as_object) else {
+            let Some(entry) = entry_for(device, key, start, day.as_deref(), written, now) else {
                 continue;
             };
-            if !usable(entry, key, start, day.as_deref(), written, now) {
-                continue;
-            }
             merged += 1;
             for (source, usage) in entry.get("sources").and_then(Json::as_object).into_iter().flat_map(Object::iter) {
                 let Some(theirs) = usage.as_object() else { continue };
@@ -757,8 +871,7 @@ impl Runtime {
             let mut dev_tokens = 0.0_f64;
             let mut dev_cost = 0.0_f64;
             let mut dev_has_cost = false;
-            if let Some(entry) = device.get("ranges").and_then(|r| r.get(key)).and_then(Json::as_object)
-                && usable(entry, key, start, day.as_deref(), written, now)
+            if let Some(entry) = entry_for(device, key, start, day.as_deref(), written, now)
                 && let Some(sources) = entry.get("sources").and_then(Json::as_object)
             {
                 for (source, usage) in sources.iter() {
@@ -1004,6 +1117,67 @@ mod tests {
         assert!(!usable(&entry, "24h", 1000.0 + 3.0 * 3600.0, None, written, written + 100.0));
         assert!(usable(&entry, "all", 0.0, None, 5000.0, 5100.0));
         assert!(!usable(&entry, "all", 0.0, None, 5000.0, 5000.0 + 3.0 * day), "a file two days old is left out");
+    }
+
+    #[test]
+    fn a_computer_a_day_behind_counts_in_yesterday_and_the_last_days() {
+        // A laptop closed at 23:00 on the 19th, read on the 20th: its today (the 19th) is this computer's yesterday,
+        // and its last 7 days (13th–19th) lose the 13th to be this computer's (14th–20th) (UX-1).
+        let device = parse(
+            r#"{"ranges": {
+                "today": {"day": "2026-11-19", "start": 1000.0, "sources": {"claude": {"summary": {"totalTokens": 400, "requests": 4}}}},
+                "yesterday": {"day": "2026-11-18", "start": 500.0, "sources": {"claude": {"summary": {"totalTokens": 9, "requests": 1}}}},
+                "7d": {"day": "2026-11-13", "start": 100.0, "sources": {"claude": {
+                    "summary": {"totalTokens": 1000, "requests": 10, "estimatedCostUsd": 1.5, "coverageRatio": 1.0},
+                    "days": [{"date": "2026-11-13", "totalTokens": 300, "requests": 3, "estimatedCostUsd": 0.5},
+                             {"date": "2026-11-19", "totalTokens": 700, "requests": 7, "estimatedCostUsd": 1.0}],
+                    "hours": [{"timestamp": 100.0, "totalTokens": 300}, {"timestamp": 90000.0, "totalTokens": 700}]}}}
+            }}"#,
+        );
+        let (written, now) = (50_000.0, 120_000.0);
+        let yesterday = entry_for(&device, "yesterday", 60_000.0, Some("2026-11-19"), written, now).unwrap();
+        assert_eq!(yesterday.get("day").and_then(Json::as_str), Some("2026-11-19"), "its today, not its yesterday");
+        let week = entry_for(&device, "7d", 86_500.0, Some("2026-11-14"), written, now).unwrap();
+        let claude = week.get("sources").and_then(|s| s.get("claude")).and_then(Json::as_object).unwrap();
+        let summary = claude.get("summary").and_then(Json::as_object).unwrap();
+        assert_eq!(summary.get("totalTokens"), Some(&Json::Int(700)));
+        assert_eq!(summary.get("requests"), Some(&Json::Int(7)));
+        assert!((summary.get("estimatedCostUsd").and_then(Json::number).unwrap() - 1.0).abs() < 1e-9);
+        assert_eq!(summary.get("coverageRatio").and_then(Json::number), Some(1.0), "not a count: kept");
+        assert_eq!(claude.get("days").and_then(Json::as_array).map(Vec::len), Some(1));
+        assert_eq!(claude.get("hours").and_then(Json::as_array).map(Vec::len), Some(1));
+        // Two days behind, or the same day, is not a day behind; today is never taken from another day.
+        assert!(entry_for(&device, "7d", 86_500.0, Some("2026-11-15"), written, now).is_none());
+        assert!(entry_for(&device, "yesterday", 60_000.0, Some("2026-11-20"), written, now).is_none());
+        assert!(entry_for(&device, "today", 120_000.0, Some("2026-11-20"), written, now).is_none());
+        assert!(
+            entry_for(&device, "yesterday", 60_000.0, Some("2026-11-19"), written, written + 3.0 * 86_400.0).is_none()
+        );
+    }
+
+    #[test]
+    fn the_hub_takes_a_day_old_today_as_yesterday_by_the_computers_own_window() {
+        let ranges = parse(
+            r#"{
+                "today": {"day": "2026-11-19", "start": 1000.0, "validFrom": 1000.0, "validUntil": 87400.0,
+                          "sources": {"claude": {"summary": {"totalTokens": 400}}}},
+                "7d": {"day": "2026-11-13", "start": 1000.0, "validFrom": 519400.0, "validUntil": 605800.0,
+                       "sources": {"claude": {"summary": {"totalTokens": 1000},
+                                   "days": [{"date": "2026-11-13", "totalTokens": 300}]}}}
+            }"#,
+        );
+        let yesterday = behind_entry_by_window(&ranges, "yesterday", 80_000.0, 90_000.0).unwrap();
+        assert_eq!(yesterday.get("day").and_then(Json::as_str), Some("2026-11-19"));
+        assert!(behind_entry_by_window(&ranges, "yesterday", 80_000.0, 80_000.0).is_none(), "still its today");
+        assert!(behind_entry_by_window(&ranges, "yesterday", 80_000.0, 87_400.0 + 90_000.0).is_none(), "two days old");
+        let week = behind_entry_by_window(&ranges, "7d", 600_000.0, 610_000.0).unwrap();
+        let total = week
+            .get("sources")
+            .and_then(|s| s.get("claude"))
+            .and_then(|c| c.get("summary"))
+            .and_then(|s| s.get("totalTokens"));
+        assert_eq!(total, Some(&Json::Int(700)));
+        assert!(behind_entry_by_window(&ranges, "today", 80_000.0, 90_000.0).is_none());
     }
 
     #[test]

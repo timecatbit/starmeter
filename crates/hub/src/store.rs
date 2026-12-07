@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use starmeter_core::catalog;
 use starmeter_core::dashboard::{self, base64_encode, brand_logo, model_title};
 use starmeter_core::database::{self, Database, Mode, Value};
-use starmeter_core::devices::{merge_usage, range_is_fresh, today_window_end};
+use starmeter_core::devices::{behind_entry_by_window, merge_usage, range_is_fresh, today_window_end};
 use starmeter_core::files;
 use starmeter_core::json::{Json, Object};
 use starmeter_core::object;
@@ -56,6 +56,20 @@ fn range_is_fresh_in_payload(usage_obj: &Object, range_obj: &Object, range: &str
         return range_is_fresh(&with_tz, range, written, now);
     }
     range_is_fresh(range_obj, range, written, now)
+}
+
+/// A device's record of `range` to count: its own when fresh, else, for a computer a day behind (asleep since before
+/// midnight), its today as yesterday or its 7 or 30 days less their first day (UX-1). The flag says whether to count it.
+fn pick_range(usage_obj: &Object, range: &str, written: f64, now: f64) -> (Option<Object>, bool) {
+    let ranges = usage_obj.get("ranges").and_then(Json::as_object);
+    let own = ranges.and_then(|r| r.get(range)).and_then(Json::as_object);
+    if own.is_some_and(|ro| range_is_fresh_in_payload(usage_obj, ro, range, written, now)) {
+        return (own.cloned(), true);
+    }
+    match ranges.and_then(|r| behind_entry_by_window(r, range, written, now)) {
+        Some(entry) => (Some(entry), true),
+        None => (own.cloned(), false),
+    }
 }
 
 /// Extracts compact today window, measurement timestamp, & aggregate summary from a `POST /api/v1/usage` payload
@@ -576,9 +590,8 @@ impl HubStore {
 
             // Use Hub's own receipt timestamp (`last_usage_at`) for freshness so devices with fast local clocks
             // are never silently dropped (`HUB-13`).
-            let range_obj = usage_obj.get("ranges").and_then(|r| r.get(range)).and_then(Json::as_object);
-            let fresh_usage =
-                range_obj.is_some_and(|ro| range_is_fresh_in_payload(&usage_obj, ro, range, last_usage_at, now));
+            let (picked, fresh_usage) = pick_range(&usage_obj, range, last_usage_at, now);
+            let range_obj = picked.as_ref();
             let mut dev_tokens = 0.0_f64;
             let mut dev_cost = 0.0_f64;
             let mut dev_requests = 0.0_f64;
@@ -811,9 +824,8 @@ impl HubStore {
                 online_all += 1;
             }
             // Use Hub's own receipt timestamp (`last_usage_at`) so fast client clocks are never dropped (`HUB-13`).
-            let range_obj = usage_obj.get("ranges").and_then(|r| r.get(range)).and_then(Json::as_object);
-            let fresh_usage =
-                range_obj.is_some_and(|ro| range_is_fresh_in_payload(&usage_obj, ro, range, last_usage_at, now));
+            let (picked, fresh_usage) = pick_range(&usage_obj, range, last_usage_at, now);
+            let range_obj = picked.as_ref();
             let dup_name = name_counts.get(&name.to_ascii_lowercase()).copied().unwrap_or(0) > 1;
             let display_name = if dup_name {
                 let short_id: String = device_id.chars().take(6).collect();

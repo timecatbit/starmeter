@@ -2220,8 +2220,12 @@ mod tests {
                 assert_eq!(provs[0].get("tokens").and_then(Json::number), Some(321.0));
                 assert_eq!(provs[0].get("cost").and_then(Json::number), Some(1.5));
             }
-            // Past local midnight (00:00:02 next day), daily rolling ranges (`today`, `yesterday`, `7d`, `30d`) expire!
-            for key in ["today", "yesterday", "7d", "30d"] {
+            // Past local midnight (00:00:02 next day) the day's `today` is this computer's yesterday (UX-1); `yesterday`
+            // itself and the rolling ranges expire (these sources keep no days, so 7d and 30d can't lose their first).
+            let ov = store.overview("yesterday", Some(&dev_id), after_midnight, None).unwrap();
+            let tot = ov.get("summary").and_then(Json::as_object).unwrap();
+            assert_eq!(tot.get("tokens").and_then(Json::integer), Some(321), "{tz_name} today counts as yesterday");
+            for key in ["today", "7d", "30d"] {
                 let ov = store.overview(key, Some(&dev_id), after_midnight, None).unwrap();
                 let tot = ov.get("summary").and_then(Json::as_object).unwrap();
                 assert_eq!(
