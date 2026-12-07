@@ -436,7 +436,7 @@ export const phrases: Record<string, string> = {
   '账号（可选）': 'Username (optional)', '应用密码（可选）': 'App password (optional)', '如无需认证可留空': 'Leave blank if no auth',
   '留空沿用当前密码（更换服务器时需重填）': 'Leave blank to keep current password (re-enter if changing server)',
   '将自动创建 starmeter-devices/，凭据仅存于本机 0600 文件；切去复制时面板不会关闭': 'Creates starmeter-devices/ automatically. Saved locally (0600); switching apps to copy keeps the panel open.',
-  '连接自建 Hub': 'Connect Starmeter Hub', '修改 Hub 连接': 'Edit Hub connection', 'Hub 地址': 'Hub URL', '上报 Key': 'Agent key',
+  '连接自建 Hub': 'Connect Starmeter Hub', '修改 Hub 连接': 'Edit Hub connection', 'Hub 地址': 'Hub URL', '上报 Key': 'Agent key', '管理设备要用上报 Key': 'Managing devices takes the Hub\'s agent key', 管理设备: 'Manage devices', '这个 Key 不能管理设备': 'This key can\'t manage devices',
   'https://hub.example.com 或 http://IP:9870': 'https://hub.example.com or http://IP:9870',
   '查看 /data/agent-token': 'Read from /data/agent-token',
   '留空沿用当前 Key（更换地址时需重填）': 'Leave blank to keep current key (re-enter if changing URL)',

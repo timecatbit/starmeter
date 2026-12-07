@@ -17,6 +17,7 @@
     onback,
     onswitch,
     onremove,
+    onadmin,
     focusVersion = 0,
   }: {
     device: Device;
@@ -31,6 +32,8 @@
     onback: () => void;
     onswitch: (id: string) => void;
     onremove: () => void;
+    /** An upload key an admin typed: whether the Hub then lets it manage devices (UX-10). */
+    onadmin: (key: string) => Promise<boolean>;
     focusVersion?: number;
   } = $props();
 
@@ -44,6 +47,19 @@
   let switcherBtn: HTMLButtonElement | undefined = $state();
   let menuWrap: HTMLDivElement | undefined = $state();
   let moreBtn: HTMLButtonElement | undefined = $state();
+  // The Hub is open to everyone by default; managing its devices takes the upload key, which had to be put in the
+  // address by hand as #token= (UX-10).
+  let adminKey = $state('');
+  let adminBusy = $state(false);
+  let adminProblem = $state('');
+  async function tryAdmin() {
+    adminBusy = true;
+    adminProblem = '';
+    const ok = await onadmin(adminKey.trim());
+    adminBusy = false;
+    if (ok) adminKey = '';
+    else adminProblem = t('这个 Key 不能管理设备');
+  }
 
   const working = $derived(device.online && device.state === 'working');
   const statusLine = $derived.by(() => {
@@ -84,7 +100,7 @@
         const active = switcherWrap.querySelector<HTMLButtonElement>('.menu-item.active, .menu-item');
         active?.focus({ preventScroll: true });
       } else if (menuOpen && menuWrap) {
-        menuWrap.querySelector<HTMLButtonElement>('.menu-item')?.focus({ preventScroll: true });
+        menuWrap.querySelector<HTMLElement>('input, .menu-item')?.focus({ preventScroll: true });
       }
     });
     const onPointerDown = (event: PointerEvent) => {
@@ -171,21 +187,22 @@
         </div>
       {/if}
 
-      {#if admin}
-        <div class="dropdown-wrap" bind:this={menuWrap}>
-          <button
-            type="button"
-            class="more-btn"
-            bind:this={moreBtn}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            aria-label={t('更多操作')}
-            onclick={() => { switcherOpen = false; menuOpen = !menuOpen; }}
-          >
-            <span aria-hidden="true">⋯</span>
-          </button>
-          {#if menuOpen}
-            <div class="menu menu-compact" role="menu">
+      <!-- 移除设备 for an admin; for anyone else the way in: the Hub's upload key (UX-10). -->
+      <div class="dropdown-wrap" bind:this={menuWrap}>
+        <button
+          type="button"
+          class="more-btn"
+          bind:this={moreBtn}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          aria-label={t('更多操作')}
+          onclick={() => { switcherOpen = false; menuOpen = !menuOpen; }}
+        >
+          <span aria-hidden="true">⋯</span>
+        </button>
+        {#if menuOpen}
+          <div class="menu menu-compact" role="menu">
+            {#if admin}
               <button
                 type="button"
                 role="menuitem"
@@ -194,10 +211,17 @@
               >
                 {t('移除设备')}
               </button>
-            </div>
-          {/if}
-        </div>
-      {/if}
+            {:else}
+              <form class="admin-form" onsubmit={(event) => { event.preventDefault(); void tryAdmin(); }}>
+                <label for="hub-admin-key">{t('管理设备要用上报 Key')}</label>
+                <input id="hub-admin-key" type="password" autocomplete="off" spellcheck="false" bind:value={adminKey} placeholder={t('上报 Key')} />
+                {#if adminProblem}<span class="admin-problem" role="alert">{adminProblem}</span>{/if}
+                <button type="submit" class="menu-item" disabled={!adminKey.trim() || adminBusy}>{t('管理设备')}</button>
+              </form>
+            {/if}
+          </div>
+        {/if}
+      </div>
     </div>
   </div>
 
@@ -417,6 +441,20 @@
   .menu-item:hover { background: var(--glass-strong); }
   .menu-item.active { font-weight: 600; }
   .menu-item.danger { color: var(--warn); font-weight: 500; }
+  .admin-form { display: grid; gap: 6px; padding: 8px; min-width: 210px; }
+  .admin-form label { font-size: var(--type-caption); color: var(--ink-2); }
+  .admin-form input {
+    font: inherit;
+    font-size: 13px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    border: none;
+    color: var(--ink);
+    background: var(--glass);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .admin-form .menu-item:disabled { opacity: 0.45; }
+  .admin-problem { font-size: var(--type-caption); color: var(--warn); }
   .item-check { width: 12px; flex: none; font-size: 11px; color: var(--star); text-align: center; }
   .item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

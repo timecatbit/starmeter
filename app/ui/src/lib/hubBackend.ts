@@ -52,6 +52,11 @@ export function hasHubToken(): boolean {
   return token.length > 0;
 }
 
+/** The key the page reads with now (an admin's upload key tried on top of it may give way to it again). */
+export function hubToken(): string {
+  return token;
+}
+
 export function setHubToken(next: string) {
   token = next.trim();
   try {

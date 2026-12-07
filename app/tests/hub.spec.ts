@@ -152,7 +152,7 @@ async function hub(page: Page, options?: {
           liveInterval: state.interval,
           usageVersion: state.version,
           ...(watch ? { samples: { seq: state.seq, points }, events } : {}),
-          hubCanDelete: state.canDelete,
+          hubCanDelete: state.canDelete || headers['x-starmeter-token'] === 'agent-key',
           hubAuthProtected: state.password,
         },
       });
@@ -732,6 +732,23 @@ test('switcher uses replaceState keeping range/group, legacy hash redirects, lan
   expect(h.deletes).toContain('linux-off');
   await expect(page).toHaveURL(/view=live/);
   await expect(page.locator('.hub-notice')).toContainText('已移除 LinuxOffline');
+});
+
+test('a visitor puts the upload key in on a device page to manage devices; a key that can\'t leaves the page as it was (UX-10)', async ({ page }) => {
+  await hub(page);
+  await page.goto('/#l=zh&device=Desktop');
+  await page.locator('.more-btn').click();
+  await expect(page.getByRole('menuitem', { name: '移除设备' })).toHaveCount(0);
+  const key = page.locator('#hub-admin-key');
+  await expect(key).toBeFocused();
+  await key.fill('wrong-key');
+  await page.locator('.admin-form button[type="submit"]').click();
+  await expect(page.locator('.admin-problem')).toHaveText('这个 Key 不能管理设备');
+  expect(await page.evaluate(() => localStorage.getItem('starmeter.hub.token'))).toBeNull();
+  await key.fill('agent-key');
+  await key.press('Enter');
+  await expect(page.getByRole('menuitem', { name: '移除设备' })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('starmeter.hub.token'))).toBe('agent-key');
 });
 
 test('authentication gate, hash token stripping, and Hub unreachable dimming (UX-25)', async ({ page }) => {
