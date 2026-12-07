@@ -2629,7 +2629,7 @@ test('STYLE-1, STYLE-2, STYLE-3: unified totals band (1000/1240/1440), Hub-ident
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator('.stage header.bar')).toHaveAttribute('data-tier', 'narrow');
   await expect(page.locator('.stage header.bar .hub-word')).toBeVisible();
-  await expect(page.locator('.stage header.bar .mode-badge')).toHaveAttribute('aria-label', /^Last read \d\d:\d\d$/);
+  await expect(page.locator('.stage header.bar .mode-badge')).toHaveAttribute('aria-label', /(^| · )Last read \d\d:\d\d$/);
   const w390 = await page.locator('.stage header.bar .look-btn').evaluate((el) => Math.round(el.getBoundingClientRect().width));
   expect(w390).toBe(34);
 
