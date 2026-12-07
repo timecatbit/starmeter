@@ -1,6 +1,6 @@
 # Starmeter Hub 部署说明
 
-`starmeter-hub` 是 Starmeter 的自建多设备汇总服务（单个程序，内置 SQLite 与同一套 Starmeter 网页版）：接收 Mac / Windows / Linux 桌面端和服务器 `starmeter agent` 的心跳与用量，也把其他设备的用量同步回桌面端合并。浏览器打开 Hub 先看各台设备的在线状态与用量，点一台可看明细。平时每 10 秒报告状态，用量变化时上传。进入「实时」后，支持的设备每 2 秒报告速度；离开页面约 20 秒恢复。单台设备可以在 Hub 设置里关闭实时，命令行使用 `starmeter agent run --no-live`。
+`starmeter-hub` 是 Starmeter 的自建多设备汇总服务（单个程序，内置 SQLite 与同一套 Starmeter 网页版）：接收 Mac / Windows / Linux 桌面端和服务器 `starmeter agent` 的心跳与用量，也把其他设备的用量同步回桌面端合并。浏览器打开 Hub 先看各台设备的在线状态与用量，点一台可看明细。平时每 10 秒报告状态，用量变化时上传。进入「实时」后，支持的设备每 2 秒报告速度；离开页面约 20 秒恢复。单台设备可以关闭实时：桌面端在“齿轮 → Hub”里关掉“允许在 Hub 上实时查看”，命令行运行 `starmeter agent live off`（接入时也可加 `--no-live`），设置会一直保留。
 
 ## 端口、时区与 Key
 
@@ -11,7 +11,7 @@
 - **时区**：容器默认 UTC，建议加上 `-e TZ=Asia/Shanghai`（或你常用的时区）。浏览器里的时间与小时图会自动按查看者本地时区显示。
 - **上报 Key（自动生成、重启不变）**：
   - 首次启动会自动生成一把 **上报 Key**（`agent-token`，权限 `0600`）存在数据目录，用于桌面端和 Linux 服务器连接并上报数据；重启或重建容器后保持不变，随时可用 `docker exec` 查看。
-  - **网页看板默认直接打开**：浏览器访问 Hub 地址即可查看看板，无需输入 Key（如需加访问密码，可自行设置环境变量 `STARMETER_HUB_VIEW_TOKEN`）。
+  - **网页看板默认直接打开**：浏览器访问 Hub 地址即可查看看板，无需输入 Key（如需加访问密码，设置环境变量 `STARMETER_HUB_VIEW_TOKEN`，之后打开看板要先输入这个密码）。
 
 ---
 
@@ -74,7 +74,7 @@ docker exec starmeter-hub cat /data/agent-token   # 设备连接与上报 Key
 ```
 
 - **更换 Key**：删除文件并重启容器即可重新生成（`docker exec starmeter-hub rm /data/agent-token && docker restart starmeter-hub`），或在环境变量里显式指定 `STARMETER_HUB_AGENT_TOKEN`（环境变量优先于文件）。
-- **给网页看板加密码（可选）**：默认浏览器可直接打开看板；如需密码保护，在环境变量里设 `STARMETER_HUB_VIEW_TOKEN=<你的密码>` 即可。
+- **给网页看板加密码（可选）**：默认浏览器可直接打开看板；如需密码保护，在环境变量里设 `STARMETER_HUB_VIEW_TOKEN=<你的密码>`，打开看板时输入这个密码。
 - **仓库内本地构建镜像**：`docker compose -f docker/hub/docker-compose.yml up -d --build`（同目录 `.env` 可设 `STARMETER_HUB_PORT`、`STARMETER_HUB_BIND=0.0.0.0`、`TZ=Asia/Shanghai`）。
 
 ---
@@ -145,14 +145,17 @@ server {
 ## 接入设备与打开看板
 
 1. **打开网页看板**：浏览器直接访问 `https://hub.example.com`（或 `http://<服务器IP>:9870`），即可查看所有设备的在线状态、实时速度、用量统计、API 余额和订阅额度（未设 `STARMETER_HUB_VIEW_TOKEN` 时无需密码）。
-2. **Mac / Windows / Linux 桌面端**：打开 **网络访问 → 多设备 → 连接自建 Hub…**，填 Hub 地址和 **上报 Key**（`agent-token`）。桌面端会上报本机数据，并把其他设备拉回面板合并或按单机查看。
+2. **Mac / Windows / Linux 桌面端**：打开 **网络访问 → 多设备 → 连接自建 Hub…**（“齿轮 → Hub”里也有），地址填 Hub 的网址（从看板地址栏复制也行），**上报 Key** 在 Hub 首次启动的日志里，或用上面的 `docker exec` 命令查看。桌面端会上报本机数据，并把其他设备拉回面板合并或按单机查看。
 3. **Linux / macOS 服务器命令行上报**：安装 `starmeter` 命令行后执行：
 
 ```sh
 starmeter agent init --hub https://hub.example.com --token "<上报Key>" --name "prod-gpu-1"
 starmeter agent install-service   # 生成 systemd / launchd 服务文件，并打印启用与启动命令
 starmeter agent status            # 查看连接与上报状态
-starmeter agent leave             # 从 Hub 移除本机并清除本地配置
+starmeter agent live off          # 不在 Hub 上实时查看这台（live on 恢复）
+starmeter agent leave             # 从 Hub 移除本机、清除本地配置，并打印停用服务的命令
 ```
 
-按 `install-service` 终端输出的命令启用并启动服务即可；如需前台运行，直接执行 `starmeter agent run`。
+按 `install-service` 终端输出的命令启用并启动服务即可；它也接受 `--no-live`、`--interval`、`--usage-interval`，Linux 上加 `--system` 装成全系统服务。如需前台运行，直接执行 `starmeter agent run`。Mac 上已装 Starmeter App 并连着同一个 Hub 时，`agent run` 会等着，由 App 上报，不会重复。
+
+4. **移除设备**：在看板点进这台设备，右上角“⋯”里输入上报 Key，再点“移除设备”。在线的设备下次心跳会重新出现，先在那台电脑上断开 Hub 或运行 `starmeter agent leave`，再移除。
