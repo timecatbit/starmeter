@@ -758,13 +758,19 @@ function settingsPages(prefs) {
     entry('保留已清理记录的用量', { detail: '工具删掉旧记录后仍计入“全部”等统计', symbol: 'archivebox', checked: true, action: ['set-keep-usage', 'false'] }),
     entry('导出用量', { symbol: 'square.and.arrow.up', value: '今天' }, [entry('CSV（每天每个工具一行）…', { action: ['export-usage', 'csv'] }),
       entry('JSON…', { action: ['export-usage', 'json'] })]),
-    entry('多台电脑合并', { symbol: 'arrow.left.arrow.right', value: '未设置',
-      detail: '每台电脑都选同一个同步文件夹（iCloud 云盘、Dropbox、OneDrive…），各自写一份用量，合起来显示；文件里只有工具、模型和用量数字' },
-      [entry('选择同步文件夹…', { symbol: 'folder', action: ['choose-sync-folder'] })]),
   ];
   return [entry('外观', { symbol: 'circle.lefthalf.filled' }, appearance), entry('通用', { symbol: 'slider.horizontal.3' }, general),
     entry('提醒', { symbol: 'bell' }, alerts), entry('数据', { symbol: 'externaldrive' }, data),
+    // As the engine's devices_row before anything is set up; the panel shows it on 网络访问 › 多设备.
     entry('Hub', { symbol: 'arrow.left.arrow.right' }, [
+      entry('支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub 合并多台电脑用量，也可按单台查看；只同步工具、模型与用量数字'),
+      separator(),
+      entry('同步文件夹', { symbol: 'folder', value: '未连接' }, [
+        entry('把各台电脑指向同一个 iCloud 云盘、Dropbox 或 OneDrive 目录，自动汇总用量'), separator(),
+        entry('选择同步文件夹…', { symbol: 'folder', action: ['choose-sync-folder'] })]),
+      entry('WebDAV 同步', { symbol: 'icloud', value: '未连接' }, [
+        entry('内置 WebDAV 客户端，支持坚果云、Alist、Nextcloud、NAS 等，无需本地挂载'), separator(),
+        entry('配置 WebDAV 同步…', { symbol: 'icloud', action: ['configure-webdav'] })]),
       entry('自建 Hub', { symbol: 'server.rack', value: '未连接' }, [
         entry('连接自建 Hub…', { symbol: 'server.rack', action: ['configure-hub'] }),
         entry('查看部署说明', { symbol: 'arrow.up.right', href: 'https://github.com/timecatbit/starmeter/tree/main/docker/hub' }),

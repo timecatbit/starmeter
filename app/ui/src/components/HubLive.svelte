@@ -100,9 +100,9 @@
       return t('在线设备的 Starmeter 版本较旧，升级到最新版本后可以在这里看实时输出。');
     }
     if (online.every((d) => d.live === 'off')) {
-      return t('在线设备关闭了实时查看，在那台电脑的“设置 → Hub”打开后可以在这里看实时输出。');
+      return t('在线设备关闭了实时查看，在那台电脑的“网络访问 → 多设备”打开后可以在这里看实时输出。');
     }
-    return t('在线设备目前都未开启或不支持实时查看。改用独立版 App、升级版本，或在“设置 → Hub”打开实时查看。');
+    return t('在线设备目前都未开启或不支持实时查看。改用独立版 App、升级版本，或在“网络访问 → 多设备”打开实时查看。');
   });
 
   const hasLiveChart = $derived(eligible.length > 0 || reader.feed.samples.length > 0);

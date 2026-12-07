@@ -1254,8 +1254,11 @@ impl Runtime {
                 let mut url_value = prev.as_ref().map(|c| c.url.clone()).unwrap_or_default();
                 let mut token_value = String::new();
                 // What to fill and where the Key is, rather than how it is kept (UX-21).
+                // The address is the one the board opens at; the Key from a computer already connected is the easy
+                // way, the Hub's first log the other.
                 let mut message =
-                    "地址填 Hub 的网址；上报 Key 在 Hub 首次启动的日志里（切去复制时面板不会关闭）".to_string();
+                    "地址就是浏览器里打开 Hub 看板的网址。上报 Key 可在已连上这个 Hub 的电脑上复制（网络访问 → 多设备），或看 Hub 首次启动的日志"
+                        .to_string();
                 let cfg = loop {
                     let fields = vec![
                         crate::host::FormField {

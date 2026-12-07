@@ -46,10 +46,12 @@
   // As the panel shows it: in the language chosen, with the 语言 row in 通用.
   const snapshot: Snapshot | null = $derived(rawSnapshot && localize(rawSnapshot));
   // The same localized rows that Settings and both desktop hosts use. Links and actions come from the engine.
-  const hub = $derived(snapshot?.moduleOptions?.find((row) => source(row).label === 'Hub')
-    ?.children.find((row) => row.children.some((item) => item.action?.[0] === 'configure-hub')));
-  // The other ways of merging computers that are on (同步文件夹, WebDAV), said on 网络访问 › 多设备 too (UX-12).
-  const merging = $derived(snapshot?.moduleOptions?.find((row) => source(row).label === 'Hub')
+  // Combining computers (同步文件夹, WebDAV, the Hub, this computer's name) is on 网络访问 › 多设备 alone; the settings'
+  // grid doesn't show it a second time.
+  const devices = $derived(snapshot?.moduleOptions?.find((row) => source(row).label === 'Hub'));
+  const hub = $derived(devices?.children.find((row) => row.children.some((item) => item.action?.[0] === 'configure-hub')));
+  // The other ways of merging computers that are on (同步文件夹, WebDAV): 多设备's dot counts them (UX-12).
+  const merging = $derived(devices
     ?.children.filter((row) => row.statusLight && row.children.some((item) => ['clear-sync-folder', 'clear-webdav'].includes(item.action?.[0] ?? ''))) ?? []);
   let info = $state<ShellInfo>({ platform: 'browser', mode: 'browser', version: '', maxHeight: 900, modules: false });
 
@@ -1024,7 +1026,7 @@
     <!-- On a phone the pages keep the panel's width in the middle of the screen; 网页版 has all of it. -->
     <div class="view" class:centred={onPhone && !stageShown} style:--page-width={onPhone ? `${panelWidth}px` : null} in:pageIn={{ dir }} out:pageOut={{ dir }}>
       {#if phoneOpen}
-        <PhonePage {hub} {merging} busy={busyNow} onentry={open} onleave={leavePage} onback={back} onheight={(h) => (wanted.phone = h)} />
+        <PhonePage {devices} {hub} {merging} busy={busyNow} onentry={open} onleave={leavePage} onback={back} onheight={(h) => (wanted.phone = h)} />
       {:else if sharing && snapshot?.dashboard}
         <SharePage dashboard={snapshot.dashboard} project={snapshot.project ?? { name: 'Starmeter', url: PROJECT_URL }}
           {rangeOptions} onrange={perform} onback={back} onheight={(h) => (wanted.share = h)} />
@@ -1035,7 +1037,7 @@
         <DetailPage page={pageEntry} open={pageOpen} busy={busyNow} bind:scrollTop={pageScroll} onback={back}
           onopen={open} onchoose={choose} ontoggled={(next) => (pageOpen = next)} onheight={setPageHeight} />
       {:else if snapshot && managerOnly}
-        <ModulesPage entries={snapshot.moduleOptions ?? []} {leading} fromHome={settingsFromHome} bind:scrollTop={gridScroll}
+        <ModulesPage entries={(snapshot.moduleOptions ?? []).filter((row) => row !== devices)} {leading} fromHome={settingsFromHome} bind:scrollTop={gridScroll}
           onback={finishModules} ondone={finishModules} onaction={perform} onopen={push} onheight={(h) => (wanted.grid = h)} />
       {:else if snapshot && stageReady}
         <!-- 网页版: the figures as they came in (held, as the panel holds them, while a range picked is read). -->

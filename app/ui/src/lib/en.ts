@@ -40,10 +40,10 @@ export const phrases: Record<string, string> = {
     'SwiftBar does not support live view. Switch to the standalone app or run starmeter agent to view live output here.',
   '在线设备的 Starmeter 版本较旧，升级到最新版本后可以在这里看实时输出。':
     'Online devices are running an older version of Starmeter. Update to the latest version to view live output here.',
-  '在线设备关闭了实时查看，在那台电脑的“设置 → Hub”打开后可以在这里看实时输出。':
-    'Live view is turned off on online devices. Enable it in Settings → Hub on that computer to view live output here.',
-  '在线设备目前都未开启或不支持实时查看。改用独立版 App、升级版本，或在“设置 → Hub”打开实时查看。':
-    'No online devices support or have enabled live view. Use the standalone app, update Starmeter, or turn on live view in Settings → Hub.',
+  '在线设备关闭了实时查看，在那台电脑的“网络访问 → 多设备”打开后可以在这里看实时输出。':
+    'Live view is turned off on online devices. Enable it in Network access → Multiple devices on that computer to view live output here.',
+  '在线设备目前都未开启或不支持实时查看。改用独立版 App、升级版本，或在“网络访问 → 多设备”打开实时查看。':
+    'No online devices support or have enabled live view. Use the standalone app, update Starmeter, or turn on live view in Network access → Multiple devices.',
   '状态随 SwiftBar 刷新上报，几分钟一次': 'Status updates with SwiftBar refreshes, every few minutes',
   '正在连线 {n} 台设备…': 'Connecting to {n} devices…',
   '正在连线 {n} 台设备…|1': 'Connecting to {n} device…',
@@ -89,16 +89,17 @@ export const phrases: Record<string, string> = {
   '全部设备': 'All devices',
   '单机': 'Local', 黑板: 'Blackboard', 跟随电脑: 'Follow computer', '合并 {n} 台': '{n} combined', 另一台设备: 'Another device',
   'SwiftBar 版随插件刷新上报，约几分钟一次，不支持在 Hub 上实时查看': 'The SwiftBar version reports when the plugin refreshes, every few minutes, without a live view on the Hub',
-  '地址填 Hub 的网址；上报 Key 在 Hub 首次启动的日志里（切去复制时面板不会关闭）': 'The Hub\'s address, and its agent key from the log of the Hub\'s first start (the panel stays open while you copy)',
+  '地址就是浏览器里打开 Hub 看板的网址。上报 Key 可在已连上这个 Hub 的电脑上复制（网络访问 → 多设备），或看 Hub 首次启动的日志':
+    'The address is the one you open the Hub dashboard at. Copy the agent key on a computer already connected to this Hub (Network access → Multiple devices), or find it in the log of the Hub\'s first start',
   '填 WebDAV 目录的地址和它的应用密码；里面会建一个 starmeter-devices/（切去复制时面板不会关闭）': 'A WebDAV folder\'s address and its app password; a starmeter-devices/ is made in it (the panel stays open while you copy)',
   'Hub 首次启动时打印的上报 Key': 'The agent key printed at the Hub\'s first start',
   '上报 Key 不对（HTTP 401）：要填 Hub 的上报 Key，不是看板 Key': 'Wrong agent key (HTTP 401): this takes the Hub\'s agent key, not its board key',
   '这个地址上没有找到 Hub（HTTP 404）：填 Hub 的网址本身；Hub 太旧时先更新它': 'No Hub at this address (HTTP 404): enter the Hub\'s own address; update the Hub if it is old',
   '连不上 Hub · 最后读到：{status}': 'Can\'t reach the Hub · last read: {status}',
   实时已暂停: 'Live paused', 点一下继续: 'tap to continue',
-  '复制上报 Key': 'Copy agent key', '已复制上报 Key': 'Agent key copied',
-  '上报 Key 在桌面 App：设置 → Hub → 复制上报 Key': 'The agent key is in the desktop app: Settings → Hub → Copy agent key',
-  合并方式: 'Ways of merging', 允许实时查看: 'Live view allowed', 已关闭实时查看: 'Live view off',
+  '复制上报 Key': 'Copy agent key', '其他电脑接入这个 Hub、或在手机看板上移除设备时填': 'For connecting another computer to this Hub, or removing a device on the dashboard from a phone', '已复制上报 Key': 'Agent key copied',
+  '上报 Key 在桌面 App：网络访问 → 多设备 → 复制上报 Key': 'The agent key is in the desktop app: Network access → Multiple devices → Copy agent key',
+  其他合并方式: 'Other ways to combine', 电脑: 'Computers', '只同步工具、模型与用量数字': 'Only tools, models and usage figures are synced',
   '这些电脑已经合并；再连到同一个 Hub，还能在网页看板查看各设备。': 'These computers are merged already; connect them to one Hub too to see each on its web board.',
   '当前输出': 'Live output',
   '活跃设备': 'Active devices',
@@ -316,8 +317,8 @@ export const phrases: Record<string, string> = {
   '带箭头的行点开是详情：每个额度窗口用了多少、何时重置，账户余额，以及这一项的设置。':
     'A row with an arrow opens its details: how much of each window is used and when it resets, balances, and the settings for that item.',
   四个按钮: 'Four buttons',
-  '图钉：钉住后面板浮在最上层并实时刷新，可以拖动、调大小。齿轮：选择主页显示哪些模块，设置目录、Key、语言和外观。网络访问：扫码查看单台设备，或连接 Hub 查看多台设备。分享：把用量做成一张图。':
-    'Pin: keep the panel on top, refreshing live; drag it and resize it. Gear: choose what the homepage shows, and set folders, keys, language and look. Network access: scan a code to view one device, or connect to Hub to view several. Share: turn your usage into a picture.',
+  '图钉：钉住后面板浮在最上层并实时刷新，可以拖动、调大小。齿轮：选择主页显示哪些模块，设置目录、Key、语言和外观。网络访问：扫码在手机上看这台电脑，或用 Hub、同步文件夹、WebDAV 合并多台电脑。分享：把用量做成一张图。':
+    'Pin: keep the panel on top, refreshing live; drag it and resize it. Gear: choose what the homepage shows, and set folders, keys, language and look. Network access: scan a code to view this computer on a phone, or combine computers through Hub, a synced folder or WebDAV. Share: turn your usage into a picture.',
   '以后可以在 齿轮 → 通用 → 新手指引 再看一遍。': 'You can take this tour again from the gear → General → Quick tour.',
   '最上面是这段时间的 API 等值估算、Token 和请求数，下面是趋势和热力图。第一次读取要一点时间，读到以后数字会自己出现。':
     'At the top: the API-equivalent estimate, tokens and requests for the range; below, the trend and the heatmap. The first reading takes a moment; the figures appear by themselves.',

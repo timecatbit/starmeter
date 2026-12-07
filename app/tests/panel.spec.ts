@@ -1550,6 +1550,22 @@ test('网络访问: a Hub form half filled stays as it was while 单设备 is lo
   await expect(url).toHaveValue('https://hub.example');
 });
 
+test('网络访问: combining computers is on 多设备 alone, the settings have no Hub of their own; the folder and WebDAV open in place there', async ({ page }) => {
+  await open(page);
+  await button(page, '主页模块与设置').click();
+  await expect(page.getByText('外观', { exact: true })).toBeVisible();
+  await expect(page.getByText('Hub', { exact: true })).toHaveCount(0);
+  await button(page, '返回').click();
+  await button(page, '网络访问').click();
+  await page.getByRole('radio', { name: '多设备', exact: true }).click();
+  const ways = page.getByRole('region', { name: '其他合并方式' });
+  await expect(ways).toContainText('同步文件夹');
+  await expect(ways).toContainText('WebDAV 同步');
+  await ways.getByText('同步文件夹', { exact: true }).click();
+  await expect(ways.getByText('选择同步文件夹…')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Starmeter Hub' }).getByText('连接自建 Hub…')).toBeVisible();
+});
+
 test('网络访问: single-device sharing survives a visit to Hub and the Hub rows follow connection changes', async ({ page }) => {
   await open(page);
   await page.evaluate(async () => {
@@ -1558,7 +1574,7 @@ test('网络访问: single-device sharing survives a visit to Hub and the Hub ro
     let connected = false;
     backend.snapshot = async () => {
       const shot = await snapshot();
-      const row = shot.moduleOptions?.find((e) => e.label === 'Hub')?.children[0];
+      const row = shot.moduleOptions?.find((e) => e.label === 'Hub')?.children.find((e) => e.label === '自建 Hub');
       if (connected && row) {
         row.value = '已连接';
         row.statusLight = 'ok';
@@ -1597,7 +1613,8 @@ test('网络访问: single-device sharing survives a visit to Hub and the Hub ro
   await hub.getByText('连接自建 Hub…').click();
   await expect(hub).toContainText('已连接');
   await expect(hub).toContainText('刚刚同步');
-  await expect(hub.getByText('允许在 Hub 上实时查看')).toHaveCount(0);
+  // The switch is here, the settings have no page for the Hub any more.
+  await expect(hub.getByText('允许在 Hub 上实时查看')).toBeVisible();
   await expect(hub.getByRole('button').first()).toContainText('打开网页看板');
   await hub.getByText('打开网页看板').click();
   await expect(page.locator('body')).toHaveAttribute('data-test-link', 'https://hub.example/');

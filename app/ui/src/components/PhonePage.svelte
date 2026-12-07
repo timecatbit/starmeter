@@ -29,8 +29,8 @@
   import QrCode from './QrCode.svelte';
   import Scroller from './Scroller.svelte';
 
-  let { hub, merging = [], busy: hubBusy, onentry, onback, onheight }: {
-    hub?: Entry; merging?: Entry[]; busy: string[] | null; onentry: (entry: Entry) => void; onleave: () => void; onback: () => void; onheight: (height: number) => void;
+  let { devices, hub, merging = [], busy: hubBusy, onentry, onback, onheight }: {
+    devices?: Entry; hub?: Entry; merging?: Entry[]; busy: string[] | null; onentry: (entry: Entry) => void; onleave: () => void; onback: () => void; onheight: (height: number) => void;
   } = $props();
   const scopes = ['single', 'multi'] as const;
   function chooseScope(next: typeof scopes[number]) {
@@ -42,14 +42,33 @@
     phone.scope = next;
     phone.scopeChosen = true;
   }
+  // Combining computers is all here, the settings have no page of their own for it (the user: 多设备那里已经有hub了，
+  // 然后设置里面还有hub？冗余了吧？): the Hub with its switch for live view, the other ways under it, then the computers.
   let hubOpen = $state(new Set<string>());
+  const HUB_ORDER = ['copy-hub-key', 'set-hub-live', 'sync-hub-now', 'configure-hub', 'clear-hub'];
   const hubActions = $derived.by(() => {
-    const actions = hub?.children.filter((row) => row.href || (row.action && row.action[0] !== 'set-hub-live')) ?? [];
-    // Connected: lead with the dashboard link. On first use, connecting precedes the setup guide.
-    return address ? [...actions.filter((row) => row.href), ...actions.filter((row) => !row.href)] : actions;
+    const actions = hub?.children.filter((row) => row.href || row.action) ?? [];
+    // Connected: the board first, then what is reached for most, leaving last. On first use, connecting precedes the
+    // setup guide.
+    const rank = (row: Entry) => (row.href ? -1 : HUB_ORDER.indexOf(row.action?.[0] ?? ''));
+    return address ? [...actions].sort((a, b) => rank(a) - rank(b)) : actions;
   });
   const address = $derived(hub?.children.find((row) => row.verbatim));
-  const syncStatus = $derived(address && hub?.children.find((row) => !row.verbatim && !row.action && !row.href && !row.separator)?.label);
+  /** Under the address: when it last synced, and on SwiftBar that it reports with the plugin, without live view. */
+  const hubNotes = $derived(address ? hub?.children.filter((row) => !row.verbatim && !row.action && !row.href && !row.separator && !row.children.length) ?? [] : []);
+  const syncStatus = $derived(hubNotes[0]?.label);
+  const hubNote = $derived(hubNotes[1]?.label);
+  const WAYS = ['choose-sync-folder', 'clear-sync-folder', 'configure-webdav', 'clear-webdav'];
+  let restOpen = $state(new Set<string>());
+  /** 同步文件夹 and WebDAV, opening in place; then this computer's name and the other computers combined. */
+  const rest = $derived.by(() => {
+    const rows = devices?.children ?? [];
+    const heading = (label: string): Entry => ({ label: t(label), section: true, children: [] });
+    const ways = rows.filter((row) => row.children.some((item) => WAYS.includes(item.action?.[0] ?? '')));
+    const at = rows.findIndex((row) => row.action?.[0] === 'set-device-name');
+    const computers = at < 0 ? [] : [heading('电脑'), ...rows.slice(at).filter((row) => !row.separator)];
+    return [...(ways.length ? [heading('其他合并方式'), ...ways] : []), ...computers];
+  });
 
   /** 同一个网络 being started. */
   let starting = $state(false);
@@ -164,7 +183,6 @@
     single: on.local || on.public ? 'ok' : null,
     multi: hub?.statusLight === 'ok' ? 'ok' : hub?.statusLight || merging.length ? (merging.some((row) => row.statusLight !== 'ok') || hub?.statusLight ? 'issue' : 'ok') : null,
   } as Record<typeof scopes[number], 'ok' | 'issue' | null>);
-  const liveRow = $derived(hub?.children.find((row) => row.action?.[0] === 'set-hub-live'));
 
   /** Each way's steps belong to its own round, so what one answers late can't undo a later step of the same way: a
    *  start after a 停止, a link closed while it was made. Every step also moves `epoch`, so the status asked every ten
@@ -728,21 +746,14 @@
       <div class="content" bind:this={body}>
         <!-- 多设备 stays laid out while 单设备 is shown, so a form open in it keeps what was typed (UX-11). -->
         <div class="multi" hidden={phone.scope !== 'multi'}>
-          {#if merging.length}
-            <!-- Computers merged another way, through a folder or WebDAV: the Hub isn't the only way (UX-12). -->
-            <section class="merging" aria-label={t('合并方式')}>
-              {#each merging as row (row.label)}
-                <p class="merge-row"><span class="merge-dot" class:issue={row.statusLight !== 'ok'} aria-hidden="true"></span>{t(row.label)}{#if row.value}<span class="merge-value">{t(row.value)}</span>{/if}</p>
-              {/each}
-            </section>
-          {/if}
           <section class="hub" aria-label="Starmeter Hub">
             <div class="hub-heading">
               <Icon name="server.rack" size={18} /><h3>Starmeter Hub</h3>
               {#if hub?.value}<span class="hub-state" class:connected={hub.statusLight === 'ok'} class:issue={!!hub.statusLight && hub.statusLight !== 'ok'}>{hub.value}</span>{/if}
             </div>
             {#if address}
-              <p class="hub-meta"><span class="hub-address">{address.label}</span>{#if syncStatus}<span>{syncStatus}</span>{/if}{#if liveRow}<span>{t(liveRow.checked ? '允许实时查看' : '已关闭实时查看')}</span>{/if}</p>
+              <p class="hub-meta"><span class="hub-address">{address.label}</span>{#if syncStatus}<span>{syncStatus}</span>{/if}</p>
+              {#if hubNote}<p>{hubNote}</p>{/if}
             {:else if merging.length}
               <p>{t('这些电脑已经合并；再连到同一个 Hub，还能在网页看板查看各设备。')}</p>
             {:else}
@@ -752,6 +763,12 @@
               <DetailList entries={hubActions} open={hubOpen} busy={hubBusy} rowWidth={panel.width - 32} onopen={onentry} onchoose={onentry} ontoggled={(next) => { hubOpen = next; }} />
             {/if}
           </section>
+          {#if rest.length}
+            <section class="rest" aria-label={t('其他合并方式')}>
+              <DetailList entries={rest} open={restOpen} busy={hubBusy} rowWidth={panel.width - 32} onopen={onentry} onchoose={onentry} ontoggled={(next) => { restOpen = next; }} />
+            </section>
+            <p class="multi-note">{t('只同步工具、模型与用量数字')}</p>
+          {/if}
         </div>
         {#if phone.scope !== 'multi'}
         <!-- The two pages: looking starts nothing and stops nothing; a green dot after each way that is on. -->
@@ -957,11 +974,9 @@
   .choice.chosen { color: var(--label); font-weight: 600; }
   .on { width: 6px; height: 6px; margin-left: 5px; border-radius: 50%; background: var(--green); flex: none; }
   .scope .on { display: inline-block; vertical-align: 1px; margin-left: 4px; }
-  .on.issue, .merge-dot.issue { background: var(--orange); }
-  .merging { margin-bottom: 14px; }
-  .merge-row { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 13px; }
-  .merge-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex: none; }
-  .merge-value { margin-left: auto; color: var(--secondary); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .on.issue { background: var(--orange); }
+  .rest { margin-top: 14px; }
+  .multi-note { margin: 12px 0 0; color: var(--secondary); font-size: 11px; line-height: 1.5; }
   .code { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 196px; }
   .stopped {
     width: 188px; height: 188px; box-sizing: border-box; border-radius: 30px; display: flex; flex-direction: column;

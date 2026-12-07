@@ -218,7 +218,7 @@
               <form class="admin-form" onsubmit={(event) => { event.preventDefault(); void tryAdmin(); }}>
                 <label for="hub-admin-key">{t('管理设备要用上报 Key')}</label>
                 <input id="hub-admin-key" type="password" autocomplete="off" spellcheck="false" bind:value={adminKey} placeholder={t('上报 Key')} />
-                <span class="admin-hint">{t('上报 Key 在桌面 App：设置 → Hub → 复制上报 Key')}</span>
+                <span class="admin-hint">{t('上报 Key 在桌面 App：网络访问 → 多设备 → 复制上报 Key')}</span>
                 {#if adminProblem}<span class="admin-problem" role="alert">{adminProblem}</span>{/if}
                 <button type="submit" class="menu-item" disabled={!adminKey.trim() || adminBusy}>{t('管理设备')}</button>
               </form>

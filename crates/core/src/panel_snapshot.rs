@@ -1081,8 +1081,8 @@ impl Runtime {
             .collect()
     }
 
-    /// Hub top-level settings page: supports synced folder, built-in WebDAV, and self-hosted Starmeter Hub
-    /// (plus per-machine switching).
+    /// Combining computers, shown on 网络访问 › 多设备 (not in the settings' grid): a synced folder, built-in WebDAV
+    /// and self-hosted Starmeter Hub, this computer's name, and the other computers combined.
     pub fn devices_row(&self) -> Json {
         let detail = "支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub 合并多台电脑用量，也可按单台查看；只同步工具、模型与用量数字";
         let folder_guide = "把各台电脑指向同一个 iCloud 云盘、Dropbox 或 OneDrive 目录，自动汇总用量";
@@ -1141,9 +1141,8 @@ impl Runtime {
                 },
             );
         }
-        // Only count & list fresh (< 2d) devices so settings page matches the homepage switcher (`DEV-6`).
+        // Only count & list fresh (< 2d) devices so 多设备 matches the homepage switcher (`DEV-6`).
         let others = self.fresh_other_devices();
-        let active_scope = self.selected_device();
         let now = now();
         let mut any_error = false;
         let mut children = vec![leaf(detail), separator()];
@@ -1248,7 +1247,11 @@ impl Runtime {
                 with("修改 Hub 连接…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
                 with("立即同步 Hub", object! { "symbol" => "arrow.clockwise", "action" => action(&["sync-hub-now"]) }),
                 with("打开网页看板", object! { "symbol" => "arrow.up.right", "href" => board }),
-                with("复制上报 Key", object! { "symbol" => "doc.on.doc", "action" => action(&["copy-hub-key"]) }),
+                with(
+                    "复制上报 Key",
+                    object! { "symbol" => "doc.on.doc", "detail" => "其他电脑接入这个 Hub、或在手机看板上移除设备时填",
+                    "action" => action(&["copy-hub-key"]) },
+                ),
                 with("断开自建 Hub", object! { "symbol" => "trash", "action" => action(&["clear-hub"]) }),
             ]);
             children.push(with(
@@ -1268,29 +1271,12 @@ impl Runtime {
             object! { "symbol" => "pencil", "value" => self.device_name(), "action" => action(&["set-device-name"]) },
         ));
         children.push(separator());
+        // The computers combined, each with when it last synced. Which one's figures show is the homepage's menu
+        // beside the amount, not a second choice here.
         if others.is_empty() {
             children.push(leaf("其他电脑连上同一目录、WebDAV 或自建 Hub 后会出现在这里"));
-        } else {
-            children.push(with(
-                &format!("全部 {} 台电脑（合并）", others.len() + 1),
-                object! {
-                    "symbol" => "square.stack.3d.up",
-                    "checked" => active_scope == "all",
-                    "action" => action(&["set-device-scope", "all"]),
-                },
-            ));
-            children.push(with(
-                &format!("{}（本机）", self.device_name()),
-                object! {
-                    "symbol" => "desktopcomputer",
-                    "statusLight" => "ok",
-                    "checked" => active_scope == "local",
-                    "action" => action(&["set-device-scope", "local"]),
-                },
-            ));
         }
         for device in &others {
-            let dev_id = device.get("device").and_then(Json::as_str).unwrap_or("");
             let written = device.get("updatedAt").and_then(Json::number).unwrap_or(0.0);
             let minutes = ((now - written).max(0.0) / 60.0) as i64;
             let ago = if minutes < 1 {
@@ -1322,8 +1308,6 @@ impl Runtime {
                     "symbol" => "desktopcomputer",
                     "statusLight" => "ok",
                     "detail" => detail,
-                    "checked" => !dev_id.is_empty() && active_scope == dev_id,
-                    "action" => if dev_id.is_empty() { Json::Null } else { action(&["set-device-scope", dev_id]) },
                 },
             ));
         }
