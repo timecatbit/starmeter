@@ -66,7 +66,8 @@ export function alpha(colour: string, amount: number): string {
 /** Part way from one colour to another, for a figure that glows in its tool's colour as it grows. */
 export function blend(from: string, to: string, t: number): string {
   if (t <= 0) return from;
-  const parse = (c: string) => (fromHex(c).match(/(rgb|hsl)a?\(([^)]+)\)/)?.[1].split(',').map((s) => Number(s.trim())) ?? [0, 0, 0, 1]);
+  // The numbers inside rgb(...) / rgba(...): the second group (the first is the word), which `alpha` reads too (UX-16).
+  const parse = (c: string) => (fromHex(c).match(/(rgb|hsl)a?\(([^)]+)\)/)?.[2].split(',').map((s) => Number(s.trim())) ?? [0, 0, 0, 1]);
   const [a, b] = [parse(from), parse(to)];
   const mix = (i: number) => (a[i] ?? 1) + ((b[i] ?? 1) - (a[i] ?? 1)) * t;
   return `rgba(${Math.round(mix(0))}, ${Math.round(mix(1))}, ${Math.round(mix(2))}, ${mix(3)})`;
