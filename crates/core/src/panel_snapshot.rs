@@ -1087,9 +1087,6 @@ impl Runtime {
         let detail = "支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub 合并多台电脑用量，也可按单台查看；只同步工具、模型与用量数字";
         let folder_guide = "把各台电脑指向同一个 iCloud 云盘、Dropbox 或 OneDrive 目录，自动汇总用量";
         let webdav_guide = "内置 WebDAV 客户端，支持坚果云、Alist、Nextcloud、NAS 等，无需本地挂载";
-        let hub_guide_server = "服务端：docker run -d --name starmeter-hub -p 127.0.0.1:9870:9870 -v starmeter-hub-data:/data ghcr.io/timecatbit/starmeter-hub:latest";
-        let hub_guide_agent =
-            "Linux 上报：starmeter agent init --hub <地址> --token <上报Key> && starmeter agent install-service";
         let hub_docs_url = "https://github.com/timecatbit/starmeter/tree/main/docker/hub";
         let folder_root = self.devices_root();
         let webdav_cfg = crate::webdav::load_config(Path::new(&self.state_dir));
@@ -1124,9 +1121,6 @@ impl Runtime {
                 "symbol" => "server.rack",
                 "value" => "未连接",
                 "children" => Json::Array(vec![
-                    leaf(hub_guide_server),
-                    leaf(hub_guide_agent),
-                    separator(),
                     with("连接自建 Hub…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
                     with("查看部署说明", object! { "symbol" => "arrow.up.right", "href" => hub_docs_url }),
                 ]),
@@ -1240,7 +1234,6 @@ impl Runtime {
                 rows.push(leaf("SwiftBar 版随插件刷新上报，约几分钟一次，不支持在 Hub 上实时查看"));
             }
             rows.extend([
-                leaf(hub_guide_agent),
                 separator(),
                 with("修改 Hub 连接…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
                 with("立即同步 Hub", object! { "symbol" => "arrow.clockwise", "action" => action(&["sync-hub-now"]) }),

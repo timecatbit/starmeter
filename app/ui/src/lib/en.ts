@@ -436,10 +436,6 @@ export const phrases: Record<string, string> = {
   '密钥无效或已过期，请重新输入': 'Invalid or expired key — please try again', '连不上自建 Hub，稍后会自动重试': 'Cannot reach Starmeter Hub — retrying automatically',
   'Hub 暂无统计数据': 'No usage data on Hub yet',
   '保持亮屏需要 https:// 访问（可通过反代启用 HTTPS）': 'Keeping the screen on requires https:// (put Hub behind an HTTPS reverse proxy)',
-  '服务端：docker run -d --name starmeter-hub -p 127.0.0.1:9870:9870 -v starmeter-hub-data:/data ghcr.io/timecatbit/starmeter-hub:latest':
-    'Server: docker run -d --name starmeter-hub -p 127.0.0.1:9870:9870 -v starmeter-hub-data:/data ghcr.io/timecatbit/starmeter-hub:latest',
-  'Linux 上报：starmeter agent init --hub <地址> --token <上报Key> && starmeter agent install-service':
-    'Linux upload: starmeter agent init --hub <URL> --token <AGENT_KEY> && starmeter agent install-service',
   '其他电脑连上同一目录、WebDAV 或自建 Hub 后会出现在这里': 'Other computers appear here once they connect to the same folder, WebDAV, or Hub',
   '支持同步文件夹、WebDAV（坚果云/Alist/NAS）或自建 Starmeter Hub 合并多台电脑用量，也可按单台查看；只同步工具、模型与用量数字':
     'Combine usage across machines via a synced folder, WebDAV (Nutstore/Alist/NAS), or self-hosted Starmeter Hub, or inspect any single computer. Only tools, models and counts are synced.',

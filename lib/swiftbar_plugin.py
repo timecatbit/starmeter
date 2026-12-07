@@ -3034,9 +3034,6 @@ def devices_row():
                     {'label':'配置 WebDAV 同步…','symbol':'icloud','action':['configure-webdav'],'children':[]},
                 ]},
                 {'label':'自建 Hub','symbol':'server.rack','value':'未连接','children':[
-                    {'label':'服务端：docker run -d --name starmeter-hub -p 127.0.0.1:9870:9870 -v starmeter-hub-data:/data ghcr.io/timecatbit/starmeter-hub:latest','children':[]},
-                    {'label':'Linux 上报：starmeter agent init --hub <地址> --token <上报Key> && starmeter agent install-service','children':[]},
-                    {'label':'','separator':True,'children':[]},
                     {'label':'连接自建 Hub…','symbol':'server.rack','action':['configure-hub'],'children':[]},
                     {'label':'查看部署说明','symbol':'arrow.up.right','href':'https://github.com/timecatbit/starmeter/tree/main/docker/hub','children':[]},
                 ]},
