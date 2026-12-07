@@ -87,7 +87,7 @@ export const phrases: Record<string, string> = {
   '正在连线…': 'Connecting…',
   '上线': 'Online',
   '全部设备': 'All devices',
-  '单机': 'Local',
+  '单机': 'Local', '合并 {n} 台': '{n} combined', 另一台设备: 'Another device',
   '当前输出': 'Live output',
   '活跃设备': 'Active devices',
   '运行状态': 'Status',

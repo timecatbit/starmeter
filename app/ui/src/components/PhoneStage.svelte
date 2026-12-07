@@ -464,6 +464,13 @@
             ? t('最后读到 {time}', { time: lastRead })
             : t('正在读取…'),
   );
+  // Whose figures the web page shows: the computer's own 查看设备 (UX-2). 单机 only for this computer by itself; the
+  // computers merged say so, and another computer is named.
+  const remoteName = $derived(
+    data.deviceScope && data.deviceScope !== 'all' && data.deviceScope !== 'local' ? data.deviceName || t('另一台设备') : null,
+  );
+  const scopeBadge = $derived(remoteName ?? (data.devices ? t('合并 {n} 台', { n: data.devices + 1 }) : t('单机')));
+  const badgeStatus = $derived(remoteName || data.devices ? `${scopeBadge} · ${webFullStatus}` : webFullStatus);
   const showingSessions = $derived(!showingHistory && !!sessions && (view === 'sessions' || !data.providers.length));
   const tabs = $derived([...(data.providers.length ? data.groupings ?? [] : []).map((g) => ({ value: g.key, label: g.label })),
     ...(sessions ? [{ value: 'sessions', label: t('会话') }] : []),
@@ -922,16 +929,16 @@
               class="mode-badge"
               class:with-dot={!sections && barTier !== 'wide'}
               class:bad={!sections && webTrouble}
-              title={!sections && barTier !== 'wide' ? webFullStatus : undefined}
-              aria-label={!sections && barTier !== 'wide' ? webFullStatus : undefined}
+              title={sections ? undefined : barTier !== 'wide' ? badgeStatus : remoteName ?? undefined}
+              aria-label={!sections && barTier !== 'wide' ? badgeStatus : undefined}
             >
               {#if !sections && barTier !== 'wide'}
                 <i class="badge-dot {webTone}" aria-hidden="true"></i>
               {/if}
-              {sections ? 'Hub' : t('单机')}
+              <span class="badge-text">{sections ? 'Hub' : scopeBadge}</span>
             </span>
             {#if !sections && barTier !== 'wide'}
-              <span class="sr-only" role="status">{webFullStatus}</span>
+              <span class="sr-only" role="status">{badgeStatus}</span>
             {/if}
           </button>
           <div class="hub-bar-right">
@@ -1109,6 +1116,7 @@
                 <span class="sep">·</span>
                 <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
                 {#if sections?.scopeLabel}<span class="devices">{sections.scopeLabel}</span>
+                {:else if remoteName}<span class="devices">{remoteName}</span>
                 {:else if data.devices}<span class="devices">{t('含 {n} 台设备', { n: data.devices + 1 })}</span>{/if}
               </div>
               <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
@@ -1830,6 +1838,9 @@
     flex: none;
   }
   .desk .mode-badge { padding: 2px 8px; font-size: 11.5px; }
+  /* Another computer's name can be long: it gives way with an ellipsis (its whole name in the title). */
+  .badge-text { max-width: 12em; overflow: hidden; text-overflow: ellipsis; }
+  .bar[data-tier='narrow'] .badge-text { max-width: 7em; }
   .word.away { transform: translateY(-100%); opacity: 0; }
   /* The figure whole; the word after it (正在工作, the range) gives way with an ellipsis on a narrow bar. */
   .compact { display: flex; align-items: baseline; max-width: 100%; font-family: var(--rounded); font-size: var(--fig-m); font-weight: 600; transform: translateY(100%); opacity: 0; }

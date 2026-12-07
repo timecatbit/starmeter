@@ -972,6 +972,25 @@ test('resting, the bar says when the computer was last read, not the time now (S
   await expect(badge).toHaveAttribute('aria-label', read!);
 });
 
+// The computer's 查看设备 decides whose figures the web page shows; the badge says which (UX-2).
+for (const [name, scope, text, words] of [
+  ['this computer by itself', {}, '单机', null],
+  ['the computers merged', { deviceScope: 'all', devices: 2 }, '合并 3 台', '含 3 台设备'],
+  ['another computer', { deviceScope: 'studio-1', deviceName: 'Mac Studio' }, 'Mac Studio', 'Mac Studio'],
+] as const) {
+  test(`网页版 showing ${name} says so on its badge, never 单机 for more or another (UX-2)`, async ({ page }) => {
+    await page.setViewportSize(PORTRAIT);
+    await servePhone(page, PHONE_KEY, { edit: (data) => { for (const d of Object.values(data.dashboards)) Object.assign(d as object, scope); } });
+    await page.goto('/#k=' + PHONE_KEY);
+    const badge = page.locator('.stage .bar .mode-badge');
+    await expect(badge.locator('.badge-text')).toHaveText(text);
+    if (words) await expect(page.locator('.stage .hero-label .devices')).toHaveText(words);
+    else await expect(page.locator('.stage .hero-label .devices')).toHaveCount(0);
+    // On a phone the badge carries the status too; with more than one computer or another one, whose figures come first.
+    if (text !== '单机') await expect(badge).toHaveAttribute('aria-label', new RegExp(`^${text} · `));
+  });
+}
+
 test('in English, resting, today\'s tokens are Tokens (STAGE-8 · 2)', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('starmeter.language', 'en'));
   await phone(page, PORTRAIT, '', { live: resting() });
