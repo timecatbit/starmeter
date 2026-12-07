@@ -176,6 +176,20 @@ pub fn primary_lease_active(state_dir: &Path, moment: f64) -> bool {
     at.is_finite() && moment - at >= -5.0 && moment - at < PRIMARY_LEASE_TTL_SECS
 }
 
+/// The process holding the primary reporter lease now, when one does and it is running and isn't this one: another
+/// reporter of this device on this computer (the app, or another agent).
+pub fn lease_holder(state_dir: &Path, moment: f64) -> Option<u32> {
+    if !primary_lease_active(state_dir, moment) {
+        return None;
+    }
+    let pid = std::fs::read(primary_lease_path(state_dir))
+        .ok()
+        .and_then(|d| Json::parse(&d).ok())
+        .and_then(|v| v.get("pid").and_then(Json::integer))
+        .and_then(|pid| u32::try_from(pid).ok())?;
+    (pid != std::process::id() && crate::platform::alive(pid)).then_some(pid)
+}
+
 /// Clears cached Hub sync timestamps/revisions so the next connect or update immediately publishes cached usage.
 pub fn clear_sync_state(cache_root: &Path) {
     let _ = std::fs::remove_file(state_cache_path(cache_root));

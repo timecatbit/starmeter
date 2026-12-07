@@ -299,7 +299,16 @@ fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
         return 1;
     }
 
+    // On a Mac with the app the command line shares its state folder and so its device id: while the app (or another
+    // agent) reports this computer, one more report would count it twice (UX-35).
+    let state = Path::new(&runtime.state_dir);
+    let reported_elsewhere = || hub_sync::lease_holder(state, starmeter_core::runtime::now()).is_some();
+    const ELSEWHERE: &str = "starmeter agent run: another Starmeter on this computer (the app, or an agent) already reports it to the Hub as this device";
     let mut reporter = if once { Reporter::default() } else { Reporter::daemon() };
+    if once && reported_elsewhere() {
+        eprintln!("{ELSEWHERE}; nothing sent.");
+        return 0;
+    }
     if once {
         return match reporter
             .beat(runtime, heartbeat_secs, no_live, false)
@@ -328,7 +337,17 @@ fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
         });
         let mut last_check = None;
         let mut needs_initial_sync = true;
+        let mut waiting_said = false;
         while runtime.hub_configured() {
+            if reported_elsewhere() {
+                if !waiting_said {
+                    eprintln!("{ELSEWHERE}; waiting until it stops.");
+                    waiting_said = true;
+                }
+                std::thread::sleep(Duration::from_secs(30));
+                continue;
+            }
+            waiting_said = false;
             let tick = Instant::now();
             let beat_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 reporter.beat(runtime, heartbeat_secs, no_live, false)
