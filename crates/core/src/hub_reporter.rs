@@ -200,13 +200,18 @@ impl Reporter {
         }
         let next = reply.get("next").and_then(Json::integer).map(|v| v.clamp(1, 60) as u64).unwrap_or(fallback);
         let mode = if self.live_mode { "live" } else { "normal" };
+        // Kept beside the pacing for the panel: only a Hub that says its version opens its board with the key.
+        let hub_version = reply.get("hubVersion").and_then(Json::as_str).unwrap_or("");
         let previous = runtime.read_cache("hub-pacing");
         if previous.get("mode").and_then(Json::as_str) != Some(mode)
             || previous.get("next").and_then(Json::integer) != Some(next as i64)
+            || previous.get("hubVersion").and_then(Json::as_str).unwrap_or("") != hub_version
         {
             runtime.write_json_cache(
                 &runtime.cache_path("hub-pacing"),
-                &Json::Object(object! { "schema" => 1, "mode" => mode, "next" => next as i64 }),
+                &Json::Object(
+                    object! { "schema" => 1, "mode" => mode, "next" => next as i64, "hubVersion" => hub_version },
+                ),
             );
         }
         Ok(Instruction { next, send_usage: reply.get("sendUsage").and_then(Json::as_bool).unwrap_or(false) })

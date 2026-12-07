@@ -13,7 +13,7 @@ function consumeHashToken(): string {
   if (typeof location === 'undefined' || !location.hash) return '';
   const params = new URLSearchParams(location.hash.slice(1));
   const hashToken = params.get('token')?.trim() ?? '';
-  // An admin's upload key handed over by the desktop app (设置 → Hub → 在网页看板管理设备), for this tab only.
+  // An admin's upload key handed over by the desktop app (its 打开网页看板), for this tab only.
   const adminGiven = params.get('admin')?.trim() ?? '';
   if (!hashToken && !adminGiven) return '';
   if (hashToken) {

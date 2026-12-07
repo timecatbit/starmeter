@@ -713,6 +713,9 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                     "next" => reply.next as i64,
                     "mode" => reply.mode,
                     "sendUsage" => reply.send_usage,
+                    // Says a desktop may open this board with its key in the address (`#admin=`), which it reads
+                    // and takes off at once: an older Hub would leave the key showing.
+                    "hubVersion" => starmeter_core::VERSION,
                 }),
             );
         }
@@ -1228,6 +1231,10 @@ mod tests {
             .into(),
         );
         assert_eq!(hb_ok.status, 200);
+        assert_eq!(
+            Json::parse(&hb_ok.body).unwrap().get("hubVersion").and_then(Json::as_str),
+            Some(starmeter_core::VERSION)
+        );
 
         let usage_linux = post(
             "/api/v1/usage",

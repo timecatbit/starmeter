@@ -1218,6 +1218,16 @@ impl Runtime {
             } else {
                 leaf("待同步")
             };
+            // One link, the Hub's own address. From this computer it carries the upload key, which the board keeps for
+            // its tab only to manage devices (UX-10), once the Hub has said it takes it off the address: an older Hub
+            // would leave the key showing in the address bar.
+            let takes_key =
+                self.read_cache("hub-pacing").get("hubVersion").and_then(Json::as_str).is_some_and(|v| !v.is_empty());
+            let board = if takes_key {
+                format!("{}/#admin={}", cfg.base_url(), crate::runtime::quote(&cfg.token))
+            } else {
+                cfg.base_url()
+            };
             let mut rows = vec![
                 object! { "label" => cfg.display_url(), "verbatim" => true, "children" => Json::Array(vec![]) }.into(),
                 hub_status_leaf,
@@ -1237,16 +1247,7 @@ impl Runtime {
                 separator(),
                 with("修改 Hub 连接…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
                 with("立即同步 Hub", object! { "symbol" => "arrow.clockwise", "action" => action(&["sync-hub-now"]) }),
-                with("打开网页看板", object! { "symbol" => "arrow.up.right", "href" => cfg.base_url() }),
-                // The board's device management takes the upload key: here it is handed over (kept by the page for its
-                // tab only), or copied for the ⋯ on a phone, rather than looked for in the Hub's log (UX-10).
-                with(
-                    "在网页看板管理设备",
-                    object! {
-                        "symbol" => "slider.horizontal.3",
-                        "href" => format!("{}/#admin={}", cfg.base_url(), crate::runtime::quote(&cfg.token)),
-                    },
-                ),
+                with("打开网页看板", object! { "symbol" => "arrow.up.right", "href" => board }),
                 with("复制上报 Key", object! { "symbol" => "doc.on.doc", "action" => action(&["copy-hub-key"]) }),
                 with("断开自建 Hub", object! { "symbol" => "trash", "action" => action(&["clear-hub"]) }),
             ]);
@@ -1555,6 +1556,14 @@ mod tests {
         assert!(!swiftbar.contains("set-hub-live"));
         runtime.mac_app = true;
         assert!(runtime.devices_row().serialized().contains("set-hub-live"));
+        // One board link: the plain address until the Hub says it takes the key off it, then with the key.
+        assert!(swiftbar.contains("\"https://hub.example\""));
+        assert!(!swiftbar.contains("#admin="));
+        let pacing = object! { "schema" => 1, "mode" => "normal", "next" => 10, "hubVersion" => "6.0.48" };
+        runtime.write_json_cache(&runtime.cache_path("hub-pacing"), &Json::Object(pacing));
+        let shown = runtime.devices_row().serialized();
+        assert!(shown.contains("https://hub.example/#admin=fixture"));
+        assert_eq!(shown.matches("打开网页看板").count(), 1);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
