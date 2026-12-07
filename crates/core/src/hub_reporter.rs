@@ -85,6 +85,8 @@ impl Reporter {
             }
         }
         let mut average: Option<(f64, BTreeMap<String, f64>)> = None;
+        // The first beat answers from caches at once; the sessions are read from the next.
+        let first_beat = self.fast_first_beat && !swiftbar;
         if self.fast_first_beat && !swiftbar {
             self.fast_first_beat = false;
             let cached = runtime.read_cache(&runtime.range_cache_name(Some("today")));
@@ -130,10 +132,22 @@ impl Reporter {
                     );
                 }
             }
-            runtime.sessions_cached(Some(if swiftbar { 30.0 } else { interval }));
             if bundle_was_read {
                 self.last_read = Some(moment);
             }
+        }
+        // Whether this computer is at work comes from its sessions, read at the heartbeat's pace rather than with the
+        // usage every 30 s (60 s on battery): a turn begun showed on the Hub's homepage up to a minute late
+        // (HUB-READ-1). The usage figures keep their pace.
+        let sessions_pace = if swiftbar {
+            30.0
+        } else if interval > 0.0 {
+            (interval / 3.0).max(10.0)
+        } else {
+            0.0
+        };
+        if !first_beat {
+            runtime.sessions_cached(Some(sessions_pace));
         }
         let mut rates = self.window.snapshot(moment);
         // A SwiftBar run comes minutes after the last: what it says is the average since then, not a moment's step.
