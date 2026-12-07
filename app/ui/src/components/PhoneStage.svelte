@@ -280,8 +280,8 @@
   /** Over the page: where a tap's stars and the light on a curve are drawn (StageDrift), over the panes. */
   let tapLayer: HTMLCanvasElement | undefined = $state();
   const sketch = $derived(style.current === 'sketch');
-  const activeTheme = $derived<'dark' | 'light' | 'sketch'>(
-    stageLook.theme !== 'auto' ? stageLook.theme : sketch ? 'sketch' : panel.dark ? 'dark' : 'light',
+  const activeTheme = $derived<'dark' | 'light' | 'sketch' | 'sketch-dark'>(
+    stageLook.theme !== 'auto' ? stageLook.theme : sketch ? (panel.dark ? 'sketch-dark' : 'sketch') : panel.dark ? 'dark' : 'light',
   );
   let lookOpen = $state(false);
   let lookWrap: HTMLDivElement | undefined = $state();
@@ -853,8 +853,8 @@
                     <div class="look-head">
                       <span class="look-label">{t('主题')}</span>
                     </div>
-                    <div class="look-choices">
-                      {#each [['dark', '深色'], ['light', '浅色'], ['sketch', '手绘']] as const as [key, label] (key)}
+                    <div class="look-choices theme-choices">
+                      {#each [['dark', '深色'], ['light', '浅色'], ['sketch', '手绘'], ['sketch-dark', '黑板']] as const as [key, label] (key)}
                         <button type="button" class="look-choice" role="radio"
                           aria-checked={activeTheme === key}
                           onclick={() => setStageTheme(key)}>{t(label)}</button>
@@ -989,13 +989,14 @@
                       <span class="look-label">{t('主题')}</span>
                       {#if !sections}
                         <button type="button" class="look-auto" role="radio" aria-checked={stageLook.theme === 'auto'}
-                          onclick={() => setStageTheme('auto')}>{t('跟随设备')}</button>
+                          onclick={() => setStageTheme('auto')}>{t('跟随电脑')}</button>
                       {/if}
                     </div>
-                    <div class="look-choices">
-                      {#each [['dark', '深色'], ['light', '浅色'], ['sketch', '手绘']] as const as [key, label] (key)}
+                    <div class="look-choices theme-choices">
+                      {#each [['dark', '深色'], ['light', '浅色'], ['sketch', '手绘'], ['sketch-dark', '黑板']] as const as [key, label] (key)}
                         <button type="button" class="look-choice" role="radio"
                           aria-checked={sections ? activeTheme === key : stageLook.theme === key}
+                          class:following={!sections && stageLook.theme === 'auto' && activeTheme === key}
                           onclick={() => setStageTheme(key)}>{t(label)}</button>
                       {/each}
                     </div>
@@ -1030,12 +1031,13 @@
                       <div class="look-head">
                         <span class="look-label">语言 · Language</span>
                         <button type="button" class="look-auto" role="radio" aria-checked={stageLook.language === 'auto'}
-                          onclick={() => setStageLanguage('auto')}>{t('跟随设备')}</button>
+                          onclick={() => setStageLanguage('auto')}>{t('跟随电脑')}</button>
                       </div>
                       <div class="look-choices lang-choices">
                         {#each Object.entries(NAMES) as [key, name] (key)}
                           <button type="button" class="look-choice" role="radio"
                             aria-checked={stageLook.language === key}
+                            class:following={stageLook.language === 'auto' && language.current === key}
                             onclick={() => setStageLanguage(key as Language)}>{name}</button>
                         {/each}
                       </div>
@@ -1976,6 +1978,11 @@
     white-space: nowrap;
     transition: background-color 0.2s, color 0.2s;
   }
+  /* The web page's theme: four, the blackboard (手绘 in the dark) among them (UX-18). */
+  .theme-choices { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .theme-choices .look-choice { padding: 0 4px; }
+  /* Following the computer: the look it gives, outlined, so it shows which is in effect (UX-18). */
+  .look-choice.following { box-shadow: inset 0 0 0 1px var(--line-strong, var(--line)); color: var(--ink); }
   .look-choice[aria-checked='true'] {
     background: var(--pill);
     box-shadow: 0 1px 6px var(--pill-glow);

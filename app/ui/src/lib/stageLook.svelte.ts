@@ -1,12 +1,13 @@
 // Shared web appearance preferences for PhoneStage (both LAN single-device view and Starmeter Hub):
 // - theme: 'auto' (follow computer snapshot on LAN, or default midnight dark on Hub) | 'dark' | 'light' | 'sketch'
+//   (dotted paper) | 'sketch-dark' (the blackboard, UX-18)
 // - drift: whether floating ambient particles (StageDrift) are shown
 // - language: 'auto' (follow computer `&l=` on LAN) | 'zh' | 'zh-Hant' | 'en'
 import { applyStageLanguage, computerLanguage, type Language } from './i18n.svelte';
 import { chooseStyle, initialLookStyle } from './style.svelte';
 import { panel } from './ui.svelte';
 
-export type StageThemeChoice = 'auto' | 'dark' | 'light' | 'sketch';
+export type StageThemeChoice = 'auto' | 'dark' | 'light' | 'sketch' | 'sketch-dark';
 export type StageLanguageChoice = 'auto' | Language;
 
 const THEME_KEY = 'starmeter.stage.theme';
@@ -16,7 +17,7 @@ const LANG_KEY = 'starmeter.stage.lang';
 function readTheme(): StageThemeChoice {
   try {
     const raw = localStorage.getItem(THEME_KEY);
-    if (raw === 'dark' || raw === 'light' || raw === 'sketch') return raw;
+    if (raw === 'dark' || raw === 'light' || raw === 'sketch' || raw === 'sketch-dark') return raw;
   } catch {}
   return 'auto';
 }
@@ -54,10 +55,11 @@ export function setStageTheme(next: StageThemeChoice) {
 }
 
 /** Apply an explicit web theme choice to panel.theme, document dataset and sketch style. */
-export function applyStageTheme(choice: 'dark' | 'light' | 'sketch') {
-  if (choice === 'sketch') {
-    panel.theme = 'light';
-    if (typeof document !== 'undefined') document.documentElement.dataset.theme = 'light';
+export function applyStageTheme(choice: 'dark' | 'light' | 'sketch' | 'sketch-dark') {
+  if (choice === 'sketch' || choice === 'sketch-dark') {
+    const theme = choice === 'sketch' ? 'light' : 'dark';
+    panel.theme = theme;
+    if (typeof document !== 'undefined') document.documentElement.dataset.theme = theme;
     chooseStyle('sketch');
   } else {
     panel.theme = choice;

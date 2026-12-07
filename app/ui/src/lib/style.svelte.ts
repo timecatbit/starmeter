@@ -23,7 +23,7 @@ function stored(): Style {
   try {
     // A theme explicitly picked in this browser's web appearance menu takes precedence on load (STAGE-LOOK-FIRST-1).
     const picked = typeof localStorage !== 'undefined' ? localStorage.getItem('starmeter.stage.theme') : null;
-    if (picked === 'sketch') return 'sketch';
+    if (picked === 'sketch' || picked === 'sketch-dark') return 'sketch';
     if (picked === 'dark' || picked === 'light') return 'standard';
   } catch {}
   // The computer's look as the phone server wrote it into the page (now), before the address's (at the scan).

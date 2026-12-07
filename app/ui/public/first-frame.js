@@ -16,11 +16,11 @@
     try { saved = localStorage.getItem('starmeter.stage.theme'); } catch (e) { saved = null; }
     var look = window.STARMETER_LOOK;
     var top, mid, bottom, theme;
-    if (saved === 'light' || saved === 'dark' || saved === 'sketch') {
-      var savedSketch = saved === 'sketch';
-      theme = savedSketch ? 'light' : saved;
+    if (saved === 'light' || saved === 'dark' || saved === 'sketch' || saved === 'sketch-dark') {
+      var savedSketch = saved === 'sketch' || saved === 'sketch-dark';
+      theme = saved === 'sketch' ? 'light' : saved === 'sketch-dark' ? 'dark' : saved;
       var savedDark = theme === 'dark';
-      var savedPaper = '#fdfaf4';
+      var savedPaper = savedDark ? '#1f2924' : '#fdfaf4';
       if (savedSketch) {
         top = savedPaper; mid = savedPaper; bottom = savedPaper;
         root.dataset.style = 'sketch';

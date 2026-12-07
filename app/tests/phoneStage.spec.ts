@@ -2405,7 +2405,7 @@ test('STAGE-LOOK-FIRST-1 & STAGE-LOOK-AUTO-1: first-frame honors saved light/dar
 
   // 3. Click 跟随设备: immediately restores computer's dark standard theme, then follows computer switching to light on reload.
   await page.locator('.look-btn').click();
-  await page.locator('.look-menu').getByRole('radiogroup', { name: '主题' }).getByRole('radio', { name: '跟随设备' }).click();
+  await page.locator('.look-menu').getByRole('radiogroup', { name: '主题' }).getByRole('radio', { name: '跟随电脑' }).click();
   await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
   await expect(page.locator('.stage')).not.toHaveClass(/\blight\b/);
   computerTheme = 'light';
@@ -2470,7 +2470,7 @@ test('STAGE-LOOK-LEGACY-1: legacy snapshot omitting style preserves #s=sketch an
   await page.locator('.look-menu').getByRole('radio', { name: '手绘' }).click();
   await expect(page.locator('.stage')).toHaveClass(/\bsketch\b/);
   // Popover stays open after selecting a theme, so click 跟随设备 directly.
-  await page.locator('.look-menu').getByRole('radiogroup', { name: '主题' }).getByRole('radio', { name: '跟随设备' }).click();
+  await page.locator('.look-menu').getByRole('radiogroup', { name: '主题' }).getByRole('radio', { name: '跟随电脑' }).click();
   await expect(page.locator('.stage')).not.toHaveClass(/\bsketch\b/);
   await expect(page.locator('.stage')).not.toHaveClass(/\blight\b/);
 });

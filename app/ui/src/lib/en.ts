@@ -87,7 +87,7 @@ export const phrases: Record<string, string> = {
   '正在连线…': 'Connecting…',
   '上线': 'Online',
   '全部设备': 'All devices',
-  '单机': 'Local', '合并 {n} 台': '{n} combined', 另一台设备: 'Another device',
+  '单机': 'Local', 黑板: 'Blackboard', 跟随电脑: 'Follow computer', '合并 {n} 台': '{n} combined', 另一台设备: 'Another device',
   'SwiftBar 版随插件刷新上报，约几分钟一次，不支持在 Hub 上实时查看': 'The SwiftBar version reports when the plugin refreshes, every few minutes, without a live view on the Hub',
   '地址填 Hub 的网址；上报 Key 在 Hub 首次启动的日志里（切去复制时面板不会关闭）': 'The Hub\'s address, and its agent key from the log of the Hub\'s first start (the panel stays open while you copy)',
   '填 WebDAV 目录的地址和它的应用密码；里面会建一个 starmeter-devices/（切去复制时面板不会关闭）': 'A WebDAV folder\'s address and its app password; a starmeter-devices/ is made in it (the panel stays open while you copy)',
