@@ -48,6 +48,9 @@
   // The same localized rows that Settings and both desktop hosts use. Links and actions come from the engine.
   const hub = $derived(snapshot?.moduleOptions?.find((row) => source(row).label === 'Hub')
     ?.children.find((row) => row.children.some((item) => item.action?.[0] === 'configure-hub')));
+  // The other ways of merging computers that are on (同步文件夹, WebDAV), said on 网络访问 › 多设备 too (UX-12).
+  const merging = $derived(snapshot?.moduleOptions?.find((row) => source(row).label === 'Hub')
+    ?.children.filter((row) => row.statusLight && row.children.some((item) => ['clear-sync-folder', 'clear-webdav'].includes(item.action?.[0] ?? ''))) ?? []);
   let info = $state<ShellInfo>({ platform: 'browser', mode: 'browser', version: '', maxHeight: 900, modules: false });
 
   // MARK: Where the panel is
@@ -1021,7 +1024,7 @@
     <!-- On a phone the pages keep the panel's width in the middle of the screen; 网页版 has all of it. -->
     <div class="view" class:centred={onPhone && !stageShown} style:--page-width={onPhone ? `${panelWidth}px` : null} in:pageIn={{ dir }} out:pageOut={{ dir }}>
       {#if phoneOpen}
-        <PhonePage {hub} busy={busyNow} onentry={open} onleave={leavePage} onback={back} onheight={(h) => (wanted.phone = h)} />
+        <PhonePage {hub} {merging} busy={busyNow} onentry={open} onleave={leavePage} onback={back} onheight={(h) => (wanted.phone = h)} />
       {:else if sharing && snapshot?.dashboard}
         <SharePage dashboard={snapshot.dashboard} project={snapshot.project ?? { name: 'Starmeter', url: PROJECT_URL }}
           {rangeOptions} onrange={perform} onback={back} onheight={(h) => (wanted.share = h)} />
@@ -1079,7 +1082,7 @@
 {#snippet dashboardView()}
   {#if shown && snapshot}
     <Dashboard data={shown} {rangeOptions} reading={waiting} onprefetch={prefetchRanges} {updateMark} {updateSaid} onupdates={openUpdates} {reveal} {glows} {summaryGlow} live={pinned || leaving !== null ? feed : null} {leaving} onleft={() => { if (pinned) return; leaving = null; feed = null; }} {liveStamp} {pinned}
-      {pinInterval} onrange={perform} ondevice={(scope) => perform(['set-device-scope', scope])} deviceScope={pickedDevice ?? shown.deviceScope ?? null} onshare={openShare} onphone={openPhone} phoneOn={!!phone.view || hub?.statusLight === 'ok'}
+      {pinInterval} onrange={perform} ondevice={(scope) => perform(['set-device-scope', scope])} deviceScope={pickedDevice ?? shown.deviceScope ?? null} onshare={openShare} onphone={openPhone} phoneOn={!!phone.view || hub?.statusLight === 'ok' ? true : hub?.statusLight ? 'issue' : false}
       onpin={() => { panel.hint = null; setPinned(!pinned); if (pinned) perform(['refresh-live']); }} onsettings={openSettings}
       onopentool={openTool} grouping={pickedGroup} {regrouping} ongroup={(key) => perform(['set-group', key])} {sessions} {view} onview={chooseView} busy={busyNow}
       onsize={(h) => (dashboardHeight = h)} onfloor={(h) => (floorHeight = h)} ontoggle={(id, expanded) => perform(['set-expanded', id, expanded ? 'true' : 'false'])}

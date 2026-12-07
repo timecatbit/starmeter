@@ -37,7 +37,7 @@
     liveStamp: string | null; pinned: boolean; pinInterval: number;
     onrange: (action: string[]) => void; ondevice?: (scope: string) => void; deviceScope?: string | null; onshare: () => void; onpin: () => void;
     /** 在手机上看, beside 分享用量图; `phoneOn`: a way of it on, a green dot on its icon. */
-    onphone?: () => void; phoneOn?: boolean;
+    onphone?: () => void; phoneOn?: boolean | 'issue';
     onsettings: () => void; ongroup: (key: string) => void; ontoggle: (id: string, expanded: boolean) => void;
     /** On a phone (在手机上看): no pin, settings or 在手机上看, the share and the range alone in the header. */
     readonly?: boolean;
@@ -314,7 +314,7 @@
       <span class="slot" style:left="{firstButton - SLOT}px">
         <HintButton icon="network" system width={SLOT} hint={t('网络访问')} label={t('网络访问')} onclick={() => onphone?.()} />
         <!-- On (同一个网络 or the public link): a green dot at its corner, as a module set up has after its name. -->
-        {#if phoneOn}<span class="phone-on" aria-hidden="true"></span>{/if}
+        {#if phoneOn}<span class="phone-on" class:issue={phoneOn === 'issue'} aria-hidden="true"></span>{/if}
       </span>
       {/if}
       <span class="slot" style:left="{firstButton}px">
@@ -468,6 +468,8 @@
     position: absolute; right: 6px; top: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--green);
     box-shadow: 0 0 0 1.5px var(--solid); pointer-events: none;
   }
+  /* The Hub connected but failing (a heartbeat or a sync): orange, not gone (UX-12). */
+  .phone-on.issue { background: var(--orange); }
   .picker {
     top: 6px;
     height: 28px;

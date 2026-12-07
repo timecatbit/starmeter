@@ -29,14 +29,15 @@
   import QrCode from './QrCode.svelte';
   import Scroller from './Scroller.svelte';
 
-  let { hub, busy: hubBusy, onentry, onleave, onback, onheight }: {
-    hub?: Entry; busy: string[] | null; onentry: (entry: Entry) => void; onleave: () => void; onback: () => void; onheight: (height: number) => void;
+  let { hub, merging = [], busy: hubBusy, onentry, onleave, onback, onheight }: {
+    hub?: Entry; merging?: Entry[]; busy: string[] | null; onentry: (entry: Entry) => void; onleave: () => void; onback: () => void; onheight: (height: number) => void;
   } = $props();
   const scopes = ['single', 'multi'] as const;
   function chooseScope(next: typeof scopes[number]) {
     if (next === phone.scope) return;
     onleave();
     phone.scope = next;
+    phone.scopeChosen = true;
   }
   let hubOpen = $state(new Set<string>());
   const hubActions = $derived.by(() => {
@@ -154,6 +155,13 @@
     && (localOn || vpnOn || !!outside || opening));
   /** Which ways are on, a green dot after each one's name. */
   const on = $derived({ local: localOn, public: !!outside || opening || vpnOn });
+  /** A dot after each kind that is on: 单设备 while one of its ways is, 多设备 while the Hub is connected, orange when it
+   *  is failing; the homepage's dot said one of them was on without saying which (UX-12). */
+  const scopeLight = $derived({
+    single: on.local || on.public ? 'ok' : null,
+    multi: hub?.statusLight === 'ok' ? 'ok' : hub?.statusLight || merging.length ? (merging.some((row) => row.statusLight !== 'ok') || hub?.statusLight ? 'issue' : 'ok') : null,
+  } as Record<typeof scopes[number], 'ok' | 'issue' | null>);
+  const liveRow = $derived(hub?.children.find((row) => row.action?.[0] === 'set-hub-live'));
 
   /** Each way's steps belong to its own round, so what one answers late can't undo a later step of the same way: a
    *  start after a 停止, a link closed while it was made. Every step also moves `epoch`, so the status asked every ten
@@ -335,7 +343,10 @@
     // Nothing starts by opening the page: each way as it was left, off until its 开始. What is set for 自有域名, unless
     // a 开始 or 停止 of it came first (its answer is newer).
     page = ++opened;
-    void pollStatus();
+    void pollStatus().then(() => {
+      // Only the Hub (or another way of merging) on: open where it is, on 多设备 (UX-12).
+      if (!phone.scopeChosen && phone.scope === 'single' && !on.local && !on.public && (hub?.statusLight || merging.length)) phone.scope = 'multi';
+    });
     if (phone.reach === 'public') void checkTunnel();
     // Asked after while the page is open: a public link whose cloudflared has ended is taken down, and said so.
     tick = setInterval(() => void pollStatus(), 10_000);
@@ -705,7 +716,7 @@
       onkeydown={(event) => arrows(event, scopes, phone.scope, chooseScope)}>
       {#each scopes as scope (scope)}
         <button class="scope" role="radio" aria-checked={phone.scope === scope} tabindex={phone.scope === scope ? 0 : -1}
-          onclick={() => chooseScope(scope)}>{t(scope === 'single' ? '单设备' : '多设备')}</button>
+          onclick={() => chooseScope(scope)}>{t(scope === 'single' ? '单设备' : '多设备')}{#if scopeLight[scope]}<span class="on scope-on" class:issue={scopeLight[scope] === 'issue'} aria-hidden="true"></span>{/if}</button>
       {/each}
     </div>
   </header>
@@ -713,13 +724,23 @@
     <Scroller onswipeback={onback}>
       <div class="content" bind:this={body}>
         {#if phone.scope === 'multi'}
+          {#if merging.length}
+            <!-- Computers merged another way, through a folder or WebDAV: the Hub isn't the only way (UX-12). -->
+            <section class="merging" aria-label={t('合并方式')}>
+              {#each merging as row (row.label)}
+                <p class="merge-row"><span class="merge-dot" class:issue={row.statusLight !== 'ok'} aria-hidden="true"></span>{t(row.label)}{#if row.value}<span class="merge-value">{t(row.value)}</span>{/if}</p>
+              {/each}
+            </section>
+          {/if}
           <section class="hub" aria-label="Starmeter Hub">
             <div class="hub-heading">
               <Icon name="server.rack" size={18} /><h3>Starmeter Hub</h3>
               {#if hub?.value}<span class="hub-state" class:connected={hub.statusLight === 'ok'} class:issue={!!hub.statusLight && hub.statusLight !== 'ok'}>{hub.value}</span>{/if}
             </div>
             {#if address}
-              <p class="hub-meta"><span class="hub-address">{address.label}</span>{#if syncStatus}<span>{syncStatus}</span>{/if}</p>
+              <p class="hub-meta"><span class="hub-address">{address.label}</span>{#if syncStatus}<span>{syncStatus}</span>{/if}{#if liveRow}<span>{t(liveRow.checked ? '允许实时查看' : '已关闭实时查看')}</span>{/if}</p>
+            {:else if merging.length}
+              <p>{t('这些电脑已经合并；再连到同一个 Hub，还能在网页看板查看各设备。')}</p>
             {:else}
               <p>{t(hub ? '将设备连接到同一个 Hub，即可在网页看板查看各设备的用量。' : '请更新 Starmeter 以连接多设备看板。')}</p>
             {/if}
@@ -930,6 +951,12 @@
   .choice { --press-scale: 0.96; position: relative; flex: 1; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--secondary); border-radius: 6px; }
   .choice.chosen { color: var(--label); font-weight: 600; }
   .on { width: 6px; height: 6px; margin-left: 5px; border-radius: 50%; background: var(--green); flex: none; }
+  .scope .on { display: inline-block; vertical-align: 1px; margin-left: 4px; }
+  .on.issue, .merge-dot.issue { background: var(--orange); }
+  .merging { margin-bottom: 14px; }
+  .merge-row { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 13px; }
+  .merge-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex: none; }
+  .merge-value { margin-left: auto; color: var(--secondary); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .code { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 196px; }
   .stopped {
     width: 188px; height: 188px; box-sizing: border-box; border-radius: 30px; display: flex; flex-direction: column;
