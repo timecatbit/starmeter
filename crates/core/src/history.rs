@@ -792,9 +792,15 @@ fn sync_harness_index(
     cutoff: f64,
 ) -> Fallible<(f64, usize)> {
     let Ok(src) = Database::open(index_path, 2.0, Mode::ReadOnly) else { return Ok((since, 0)) };
-    let Ok(rows) =
-        src.rows("SELECT id, ts, data FROM events WHERE ts >= ? GROUP BY id ORDER BY ts ASC", &[Value::Real(since)])
-    else {
+    // A request kept in more than one copy (Antigravity's app and IDE stores) is the copy whose time is the most exact,
+    // as the homepage counts it (AGY-1): GROUP BY took whichever file came first, so a request could be dated at its
+    // conversation's start and take that copy's effort and project (UX-15).
+    let Ok(rows) = src.rows(
+        "SELECT id, ts, data FROM events WHERE rowid IN (SELECT r FROM (SELECT rowid AS r, ROW_NUMBER() OVER \
+         (PARTITION BY id ORDER BY COALESCE(json_extract(data,'$.timing'),0) DESC, rowid) AS n FROM events \
+         WHERE id IN (SELECT DISTINCT id FROM events WHERE ts >= ?)) WHERE n=1) ORDER BY ts ASC",
+        &[Value::Real(since)],
+    ) else {
         return Ok((since, 0));
     };
     let mut max_ts = since;
@@ -1934,6 +1940,40 @@ mod tests {
             Some("c1")
         );
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_request_in_two_copies_takes_the_most_exactly_timed_one() {
+        // Antigravity's app copy only knows when its conversation began; the IDE's knows the request (UX-15).
+        let root = temp_dir("hist-copies");
+        let state = root.join("state");
+        std::fs::create_dir_all(&root).unwrap();
+        let index = root.join("harness-gemini.sqlite3");
+        let now = 1_760_000_000.0;
+        {
+            let src = Database::open(&index, 5.0, Mode::ReadWrite).unwrap();
+            src.execute("CREATE TABLE events(id TEXT, file TEXT, ts REAL, data TEXT, PRIMARY KEY(id, file));").unwrap();
+            for (file, ts, timing) in [("app", now - 86_400.0, 1), ("ide", now - 3_600.0, 3)] {
+                src.run(
+                    "INSERT INTO events VALUES (?,?,?,?)",
+                    &[
+                        Value::Text("r1".into()),
+                        Value::Text(file.into()),
+                        Value::Real(ts),
+                        Value::Text(format!(
+                            r#"{{"model":"gemini-4-neon","input":100,"output":10,"timing":{timing}}}"#
+                        )),
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        let db = open_rw(&state).unwrap();
+        sync_harness_index(&db, &index, "gemini", 0.0, now - 30.0 * 86_400.0).unwrap();
+        let rows = db.rows("SELECT ts FROM requests UNION ALL SELECT ts FROM archived_requests", &[]).unwrap();
+        assert_eq!(rows.len(), 1, "one request");
+        assert_eq!(database::double(&rows[0][0]), Some(now - 3_600.0), "dated by the IDE's copy");
         let _ = std::fs::remove_dir_all(&root);
     }
 
