@@ -262,6 +262,12 @@ impl Engine {
                 let beat_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     reporter.beat(&runtime, 10, false, false)
                 }));
+                if let Ok(outcome) = &beat_result {
+                    hub_sync::record_beat(
+                        Path::new(&runtime.cache_dir),
+                        outcome.as_ref().map(|_| ()).map_err(String::as_str),
+                    );
+                }
                 Some(match beat_result {
                     Ok(Ok(reply)) => {
                         let force_sync = reply.send_usage || needs_initial_sync;

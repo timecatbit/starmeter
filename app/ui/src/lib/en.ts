@@ -570,6 +570,7 @@ export const rules: Rule[] = [
   [/^Hub 暂时没有返回数据（HTTP (\d+)），稍后会自动重试$/, (m) => `Hub sent nothing this time (HTTP ${m[1]}); trying again shortly`],
   [/^连接 Hub 失败（HTTP (\d+)）$/, (m) => `Failed to connect to Hub (HTTP ${m[1]})`],
   [/^上传用量到 Hub 失败（HTTP (\d+)）$/, (m) => `Failed to upload usage to Hub (HTTP ${m[1]})`],
+  [/^心跳上报失败（HTTP (\d+)）$/, (m) => `Hub heartbeat failed (HTTP ${m[1]})`],
   [/^从 Hub 删除本机记录失败（HTTP (\d+)）$/, (m) => `Failed to remove device from Hub (HTTP ${m[1]})`],
   [/^WebDAV (.+) 失败（HTTP (\d+)）$/, (m) => `WebDAV failed (HTTP ${m[2]})`],
   [/^(\d+) 分钟前同步$/, (m) => `Synced ${m[1]} min ago`],

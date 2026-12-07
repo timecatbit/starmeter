@@ -178,7 +178,7 @@ pub static WHOLE: [Rule; 4] = [
 ];
 
 /// One part of the engine's text.
-pub static RULES: [Rule; 104] = [
+pub static RULES: [Rule; 105] = [
     rule!(r"^已用 (\d+(?:\.\d+)?%)$", |m| format!("{} used", group(m, 1))),
     rule!(r"^已用 (\d+(?:\.\d+)?%) 截至 (.+)$", |m| format!("{} used as of {}", group(m, 1), group(m, 2))),
     rule!(r"^已用 (.+)$", |m| format!("Used: {}", translate(group(m, 1)))),
@@ -209,6 +209,7 @@ pub static RULES: [Rule; 104] = [
         "Failed to upload usage to Hub (HTTP {})",
         group(m, 1)
     )),
+    rule!(r"^心跳上报失败（HTTP (\d+)）$", |m| format!("Hub heartbeat failed (HTTP {})", group(m, 1))),
     rule!(r"^从 Hub 删除本机记录失败（HTTP (\d+)）$", |m| format!(
         "Failed to remove device from Hub (HTTP {})",
         group(m, 1)

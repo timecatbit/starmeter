@@ -1209,7 +1209,9 @@ impl Runtime {
         }
         if let Some(cfg) = &hub_cfg {
             let sync_state = crate::hub_sync::load_sync_state(Path::new(&self.cache_dir));
-            let last_err = sync_state.get("lastError").and_then(Json::as_str);
+            // A heartbeat failing since the last good one is the Hub's error too (UX-3).
+            let hub_err = crate::hub_sync::hub_error(Path::new(&self.cache_dir));
+            let last_err = hub_err.as_deref();
             let last_ok = sync_state.get("lastOkAt").and_then(Json::number);
             if last_err.is_some() {
                 any_error = true;

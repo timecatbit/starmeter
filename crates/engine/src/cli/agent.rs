@@ -167,10 +167,23 @@ fn cmd_status(runtime: &Runtime) -> i32 {
     println!("Device : {} ({})", runtime.device_name(), runtime.device_id());
     println!("Hub    : {}", cfg.base_url());
     println!("Pull   : {}", if cfg.pull { "enabled" } else { "push-only" });
-    if let Some(err) = sync.get("lastError").and_then(Json::as_str) {
-        println!("Status : error ({err})");
-    } else if let Some(ok_at) = sync.get("lastOkAt").and_then(Json::number) {
-        let ago = (starmeter_core::runtime::now() - ok_at).max(0.0) as i64;
+    // A failed heartbeat is the error to show, and an agent that stopped says so: the sync's state kept saying
+    // "ok (last synced …)" after the Hub went away or its Key changed (UX-3).
+    let now = starmeter_core::runtime::now();
+    let (beat_at, beat_err) = hub_sync::beat_state(cache);
+    let pace = pacing.get("next").and_then(Json::integer).unwrap_or(10).max(1) as f64;
+    // SwiftBar beats only when its plugin refreshes, minutes apart.
+    let quiet = if pace >= 60.0 { 420.0 } else { pace * 3.0 + 30.0 };
+    if let Some(err) = beat_err.or_else(|| sync.get("lastError").and_then(Json::as_str).map(str::to_string)) {
+        println!("Status : error ({})", super::english::translate(&err));
+        return 1;
+    }
+    if let Some(at) = beat_at.filter(|at| now - at > quiet) {
+        println!("Status : not running (last heartbeat {}s ago)", (now - at).max(0.0) as i64);
+        return 1;
+    }
+    if let Some(ok_at) = sync.get("lastOkAt").and_then(Json::number) {
+        let ago = (now - ok_at).max(0.0) as i64;
         println!("Status : ok (last synced {ago}s ago)");
     } else {
         println!("Status : never synced yet");
@@ -245,6 +258,12 @@ fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
             let beat_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 reporter.beat(runtime, heartbeat_secs, no_live, false)
             }));
+            if let Ok(outcome) = &beat_result {
+                hub_sync::record_beat(
+                    Path::new(&runtime.cache_dir),
+                    outcome.as_ref().map(|_| ()).map_err(String::as_str),
+                );
+            }
             let next = match beat_result {
                 Ok(Ok(reply)) => {
                     let force_sync = reply.send_usage || needs_initial_sync;

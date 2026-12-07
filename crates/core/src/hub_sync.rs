@@ -54,6 +54,64 @@ pub fn state_cache_path(cache_root: &Path) -> PathBuf {
     cache_root.join("hub-sync.json")
 }
 
+/// How the last heartbeat went, in a file of its own: the sync keeps its state in memory while it runs and would write
+/// over a heartbeat noted meanwhile.
+fn beat_path(cache_root: &Path) -> PathBuf {
+    cache_root.join("hub-beat.json")
+}
+
+/// Notes a heartbeat's outcome. A failed one was only printed (or dropped, on the desktop), and since usage goes up
+/// only after a good heartbeat the sync's state kept saying when it last went through: a Key changed on the Hub, or a
+/// Hub gone, read as 已连接 for as long (UX-3).
+pub fn record_beat(cache_root: &Path, outcome: Result<(), &str>) {
+    let mut state = std::fs::read(beat_path(cache_root))
+        .ok()
+        .and_then(|data| Json::parse(&data).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    let at = now();
+    match outcome {
+        Ok(()) => {
+            state.insert("lastBeatAt", at);
+            state.remove("beatError");
+        }
+        Err(err) => {
+            state.insert("beatError", err);
+            state.insert("beatErrorAt", at);
+        }
+    }
+    let _ = files::make_directory(cache_root, 0o700);
+    let _ = files::replace_atomically(
+        &beat_path(cache_root),
+        Json::Object(state).serialized().as_bytes(),
+        ".hub-beat-",
+        || Ok(()),
+    );
+}
+
+/// The last heartbeat's outcome: when it went through, and the error of one that failed since.
+pub fn beat_state(cache_root: &Path) -> (Option<f64>, Option<String>) {
+    let state = std::fs::read(beat_path(cache_root))
+        .ok()
+        .and_then(|data| Json::parse(&data).ok())
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    let ok_at = state.get("lastBeatAt").and_then(Json::number);
+    let failed = state
+        .get("beatError")
+        .and_then(Json::as_str)
+        .filter(|_| state.get("beatErrorAt").and_then(Json::number).unwrap_or(0.0) >= ok_at.unwrap_or(0.0))
+        .map(str::to_string);
+    (ok_at, failed)
+}
+
+/// What is wrong with the Hub now: a heartbeat that failed since the last good one, else the last sync's error.
+pub fn hub_error(cache_root: &Path) -> Option<String> {
+    beat_state(cache_root)
+        .1
+        .or_else(|| load_sync_state(cache_root).get("lastError").and_then(Json::as_str).map(str::to_string))
+}
+
 pub fn primary_lease_path(state_dir: &Path) -> PathBuf {
     state_dir.join("hub-primary-lease.json")
 }
@@ -164,6 +222,7 @@ pub fn clear_config(state_dir: &Path, cache_root: &Path) {
     let _ = std::fs::remove_dir_all(cache_dir(cache_root));
     let _ = std::fs::remove_file(state_cache_path(cache_root));
     let _ = std::fs::remove_file(cache_root.join("hub-pacing.json"));
+    let _ = std::fs::remove_file(beat_path(cache_root));
 }
 
 pub fn load_sync_state(cache_root: &Path) -> Object {
@@ -754,6 +813,22 @@ pub fn disconnect(runtime: &Runtime) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_heartbeat_is_the_hubs_error_until_one_goes_through() {
+        let cache = std::env::temp_dir().join(format!("starmeter-hub-beat-{}", crate::runtime::random_hex(8)));
+        std::fs::create_dir_all(&cache).unwrap();
+        let mut state = Object::new();
+        state.insert("lastOkAt", now());
+        save_sync_state(&cache, &state);
+        assert_eq!(hub_error(&cache), None, "the last sync went through");
+        record_beat(&cache, Err("心跳上报失败（HTTP 401）"));
+        assert_eq!(hub_error(&cache).as_deref(), Some("心跳上报失败（HTTP 401）"));
+        record_beat(&cache, Ok(()));
+        assert_eq!(hub_error(&cache), None);
+        assert!(beat_state(&cache).0.is_some());
+        let _ = std::fs::remove_dir_all(&cache);
+    }
 
     #[test]
     fn a_sync_a_few_seconds_short_of_a_minute_ago_is_due() {
