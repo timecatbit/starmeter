@@ -1346,6 +1346,13 @@ impl Runtime {
                 self.publish_device(true);
                 self.schedule_background_refresh();
             }
+            "copy-hub-key" => {
+                // To paste into the board's ⋯ on a phone, where 移除设备 asks for it (UX-10).
+                if let Some(cfg) = crate::hub_sync::load_config(Path::new(&self.state_dir)) {
+                    self.host.copy(&cfg.token);
+                    self.notify("已复制上报 Key", "");
+                }
+            }
             "set-hub-live" => {
                 let state = Path::new(&self.state_dir);
                 let enabled = extra.first().is_some_and(|v| v == "true");

@@ -1245,6 +1245,16 @@ impl Runtime {
                 with("修改 Hub 连接…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
                 with("立即同步 Hub", object! { "symbol" => "arrow.clockwise", "action" => action(&["sync-hub-now"]) }),
                 with("打开网页看板", object! { "symbol" => "arrow.up.right", "href" => cfg.base_url() }),
+                // The board's device management takes the upload key: here it is handed over (kept by the page for its
+                // tab only), or copied for the ⋯ on a phone, rather than looked for in the Hub's log (UX-10).
+                with(
+                    "在网页看板管理设备",
+                    object! {
+                        "symbol" => "slider.horizontal.3",
+                        "href" => format!("{}/#admin={}", cfg.base_url(), crate::runtime::quote(&cfg.token)),
+                    },
+                ),
+                with("复制上报 Key", object! { "symbol" => "doc.on.doc", "action" => action(&["copy-hub-key"]) }),
                 with("断开自建 Hub", object! { "symbol" => "trash", "action" => action(&["clear-hub"]) }),
             ]);
             children.push(with(

@@ -96,6 +96,8 @@ export const phrases: Record<string, string> = {
   '这个地址上没有找到 Hub（HTTP 404）：填 Hub 的网址本身；Hub 太旧时先更新它': 'No Hub at this address (HTTP 404): enter the Hub\'s own address; update the Hub if it is old',
   '连不上 Hub · 最后读到：{status}': 'Can\'t reach the Hub · last read: {status}',
   实时已暂停: 'Live paused', 点一下继续: 'tap to continue',
+  在网页看板管理设备: 'Manage devices on the web board', '复制上报 Key': 'Copy agent key', '已复制上报 Key': 'Agent key copied',
+  '上报 Key 在桌面 App：设置 → Hub → 复制上报 Key': 'The agent key is in the desktop app: Settings → Hub → Copy agent key',
   合并方式: 'Ways of merging', 允许实时查看: 'Live view allowed', 已关闭实时查看: 'Live view off',
   '这些电脑已经合并；再连到同一个 Hub，还能在网页看板查看各设备。': 'These computers are merged already; connect them to one Hub too to see each on its web board.',
   '当前输出': 'Live output',
