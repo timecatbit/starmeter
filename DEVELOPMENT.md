@@ -1574,3 +1574,315 @@ Hub 的链接里没有口令，加 manifest 没有网页版那种丢口令的问
 - 不新增依赖，不改 README 和官网。
 - 在仓库根目录跑 `cargo test --workspace` 和 `cargo clippy --workspace --all-targets -- -D warnings`；在 app 目录跑 `npm run check` 和 `npx playwright test`（全套）。全部通过。
 - 做完在各行填「待复审」、提交号和自测结果。
+
+## 第十四轮逻辑审查（2026-12-07，Codex）
+
+**审查对象**为主工作树 `24776a45`（标签 `v6.0.47`）以及当时尚未提交的多账号、Hub 合并和默认语言改动，含新文件 `crates/core/src/multi_account.rs`。下表中的多账号问题出自工作树。所有账号、密钥和读数均为隔离夹具。复测走真实读取、面板快照、Hub 报文生成和服务端合并函数，网页使用 WebKit。先处理可能串号、丢数据和发出个人信息的条目。
+
+| 编号 | 状态 | 复现、位置与验收条件 |
+| --- | --- | --- |
+| R14-01 | 待复审（工作树待提交） · 自测：`accounts.rs:345` 与 `lib/swiftbar_accounts.py:216` 补齐 MiniMax 命名 Key 凭据与 `options.region` 优先读取；`hub_sync.rs` 改为只要 `minimax_keys()` 非空即逐把生成 `key:` 指纹（单把命名 Key 跨设备同指纹、不再落到 `dev:`）；`actions.rs` 为 MiniMax 别名解析首个已配 Key；单测 `r14_identity_binding_redaction_stable_digest_and_local_snapshots` 验证单把命名 Key 输出 `key:` 指纹且与 `api_key_fingerprint` 一致 · P1 | **MiniMax 命名 Key 实际查询默认账号。** 面板保存单独的中国站 Key 后，后台把该 Key 和地区交给 `accounts::account`，但 MiniMax 分支只读取全局环境。无默认 Key 时实测返回「未配置 MiniMax 套餐密钥」。有默认 Key 时，其他命名 Key 也会使用默认凭据和地区。此外，两台设备仅配置同一把命名 Key，给定有效缓存后，Hub 得到两个不同的 `dev:` 指纹。见 `accounts.rs:345`、`background.rs:672`、`hub_sync.rs:666`。验收覆盖只有命名 Key、默认与命名各一把、两把位于不同地区、同一命名 Key 跨设备；分别断言出站账号和站点、面板读数、Hub 去重。 |
+| R14-02 | 待复审（工作树待提交） · 自测：`claude_subscription.rs` 新增隔离加载器 `claude_extra_dir_load`，默认本机模式仅读取该目录内快照、绝不回退主桌面 App 或共享 statusLine 快照（无样本返回「待同步」）；OAuth 模式按 `<cache_dir>/claude-dirs/<id>` 独立存放凭据状态与退避锁，账号间互不串号/串退避；`background.rs` 改调 `claude_extra_dir_load`；单测覆盖默认本机无样本返回「待同步」 · P1 | **Claude 的附加目录会显示主账号的用量。** 构造两个不同身份的配置目录，只给桌面 App 一份 83% 的快照。两个目录的指纹不同，但在默认本地读取模式下都返回本周 83%。附加加载器只更换 `CLAUDE_CONFIG_DIR`，读取器仍从同一个 App 或状态栏快照取数。见 `background.rs:698`、`claude_subscription.rs:910`。验收用 A、B 两个账号，只有 A 有样本时 B 显示待同步；随后 B 有自己的样本时显示自己的值。另测授权和退避的账号隔离。 |
+| R14-03 | 待复审（工作树待提交） · 自测：`runtime.rs::cached_fetch` 写入主订阅缓存时绑定采样期身份 `_accountFp`，`multi_account.rs` 记录 `active[service]` 所属指纹与原始 `sampleAt`；`hub_sync.rs` 与本地快照写入前经 `is_mismatched_subscription_cache` 校验，切换 A→B 后在 B 获得新样本前返回「待同步」、不把 A 的 83% 记给 B 且不写 B 快照；单测覆盖 A→B 未刷新隔离与后续 B 自身新样本写入 · P1 | **刚切换账号就可能把旧额度记到新账号。** 保持缓存为 A 的 83%，将当前配置身份换为 B，再生成 Hub 报文。实测 A 被标为历史 83%，B 也被记为当前 83%，并写入 B 的快照。见 `hub_sync.rs:699–750`。验收以采样时的身份绑定读数，覆盖 A→B→A、B 首次获取失败、两账号恰好同百分比；B 第一次成功读取以前不得获得 A 的数据。 |
+| R14-04 | 待复审（工作树待提交） · 自测：`hub_sync.rs` 加强 `redact_email_tokens`（清洗空格/括号内 `@` 令牌）、新增 `sanitize_hub_label` 覆盖主账号/代理/MiniMax/附加目录/历史快照别名，并在 `extract_hub_balances_and_subscriptions_with_runtime` 返回前对整份出站 JSON 递归 `scrub_outbound_json`；单测验证设置 `office@example.invalid` 后序列化报文不含该邮箱，正常别名「公司」保留 · P1 | **新账号字段绕过 Hub 已有的邮箱脱敏。** 通过正常别名接口给订阅设为 `office@example.invalid`，实测出站 `subscriptions[].accounts[].label` 原样包含整个邮箱。原有详情清洗发生在补入账号字段之前。见 `hub_sync.rs:500`、`:621`、`:701`、`:776`，以及 `multi_account.rs:46`。验收扫描序列化后的完整报文，覆盖主账号、附加目录名、历史账号及代理账号；「个人」「公司」正常显示，邮箱等敏感标签使用安全替代名。 |
+| R14-05 | 待复审（工作树待提交） · 自测：`multi_account.rs` 新增进程内 `Mutex` + 跨进程 `platform::lock("accounts.lock")` 的 `locked()` 包装 `set_alias`、`add_directory`、`rename_directory`、`remove_directory`、`record_snapshot` 全套读改写；单测 `concurrent_alias_and_snapshot_writes_never_drop_updates` 16 并发写入 16 个别名后磁盘完整保留 16/16 · P1 | **并发保存账号设置会静默丢数据。** 对 16 个不同指纹同时调用 `set_alias`，连续三轮每轮均有 16 次返回成功，重新读取每轮只剩 1 个别名。目录增删、改名和后台快照也会读后整份替换同一文件。见 `multi_account.rs:325`、`:345`、`:391`、`:469`。验收让两个独立进程交错修改别名、目录和快照，重启后所有成功返回的修改均在。 |
+| R14-06 | 待复审（工作树待提交） · 自测：`hub_sync.rs`、`api_rows.rs`、`module_rows.rs` 不再将导出时刻 `now()` 写入 `asOf`，统一仅使用缓存真实采样时刻（`updatedAt`/`capturedAt`/`_fetchedAt` > 0）；单测间隔 25ms 连续导出同一 83% 读数，序列化结果与摘要完全一致 · P2 | **未重新采样的订阅也会推动 Hub 重算。** 相同的 83% 和完全相同的输入隔 25ms 导出两次，只有生成时间变化也会产生不同的订阅内容。主账号用导出时刻写入 `asOf`，整个订阅随后参与 `usage_digest`，使 `sync_report` 走遍历全部范围的分支；重复上报的旧读数也会参与跨设备的新旧排序。见 `hub_sync.rs:750`、`:947`、`:987`。验收固定采样时间连续跑两次到期同步，摘要相同且不重复上传；旧样本晚到不能覆盖新样本；真实新读数照常触发更新。 |
+| R14-07 | 待复审（工作树待提交） · 自测：`crates/hub/src/store.rs` 将新旧格式设备分离跟踪（`legacy_entries`）：API 混合场景总额仅按结构化 Key 合计、旧版设备保留为按设备可查看的明细行（注明未并入合计），顶层 `updatedAt` 与 `reportedBy` 严格对应实际采用的主读数；订阅混合场景把旧版设备转为按设备条目与结构化账号并存且按确定顺序排序；单测正反两种上报顺序均验证通过 · P2 | **新旧客户端混用时，旧设备的读数消失，页面仍列它为来源。** 新设备样本时刻 100，余额 ¥55、订阅 20%；旧格式设备时刻 200，余额 ¥150、订阅 90%。实际合并只剩 ¥55、20%，两个服务时间都变成 200，来源都列两台。见 `crates/hub/src/store.rs:1528`、`:1631`、`:1790`、`:1838`。验收分别交换上报顺序，并测试新旧读数可能同账号或不同账号；无法归属的旧读数按设备可查看，总额避免盲加，读数时间和来源要对应实际采用的数据。 |
+| R14-08 | 待复审（工作树待提交） · 自测：`hub_sync.rs` 新增 `record_local_subscription_snapshots` 并在 `panel_snapshot.rs::panel_snapshot` 渲染时自动调用（独立 App 与 SwiftBar 均经过此路径，不依赖 Hub 配置），保留原采样时间戳与身份校验；单测验证无 Hub 时记录快照且切换后 `other_snapshots` 可见原读数与原采样时刻 · P2 | **只用本机面板时，切换前的账号没有历史快照。** 未连接 Hub，面板依次成功展示 A 的 42% 和 B 的 18%，每次生成完整面板后快照数都为 0，B 页面也看不到 A。持久化目前只发生在 Hub 导出路径。见 `module_rows.rs:1234`、`panel_snapshot.rs:1627`、`hub_sync.rs:726`。验收在不配 Hub 的独立 App 和 SwiftBar 路径切换账号、重启，A 的最后一次有效读数和原采样时间都可见。 |
+| R14-09 | 待复审（工作树待提交） · 自测：`panel_snapshot.rs::resource_cache_names` 同时匹配 `{source}@` 与 `{name}@`（覆盖 `claude_subscription@dir-*`），`actions.rs::retry-claude-usage` 同步使用 `resource_cache_names` 使主账号与全部附加目录一起刷新；单测验证返回 `["claude_subscription", "claude_subscription@dir-aabbccdd"]` 且不含无关服务 · P2 | **Claude 的「立即刷新」漏掉附加账号。** 将 `claude_subscription` 与 `claude_subscription@dir-aabbccdd` 作为实际加载器名称传给刷新目标解析，结果只有前者。额外项按资源名 `claude-subscription@` 匹配，加载器却用下划线。见 `panel_snapshot.rs:386`、`actions.rs:249`、`module_rows.rs:286`。验收在默认本地模式手动刷新一次，同时更新主账号和两个附加账号的缓存，且不刷新无关服务。 |
+| R14-10 | 待复审（工作树待提交） · 自测：`store.rs` 拆开输出 `"stale": acc.stale` 与 `"switched": acc.switched`；前端 `types.ts`、`StagePlans.svelte`、`StageDetailSheet.svelte` 仅在 `acc.switched === true` 时显示「已切换」标签；Rust 单测与 WebKit `hub.spec.ts` 均验证 `stale=true, switched=false` 不显示「已切换」、仅 `switched=true` 显示 · P2 | **暂时读不到额度被写成「已切换」。** 活跃账号一次刷新失败就可以带 `stale=true`。Hub 把 `stale` 和 `switched` 合成一个字段，前端据此显示「已切换」。独立 WebKit 复测中，在合成账号尚未切换时，主页和点击打开的详情都出现该标签。见 `store.rs:1876`、`StagePlans.svelte:174`、`StageDetailSheet.svelte:146`。验收分别渲染暂时离线、缓存过期、真正换出的账号，只有最后一种显示「已切换」，离线恢复遵循已有静默约定。 |
+| R14-11 | 待复审（工作树待提交） · 自测：`devices.rs::device_id` 在文件不存在时以进程内 `Mutex` + 跨进程 `platform::lock("device-id.lock")` 加锁并二次检查再生成；单测 `concurrent_first_launch_device_id_converges_to_one_id` 12 并发首次调用空目录全部返回同一 ID 并与磁盘一致 · P2 · 原有代码 | **首次启动时同一设备可能领到多个 ID。** 在空状态目录，让 12 个调用同时首次执行 `device_id()`，三次分别得到 8、12、9 个不同返回值，最终磁盘只能保留一个。会影响首轮上报和设备级指纹。见 `devices.rs:300`。验收 App/CLI 同时首次启动，各调用返回相同 ID，和重启后读到的 ID 一致。 |
+| R14-12 | 待复审（工作树待提交） · 自测：`multi_account.rs` 新增大小写敏感的 `hash_fingerprint_exact` 用于 `api_key_fingerprint` 原始密钥哈希，保留 `team:`/`org:` 按组织归并；单测 `api_key_fingerprint_is_case_sensitive_while_team_org_deduplicate` 验证 `Example-Aa` 与 `Example-aA` 指纹不同、Grok Team/Qoder Org 仍正确归并 · P2 | **只差大小写的 API Key 会被当成同一把。** 两个区分大小写的合成字符串 `Example-Aa` 与 `Example-aA` 得到完全相同的 Key 指纹，Hub 按此指纹合并余额。见 `multi_account.rs:64`、`:71`、`store.rs:1467`。验收区分原始密钥字节；同一把 Key 跨设备仍去重，Grok Team 和 Qoder Org 的按账号归并分别测。 |
+| R14-13 | 待复审（工作树待提交） · 自测：`desktop.rs` 移除顶层无条件 `OnceLock` 导入，仅在 `#[cfg(target_os = "macos")] fn os_language()` 内使用 `std::sync::OnceLock`；`cargo clippy --workspace --all-targets --locked -- -D warnings` 0 警告（推送后由 Windows/Ubuntu CI runner 复验） · P2 · 构建门禁 | **仅在 macOS 使用的导入会让 Windows/Linux 严格检查失败。** `desktop.rs:9` 无条件导入 `OnceLock`，唯一使用点在 macOS 条件块 `:258`。Windows 目标按相同导入和条件编译最小样例，`-D warnings` 实测报 `unused import: OnceLock`。CI 两个平台都运行 `scripts/check.py --rust-only`，其中包含严格 Clippy。验收用 Windows 和 Ubuntu runner 跑工作区 Clippy。 |
+| R14-14 | 待复审（工作树待提交） · 自测：`multi_account.rs` 抽取共享 `opencodex_account_fingerprint`；`panel_snapshot.rs`、`actions.rs` 与 `lib/swiftbar_plugin.py` 在 `chatgpt_source() == "proxy"` 时将别名操作指向实际展示的 OpenCodex 账号指纹，隐藏「添加账号目录…」并对已有本机目录注明仅关闭 OpenCodex 时生效；`EngineRunParityTests` + `PanelParityTests` 38/38 全通过 · P2 | **使用 OpenCodex 账户时，ChatGPT 设置仍让用户修改当前数据源用不到的选项。** 开启代理来源，正常生成的设置同时提供「账号别名」和「添加账号目录」。实测添加目录后加载器里没有此目录；把当前别名写为测试名后，Hub 仍发出代理的原名。设置修改使用本机登录指纹，代理报文根据 OpenCodex 账号 ID 找别名。见 `panel_snapshot.rs:463`、`:491`、`actions.rs:1351`、`background.rs:686`、`hub_sync.rs:599`。验收切换两种来源；本机目录的生效范围要看得见，为当前代理账号改名须指向实际展示的账号。 |
+| R14-15 | 待复审（工作树待提交） · 自测：`app/tests/textFits.ts` 在 `seenOf` 中增加横向相交判断（`b.right <= rect.left + E || b.left >= rect.right - E` 跳过），使仅左栏 sticky 不误报右栏卡片，跨栏顶栏仍拦截真实遮挡；`hub.spec.ts` 新增仅左栏 sticky 与整行 sticky 对照用例，并重跑 `textFits.spec.ts` 全部 5 组尺寸（320/393/横屏/1280/1440）10/10 全通过 · P2 · 测试门禁 | **桌面双栏布局出现裁切误报。** 原版 WebKit 多语言布局矩阵在 1440×900、1280×720 失败。`app/tests/textFits.ts:72` 的 `seenOf` 把滚动容器内所有 sticky 元素视为横跨整行；`PhoneStage.svelte:1465` 的吸顶图表只占左栏。1280×720、手绘、工作状态，工具/模型/项目三个分组用原检测器报 16/23/24 项，在测试副本内加横向相交条件后均为 0，再跑原检测器又回到 16/23/24。1440×900 实际滚动后，「查看更多 10 个模型」在 y=433–467，中心命中按钮，点击成功。验收保留跨栏顶栏的真实遮挡检查，加入仅左栏 sticky 与整行 sticky 两个对照用例，并重跑两种桌面尺寸。 |
+
+**测试范围与边界**
+
+- R14-15 对照结果：原版两个桌面矩阵在 4 worker 全套及单 worker 单独复跑时均失败。仅在临时测试副本让遮挡检测考虑横向相交后，1440 和 1280 的完整矩阵均通过，覆盖简中、繁中、英文，标准与手绘主题，工作与空闲状态及各统计分组。产品页面在对照中使用同一份代码。
+
+- 在干净的临时副本编译引擎、Hub 和 probe，运行 CLI 安装入口冒烟、Rust 全工作区、Python 参考实现与对照测试，以及 Svelte 类型检查、生产构建和 WebKit 完整套件。覆盖了采集与计价、范围与历史、网关去重、订阅提醒、面板操作、单设备网页、分享、Hub 实时与多设备合并。现有 Hub 夏令时、跨午夜与重启后恢复用例通过。
+- macOS arm64 上 Rust 292 项通过、3 项按套件定义忽略。Python 638 项中 635 项通过、3 项跳过（真实 Claude 记录与两项需要 Python zstd 的测试）。CLI 冒烟、Rust fmt、macOS 工作区严格 Clippy、前端生产构建通过，Svelte 检查 0 错误、0 警告。未执行真实自更新、外网隧道、生产 Hub 或用户账号请求。
+- WebKit 原版 298 项中 296 项通过，两项桌面布局扫描失败，详情见 R14-15。页面验证使用本地服务器和合成读数。Windows 全量交叉构建在 SQLite C 依赖缺少目标平台的 `stdlib.h` 处中止；R14-13 单独用 Windows 目标准确复现了导入警告。Windows/Linux 原生安装交互和 macOS 正式安装包升级未在本轮执行。
+
+## Hub 网页使用体验交接（2026-12-07，Codex → Claude）
+
+线上 WebKit 实看了 1440×900 桌面和 390×844 手机。当天 Hub 只有 1 台设备。「今天」切到「近 7 天」、按模型查看、打开订阅、进入设备详情并返回、实时连线都能操作；两种尺寸返回后都保留了「近 7 天」。主要困惑是同一区域放了三种时效的数据，单台设备时又多次重复总数。以下多设备情形用测试数据验收。本节的「单设备」指 Hub 登记了 1 台设备，独立的单机网页是另一入口。
+
+| 编号 | 状态 | Claude 实施项 |
+| --- | --- | --- |
+| HUB-UX-01 | 复审通过 | 顶栏与返回入口统一为「总览 / 实时」；总览及设备详情的统计双栏统一为左栏趋势 + 工具占比（单工具也沿用同一结构），右栏「用量明细」标题紧贴「工具 / 模型」分组控件，底部新增「最新状态」标题区隔订阅与 API（`HubPage.svelte`、`PhoneStage.svelte`、`StagePlans.svelte`、`en.ts`）。 |
+| HUB-UX-02 | 事件滚出、缓存首包、六台错峰均已复测通过；七项剩余边界见本轮集中验收 | 按 Hub 登记设备总数决定布局：0 台总览空状态留空、实时页写「暂无设备上报」且无曲线；1 台总览设备行去掉重复时段列、实时曲线单图例直接写设备名；2+ 台桌面按「此刻 / {range}用量」分组表头并固定「今天每小时」，手机双行紧凑卡保障长设备名不挤掉状态/速度/金额/箭头，实时按每台设备独立判断累计采样可用性（未采样或仅含速率心跳显示 `—`，测得零速才显示 `0`）（`HubDevices.svelte`、`HubDeviceRow.svelte`、`HubLive.svelte`、`StageLiveChart.svelte`、`liveCurve.ts`、`hubStatus.svelte.ts`）。 |
+| HUB-UX-03 | 通过，含刷新详情后返回 | 设备详情在桌面与手机均改为紧凑全宽身份顶栏 → 全宽「此刻」速率与曲线 → 时段用量与范围选择 → 趋势/占比/用量明细 → 独立「最近动态」（默认 2 条，「查看全部动态 / 收起」就地展开收起）→「最新状态」订阅与 API；详情与总览拆分独立筛选状态，首次继承入口筛选，详情内修改不覆盖总览（`HubDeviceHeader.svelte`、`HubDeviceNow.svelte`、`HubPage.svelte`、`PhoneStage.svelte`）。 |
+| HUB-UX-04 | 通过，含独立来源离线、共享账户确认来源及轮询期间手动滚动 | 总览汇总下方新增轻量可点击 `.exhausted-bar`：严格按原始值 `>= 100` / `>= 1`（有 `gauges` 时不回退到取整摘要文本）且新鲜（≤ 10 分钟）且至少存在一个在线上报设备（多账户按各账户 `reportedBy` 独立判断）才触发提示；1 项单行截断直达详情，多项在窄屏收起为单行「N 项订阅额度已用完」点击展开可选列表；离线/过期/旧缓存保持静默（`HubPage.svelte`、`PhoneStage.svelte`、`StagePlans.svelte`、`en.ts`）。 |
+
+### 三页怎么排
+
+| 页面 | 桌面 | 手机 |
+| --- | --- | --- |
+| 总览（原「设备」页） | 顶栏「总览 / 实时」。首行左侧显示所选时段和 API 估算金额，右侧对齐 Token、请求数、缓存命中，下方是时间选择。接着放全宽设备列表，再放统计双栏：左栏趋势及工具占比，右栏「用量明细」标题旁放「工具 / 模型」和相应列表。底部为「最新状态」中的订阅及 API。 | 从上到下为时段与金额、时间选择、三项指标、设备列表、趋势、工具占比、用量明细、最新状态。时间选项可横向滑动，当前选项可见。「工具 / 模型」紧贴明细标题。卡片再多也沿这一顺序自然向下读。 |
+| 设备详情 | 顶部是设备名、在线状态、当前工具与会话数，系统和上次同步时间放次行。下方让「此刻」速率与曲线优先占宽，接着是该设备的时段用量、趋势和明细，再展示最近动态与该设备的订阅/API。用量与明细沿用总览的控件位置。 | 设备身份与当前任务 → 此刻速率和曲线 → 用量和时间选择 → 趋势与明细 → 最近动态 → 订阅/API。最近动态默认两条，点「查看全部动态」就地展开，再次可收起。桌面也使用相同折叠规则。 |
+| 实时 | 保留「全部设备实时输出 → 设备列表 → 动态」。图头显示当前总速度、单位和采样状态；设备行只放此刻的状态、工具、会话数和输出速度。 | 同样顺序，曲线占一行，下面每台设备一行；名称和状态靠左，速度靠右。连线中、设备不支持实时、离线分别用现有状态文案；首次读数未知显示「—」，测得零速才显示 0。 |
+
+### 总览和实时各显示几台
+
+以 Hub 登记的设备总数决定布局。三台中只有一台在线时仍用多设备布局，设备上下线时表格和列宽保持稳定。
+
+| Hub 设备数 | 总览的设备区 | 实时图和设备详情 |
+| --- | --- | --- |
+| 0 台 | 沿用接入设备的空状态，采样前金额、额度留空。 | 实时页说明尚无设备上报；有数据后再出现曲线。 |
+| 1 台 | 顶部已经给出整台设备的时段金额、Token 和请求数。设备行只保留名称、在线/工作状态、当前工具、会话数和当前速度，整行可进入详情。手机优先给名称、工具和速度留空间，系统和芯片信息在详情可见。 | 实时页总量与设备速率重合，只画一条线，图例写设备名。进入设备详情后可以显示总速与各工具的贡献。 |
+| 2 台及以上 | 桌面每台一条横行。左侧是名称、状态、工具、会话数和当前速度；右侧是所选时段的 API 估算金额、Token、请求数。若保留迷你图，表头明确写「今天每小时」。手机每台一张紧凑横卡：首行名称、状态与当前速度；下行显示带时段标签的金额和 Token。请求数可进详情看。长设备名不能挤掉状态、金额或入口。 | 全局图保留总量线及可辨识的设备分项，总量放在图例首位，颜色与设备对应。列表沿用已有的折叠与展开机制；点任一行进入该设备，返回原列表保留筛选、展开状态和滚动位置。 |
+
+### 哪些控件影响哪些数据
+
+- 时间选择只影响金额、Token、请求数、缓存命中、时段趋势、占比和用量明细。设备区用「此刻」和「近 7 天用量」这类组名区分两种数据。切换时，组名和相应数字一起更新。实时速率、在线状态和订阅/API 仍按各自的采样时间显示。
+- 「工具 / 模型」只切换用量明细。左侧圆环始终叫「工具占比」，仍按 Token 计算；保留模型明细及更多条目的展开入口。只有一个工具时也沿用同一结构。
+- 「最新状态」用服务自己的周期和更新时间。例如选了「昨天」后，Claude 卡片仍写「本周已用」并说明更新时刻。已确认本周额度用完时，在总览摘要下方显示一条可点击提示，如「Claude 本周额度已用完」，直达相应详情。多个额度同时用完可合成一行；单个模型或 5 小时窗口用完时写明窗口。过期、未知或刚恢复网络的读数沿用既有静默策略。
+- 从总览进入详情，返回入口写「总览」；从实时进入则写「实时」。浏览器后退、手机系统返回和页内返回都应回到原来的上下文。
+
+### Claude 交回复审时的验收场景
+
+1. 在 1440×900、390×844 复测三个页面，另用 320 宽、长设备名和英文标签检查窄屏。核对整页无横向溢出、设备行可点、关键数值不截断。
+2. 分别准备 0、1、2 台以及超过折叠数量的设备；加入离线、只在线一台、从未上传、真实零用量。验证单设备的汇总只出现一次，多设备可以逐行比较，未知与零有区别。
+3. 从「今天」切到「近 7 天」和「昨天」，再从工具切到模型。逐项核对总数、设备分项、趋势和明细的时段一致；实时数据和订阅周期保持自己的标注。用 1 个及多个工具核验左右栏和移动端阅读顺序。
+4. 各从总览和实时进入设备详情，展开动态，再返回。核对返回入口、所选时段、分组和列表位置；连线期间主信息可读。额外测一次「额度已用完」入口以及只有旧缓存的情况。
+
+实现入口位于 [HubPage.svelte](app/ui/src/components/HubPage.svelte)、[PhoneStage.svelte](app/ui/src/components/PhoneStage.svelte)、[HubDevices.svelte](app/ui/src/components/HubDevices.svelte)、[HubDeviceRow.svelte](app/ui/src/components/HubDeviceRow.svelte)、[HubDeviceHeader.svelte](app/ui/src/components/HubDeviceHeader.svelte)、[HubDeviceNow.svelte](app/ui/src/components/HubDeviceNow.svelte) 和 [HubLive.svelte](app/ui/src/components/HubLive.svelte)。复用共享组件时，通过 Hub 的页面配置控制本节布局，并用原单机网页做一次回归。
+
+**Claude 实测记录（2026-12-07）**：
+- `npm --prefix app run check && npm --prefix app run build`：0 错误、0 警告。
+- `cd app && npx playwright test tests/hub.spec.ts`：28/28 通过（含新增 4 组 `HUB-UX-01..04` 验收用例，覆盖 0/1/3(仅 1 台在线)/12 台设备、320px 窄屏英文与超长设备名、单设备去重与单曲线图例、时段与工具/模型分组作用域、设备详情顺序与「最近动态」就地展开收起、从总览与实时进入并返回保留上下文、以及新鲜与过期/旧缓存已用完订阅提示）。
+- `cd app && npx playwright test tests/phoneStage.spec.ts tests/english.spec.ts tests/textFits.spec.ts`：单机网页回归（`phoneStage.spec.ts`）、英文覆盖（`english.spec.ts`）及全视口文字贴合扫描（`textFits.spec.ts` 320/393/横屏/1280/1440）全部通过。
+
+### Codex 独立复审 · 2026-12-07
+
+复审对象为 `main` 基线 `24776a45` 加当时工作树中的网页改动。在临时副本启动本地网页，用 Playwright WebKit 在 1440×900 用鼠标点击，在 390×844 和 320×700 用触摸点选。测试脚本拦截 Hub 的状态和统计接口，各台设备、各时间范围分别给定金额、请求数和趋势。以下结论针对本地工作树的浏览器行为；手机为触屏视口模拟，数据为模拟上报。
+
+#### 布局与时间范围已验证的部分
+
+| 场景 | 实测结果 |
+| --- | --- |
+| 桌面、手机和不同设备数 | 0 台有接入空态，单设备行去掉重复金额，多设备能逐行比较。3 台仅 1 台在线时仍保留多设备布局，12 台、英文长名称和 320 宽原有回归通过。桌面总览呈现左侧趋势和占比、右侧明细；手机依次显示金额、时间选择、指标、设备和趋势。实点的三个页面均无整页横向溢出。 |
+| 单设备、多设备的 8 个时段 | 在三个视口分别用 1 台和 2 台数据，逐个点「今天 / 昨天 / 近 24 小时 / 近 7 天 / 近 30 天 / 本周 / 本月 / 全部」。金额、请求数、趋势时段标注随选择更新，多设备行的金额随之更新。两台近 7 天分别为 $14 和 $28，总览 $42；选「全部」总览 $210，进入 A 为 $70、进入 B 为 $140。 |
+| 快切、分组与返回 | 人为扣住「近 7 天」的响应，先让「全部」返回，再释放旧响应。桌面和手机均维持「全部」及 $210。工具与模型切换正常，左侧仍是工具占比。详情未改筛选时，后退会保留总览的模型分组和「全部」，手机横向选项中的「全部」仍在可见区域。详情里改过筛选后的另一条路径见 R1。 |
+| 实时、详情与订阅 | 从实时页点击（或轻触）设备，页内返回和浏览器后退均能回到实时列表。详情的「此刻」在用量前，最近动态默认两条，可展开、收起。新鲜的 100% 提示能打开对应订阅抽屉，11 分钟前的读数不提示，切换时段后订阅卡保留自己的周期。 |
+
+#### 待修问题
+
+| 编号 | 级别 | 实际操作和现象 | 修复后的验收条件 |
+| --- | --- | --- | --- |
+| HUB-UX-R1 · 详情筛选覆盖总览 | P2 | 总览选「全部 / 模型」（$210），进入 A，选「昨天 / 工具」（$6）。回到总览后变为「昨天 / 工具」（$18）。桌面和手机分别用页内返回与浏览器后退，四次一致。`HubPage.svelte` 共用一份 `range/group`，进入详情写入的历史记录只记来源。 | 详情首次继承入口筛选。在详情改范围或分组后，两种返回方式均恢复原总览的「全部 / 模型」和 $210。快切、滚动位置与前进/后退仍可使用。 |
+| HUB-UX-R2 · 多设备首次测速误显零 | P2 | A 已有累计输出采样，B 已连实时、正在工作，尚无累计样本。实时列表给 B 写 `0 Token/s`。给 B 一次仅含速率的心跳、另给 C 两次相同累计值，B 和确实零速的 C 都显示 0。`HubLive.svelte` 的 `deviceRate` 用整张图的 `ready()` 判断单台设备，再将空值转成 0；`hubStatus.svelte.ts` 的 `ingestLive` 会跳过只有速率的采样。 | 每台设备分别判断读数是否可用。B 未取得可用读数显示「—」，C 的有效零速显示 0；其他设备先出数不能改变 B 的可用状态。 |
+| HUB-UX-R3 · 未耗尽就提示「已用完」 | P2 | 输入 30 秒前的 Claude 周窗口，原始已用 99.6%，首页出现「Claude 本周额度已用完」。同页 Gemini 的真实 100% 也显示相同措辞。`HubPage.svelte` 的 `exhaustedAlerts` 在账户、窗口和汇总分支分别使用 99.5 或 0.995 门槛。 | 用原始数值或上游明确的耗尽状态判定。在单账户、多账户和仅有汇总值三条路径验证 99.5%、99.9%、100%；前两种保留订阅卡预警色，只有确认耗尽才进首页提示。 |
+| HUB-UX-R4 · 唯一上报设备离线仍触发首页提示 | P2 | Hub 可正常访问，唯一设备已离线，订阅读数标记由该设备提供。最近一次 100% 读数距今 30 秒。总览同时显示「离线」和「Claude 本周额度已用完」。`exhaustedAlerts` 检查 Hub 连接和读数年龄，未核对该读数的上报设备。 | 只有离线上报来源时，底部卡保留最近读数及时间，首页提示静默。相同订阅有另一台在线设备确认耗尽时仍可提示。多账户按各账户的上报来源判断。 |
+| HUB-UX-R5 · 手机上耗尽提示挤占三至四行 | P3 | 同时显示 4 个订阅提示时，1440 宽为 1 行、36 px；390 宽为 3 行、约 83 px；320 宽为 4 行、106 px。390 宽另用四个真实 100% 的订阅重测，仍为 3 行。提示区的红点垂直居中，视觉上像只标记中间一项。`PhoneStage.svelte` 的 `.exhausted-items` 会逐项换行。 | 1 项直接打开对应详情；多项在窄屏显示单行「4 项订阅额度已用完」，点击后列出可选择的订阅及窗口。320 和 390 宽验证整行、长服务名以及每项可进入对应详情。 |
+
+原有 Hub 用例 28/28、原单机网页用例 88/88 通过。另运行 19 个临时浏览器用例，包括 6 组「视口 × 设备数」的八时段遍历、延迟响应、详情返回与读数边界；其中部分用例专门记录可复现的错误状态。原有详情返回用例在详情内保持原筛选，实时首次读数用例也未覆盖一台已采样、另一台尚无可用读数的组合。
+
+**Claude 复审修复记录（2026-12-07，HUB-UX-R1 ～ R5，工作树待复审）**：
+- **HUB-UX-R1**：`HubPage.svelte` 将总览与设备详情的 `range/group` 拆分为 `homeRange/homeGroup` 与 `deviceRange/deviceGroup`，并在 `history.state` 持久化设备页筛选；进入详情首次继承入口筛选，详情内修改仅更新详情状态，页内返回与浏览器后退均完整恢复总览原筛选、金额与滚动位置，前进可恢复详情筛选。
+- **HUB-UX-R2**：`hubStatus.svelte.ts` 在 `HubReader` 中按 `device.id` 独立统计累计输出采样次数 `deviceSampleCount`，新增 `hasDeviceLiveRate(device)`（需至少 2 次累计采样，或空闲设备 1 次基线采样）；`HubLive.svelte` 改为按单台设备调用，未取得累计采样（含仅有速率的心跳）始终显示 `—`，不因其他设备先出数而误显 `0`，两次相同累计值仍准确显示 `0 Token/s`。
+- **HUB-UX-R3**：`HubPage.svelte` 的 `exhaustedAlerts` 将阈值收紧为严格 `>= 100`（窗口/多账户）与 `>= 1`（无窗口汇总）；存在 `gauges` 时只按 `gauges` 原始百分比判断、不再回退到取整后的摘要文案；99.5% / 99.6% / 99.9% 仅保留订阅卡预警色，不触发首页提示。
+- **HUB-UX-R4**：`HubPage.svelte` 核对每条订阅与多账户各自的 `reportedBy`（及 `上报设备` 子行兜底）与当前在线设备集合：仅有离线上报来源时首页静默（底部卡保留读数及时间），同订阅有另一台在线设备确认耗尽时仍可提示，多账户按各账户独立判断。
+- **HUB-UX-R5**：`PhoneStage.svelte`（及 `en.ts`）对 `.exhausted-bar` 区分单/多项：1 项单行截断直达详情；多项在窄屏（390 / 320 等 `!desk`）默认显示单行「`{n} 项订阅额度已用完`」（高度 ≤ 44px、零溢出），点击就地展开可选列表并逐项进入详情；桌面内联多行时红点对齐首行。
+- **实测验证**：`npm --prefix app run check && npm --prefix app run build`（0 错误、0 警告）；`cd app && npx playwright test tests/hub.spec.ts tests/phoneStage.spec.ts` **118/118 通过**（含新增覆盖 `HUB-UX-R1` ～ `R5` 全验收条件的 2 组回归用例，`hub.spec.ts` 30/30、`phoneStage.spec.ts` 88/88）。
+
+**用户追加需求更新（2026-12-07，已落地并通过全套验证）**：
+- **曲线 60/120Hz 原生自适应高刷**：`StageLiveChart.svelte` 移除低帧率 `setTimeout(33..97ms)` 限频，活跃流动期间改用原生 `requestAnimationFrame` 配合 VSync 单调时钟（60Hz 屏自动 60fps、120Hz ProMotion 自动 120fps，切后台暂停、静止归零后仍保持零重绘省电 `R10-12`）；`LiveChart.svelte` 同样解除 30fps 上限并将缩放缓动改为帧率无关；`liveLines.ts` 缓存主曲线段减少每帧重复计算。
+- **设备统计与单设备实时彻底去重**：
+  - 从「总览」点进某台设备（`#device=<id>`）：纯统计与状态视角（身份栏 → 时段用量 → 趋势/占比/用量明细 → 订阅与 API），不再显示实时曲线与实时动态，也不发起 `watch=1` 实时轮询。
+  - 从「实时」点进某台设备（`#device=<id>&from=live`）：纯单设备实时视角（身份栏 → 全宽「此刻」速率与分工具实时曲线 → 可折叠「最近动态」），不再堆叠时段用量/趋势/明细/订阅与 API，也不请求 `/api/v1/snapshot`。
+  - 验证：`npm --prefix app run check && npm --prefix app run build` 0 错 0 警；`tests/hub.spec.ts`（30/30）+ `tests/phoneStage.spec.ts`（88/88，含原生高帧率实测 60fps 与静止零重绘）全部通过。
+
+### Codex 对 R1–R5 的复测（2026-12-07）
+
+**结论。** 五个原始复现步骤在当前工作树都通过。仍需处理的两项是实时页对首次采样的解释不一致，以及上报设备刚离线时首页继续提示额度耗尽。此外，刷新详情后返回、从提醒定位具体账户，各有一个可复现的交互问题。
+
+在 `main` 基线 `24776a45` 加本地修改的副本上运行 WebKit。1440×900 用鼠标，390×844 和 320×700 用触摸模拟。分别从总览和实时进入设备页，使用独立的单设备、双设备及三设备模拟上报。以下是本地网页复测结果，未操作线上 Hub 或 NAS。
+
+| 原问题 | 本轮复测及判定 |
+| --- | --- |
+| R1 · 返回总览时的范围和分组 | **原场景通过。** 总览「全部 / 模型」→ A 详情「昨天 / 工具」→ 页内返回或浏览器后退，总览仍为「全部 / 模型」。双设备合计 $210，A 的全部为 $70、昨天为 $6。浏览器前进恢复 A 的「昨天 / 工具」。详情中刷新浏览器再返回见下表。 |
+| R2 · 未采样设备误显零速 | **设备行原场景通过，实时页仍有遗漏。** A 已采样、B 仅有速率心跳、C 两个累计值相同，列表中 B 为「—」、C 为 `0 Token/s`。单台工作设备只有一个累计值时，总数和详情出现相反结论；同一设备重连也可能沿用旧采样资格。 |
+| R3 · 99.x% 提前提示用完 | **通过。** 有窗口原始值但摘要显示「100%」、多账户独立百分比、只有汇总值三条路径均复测。99.5%、99.6%、99.9% 均未产生耗尽提示，确认 100% 的服务或账户可以点开。11 分钟前的读数未产生提示。 |
+| R4 · 离线来源仍提示 | **初次加载通过，在线转离线未通过。** 唯一设备已离线时首页静默，底部仍可查看订阅；两台设备分别上报时能过滤离线来源，两个来源中仍有在线上报者时可提示。保持页面打开再断开唯一上报者，结果不同，见下表。 |
+| R5 · 手机多项提醒占三至四行 | **原布局问题通过。** 四项提醒在 390 和 320 宽均收成单行，实测高度均为 35.5 CSS px。逐项触摸可进入对应订阅并关闭；只有一项时可直接进入。三种宽度均无整页横向溢出。同一订阅内选中某个账户后的定位见下表。 |
+
+#### 剩余问题与验收
+
+| 优先级 | 复现与实际影响 | 实现入口及复验方式 |
+| --- | --- | --- |
+| **P2 · R4，设备离线后保留错误提醒** | A 独自上报 Claude 已用完，B 独自上报 Gemini 已用完。先让两台都在线，保持总览打开，再让 A 离线。下一次状态轮询后，A 的设备行已显示「离线」，三个视口的首页仍同时提示 Claude 和 Gemini。期间统计快照只取过一次，符合仅心跳状态变化时的正常流程。 | `HubPage.svelte` 的 `exhaustedAlerts` 将当前状态和旧 `dashboard.deviceList` 中标为在线的设备取并集。以最新状态确认在线资格，快照只辅助关联名称和 ID。验收时保持统计版本不变，A 离线后只剩 Gemini，底部继续显示 Claude 最近读数；再测试 A 恢复上线。 |
+| **P2 · R2，实时读数对同一设备给出两种答案** | 单台设备正在工作，只有第一笔累计输出。三个视口均显示列表「—」、页首 `0 Token/s`；点进该设备，「此刻」也显示 0。另测两台设备，B 先有两笔有效采样，离线后以原 ID 重新连接，只发一笔没有累计值的心跳，列表重新显示 `0 Token/s`。 | `HubLive.svelte`、`HubDeviceNow.svelte` 与 `hubStatus.svelte.ts`。统一列表、总数和详情对有效速度的判断；按设备在离线重连时重建采样基线。验收须区分只有一笔基线、两笔相同值、两笔递增值；其他设备继续上报时也要测。 |
+| **P3 · R1，刷新详情后返回丢失总览筛选** | 总览「全部 / 模型」→ A 详情「昨天 / 工具」→ 浏览器刷新 → 后退。详情刷新后仍是昨天，返回总览却变成「今天 / 工具」。双设备总额从原来的 $210 变为 $6；单设备从 $70 变为 $2。三个视口均复现。 | `HubPage.svelte` 的 `setActiveRange`、`setActiveGroup` 和 `fromHash`。详情筛选保存在浏览器历史中，总览筛选仅在内存。验收应恢复原总览历史项；通过新标签打开首页仍使用产品默认值。 |
+| **P3 · R5，点指定账户只打开服务详情顶部** | 同一订阅有八个已耗尽账户，点「Account 8」后抽屉从 Account 1 开始，滚动位置为 0。390 宽时目标账户顶部约在 1301 px，抽屉可见下沿是 844 px；桌面和 320 宽也在可见区域外。普通单账户提醒能直达对应订阅。 | `HubPage.svelte` 的提醒项与 `PhoneStage.svelte` 的 `openDetail(entry)` 仅向抽屉传递服务；`StageDetailSheet.svelte` 按列表顺序显示所有账户。传递所选账户标识，在抽屉打开时定位目标账户。验收应检查指定账户实际进入可见范围，并保留浏览同一订阅其他账户的能力。 |
+
+**回归覆盖。** 仓库现有 Hub 30 项、单设备网页 88 项，共 118/118 通过；另执行 36 个临时浏览器场景，包含上述问题的取证场景。单设备与双设备在三个视口逐项切换八个时间范围，金额、请求数与趋势标注一致；故意延迟「近 7 天」回包，后点的「全部」仍生效。总览进入的设备统计页与实时进入的设备实时页按最新交接意图分别展示。
+
+**Claude 复审二轮修复 + 移除「钉住时刷新」记录（2026-12-07，工作树待复审）**：
+- **P2 · R4（在线转离线不保留错误提醒）**：`HubPage.svelte` 的 `exhaustedAlerts` 改为仅以最新 `status.devices` 确认在线资格，`dashboard.deviceList` 只用于关联在线设备的显示名称；保持总览打开、统计快照版本号不变时，A 离线后立即清除 Claude 提示、保留 Gemini 提示与底部最近读数，A 重新上线后恢复。
+- **P2 · R2（列表/总数/详情统一读数可用性 + 离线重连重置基线）**：`hubStatus.svelte.ts` 统一 `fleetChartSource.ready()`、`deviceChartSource.ready()` 与 `hasDeviceLiveRate(device)` 为同一套判定（工作设备 1 笔基线时三处一致显示 `—`，2 笔相同值一致显示 `0 Token/s`，2 笔递增显示正速率）；新增 `prevOnline` 追踪，设备离线或重连时立即清空旧采样基线，重连后仅发无累计值心跳时显示 `—`。
+- **P3 · R1（刷新详情后返回恢复总览筛选）**：`HubPage.svelte` 通过 `history.replaceState` 在总览及详情各自历史项持久化 `homeRange/homeGroup` 与 `devRange/devGroup`，详情页刷新后后退恢复原总览筛选与金额，新标签打开首页仍使用默认「今天 / 工具」。
+- **P3 · R5（多账户提醒直达并滚动定位到目标账户）**：`HubPage.svelte` → `PhoneStage.svelte` → `StageDetailSheet.svelte` 传递 `accountKey`/`focusAccount`，点选 8 账户中的「Account 8」时抽屉自动滚动使目标账户进入可见区域并轻度高亮，同时保留浏览全部账户能力。
+- **移除「钉住时刷新」UI 设置（用户确认）**：从 Rust（`panel_snapshot.rs`、`engine.rs`、`phone.rs`）、Python（`swiftbar_plugin.py`）与前端（`App.svelte`）的「通用」设置页移除「钉住时刷新」按钮，内部统一固定 2 秒实时采样（保留旧 `preferences.json` / `set-pin-interval` 兼容）；同步更新 `tests/test_pin.py` 与 `tests/test_menu_bar.py`。
+- **实测验证**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 0 警告；`cargo test --workspace --locked` 全量通过；`tests/test_pin.py`、`tests/test_menu_bar.py` 与 `EngineRunParityTests`/`PanelParityTests`（38/38）全通过；`npm --prefix app run check && npm --prefix app run build` 0 错 0 警；`cd app && npx playwright test tests/hub.spec.ts` **31/31 通过**（含新增覆盖 4 项二轮复审边界的回归用例）。
+
+### 四项遗留问题再次验收（2026-12-07，Codex）
+
+**本轮结论：四项均保留待修。** 本轮实际读取的主工作树以 `24776a45` 为基线，包含未提交改动。`app/ui/src` 与上轮受测副本逐文件一致，远端 `main` 也仍指向该提交。以下结果对应这份代码；如修复交付在其他工作树，交回时请附路径或提交号。
+
+| 交接项 | 单设备 | 多设备 |
+| --- | --- | --- |
+| R4 · 唯一上报者离线后撤下额度提醒 | **通过。** 保持总览打开，让 A 离线，Claude 提醒消失；A 重新上线后恢复。底部可查看最近读数。 | **未通过。** A 独自上报 Claude，B 独自上报 Gemini。A 的设备行已经显示离线，但两个提醒都还在。三个视口均复现，期间只取过一次统计快照。 |
+| R2 · 首次采样及重连速度 | **未通过。** 工作设备首次仅有一笔累计值时，设备行显示「—」，页首及点击进入的「此刻」却均为 0。同一 ID 重连只发速率心跳时，设备行也显示 0。 | **未通过。** B 有两笔相同累计值，零速有效；A 只有一笔基线，设备行显示「—」，进入 A 的详情仍显示 0。A 离线再重连，只发速率心跳，设备行已变成 0。上报第二笔相同的累计值之后显示零速正常。 |
+| R1 · 刷新详情后返回总览 | **未通过。** 总览「全部 / 模型」$70 → A 详情「昨天 / 工具」$6 → 刷新 → 返回。详情正确保留昨天，总览却变成「今天 / 工具」$2。 | **未通过。** 同一路径的总览从 $210 变为 $6。页内返回和浏览器后退均复现；新标签直接打开首页时使用默认「今天」正常。 |
+| R5 · 点击第 8 个账户定位 | **未通过。** 八个账户均有提醒；手机先展开再轻触「Account 8」，桌面直接点击。抽屉打开后等 500 ms，目标账户名称仍在可见区域之外。 | **未通过。** 两种设备数结果一致。桌面目标名称纵坐标 1161 px、可见下沿 900 px；390 宽手机为 1313 / 844 px；320 宽手机为 1314 / 700 px。六种组合抽屉滚动位置均为 0。 |
+
+**另发现 P2 · 同一账户的两个设备读数不同，在线设备可能被当成 100% 的确认来源。** 与上表 R4 的缓存情形分别复现。使用本次源码构建的 Rust Hub、空 SQLite 数据库和正式构建的网页，通过心跳及用量接口上报。B 先报共享 Claude 账户 60%，A 后报同一指纹 100%。随后停止 A 的心跳、保持 B 在线，直到 Hub 判断 A 离线，才首次打开网页。此时全新的统计快照也会触发误报。
+
+- 快照正确列出 A 离线、B 在线，但 Claude 条目将 100% 和 `reportedBy: [A, B]` 一起返回。桌面和触屏手机都提示「Claude 本周额度已用完」。对照项中，只有 A 上报的 Cursor 提醒正常消失，只有 B 上报的 Gemini 提醒正常保留。让 B 再报一次 60% 后，Claude 提醒才消失。
+- `crates/hub/src/store.rs` 的 `merge_sub_items` 会累积所有曾上报同一指纹的设备，另行选择有效且较新的账户读数；`finalize_sub_services` 将选中的读数与整组设备名一起返回。`HubPage.svelte` 把其中任一设备在线视作满足提醒条件。因此，单独纠正快照缓存的在线状态也无法解决此例。
+- **验收条件。** 底部详情可以列出所有上报过该账户的设备。首页应能判断哪些在线设备确认了相应窗口耗尽。在线 B 为 60%、离线 A 为 100% 时首页静默；B 也确认 100% 时显示；A 重连并重新确认 100% 时也可显示。保留各读数本身的更新时间。
+
+**覆盖。** 在 1440×900 用鼠标、390×844 与 320×700 用 WebKit 触屏模拟实际点选，四条路径均覆盖 1 台和 2 台设备。仓库现有网页回归 118/118 通过；另执行 24 个交叉场景、8 个时段回归场景及 2 次独立数据库集成复现。时段回归包含八档切换和旧请求延迟返回。本轮仅更新交接文档。
+
+### 已核对修复版的五项验收（2026-12-07，Codex）
+
+**受测版本。** 本轮使用 `main` 基线 `24776a45` 加未提交改动。与上轮跑出四项失败的副本逐文件比对，确认本次有总览历史状态、按设备重置采样、账户标识传递与抽屉滚动定位的实际改动。受测文件的 SHA-256 前 12 位分别为 `HubPage.svelte 34c2d1eebda8`、`hubStatus.svelte.ts 1a784f7d1d50`、`PhoneStage.svelte db7098bed210`、`StageDetailSheet.svelte ce19f6ae82be`。Hub 账户合并文件 `crates/hub/src/store.rs 8849d6642d78` 与上轮相同。以下记录取代上一节对这五项的验收状态。
+
+| 交接项 | 本轮结果 |
+| --- | --- |
+| R4 · 唯一上报设备离线 | **通过。** 总览保持打开，统计快照只读取一次。只有 A 时，A 离线后 Claude 提醒消失，重新上线后恢复。A 独报 Claude、B 独报 Gemini 时，A 离线后只剩 Gemini，底部仍可看 Claude 最近读数。三个视口结果一致。 |
+| R2 · 首次采样与重连 | **原路径通过，重新打开实时页仍有遗漏。** 工作设备只有一笔累计值时，单设备列表、页首及详情均为「—」。双设备中 A 未测得、B 已测得零速时，A 行及 A 详情为「—」，总数显示已取得的 B 的零速。同一页面观察到离线及重连后，只有速率心跳或只有第一笔新基线时，A 行为「—」；新周期内两笔相同累计值才显示 0。重连后刷新或重新进入的回放见下。 |
+| R1 · 刷新详情再返回 | **通过。** 总览「全部 / 模型」→ A 详情「昨天 / 工具」→ 刷新，详情仍为昨天 $6。浏览器后退和页内返回都恢复「全部 / 模型」，单设备总览 $70、双设备 $210。新标签首页仍为「今天」。六种视口和设备数组合均通过。 |
+| R5 · 点第 8 个账户 | **首次定位通过，手动浏览会被轮询打断。** 点击后第 8 个账户名称确实在抽屉可见范围内。1440、390、320 宽时其纵坐标分别为 752、708、564 px，可见下沿分别为 900、844、700 px；单、双设备均通过。 |
+| 共享账户 · 在线设备未确认耗尽 | **未通过，P2。** 使用本轮源码编译的 Rust Hub、空 SQLite 库和正式构建的网页。B 报同一 Claude 指纹已用 60%，A 随后报 100%；停止 A 的心跳，等 Hub 判 A 离线后才新开页面。快照的设备状态正确，却给 100% 的条目返回 `reportedBy=[A,B]`。桌面与手机同时显示 Claude 和 Gemini 耗尽。此时只有仍在线的 B 报过 Gemini 耗尽；仅 A 报过的 Cursor 提醒已正确消失。 |
+
+**共享账户的对照。** 单台 B 报 Claude 60% 时首页静默，改报 100% 时能正常提示。双设备中，A 离线后让 B 再报 60%，错误提示才消失；B 后续确认 100%，或 B 恢复 60% 后 A 重连并重新确认 100%，提示均正确出现。前端已经能够过滤当前离线的设备。剩余问题在于 `merge_sub_items` 和 `finalize_sub_services` 把去重后的读数与所有曾上报此指纹的设备名一起返回。修复后用相同顺序重跑，应只采信实际确认相应账户、窗口和耗尽值的在线来源，同时保留详情里的完整来源列表。
+
+#### 本轮复现的相关边界
+
+| 优先级 | 用户可见现象与对照 | 实现入口与验收 |
+| --- | --- | --- |
+| P2 · 重连后重新进入实时页，旧样本被计为新读数 | 分别用单设备、双设备真实 Hub 重演：A 有过有效正速率，离线后以同一 ID 重连，仅发没有累计输出的心跳。通过真实 Hub 回包确认，事件顺序含离线和重新上线，重连后的两笔心跳均无累计输出。桌面和手机刷新实时页后，设备行与点击进入的「此刻」均显示 `0 Token/s`。 | `hubStatus.svelte.ts` 的 `ingestLive` / `hasDeviceLiveRate`。重放历史时也按该设备最后一次重新上线划分采样；旧曲线可以保留。验收应在刷新、列表进详情这两种路径中看到「—」，直到当前在线周期取得有效差值。 |
+| P2 · 双设备近同时采样会丢掉正速率 | 真实 Hub 中，A 每轮增加 100 个输出 Token，B 保持 500。两台采样相隔 120 ms，连续五轮后 A 行及全局总数在桌面、手机都显示 0。仅把两台的采样时刻错开至 850 ms，同样上报节奏下两处均约 46 Token/s。单设备独立测试能显示正速率。 | `live.ts` 的 `addParts` / `keep` / `rateSeries`。小于 500 ms 的相邻记录被后者替换，只留下后一个设备的 `updated` 标记，按设备计算时跳过前一台的更新。补测交换设备顺序、同时刻和略小于 500 ms，确认 A 的增长保留、B 仍为 0、总数计入 A。 |
+| P3 · 手动浏览其他账户时反复跳回第 8 个 | 点「Account 8」后，手动滚回顶部并点「Account 1」。下一次状态轮询后，抽屉自动回到第 8 个，滚动位置在三种宽度分别由 0 变为 409、605、750 px，单、双设备均复现。期间统计快照只取过一次。 | `StageDetailSheet.svelte` 的定位 effect 依赖整个 `entry`；`HubPage.svelte` 在状态时间更新时重新生成条目。首次进入或明确选择新账户时定位一次，同一抽屉内的普通轮询应保留用户滚动位置。验收时保持抽屉打开跨两次轮询，再关闭并点另一个指定账户。 |
+
+**覆盖。** 在 WebKit 的 1440×900 桌面用鼠标操作，390×844、320×700 手机用触屏模拟；四条原始路径均覆盖 1 台与 2 台设备。仓库现有回归 119/119 通过。另跑 24 个交叉场景与 8 个时段用例，补充手动滚动、正速率及真实 Hub 心跳/用量上报对照。补充的持续输出断言在三种宽度的双设备同时间戳场景均失败，已列入上表。
+
+### 四项修复复测前的版本核对（2026-12-07，Codex）
+
+主工作树的 `app/ui/src`、`crates/hub/src`、`crates/core/src` 与上一节实际受测副本逐文件、逐字节一致。直接查询 GitHub，`origin/main` 仍指向 `24776a45`，另一个远程分支为 `stars`，未发现 PR 引用。四个相关文件当前的 SHA-256 前缀为 `store.rs 8849d6642d78`、`hubStatus.svelte.ts 1a784f7d1d50`、`live.ts 827834aa267a`、`StageDetailSheet.svelte ce19f6ae82be`。
+
+共享账户额度误报、重连后刷新显示 0、双设备近同时上报丢速率、手动浏览时跳回第 8 个账户，四项均为**等待新版复测**。上一节保留上轮实测结果。本轮尚无可区分的新源码，未在相同构建上重复执行桌面和手机交互。交接时请附修复所在目录、提交号或补丁路径之一，以便在准确版本上执行单设备与多设备验收。
+
+### 四项边界修复交付（2026-12-07，Claude）
+
+**修复位置：** 主工作树（基线 `24776a45` + 未提交改动）。更新后的 SHA-256 前 12 位：`crates/hub/src/store.rs 0625e536a3c9`、`app/ui/src/lib/types.ts 713cb4b8de5d`、`app/ui/src/components/HubPage.svelte 5e13a2855171`、`app/ui/src/lib/hubStatus.svelte.ts 34174b62621b`、`app/ui/src/lib/live.ts 3d8e230092e5`、`app/ui/src/components/StageDetailSheet.svelte c9b08d0e9c31`。
+
+1. **P2 · 共享账户按账户/窗口区分实际确认耗尽的来源（`crates/hub/src/store.rs`、`app/ui/src/lib/types.ts`、`app/ui/src/components/HubPage.svelte`）**
+   - `ExhaustionTracker` 在 `merge_sub_items` / `finalize_sub_services` / `hydrate_hub_gauges` 中为每个共享指纹保留完整 `reportedBy` 列表与各读数 `asOf`，同时单独记录实际确认对应窗口或账户耗尽（非 stale/switched、`used >= 100` 且 `critical`）的来源列表 `confirmedBy: [{ id, device, asOf }]`（逐个 `gauge` 及账户/条目各自携带）。
+   - `HubPage.svelte` 的 `exhaustedAlerts` 在存在 `confirmedBy` 时仅采信当前在线（按设备 `id` 优先匹配）且 `asOf` 在 10 分钟内的确认来源，无 `confirmedBy` 时向后兼容回退到 `reportedBy`。在线 B 报 60%、离线 A 报 100% 时首页静默且详情保留完整 `reportedBy`；B 也确认 100% 或 A 重连确认 100% 时正常显示。
+2. **P2 · 重连后刷新/重入实时页按最后一次上线事件划分采样边界（`app/ui/src/lib/hubStatus.svelte.ts`、`app/ui/src/lib/live.ts`）**
+   - `ingestLive` 在全机队实时与单设备实时回放及增量轮询中均读取 `this.events` 的最新 `online`/`offline` 边界：早于 `sessionStart`（`pt.t + 1e-3 < sessionStart`）的旧样本保留进入 `LiveFeed` 绘制历史曲线，但不计入当前在线周期的 `deviceSampleCount`，并在越过重连边界时通过 `markStopped(offlineAt)` + `LiveFeed.resetSource(id)` 收口旧曲线、重锚基线（不设置全局 `cut`，不影响其他设备）。重连后仅发速率心跳时，刷新实时页与进入单设备实时页均显示「—」，直到当前在线周期取得有效累计样本。
+3. **P2 · 双设备近同时采样（`< 500 ms` / 同时刻）合并 `updated` 集合不丢速率（`app/ui/src/lib/live.ts`）**
+   - `LiveFeed.keep` 在 `< 500 ms` 窗口合并相邻样本时，将前后样本的 `updated` 取并集（而不是用后到设备覆盖掉前一台设备），保持时间戳单调不回退，并仅在两者均为 `coarse` 时保留 `coarse`。覆盖 A→B 相隔 120 ms、B→A 相隔 120 ms 与同时刻 0 ms 三种顺序，A 的正速率与全局总数均保留，B 保持 0。
+4. **P3 · 详情抽屉定位与焦点仅在首次打开或切换目标账户时触发（`app/ui/src/components/StageDetailSheet.svelte`）**
+   - 将生命周期 effect（仅依赖布尔 `isOpen`）与目标账户滚动 effect（仅依赖原始字符串 `focusKey = entryKey + focusAccount`）拆分。5 秒后台状态轮询重新生成 `entry` 引用时不再重跑滚动或抢回焦点，保留用户手动滚动位置；关闭后再点其他指定账户仍正常定位。
+
+**本轮验证：** `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`（0 警告）、`cargo test --workspace --locked`（含新增 `shared_subscription_tracks_per_window_exhaustion_confirmers_separately_from_all_reporters` 全过）、`npm --prefix app run check && npm --prefix app run build`（0 错误 0 警告）、`tests/test_pin.py` & `tests/test_menu_bar.py`（9/9 通过）、Playwright `tests/hub.spec.ts` + `tests/phoneStage.spec.ts` + `tests/panelLive.spec.ts`（137/137 通过，含新增 `HUB-UX-R6` 覆盖四项边界）。待 Codex 复测。
+
+### 四项修复的独立复测（2026-12-07，Codex）
+
+**结论。** 上一轮记录的四个原始操作路径均通过。共享账户误报和账户抽屉跳转可以关闭。实时速度还有三个能在正式构建中复现的边界，见下表，均为 P2。
+
+**受测版本。** 从 `main` 基线 `24776a45` 的主工作树复制到临时目录，重新构建网页和嵌入网页的 Rust Hub。交付记录中的六个 SHA-256 前缀逐一吻合（`store.rs 0625e536a3c9`、`types.ts 713cb4b8de5d`、`HubPage.svelte 5e13a2855171`、`hubStatus.svelte.ts 34174b62621b`、`live.ts 3d8e230092e5`、`StageDetailSheet.svelte c9b08d0e9c31`）。四个关键实现文件均与上一轮受测副本不同。集成测试的上报仅进入本地 Hub，每个场景使用独立的新 SQLite 库。
+
+| 原问题 | 桌面与手机实测 |
+| --- | --- |
+| 共享账户额度误报 | **通过。** 单台 B 报 Claude 60% 时无提醒，100% 时有提醒。双设备共用同一指纹时，先让 B 报 60%、A 报 100%，再停止 A 心跳，等 Hub 确认其离线后重新打开页面。网页只提示在线 B 的 Gemini 耗尽，Claude 和独属 A 的 Cursor 均安静。快照仍列 A、B 两个来源，但该 Claude 窗口的 `confirmedBy` 只有 A。B 重新确认 100% 或 A 上线重新确认 100%，均能恢复提醒。 |
+| 重连后刷新显示 0 | **原路径通过。** 单设备和双设备各自经历真实离线、同 ID 重连和两次没有累计输出的心跳；刷新实时页、点击该设备进入「此刻」，两处都是 `—`。已测得零速的其他设备仍显示 0。保留两项扩展复现如下。 |
+| 双设备同时上报丢速率 | **原路径通过。** A 每轮增加 100 个输出 Token，B 恒定；两台同一测量时刻、正反向错开 120 ms、错开 490 ms 和 850 ms 时，A 行与全局均约 46 Token/s，B 为 0。单台 A 对照也约 46 Token/s。六台持续错峰上报的情形见下。 |
+| 手动滚动后跳回第 8 个账户 | **通过。** 单、双设备均从提醒点进第 8 个账户，滚回顶部点第 1 个，保持打开跨两次状态轮询，滚动位置保持 0。关闭再点第 6 个账户，能定位到新目标。WebKit 覆盖 1440、390、320 px；Chromium 另外实际发送鼠标滚轮和移动端触摸拖动手势，四组均通过。 |
+
+#### 尚待修复的实时速度边界
+
+| 场景 | 最小复现与用户看到的结果 | 原因与修复验收 |
+| --- | --- | --- |
+| P2 · 最近动态满 30 条后，重连回放仍显示假零值 | 先使 A 产生有效正速率，离线后同 ID 重连，只报心跳。此时刷新列表、进入 A 详情均为 `—`。继续触发工作与空闲切换，使最近动态滚动 30 条以上，然后再次刷新、点进同一设备。单设备用 A 自身的状态切换，双设备只用 B 的状态切换，均能触发。真实状态回包仍有 A 断线前的累计读数，已无 A 最近上线事件。桌面及手机的 A 行和详情都变成了 0。 | `crates/hub/src/live.rs` 的 `MAX_EVENTS` 为全局 30 条；`hubStatus.svelte.ts` 的 `ingestLive` 从最近动态推断在线周期。建议在设备状态或采样中保留独立的在线周期标识。验收时让其他设备填满动态列表，A 在取得本周期两笔有效测量前仍应显示 `—`。 |
+| P2 · 上报程序重启时把离线前缓存当作本次上线的第一笔测量 | 模拟上报程序首包携带离线前约 12 秒的缓存（累计输出 1100），然后发两次无累计值的心跳以完成实时协商。此时为 `—`。只追加**一笔**上线后的实际测量 1500，再刷新实时页、点进详情；桌面和手机、单设备和双设备均提前显示 **73 Token/s**。回包中首包的 `t` 等于重连时刻，但 `sampleAt` 明确早于重连。 | `crates/core/src/hub_reporter.rs` 的 `fast_first_beat` 会发送带原始采样时间的本地缓存。`hubStatus.svelte.ts` 的列表和详情用接收时刻 `pt.t` 判断是否跨越重连边界，却用 `sampleAt` 画图。验收时用有采样时间的缓存首包，跨设备时钟差要明确处理；保留历史曲线，第一笔本周期有效读数仅建立基线，第二笔才计算速度。 |
+| P2 · 六台设备持续错峰上报时，全局与设备详情速度矛盾 | 六台设备各 2.1 秒上报一次，彼此错开 350 ms，持续九轮，共 54 个累计样本。A 从 1000 增至 1800，其余五台保持不变。正式网页刷新后，桌面和手机的全局与 A 行均为 **0 Token/s**，点入 A 详情却都显示 **48 Token/s**，与 100 ÷ 2.1 相符。 | `app/ui/src/lib/live.ts` 的 `LiveFeed.keep` 用上一条合并后样本的末尾时间判断 500 ms 窗口。每次新样本都在窗口内，窗口持续后移，整串数据被替换成最后一条，`rateSeries` 缺少相邻读数。验收要同时保留两台同刻上报和六台连续错峰的覆盖，并要求设备行、详情与全局数值一致。 |
+
+**覆盖与环境。** 桌面为 1440×900 鼠标操作，手机为 390×844 和 320×700 浏览器触屏模拟。六台错峰、缓存首包和动态滚出等真实 Hub 场景覆盖桌面与 390 px 手机；320 px 另外覆盖单、双设备的定位、筛选和速率。WebKit 共 181/181 项通过（仓库既有 137 项，另 44 项覆盖交互矩阵与八档时间范围），Chromium 滚动手势 4/4 项通过，Hub Rust 测试 20/20 项通过。上表三项异常来自另行运行的真实 Hub 场景，均核对了接口样本与网页显示。
+
+### 三项实时速度边界修复交付（2026-12-07，Claude）
+
+**修复位置：** 主工作树（基线 `24776a45` + 未提交改动）。更新后的 SHA-256 前 12 位：`crates/core/src/hub_reporter.rs 83a10dd21de4`、`crates/hub/src/live.rs 9f969a5a93cb`、`crates/hub/src/main.rs f633a3c192b2`、`app/ui/src/lib/hubStatus.svelte.ts a06b2d13592d`、`app/ui/src/lib/live.ts b7739664a8a5`。
+
+1. **P2 · 在线周期独立计数，不受全局 30 条动态环缓冲滚动影响（`crates/hub/src/live.rs`、`app/ui/src/lib/hubStatus.svelte.ts`）**
+   - `DeviceLive` 新增独立状态 `online_gen`、`online_since`、`offline_at`，每次离线再上线递增 `online_gen`；`status` 接口在 `devices[]` 输出 `onlineGen` / `onlineSince` / `offlineAt`，在 `samples.points[]` 输出 `gen` 与 `preSession`。
+   - `hubStatus.svelte.ts` 改为优先依据 `onlineGen` 与每样本 `gen` / `preSession` 划分在线周期，并在后置收口检查遍历 `value.devices`（不再只依赖 `events`）。即使其他设备触发 30 条以上动态滚动覆盖历史事件，重连设备在取得本周期两笔有效测量前在列表、页首和详情均保持 `—`。
+2. **P2 · 上报程序缓存首包（`fast_first_beat`）与跨设备时钟差（`crates/core/src/hub_reporter.rs`、`crates/hub/src/main.rs`、`crates/hub/src/live.rs`、`app/ui/src/lib/hubStatus.svelte.ts`）**
+   - `hub_reporter.rs` 附带 `sentAt`（客户端发送时刻）并对过期缓存首包标记 `today.cached`；Hub 同时支持无 `sentAt` 的兼容心跳：按确认实时样本学习设备时钟偏置 `clock_skew` 并记录上一周期末次采样时间，按 `(sample_at - skew) + 2.0 < online_since` 及回包动态重算将缓存首包标为 `preSession: true`，并在 `devices[]` 输出 `clockSkew`。
+   - `hubStatus.svelte.ts` 按 `sampleAt - clockSkew` 归一化跨设备时钟差绘制曲线与排序；`preSession` 缓存首包仍绘入历史曲线，但不计入 `deviceSampleCount`，并在本周期第一笔真实读数前以 `markStopped(max(offlineAt, lastPreSec))` + `resetSource` 重锚基线，确保第一笔仅建立基线（`—`）、第二笔才计算速度。
+3. **P2 · 多设备持续错峰上报不再滑动吞并样本（`app/ui/src/lib/live.ts`）**
+   - `LiveFeed.keep` 改为仅在同刻/乱序（`at <= prev.at + 0.5`）或固定锚点 500 ms 桶（`lastBucketAt`，不再随末尾时间后移）且非互不相交的 `perSource` 来源时合并；互不相交的错峰设备各自保留独立样本和原始采样时刻。两台同刻/120 ms/490 ms 错开与六台每 2.1 s、错开 350 ms 持续九轮（54 样本）均保持全局、设备行与设备详情一致。
+
+**本轮验证：** `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`（0 警告）、`cargo test --workspace --locked`（`starmeter-hub` 21/21 全过，含新增 `reconnect_generation_survives_event_ring_eviction_and_flags_cached_first_beat_with_clock_skew`）、`npm --prefix app run check && npm --prefix app run build`（0 错误 0 警告）、Playwright `tests/hub.spec.ts` + `tests/phoneStage.spec.ts` + `tests/panelLive.spec.ts`（138/138 通过，含新增 `HUB-UX-R7` 覆盖 30 条动态滚出、缓存首包 + 时钟偏置与六台 350 ms 持续错峰）。待 Codex 复测。
+
+### Hub 实时链路集中验收与待修清单（2026-12-07，Codex）
+
+**受测版本。** 主工作树基线 `24776a45` 加本轮未提交改动。对照上一轮实际受测副本，确认 `crates/core/src/hub_reporter.rs 83a10dd21de4`、`crates/hub/src/live.rs 9f969a5a93cb`、`crates/hub/src/main.rs f633a3c192b2`、`app/ui/src/lib/hubStatus.svelte.ts a06b2d13592d`、`app/ui/src/lib/live.ts b7739664a8a5` 五个文件均已变更且与交付指纹吻合。在独立目录重新构建网页与嵌入网页的 Rust Hub。下列待修项取代前几轮对同一实时链路的状态描述。
+
+#### 已通过的路径
+
+| 场景 | 独立验收结果 |
+| --- | --- |
+| 离线再上线，最近动态滚出 30 条 | 单台 A 自身切换工作状态、双设备仅 B 切换状态，两种都把 A 的上线事件挤出。A 只有心跳、没有新的累计测量时，刷新实时列表、点入详情，在桌面与手机上均显示 `—`。 |
+| 缓存首包与真正的新测量 | 旧格式首包携带约 12 秒前的测量，新格式首包显式标为缓存，两者分别测试。只有缓存及一笔新测量时为 `—`，第二笔新测量到达后显示正速率。覆盖保持页面打开、重新加载、单设备及双设备。 |
+| 多设备速率合计 | 两台同时或正反向错开 120 ms，以及错开 490、850 ms，A 约 46 Token/s、B 为 0。六台间隔 350 ms、每台周期 2.1 秒，九轮共 54 个样本，A 行、详情、合计均为 48 Token/s。换成两台工作设备且时钟分别快、慢 30 秒，两个设备行显示 48、24，合计 71（未取整合计约 71.43）。 |
+| 额度、抽屉、时段 | 同一指纹 B 报 60%、A 报 100% 后离线，只保留在线设备实际确认的提醒。点账户 8 后滚回账户 1、跨两次轮询仍保留当前位置，关掉再点账户 6 能正确定位。八档时段、迟到响应、详情刷新后返回均通过。 |
+
+#### 本轮全部已复现的待修项
+
+| 编号与优先级 | 用户能看到什么，如何复现 | 实现位置与关闭条件 |
+| --- | --- | --- |
+| 1 · P2 · 无人看板时重连，先传统计会沿用旧在线周期 | 让 A 产生 3 笔有效读数，实时模式 `next=2`；停止 A 心跳，并使超过 11 秒的离线期间无人请求状态。恢复时先 POST `/usage` 再发无累计值的心跳。单、双设备的 `onlineGen` 都仍为 1，旧样本没有 `preSession`，新打开的列表与详情都显示 0。仅交换顺序，先发心跳再上传统计，代数变 2，两处均为 `—`。 | `crates/hub/src/live.rs` 的 `on_usage` 刷新 `last_seen`，随后的 `on_heartbeat` 看不到已经经过的超时。在更新存活时间之前处理在线周期，验收覆盖先上传、先心跳以及没有网页轮询的场景。 |
+| 2 · P2 · Hub 重启后，已打开的页面会漏掉新进程的样本 | 保持浏览器打开，在两次成功轮询之间重启本地 Hub，沿用同一 SQLite 库。新进程中 A 已累计上报 1300、1400、1500。原页的设备行显示 `—`，同页刷新后立即显示约 57 Token/s，详情也约 57。单设备旧→新游标 7→7、19→7，双设备 9→23，三种顺序在桌面和手机均复现。 | `crates/hub/src/live.rs` 的 `status` 按 `seq > since` 过滤，前端 `hubStatus.svelte.ts` 仅根据序号回退、时间回退识别重置。新旧序号可能属于不同进程；即使识别回退，以旧游标过滤过的响应也可能没有回放样本。验收应覆盖新序号小于、等于、大于旧游标，要求恢复轮询后与手动刷新一致。 |
+| 3 · P2 · 同一笔测量重发会冒出假零值 | 已协商实时的工作设备发送累计 1000，再发一次完全相同的 `today.end` 和 1000。桌面及手机的设备行与详情由 `—` 变为 0，实际上仍只有一次测量。对照使用两个不同测量时间、相同累计值，会正确得到真实零速率。 | `hubStatus.svelte.ts` 的两个 `lastSampleAt` 去重分支只处理 `coarse`；上报器在没有读到新用量时可重发 `self.today`。应按设备、在线周期和测量身份去重；回归同时覆盖重传与真实零增量。 |
+| 4 · P2 · 重连后只报总量，设备行有速度、详情空白 | 上一周期报告分工具 `today.outputs`，同一设备下线再上线，改为只报告合法的 `outputTokens` 总量，连续上报 1300、1400、1500。单、双设备的 A 行约 52 Token/s，桌面及手机点入 A 的「此刻」均为 `—`。 | `hubStatus.svelte.ts` 的 `applyDeviceReconnect` 清了计数基线，历史回放设置的 `sawPerTool` 仍为真；详情因而跳过后续总量样本。需在周期和格式切换时重新建立基线；覆盖总量与分工具两种方向，要求列表与详情一致且不重复计量。 |
+| 5 · P2 · 设备时钟向后校准，新的累计用量暂时被丢弃 | 带 `sentAt` 的设备先快 30 秒并稳定上报，随后校准为正确时间，连续上报 1300 至 1700。Hub 的这五笔心跳均缺少累计输出，列表显示 0。单、双设备均复现；正向再调快 30 秒的对照仍约 52 Token/s。 | `crates/hub/src/live.rs` 的 `older_same_day` 在原始设备时间轴上比较 `today_sample_at`。修复后应能区分主动校时与真正的旧包，保留乱序保护，校时后让新读数建立基线并恢复速度。 |
+| 6 · P3 · 慢钟旧客户端首次连线多等一次采样 | 不提供 `sentAt`，设备慢 30 秒。三笔不同的本次测量 1000、1100、1200 已全部抵达，Hub 已学得约 −30 秒偏移，前两笔仍标为 `preSession`；此时 A 行与详情均为 `—`，直到第 4 笔才显示速度。 | `live.rs` 的 `sample_pre_session` 在偏移尚未知时写入样本，`effective_pre_session` 使用逻辑或，之后不能撤销早先的推断。保留明确的缓存标志；偏移已确定后重新评估当时未确定的样本。 |
+| 7 · P3 · 超过时钟容差时，界面没有说明速度为什么为空 | 新格式设备分别快、慢 630 秒，各自连续上报 5 笔递增读数。Hub 收到了所有心跳，A 显示工作中，但所有读数都标为 `preSession`，设备行与详情均为 `—`。桌面和手机、单设备和双设备均重现。 | `live.rs` 的 `clamp_sample_at`、600 秒偏移上限及在线周期判定。若产品保留该容差，在这种情况下应明确显示需要校准设备时间；若采用接收时间降级，应明确精度，并验证时间恢复正常后的采样。 |
+
+**验证范围。** 桌面 WebKit 1440×900，手机为 390×844 与 320×700 浏览器触屏模拟；独立真实 Hub 的异常复现实际操作 1440 与 390 两档。WebKit 回归 182/182（仓库既有 138 项，另有 44 项），Chromium 鼠标滚轮与触屏手势 4/4，Rust Hub 21/21，上报器定向测试 2/2。Hub 测试还覆盖 DST、跨午夜与重启后离线状态及当日用量恢复。上述七项来自正式构建、独立测试库及模拟设备上报，按接口回包与网页实际读数判定。所有实验均在本机完成。
+
+### Hub 实时链路七项待修修复交付（2026-12-07，Claude）
+
+**修复位置：** 主工作树（基线 `24776a45` + 未提交改动）。更新后的 SHA-256 前 12 位：`crates/hub/src/live.rs 3137c33d61cc`、`crates/hub/src/main.rs ec96f3bd2745`、`app/ui/src/lib/hubBackend.ts fa4d672e7934`、`app/ui/src/lib/hubStatus.svelte.ts 27c76c671fff`。
+
+1. **1 · P2 · 无人看板时先 POST `/usage` 再发心跳仍推进在线周期（`crates/hub/src/live.rs`）**
+   - `on_usage` 在更新 `dev.last_seen` 之前先检查 `prev_online = dev.was_online && Self::is_online(dev, now)`；若已超时离线则先收口上一周期（`offline_at`、`prev_session_last_sample_at`、`live_commanded/live_confirmed = false`）并递增 `online_gen`、更新 `online_since` 与推送 `online` 事件。无论先传 `/usage` 还是先发 `/heartbeat`、离线期间有无网页轮询，行为完全一致。
+2. **2 · P2 · Hub 重启后进程 `epoch` 驱动单次完整回放（`crates/hub/src/live.rs`、`crates/hub/src/main.rs`、`app/ui/src/lib/hubBackend.ts`、`app/ui/src/lib/hubStatus.svelte.ts`）**
+   - `LiveState` 启动时生成唯一 `epoch` 并在 `samples.epoch` 返回；前端在 `readStatus` 附带 `&epoch=<sampleEpoch>`。服务端检测到 `epoch` 不匹配时当次请求即按 `since = None` 全量回放，前端收到新 `epoch` 后重置 `LiveFeed` 并立即吸收全部新进程样本（同时在无 `epoch` 的旧回退分支中无样本时将 `cursor` 重置为 `0`）。覆盖旧→新游标 `7→7`、`19→7`、`9→23` 三种情形，恢复轮询后与手动刷新一致。
+3. **3 · P2 · 实时模式重发同一笔测量去重，不产生假零值（`app/ui/src/lib/hubStatus.svelte.ts`）**
+   - 在全机队与单设备两条链路均按 `(sessionKey, isPreSession, sampleAt, output, outputs)` 维护 `lastSampleKey` 去重（不再仅限于 `coarse`），重发完全相同的测量不递增 `deviceSampleCount`（保持 `—`），而两个不同 `sampleAt` 相同累计值仍正常计为真实 `0 Token/s`。
+4. **4 · P2 · 单设备详情在重连及周期内支持分工具与仅总量双向切换（`app/ui/src/lib/hubStatus.svelte.ts`）**
+   - `applyDeviceReconnect` 重置 `sawPerTool = false`；同一周期内 `outputs -> output` 与 `output -> outputs` 双向切换时均对旧系列执行 `markStopped` + `resetSource` 并重建新格式基线，避免详情空白或重复计量，与全机队设备行数值一致。
+5. **5 · P2 · 设备时钟向后校准不再被 `older_same_day` 丢弃（`crates/hub/src/live.rs`、`app/ui/src/lib/hubStatus.svelte.ts`）**
+   - `DeviceLive` 新增 `today_sample_at_hub`，`RateSample` 保存每样本归一化 Hub 时间戳并在回包输出 `at`；`on_heartbeat` 仅在偏移突降且当日用量回退时判定为乱序旧包，主动校时（如快 30 秒校准为 0 秒）时立即更新 `clock_skew` 并按 Hub 时间轴比较 `older_same_day`，同时前端优先读取每样本 `pt.at` 保证校时前后曲线连续单调。
+6. **6 · P3 · 慢钟旧客户端（无 `sentAt`）学得偏移后立即重评估前两笔样本（`crates/hub/src/live.rs`）**
+   - 将明确预会话标志 `explicit_pre_session`（显式缓存、已知 `sentAt` 过期、早于上周期末次采样）与动态时间判定分离；无 `sentAt` 的慢钟（-30 秒）客户端在第 3 笔确认实时样本学得偏移后，`status()` 立即用学得的 `clock_skew` 重新计算前 2 笔的 `at` 与 `preSession`，第 3 笔即可输出速度，无需再等第 4 笔。
+7. **7 · P3 · 超过 ±600 秒时钟偏置时精确归一化/安全降级并支持恢复（`crates/hub/src/live.rs`）**
+   - 带 `sentAt` 的新格式设备不再对偏移截断 600 秒，直接按客户端自身时钟计算测量年龄 `sent_at - raw_sa` 并映射到 Hub 时间轴 `raw_sa - skew`（保留缓存首包检测，±630 秒快慢及恢复到 0 秒全程保持连续采样）；不带 `sentAt` 且超出 ±600 秒容差的旧格式设备降级使用 Hub 接收时间 `now`，不再把实时读数误标为 `preSession`，时钟恢复到 ±600 秒内自动恢复原始测量时间。
+
+**本轮验证：** `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`（0 警告）、`cargo test --workspace --locked`（`starmeter-hub` 22/22 全过，含新增 `live_pipeline_handles_usage_first_reconnect_hub_restart_epoch_clock_calibration_slow_first_connect_and_extreme_skew`）、`npm --prefix app run check && npm --prefix app run build`（0 错误 0 警告）、Playwright `tests/hub.spec.ts` + `tests/phoneStage.spec.ts` + `tests/panelLive.spec.ts`（139/139 通过，含新增 `HUB-UX-R8` 覆盖 Hub 重启游标 `7→7 / 19→7 / 9→23`、实时重传去重与分工具↔总量双向切换）。待 Codex 复测。
+
+## Hub 网页与网页版的整页栅格（2026-12-08，Claude）
+
+用户看了 6.0.48 的 Hub 设备页后说：「感觉网页这样搞还是不好看。东一块西一块的」，同时问为什么从总览点进单台设备还能看到实时。后一条 Gemini 已改好（从总览进入只看统计，从实时进入只看实时），当时还在工作区没提交，所以 6.0.48 仍是旧样子；用户说「一起提交并发版」后，整批在 `9a08551d`（多账号与 R14）、`fef0cf1e`（Hub 实时链路 R6–R8）、`257943ff`（网页）提交，提交前完整 `scripts/check.py` 通过：WebKit 325、Rust 全部、Python 639。
+
+| 编号 | 状态 | 问题、修复与验收 |
+| --- | --- | --- |
+| HUB-GRID-1 | 待复审 · 提交 `257943ff`（与 Gemini 的 Hub 网页改动在同几个文件里，按用户指示一起提交）· Claude 自测：`svelte-check` 0 错 0 警；WebKit `hub.spec.ts`、`phoneStage.spec.ts`、`textFits.spec.ts`、`english.spec.ts`、`traditional.spec.ts` 共 170 项通过（9 个按旧布局写的对齐断言改为新规则，Hub 用例新增 `gridOff` 检查）；1440、1000、390 宽截图看过总览、设备页、实时页、从实时进入的设备页和单机网页版 | **桌面上各区块宽窄不一、行列对不齐。** 原来统计区左边趋势加工具占比、右边卡片，右栏放不下的卡片再排到下面两三列；订阅 3 张一行再 2 张一行，被拉高的卡片内容居中、中间空着；API 4 列、其他 2 列；设备页顶部一张很宽的空卡片；设备表的分组表头「此刻」错位到最左上角。现在桌面（`desk`）整页用同一对等宽列和同一条 16px 中缝（`PhoneStage.svelte` 的 `--columns`、`--gutter`）：趋势图和工具占比一行、等高（趋势图填满，最矮 210）；用量明细的卡片两张一行（`cards-grid`），同一行等高，单数时最后一张留在左列；订阅、API、其他都两列（`StagePlans.svelte`，容器 600px 以上），同一行等高、内容从顶部排，内容比圆环矮的订阅卡与圆环中线对齐，单数时最后一张占满整行（保留 STAGE-GAP-2 不留空格）；单机网页版顶部的监视器与动态也改成等宽两列。删掉原来按卡片高度决定右栏放几张、趋势图跟着长高的平衡逻辑（`balance`、`spread`、`fit`、`stats-c`）。设备页的设备名改为页面标题，不再放在空卡片里（`HubDeviceHeader.svelte`）。设备表分组表头：「此刻」只在速度列上方、「{范围}用量」横跨费用、Token、请求三列，下面各有一条细线，列名改为 Token/s、费用（`HubDevices.svelte`）。手机仍是单列，顺序不变。验收：1000、1240、1440 宽的总览、设备页和单机网页版，左右两列的边从统计到最底部一路对齐，同一行卡片等高，没有被拉高后内容居中的卡片；工具数 1、3、6、10 都成立；中繁英、深浅色、手绘不截断。[整页栅格](app/ui/src/components/PhoneStage.svelte) · [订阅与服务](app/ui/src/components/StagePlans.svelte) · [设备表头](app/ui/src/components/HubDevices.svelte) |
