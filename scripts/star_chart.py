@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""The READMEs' star chart: the repository's GitHub stars over time, drawn as the panel's 手绘 look draws (coloured
-markers on dotted paper by day, chalk on a blackboard by night, inks from app/ui/src/lib/sketchPalette.ts), into
-stars.svg and stars-dark.svg.
+"""The READMEs' star chart: the repository's GitHub stars over time, styled in Starmeter's midnight-blue starry
+halftone theme (matching assets/starmeter.svg and the web/desktop stage), into stars.svg and stars-dark.svg.
 
 The Star chart workflow (.github/workflows/stars.yml) runs it once a day and keeps the two pictures on the stars branch,
 where the READMEs show them from: the chart never waits on another site (star-history.com's, shown before, sometimes
@@ -17,15 +16,47 @@ from pathlib import Path
 import sys
 import urllib.request
 
-INKS = {
-    False: {'paper': '#FFFDF7', 'dots': 'rgba(60, 60, 90, 0.13)', 'ink': '#2D2A33', 'soft': 'rgba(45, 42, 51, 0.62)',
-            'rule': 'rgba(45, 42, 51, 0.16)', 'line': '#F0565A', 'hatch': '#1098AD', 'figure': '#3B5BDB'},
-    True: {'paper': '#243029', 'dots': 'rgba(255, 255, 255, 0.05)', 'ink': '#F1EFE7', 'soft': 'rgba(241, 239, 231, 0.62)',
-           'rule': 'rgba(241, 239, 231, 0.16)', 'line': '#FF8787', 'hatch': '#66D9E8', 'figure': '#91A7FF'},
+THEMES = {
+    False: {
+        'bg': ('#F2F6FF', '#F8FAFF', '#FFFFFF'),
+        'sheen': '#4F6DF5',
+        'sheen_op': '0.10',
+        'border': 'rgba(30, 58, 138, 0.12)',
+        'star': '#3B5BDB',
+        'star_max': 0.24,
+        'title': '#0F172A',
+        'soft': '#64748B',
+        'rule': 'rgba(30, 58, 138, 0.10)',
+        'line': ('#3B5BDB', '#4C6EF5', '#0EA5E9'),
+        'area': ('#3B5BDB', '0.18', '#0EA5E9', '0.01'),
+        'dot_ring': '#FFFFFF',
+        'dot_fill': '#0EA5E9',
+        'badge_bg': 'rgba(59, 91, 219, 0.08)',
+        'badge_border': 'rgba(59, 91, 219, 0.16)',
+        'badge_text': '#3B5BDB',
+    },
+    True: {
+        'bg': ('#1A2F68', '#0C183E', '#050A24'),
+        'sheen': '#7EA6F5',
+        'sheen_op': '0.20',
+        'border': 'rgba(196, 216, 255, 0.16)',
+        'star': '#C4D8FF',
+        'star_max': 0.42,
+        'title': '#F8FAFC',
+        'soft': 'rgba(196, 216, 255, 0.68)',
+        'rule': 'rgba(196, 216, 255, 0.12)',
+        'line': ('#7EA6F5', '#67E8F9', '#A5F3FC'),
+        'area': ('#67E8F9', '0.24', '#1E3A8A', '0.01'),
+        'dot_ring': '#08112E',
+        'dot_fill': '#A5F3FC',
+        'badge_bg': 'rgba(126, 166, 245, 0.14)',
+        'badge_border': 'rgba(196, 216, 255, 0.22)',
+        'badge_text': '#C4D8FF',
+    },
 }
 WIDTH, HEIGHT = 800, 340
-LEFT, RIGHT, TOP, BOTTOM = 70, 40, 96, 290
-FACE = "'Chalkboard SE', 'Segoe Print', 'Comic Sans MS', -apple-system, 'Segoe UI', sans-serif"
+LEFT, RIGHT, TOP, BOTTOM = 66, 44, 102, 290
+FACE = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', sans-serif"
 
 
 def starred(repository, token):
@@ -55,9 +86,50 @@ def ceiling(count):
     return int(math.ceil(top / step) * step), int(step)
 
 
+def sparkle_dots(cx, cy, span, fill, base_opacity):
+    """A small 5x5 halftone four-point star matching Starmeter's logo."""
+    step = span / 4
+    out = []
+    for row in range(5):
+        for col in range(5):
+            nx, ny = (col - 2) / 2, (row - 2) / 2
+            edge = (abs(nx) ** 0.66 + abs(ny) ** 0.66) ** (1 / 0.66)
+            bright = min(1.0, max(0.0, 1 - edge) ** 0.8 * 1.25 + 0.3 * math.exp(-(nx * nx + ny * ny) / 0.18))
+            if bright >= 0.16:
+                r = step * (0.14 + 0.30 * math.sqrt(bright))
+                op = min(1.0, base_opacity * (0.35 + 0.65 * bright))
+                out.append('<circle cx="%.1f" cy="%.1f" r="%.2f" fill="%s" fill-opacity="%.2f"/>'
+                           % (cx + (col - 2) * step, cy + (row - 2) * step, r, fill, op))
+    return out
+
+
+def starfield_dots(color, max_opacity):
+    """Subtle deterministic halftone stars across the card sky, fading away from the top-right."""
+    out = []
+    pitch = 24
+    cols = WIDTH // pitch
+    rows = HEIGHT // pitch
+    for row in range(1, rows):
+        for col in range(1, cols):
+            h = ((row * 37 + col * 17) * 2654435761) & 0xFFFFFFFF
+            if (h % 100) >= 34:
+                continue
+            cx = col * pitch
+            cy = row * pitch
+            if LEFT - 8 <= cx <= WIDTH - RIGHT + 8 and TOP - 6 <= cy <= BOTTOM + 6 and (h % 100) >= 14:
+                continue
+            twinkle = ((h >> 8) % 1000) / 1000.0
+            bright = twinkle > 0.85
+            r = 1.65 if bright else 0.85 + 0.55 * twinkle
+            op = max_opacity * (0.95 if bright else 0.25 + 0.45 * twinkle)
+            out.append('<circle cx="%d" cy="%d" r="%.2f" fill="%s" fill-opacity="%.2f"/>'
+                       % (cx, cy, r, color, op))
+    return out
+
+
 def chart(days, today, dark):
-    """The chart as SVG: a step line of the running count from the first star to today, hatched beneath."""
-    inks = INKS[dark]
+    """The chart as SVG: a luminous step line of the running star count over a starry halftone card."""
+    theme = THEMES[dark]
     first = (days[0] if days else today) - timedelta(days=1)
     span = max((today - first).days, 1)
     top, step = ceiling(len(days))
@@ -73,45 +145,77 @@ def chart(days, today, dark):
 
     rules = []
     for count in range(0, top + 1, step):
-        rules.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="%s" stroke-dasharray="3 5"/>'
-                     % (LEFT, WIDTH - RIGHT, y(count), y(count), inks['rule']))
-        rules.append('<text x="%d" y="%.1f" text-anchor="end" font-size="14" fill="%s">%d</text>'
-                     % (LEFT - 12, y(count) + 5, inks['soft'], count))
+        dash = '' if count == 0 else ' stroke-dasharray="3 5"'
+        rules.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="%s"%s/>'
+                     % (LEFT, WIDTH - RIGHT, y(count), y(count), theme['rule'], dash))
+        rules.append('<text x="%d" y="%.1f" text-anchor="end" font-size="12" fill="%s" style="font-variant-numeric:tabular-nums">%d</text>'
+                     % (LEFT - 12, y(count) + 4, theme['soft'], count))
     ticks = []
     shown = '%Y-%m' if span > 180 else '%m-%d'
     marked = sorted({first + timedelta(days=round(span * part / 4)) for part in range(5)})
     for day in marked:
         anchor = 'start' if day == first else 'end' if day == today else 'middle'
-        ticks.append('<text x="%.1f" y="%d" text-anchor="%s" font-size="14" fill="%s">%s</text>'
-                     % (x(day), BOTTOM + 26, anchor, inks['soft'], day.strftime(shown)))
+        ticks.append('<text x="%.1f" y="%d" text-anchor="%s" font-size="12" fill="%s" style="font-variant-numeric:tabular-nums">%s</text>'
+                     % (x(day), BOTTOM + 24, anchor, theme['soft'], day.strftime(shown)))
     end = points[-1]
+    stars_bg = starfield_dots(theme['star'], theme['star_max'])
+    accent_sparkles = (
+        sparkle_dots(WIDTH - 196, 52, 22, theme['star'], 0.34 if dark else 0.22)
+        + sparkle_dots(WIDTH - 246, 38, 12, theme['star'], 0.22 if dark else 0.14)
+    )
+    logo_dots = sparkle_dots(50, 52, 20, '#FFFFFF', 0.96)
     return '\n'.join([
         '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" font-family="%s">'
         % (WIDTH, HEIGHT, WIDTH, HEIGHT, FACE),
         '<defs>',
-        '<pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r="1.1" fill="%s"/></pattern>'
-        % inks['dots'],
-        '<pattern id="hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(-35)">'
-        '<line x1="0" y1="0" x2="0" y2="7" stroke="%s" stroke-width="1.4" stroke-opacity="0.75"/></pattern>' % inks['hatch'],
-        '<filter id="hand" x="-4%" y="-8%" width="108%" height="116%"><feTurbulence type="fractalNoise" baseFrequency="0.04" '
-        'numOctaves="2" seed="7" result="noise"/><feDisplacementMap in="SourceGraphic" in2="noise" scale="2.2" '
-        'xChannelSelector="R" yChannelSelector="G"/></filter>',
+        '<linearGradient id="sky" x1="0" y1="0" x2="0.4" y2="1">'
+        '<stop offset="0" stop-color="%s"/><stop offset="0.52" stop-color="%s"/><stop offset="1" stop-color="%s"/>'
+        '</linearGradient>' % theme['bg'],
+        '<radialGradient id="sheen" cx="0.82" cy="0.12" r="0.65">'
+        '<stop offset="0" stop-color="%s" stop-opacity="%s"/><stop offset="1" stop-color="%s" stop-opacity="0"/>'
+        '</radialGradient>' % (theme['sheen'], theme['sheen_op'], theme['sheen']),
+        '<linearGradient id="badgeSky" x1="0" y1="0" x2="0.35" y2="1">'
+        '<stop offset="0" stop-color="#1F3A7A"/><stop offset="0.55" stop-color="#0E1D4C"/><stop offset="1" stop-color="#050A24"/>'
+        '</linearGradient>',
+        '<linearGradient id="stroke" x1="0" y1="0" x2="1" y2="0">'
+        '<stop offset="0" stop-color="%s"/><stop offset="0.55" stop-color="%s"/><stop offset="1" stop-color="%s"/>'
+        '</linearGradient>' % theme['line'],
+        '<linearGradient id="area" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0" stop-color="%s" stop-opacity="%s"/><stop offset="1" stop-color="%s" stop-opacity="%s"/>'
+        '</linearGradient>' % theme['area'],
+        '<filter id="glow" x="-12%" y="-24%" width="124%" height="148%">'
+        '<feGaussianBlur stdDeviation="3.2" result="blur"/>'
+        '<feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>'
+        '</filter>',
+        '<clipPath id="card"><rect x="1" y="1" width="%d" height="%d" rx="20"/></clipPath>' % (WIDTH - 2, HEIGHT - 2),
         '</defs>',
-        '<rect x="1" y="1" width="%d" height="%d" rx="18" fill="%s"/>' % (WIDTH - 2, HEIGHT - 2, inks['paper']),
-        '<rect x="1" y="1" width="%d" height="%d" rx="18" fill="url(#dots)"/>' % (WIDTH - 2, HEIGHT - 2),
-        '<text x="%d" y="58" font-size="34" font-weight="bold" fill="%s">★ %d</text>' % (LEFT - 30, inks['figure'], len(days)),
-        '<path d="M%d 70 q 12 -5 24 0 t 24 0 t 24 0" fill="none" stroke="%s" stroke-width="2" stroke-linecap="round"/>'
-        % (LEFT - 28, inks['line']),
-        '<text x="%d" y="54" text-anchor="end" font-size="15" fill="%s">%s</text>'
-        % (WIDTH - RIGHT, inks['soft'], today.isoformat()),
+        '<g clip-path="url(#card)">',
+        '<rect x="1" y="1" width="%d" height="%d" rx="20" fill="url(#sky)"/>' % (WIDTH - 2, HEIGHT - 2),
+        '<rect x="1" y="1" width="%d" height="%d" rx="20" fill="url(#sheen)"/>' % (WIDTH - 2, HEIGHT - 2),
+        *stars_bg,
+        *accent_sparkles,
+        '</g>',
+        '<rect x="1" y="1" width="%d" height="%d" rx="20" fill="none" stroke="%s" stroke-width="1.2"/>'
+        % (WIDTH - 2, HEIGHT - 2, theme['border']),
+        '<rect x="32" y="34" width="36" height="36" rx="10" fill="url(#badgeSky)" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>',
+        *logo_dots,
+        '<text x="79" y="47" font-size="12.5" font-weight="600" fill="%s" letter-spacing="0.02em">Starmeter · Star History</text>'
+        % theme['soft'],
+        '<text x="79" y="70" font-size="23" font-weight="700" fill="%s" style="font-variant-numeric:tabular-nums">★ %d</text>'
+        % (theme['title'], len(days)),
+        '<rect x="%d" y="38" width="98" height="26" rx="13" fill="%s" stroke="%s" stroke-width="1"/>'
+        % (WIDTH - RIGHT - 98, theme['badge_bg'], theme['badge_border']),
+        '<text x="%d" y="55" text-anchor="middle" font-size="12" font-weight="500" fill="%s" style="font-variant-numeric:tabular-nums">%s</text>'
+        % (WIDTH - RIGHT - 49, theme['badge_text'], today.isoformat()),
         *rules,
         *ticks,
-        '<g filter="url(#hand)">',
-        '<polygon points="%s" fill="url(#hatch)"/>' % area,
-        '<polyline points="%s" fill="none" stroke="%s" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"/>'
-        % (line, inks['line']),
-        '<circle cx="%.1f" cy="%.1f" r="5" fill="%s"/>' % (end[0], end[1], inks['line']),
-        '</g>',
+        '<polygon points="%s" fill="url(#area)"/>' % area,
+        '<polyline points="%s" fill="none" stroke="url(#stroke)" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"%s/>'
+        % (line, ' filter="url(#glow)"' if dark else ''),
+        '<circle cx="%.1f" cy="%.1f" r="8.5" fill="%s" fill-opacity="%s"/>'
+        % (end[0], end[1], theme['dot_fill'], '0.26' if dark else '0.18'),
+        '<circle cx="%.1f" cy="%.1f" r="4.4" fill="%s" stroke="%s" stroke-width="2"/>'
+        % (end[0], end[1], theme['dot_fill'], theme['dot_ring']),
         '</svg>',
         '',
     ])
