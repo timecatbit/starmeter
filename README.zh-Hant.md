@@ -33,7 +33,7 @@
 ## 核心功能
 
 - **本機工具用量** — 自動讀取 Claude Code、ChatGPT/Codex、Grok Build（原名 Cursor）、Gemini CLI、Antigravity、DeepSeek、Kimi、OpenCode、Qoder、WorkBuddy 及 Magpie、OpenCodex 網關的本機記錄，展示 Token、請求數、緩存命中率、API 等值估算、熱力圖，支持按工具、模型或項目分組。
-- **訂閱額度與多賬號** — 統一展示 ChatGPT、Claude、Gemini（Antigravity）、Grok、Grok Build、Kimi、MiniMax、Qoder 的各個時間窗口（5 小時、本週，以及 Claude Max 的 Fable、ChatGPT 的 Codex Spark 等，三個額度排一行）、儲備額度、重置節奏與回本倍數；支持多把命名 API Key、本機多配置目錄（`CODEX_HOME`、`CLAUDE_CONFIG_DIR`）、賬號備注及多設備賬號去重合併，不托管登錄憑證。
+- **訂閱額度與多賬號** — 統一展示 ChatGPT、Claude、Gemini（Antigravity）、Grok、Grok Build、Kimi、MiniMax、Qoder 的各個時間窗口（5 小時、本週，以及 Claude Max 的 Fable、ChatGPT 的 Codex Spark 等，三個額度排一行）、儲備額度、重置節奏與回本倍數；支持多把命名 API Key、本機多配置目錄（`CODEX_HOME`、`CLAUDE_CONFIG_DIR`）、賬號別名及多設備賬號去重合併，不托管登錄憑證。
 - **API 餘額與花費** — 支持 DeepSeek、Kimi、Grok、Claude Admin、Qoder 組織 API 的官方餘額/花費查詢，以及 ChatGPT、Gemini、MiniMax 的只讀 Key 校驗。
 - **實時監控與網頁版** — 實時 Token/s 速率曲線、活躍會話列表、多種風格分享圖，支持在手機或瀏覽器通過局域網、反代、Tailscale/WireGuard 或臨時 Cloudflare 鏈接查看。
 - **多設備匯總與自建 Hub** — 支持通過同步文件夾、WebDAV 或自建 [Starmeter Hub](docker/hub/README.md) 匯總多台 Mac、Windows、Linux 與無界面服務器的數據，並在統一網頁看板查看。
@@ -73,7 +73,7 @@ starmeter agent run           # 向自建 Hub 上報服務器用量（先運行 
 ## 隱私
 
 - **只讀本機統計**：僅統計用量數字與項目文件夾名，絕不保存對話內容。
-- **無中轉服務器**：API Key 僅保存在本機 `600` 權限文件中（`keys/`）；多設備同步僅發往你自己的同步目錄、WebDAV 或自建 Hub。
+- **無中轉服務器**：API Key 僅保存在本機 `600` 權限文件中（`keys/`）；多設備同步僅發往你自己的同步目錄、WebDAV 或自建 Hub；上報 Hub 時賬號只發單向指紋和別名，不發郵箱。
 - **最小化聯網**：僅請求你啟用服務的官方接口，外加每日一次 GitHub 價格表與版本檢查（可通過 `OCX_PRICING_UPDATES=0` / `OCX_SELF_UPDATES=0` 關閉）。
 - **費用僅為估算**：費用按官方 API 公開單價估算，並非你的實際訂閱賬單。
 
