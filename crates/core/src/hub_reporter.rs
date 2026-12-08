@@ -100,7 +100,10 @@ impl Reporter {
                     .and_then(Json::number)
                     .filter(|t| t.is_finite() && *t > 0.0 && *t <= moment)
                     .unwrap_or(moment);
-                let (today, outputs) = today_from_bundle(runtime, &day, sample_at, bundle, &zone);
+                let (mut today, outputs) = today_from_bundle(runtime, &day, sample_at, bundle, &zone);
+                if moment - sample_at > 1.0 {
+                    today.insert("cached", true);
+                }
                 self.today = Some(today);
                 self.window.seed_baseline(&day, sample_at, outputs);
                 if moment - sample_at >= 0.0 && moment - sample_at < interval {
@@ -175,6 +178,7 @@ impl Reporter {
         let mut packet = object! {
             "device"=>runtime.device_id(), "name"=>runtime.device_name(), "version"=>crate::VERSION,
             "os"=>std::env::consts::OS, "arch"=>std::env::consts::ARCH,
+            "sentAt"=>moment,
             "state"=>if running > 0 || !active.is_empty() {"working"} else {"idle"},
             "runningSessions"=>running, "activeTools"=>active.into_iter().collect::<Vec<_>>(),
             "outputRate"=>rates.output_rate, "toolRates"=>rates.tool_rates.into_iter().map(|(k,v)|(k,Json::from(v))).collect::<Object>(),

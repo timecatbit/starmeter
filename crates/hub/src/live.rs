@@ -2,6 +2,9 @@
 //! for Starmeter Hub (`crates/hub/DESIGN.md` §5, §6.1).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_LIVE_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 use starmeter_core::devices::{calendar_range_validity_in_zone, is_safe_device_id, range_is_fresh, today_window_end};
 use starmeter_core::json::{Json, Object};
@@ -135,6 +138,8 @@ pub struct HeartbeatPacket {
     pub today: Option<TodaySummary>,
     pub today_outputs: BTreeMap<String, i64>,
     pub today_sample_at: Option<f64>,
+    pub today_cached: bool,
+    pub sent_at: Option<f64>,
     pub usage_rev: Option<String>,
     /// `Some(true)` = supports & allows live; `Some(false)` = new protocol but live disabled or unsupported (e.g. SwiftBar);
     /// `None` = legacy client without new heartbeat protocol.
@@ -204,6 +209,7 @@ struct DeviceLive {
     today: Option<TodaySummary>,
     today_at: f64,
     today_sample_at: f64,
+    today_sample_at_hub: f64,
     usage_today_day: Option<String>,
     usage_today_start: Option<f64>,
     usage_today_end: Option<f64>,
@@ -215,6 +221,11 @@ struct DeviceLive {
     last_send_usage_at: f64,
     last_primary_heartbeat: f64,
     was_online: bool,
+    online_gen: u64,
+    online_since: f64,
+    offline_at: Option<f64>,
+    prev_session_last_sample_at: Option<f64>,
+    clock_skew: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -222,7 +233,11 @@ struct RateSample {
     seq: u64,
     t: f64,
     sample_at: Option<f64>,
+    sample_at_hub: Option<f64>,
+    sample_skew: Option<f64>,
     coarse: bool,
+    online_gen: u64,
+    explicit_pre_session: bool,
     device: String,
     rate: f64,
     tools: BTreeMap<String, f64>,
@@ -241,6 +256,7 @@ struct LiveEvent {
 }
 
 pub struct LiveState {
+    epoch: String,
     heartbeat_secs: u64,
     live_interval_secs: u64,
     usage_version: u64,
@@ -362,6 +378,7 @@ impl LiveState {
                     today: seed.today,
                     today_at: seed.today_at,
                     today_sample_at: if seed.today_sample_at > 0.0 { seed.today_sample_at } else { seed.today_at },
+                    today_sample_at_hub: if seed.today_at > 0.0 { seed.today_at } else { seed.today_sample_at },
                     usage_today_day: seed.usage_today_day,
                     usage_today_start: seed.usage_today_start,
                     usage_today_end: seed.usage_today_end,
@@ -377,6 +394,11 @@ impl LiveState {
                     last_send_usage_at: 0.0,
                     last_primary_heartbeat: if is_primary { seed.last_heartbeat } else { 0.0 },
                     was_online: false,
+                    online_gen: if seed.last_heartbeat > 0.0 { 1 } else { 0 },
+                    online_since: seed.last_heartbeat,
+                    offline_at: None,
+                    prev_session_last_sample_at: None,
+                    clock_skew: None,
                 },
             );
         }
@@ -386,7 +408,11 @@ impl LiveState {
         for dev in devices.values_mut() {
             dev.was_online = Self::is_online(dev, boot);
         }
+        let seq = NEXT_LIVE_EPOCH.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let epoch = format!("{nanos:x}-{:x}-{seq:x}", std::process::id());
         Self {
+            epoch,
             heartbeat_secs,
             live_interval_secs,
             usage_version: 1,
@@ -398,6 +424,10 @@ impl LiveState {
             samples: VecDeque::new(),
             events: VecDeque::new(),
         }
+    }
+
+    pub fn epoch(&self) -> &str {
+        &self.epoch
     }
 
     pub fn usage_version(&self) -> u64 {
@@ -473,6 +503,10 @@ impl LiveState {
                 dev.was_online = false;
                 dev.live_commanded = false;
                 dev.live_confirmed = false;
+                dev.offline_at = Some(now);
+                if dev.today_sample_at > 0.0 {
+                    dev.prev_session_last_sample_at = Some(dev.today_sample_at);
+                }
                 went_offline.push((
                     dev.id.clone(),
                     dev.name.clone(),
@@ -525,7 +559,11 @@ impl LiveState {
             sample_output,
             sample_outputs,
             sample_ts,
+            sample_at_hub,
+            sample_skew,
             sample_coarse,
+            sample_gen,
+            sample_explicit_pre_session,
         ) = {
             let dev = self.devices.entry(pkt.device_id.clone()).or_insert_with(|| DeviceLive {
                 id: pkt.device_id.clone(),
@@ -551,6 +589,7 @@ impl LiveState {
                 today: None,
                 today_at: 0.0,
                 today_sample_at: 0.0,
+                today_sample_at_hub: 0.0,
                 usage_today_day: None,
                 usage_today_start: None,
                 usage_today_end: None,
@@ -562,6 +601,11 @@ impl LiveState {
                 last_send_usage_at: 0.0,
                 last_primary_heartbeat: 0.0,
                 was_online: false,
+                online_gen: 0,
+                online_since: 0.0,
+                offline_at: None,
+                prev_session_last_sample_at: None,
+                clock_skew: None,
             });
 
             let prev_online = dev.was_online && Self::is_online(dev, now);
@@ -571,6 +615,42 @@ impl LiveState {
             let prev_reason = dev.live_reason.clone();
             let prev_next = dev.last_next;
             let prev_today = dev.today.clone();
+            let prev_today_sample_at = dev.today_sample_at;
+            if !prev_online {
+                if dev.was_online {
+                    // Device timed out before `sweep_offline_events` ran; close out the prior online session cleanly.
+                    dev.live_commanded = false;
+                    dev.live_confirmed = false;
+                    if dev.last_seen > 0.0 {
+                        dev.offline_at = Some(dev.last_seen);
+                    }
+                    if dev.today_sample_at > 0.0 {
+                        dev.prev_session_last_sample_at = Some(dev.today_sample_at);
+                    }
+                }
+                dev.online_gen = dev.online_gen.saturating_add(1);
+                dev.online_since = now;
+            }
+            let incoming_sent_at = pkt.sent_at.filter(|v| v.is_finite() && *v > 0.0);
+            let raw_sample_at = pkt.today_sample_at.filter(|v| v.is_finite() && *v > 0.0);
+            let same_day_incoming = pkt.today.as_ref().is_some_and(|t| {
+                dev.today.as_ref().is_some_and(|cur| {
+                    same_local_day_window(Some(cur.day.as_str()), cur.start, Some(t.day.as_str()), t.start)
+                })
+            });
+            let output_regressed = same_day_incoming
+                && pkt
+                    .today
+                    .as_ref()
+                    .zip(dev.today.as_ref())
+                    .is_some_and(|(t, cur)| t.output_tokens < cur.output_tokens || t.tokens < cur.tokens);
+            if let Some(sent_at) = incoming_sent_at {
+                let obs_skew = sent_at - now;
+                let delayed_reordered = dev.clock_skew.is_some_and(|prev| obs_skew < prev - 2.0) && output_regressed;
+                if !delayed_reordered {
+                    dev.clock_skew = Some(obs_skew);
+                }
+            }
             let meta_changed = (!pkt.name.is_empty() && pkt.name != dev.name)
                 || (!pkt.os.is_empty() && pkt.os != dev.os)
                 || (!pkt.arch.is_empty() && pkt.arch != dev.arch)
@@ -601,37 +681,8 @@ impl LiveState {
             dev.output_rate = if pkt.output_rate.is_finite() { pkt.output_rate.max(0.0) } else { 0.0 };
             dev.active_tools = pkt.active_tools;
             dev.tool_rates = pkt.tool_rates;
-            let mut sample_output: Option<i64> = None;
-            let mut sample_outputs: BTreeMap<String, i64> = BTreeMap::new();
-            if let Some(today) = pkt.today {
-                let sample_at = clamp_sample_at(pkt.today_sample_at, now);
-                let older_same_day = dev.today.as_ref().is_some_and(|cur| {
-                    same_local_day_window(Some(cur.day.as_str()), cur.start, Some(today.day.as_str()), today.start)
-                        && sample_at < dev.today_sample_at
-                });
-                if !older_same_day {
-                    sample_output = Some(today.output_tokens);
-                    sample_outputs = pkt.today_outputs;
-                    dev.today = Some(today);
-                    dev.today_at = now;
-                    dev.today_sample_at = sample_at;
-                }
-            }
-            dev.state = derived_state.clone();
 
-            // Generate activity events on transitions.
-            if !prev_online {
-                events_to_push.push((dev.id.clone(), dev.name.clone(), "online", Vec::new()));
-            }
-            if derived_state == "working" && (prev_state != "working" || !prev_online) {
-                events_to_push.push((dev.id.clone(), dev.name.clone(), "working", dev.active_tools.clone()));
-            } else if derived_state == "idle" && prev_state == "working" && prev_online {
-                events_to_push.push((dev.id.clone(), dev.name.clone(), "idle", Vec::new()));
-            }
-
-            // Decide pacing mode (`DESIGN.md` §5.1).
-            // R13-3: heartbeats from normal standby mode AND the first live beat carrying pre-live 30-60s output
-            // (`!was_live_confirmed`) are marked `coarse` so the browser spreads them over their true measurement span.
+            // Decide pacing mode (`DESIGN.md` §5.1) before reading `was_live_confirmed` for clock skew learning.
             let was_live_confirmed = dev.live_confirmed;
             let (mode, next) = if live_capable && wants_live {
                 if dev.live_commanded {
@@ -646,6 +697,83 @@ impl LiveState {
                 ("normal", if dev.live_reason.as_deref() == Some("swiftbar") { 60 } else { default_next })
             };
             dev.last_next = next;
+
+            let mut sample_output: Option<i64> = None;
+            let mut sample_outputs: BTreeMap<String, i64> = BTreeMap::new();
+            let mut sample_at_hub_override: Option<f64> = None;
+            let mut sample_skew_snapshot: Option<f64> = None;
+            let mut explicit_pre_session = false;
+            if let Some(today) = pkt.today {
+                let (sample_at, hub_sa, skew_snap, exp_pre, force_hub_at) = if let Some(sent_at) = incoming_sent_at {
+                    let skew = dev.clock_skew.unwrap_or(sent_at - now);
+                    if let Some(raw_sa) = raw_sample_at {
+                        if raw_sa > sent_at + 60.0 {
+                            (now, now, None, pkt.today_cached, true)
+                        } else {
+                            let sample_age = (sent_at - raw_sa).max(0.0);
+                            let hub_ts = raw_sa - skew;
+                            let session_age = (now - dev.online_since).max(0.0);
+                            let pre = pkt.today_cached || sample_age > session_age + 2.0;
+                            (raw_sa, hub_ts, Some(skew), pre, true)
+                        }
+                    } else {
+                        (now, now, None, pkt.today_cached, true)
+                    }
+                } else {
+                    match raw_sample_at {
+                        Some(raw_sa) if (raw_sa - now).abs() <= 600.0 => {
+                            if was_live_confirmed && !pkt.today_cached && raw_sa > prev_today_sample_at + 1e-3 {
+                                let obs = raw_sa - now;
+                                dev.clock_skew = Some(match dev.clock_skew {
+                                    Some(cur) if (cur - obs).abs() <= 10.0 => cur * 0.7 + obs * 0.3,
+                                    _ => obs,
+                                });
+                            }
+                            let skew = dev.clock_skew;
+                            let hub_ts = raw_sa - skew.unwrap_or(0.0);
+                            let at_or_before_prev =
+                                dev.prev_session_last_sample_at.is_some_and(|prev| raw_sa <= prev + 1e-3);
+                            (raw_sa, hub_ts, skew, pkt.today_cached || at_or_before_prev, false)
+                        }
+                        _ => (now, now, None, pkt.today_cached, true),
+                    }
+                };
+                let older_same_day = dev.today.as_ref().is_some_and(|cur| {
+                    if !same_local_day_window(Some(cur.day.as_str()), cur.start, Some(today.day.as_str()), today.start)
+                    {
+                        return false;
+                    }
+                    if dev.today_sample_at_hub > 0.0
+                        && (incoming_sent_at.is_some() || force_hub_at || dev.clock_skew.is_some())
+                    {
+                        hub_sa < dev.today_sample_at_hub - 1e-3
+                    } else {
+                        sample_at < dev.today_sample_at - 1e-3
+                    }
+                });
+                if !older_same_day {
+                    sample_output = Some(today.output_tokens);
+                    sample_outputs = pkt.today_outputs;
+                    dev.today = Some(today);
+                    dev.today_at = now;
+                    dev.today_sample_at = sample_at;
+                    dev.today_sample_at_hub = hub_sa;
+                    sample_at_hub_override = force_hub_at.then_some(hub_sa);
+                    sample_skew_snapshot = skew_snap;
+                    explicit_pre_session = exp_pre;
+                }
+            }
+            dev.state = derived_state.clone();
+
+            // Generate activity events on transitions.
+            if !prev_online {
+                events_to_push.push((dev.id.clone(), dev.name.clone(), "online", Vec::new()));
+            }
+            if derived_state == "working" && (prev_state != "working" || !prev_online) {
+                events_to_push.push((dev.id.clone(), dev.name.clone(), "working", dev.active_tools.clone()));
+            } else if derived_state == "idle" && prev_state == "working" && prev_online {
+                events_to_push.push((dev.id.clone(), dev.name.clone(), "idle", Vec::new()));
+            }
 
             // Decide `sendUsage` with 30s cooldown per device (`DESIGN.md` §5.1).
             let rev_differs = pkt
@@ -711,7 +839,11 @@ impl LiveState {
                 sample_output,
                 sample_outputs,
                 sample_ts,
+                sample_at_hub_override,
+                sample_skew_snapshot,
                 sample_coarse,
+                dev.online_gen,
+                explicit_pre_session,
             )
         };
 
@@ -731,7 +863,11 @@ impl LiveState {
             seq: self.sample_seq,
             t: now,
             sample_at: sample_ts,
+            sample_at_hub,
+            sample_skew,
             coarse: sample_coarse,
+            online_gen: sample_gen,
+            explicit_pre_session: sample_explicit_pre_session,
             device: pkt.device_id,
             rate: sample_rate,
             tools: sample_tools,
@@ -762,86 +898,117 @@ impl LiveState {
     ) {
         self.usage_version += 1;
         let default_next = self.heartbeat_secs;
-        let dev = self.devices.entry(device_id.to_string()).or_insert_with(|| DeviceLive {
-            id: device_id.to_string(),
-            name: name.to_string(),
-            os: os.to_string(),
-            arch: arch.to_string(),
-            version: version.to_string(),
-            last_seen: now,
-            last_usage: now,
-            last_db_write: now,
-            persisted: true,
-            protocol_new: false,
-            live_capable: false,
-            live_reason: None,
-            last_next: default_next,
-            live_commanded: false,
-            live_confirmed: false,
-            state: "idle".to_string(),
-            running_sessions: 0,
-            active_tools: Vec::new(),
-            output_rate: 0.0,
-            tool_rates: BTreeMap::new(),
-            today: None,
-            today_at: 0.0,
-            today_sample_at: 0.0,
-            usage_today_day: None,
-            usage_today_start: None,
-            usage_today_end: None,
-            usage_today_tz: None,
-            usage_today: None,
-            usage_today_at: 0.0,
-            usage_sample_at: 0.0,
-            stored_usage_rev: None,
-            last_send_usage_at: 0.0,
-            last_primary_heartbeat: 0.0,
-            was_online: true,
-        });
-        if !name.is_empty() {
-            dev.name = name.to_string();
-        }
-        if !os.is_empty() {
-            dev.os = os.to_string();
-        }
-        if !arch.is_empty() {
-            dev.arch = arch.to_string();
-        }
-        if !version.is_empty() {
-            dev.version = version.to_string();
-        }
-        dev.last_usage = now;
-        dev.last_seen = dev.last_seen.max(now);
-        dev.last_db_write = now;
-        dev.persisted = true;
-        if let Some(rev) = usage_rev.filter(|s| !s.is_empty()) {
-            dev.stored_usage_rev = Some(rev);
-        }
-        if let Some(win) = today_window {
-            let new_sample_at = clamp_sample_at(win.sample_at, now);
-            let new_day = win.day.filter(|d| !d.is_empty());
-            let new_start = win.start.filter(|s| s.is_finite() && *s > 0.0);
-            let new_end = win.day_end.filter(|e| e.is_finite() && *e > 0.0);
-            let new_tz = win.tz.filter(|z| !z.is_empty());
-            let same_day = same_local_day_window(
-                dev.usage_today_day.as_deref(),
-                dev.usage_today_start,
-                new_day.as_deref(),
-                new_start,
-            );
-            // Ignore retransmitted older snapshots for the same local day (`HUB-LIVE-SAMPLE-1`).
-            if same_day && dev.usage_today.is_some() && new_sample_at < dev.usage_sample_at {
-                return;
+        let (push_online, ev_name) = {
+            let dev = self.devices.entry(device_id.to_string()).or_insert_with(|| DeviceLive {
+                id: device_id.to_string(),
+                name: name.to_string(),
+                os: os.to_string(),
+                arch: arch.to_string(),
+                version: version.to_string(),
+                last_seen: 0.0,
+                last_usage: 0.0,
+                last_db_write: now,
+                persisted: true,
+                protocol_new: false,
+                live_capable: false,
+                live_reason: None,
+                last_next: default_next,
+                live_commanded: false,
+                live_confirmed: false,
+                state: "idle".to_string(),
+                running_sessions: 0,
+                active_tools: Vec::new(),
+                output_rate: 0.0,
+                tool_rates: BTreeMap::new(),
+                today: None,
+                today_at: 0.0,
+                today_sample_at: 0.0,
+                today_sample_at_hub: 0.0,
+                usage_today_day: None,
+                usage_today_start: None,
+                usage_today_end: None,
+                usage_today_tz: None,
+                usage_today: None,
+                usage_today_at: 0.0,
+                usage_sample_at: 0.0,
+                stored_usage_rev: None,
+                last_send_usage_at: 0.0,
+                last_primary_heartbeat: 0.0,
+                was_online: false,
+                online_gen: 0,
+                online_since: 0.0,
+                offline_at: None,
+                prev_session_last_sample_at: None,
+                clock_skew: None,
+            });
+            // Check offline timeout BEFORE refreshing `last_seen` so a device reconnecting via `/usage` before its
+            // first `/heartbeat` (when no browser polled `/status` during offline) still advances `online_gen`.
+            let prev_online = dev.was_online && Self::is_online(dev, now);
+            let mut push_online = false;
+            if !prev_online {
+                if dev.was_online {
+                    dev.live_commanded = false;
+                    dev.live_confirmed = false;
+                    if dev.last_seen > 0.0 {
+                        dev.offline_at = Some(dev.last_seen);
+                    }
+                    if dev.today_sample_at > 0.0 {
+                        dev.prev_session_last_sample_at = Some(dev.today_sample_at);
+                    }
+                }
+                dev.online_gen = dev.online_gen.saturating_add(1);
+                dev.online_since = now;
+                dev.was_online = true;
+                push_online = true;
             }
-            dev.usage_today_day = new_day;
-            dev.usage_today_start = new_start;
-            dev.usage_today_end = new_end;
-            if new_tz.is_some() {
-                dev.usage_today_tz = new_tz;
+            if !name.is_empty() {
+                dev.name = name.to_string();
             }
-            dev.usage_today = win.summary;
-            dev.usage_today_at = now;
-            dev.usage_sample_at = new_sample_at;
+            if !os.is_empty() {
+                dev.os = os.to_string();
+            }
+            if !arch.is_empty() {
+                dev.arch = arch.to_string();
+            }
+            if !version.is_empty() {
+                dev.version = version.to_string();
+            }
+            dev.last_usage = now;
+            dev.last_seen = dev.last_seen.max(now);
+            dev.last_db_write = now;
+            dev.persisted = true;
+            if let Some(rev) = usage_rev.filter(|s| !s.is_empty()) {
+                dev.stored_usage_rev = Some(rev);
+            }
+            if let Some(win) = today_window {
+                let new_sample_at = clamp_sample_at(win.sample_at, now);
+                let new_day = win.day.filter(|d| !d.is_empty());
+                let new_start = win.start.filter(|s| s.is_finite() && *s > 0.0);
+                let new_end = win.day_end.filter(|e| e.is_finite() && *e > 0.0);
+                let new_tz = win.tz.filter(|z| !z.is_empty());
+                let same_day = same_local_day_window(
+                    dev.usage_today_day.as_deref(),
+                    dev.usage_today_start,
+                    new_day.as_deref(),
+                    new_start,
+                );
+                // Ignore retransmitted older snapshots for the same local day (`HUB-LIVE-SAMPLE-1`).
+                if !(same_day && dev.usage_today.is_some() && new_sample_at < dev.usage_sample_at) {
+                    dev.usage_today_day = new_day;
+                    dev.usage_today_start = new_start;
+                    dev.usage_today_end = new_end;
+                    if new_tz.is_some() {
+                        dev.usage_today_tz = new_tz;
+                    }
+                    dev.usage_today = win.summary;
+                    dev.usage_today_at = now;
+                    dev.usage_sample_at = new_sample_at;
+                }
+            }
+            (push_online, dev.name.clone())
+        };
+        if push_online {
+            self.push_event(now, device_id, &ev_name, "online", Vec::new());
         }
     }
 
@@ -1077,7 +1244,15 @@ impl LiveState {
                 "outputRate" => if online { d.output_rate } else { 0.0 },
                 "live" => live_status,
                 "next" => d.last_next as i64,
+                "onlineGen" => d.online_gen as i64,
+                "onlineSince" => d.online_since,
             };
+            if let Some(off) = d.offline_at {
+                obj.insert("offlineAt", off);
+            }
+            if let Some(skew) = d.clock_skew.filter(|s| s.is_finite() && s.abs() >= 1.0) {
+                obj.insert("clockSkew", skew);
+            }
             if let Some(reason) = effective_reason {
                 obj.insert("liveReason", reason);
             }
@@ -1152,7 +1327,29 @@ impl LiveState {
                         "device" => s.device.as_str(),
                         "rate" => s.rate,
                         "tools" => tools_obj,
+                        "gen" => s.online_gen as i64,
                     };
+                    let effective_hub_at = s.sample_at_hub.or_else(|| {
+                        s.sample_at.map(|sa| {
+                            let skew = s
+                                .sample_skew
+                                .or_else(|| self.devices.get(&s.device).and_then(|d| d.clock_skew))
+                                .unwrap_or(0.0);
+                            sa - skew
+                        })
+                    });
+                    let effective_pre_session = s.explicit_pre_session
+                        || self.devices.get(&s.device).is_some_and(|d| {
+                            (s.online_gen > 0 && s.online_gen < d.online_gen)
+                                || (s.online_gen == d.online_gen
+                                    && effective_hub_at.is_some_and(|at| at + 2.0 < d.online_since))
+                        });
+                    if let Some(at) = effective_hub_at {
+                        pt.insert("at", at);
+                    }
+                    if effective_pre_session {
+                        pt.insert("preSession", true);
+                    }
                     if let Some(sample_at) = s.sample_at {
                         pt.insert("sampleAt", sample_at);
                     }
@@ -1175,6 +1372,7 @@ impl LiveState {
             out.insert(
                 "samples",
                 object! {
+                    "epoch" => self.epoch.as_str(),
                     "seq" => self.sample_seq as i64,
                     "points" => Json::Array(points),
                 },
@@ -1234,6 +1432,8 @@ mod tests {
             }),
             today_outputs: outputs,
             today_sample_at: Some(sample_at),
+            today_cached: false,
+            sent_at: None,
             usage_rev: None,
             live: Some(true),
             live_reason: None,
@@ -1345,5 +1545,212 @@ mod tests {
         // On battery the plugin's next run comes about six minutes later.
         assert_eq!(online(&mut live, t0 + 360.0), Some(true));
         assert_eq!(online(&mut live, t0 + 430.0), Some(false));
+    }
+
+    #[test]
+    fn reconnect_generation_survives_event_ring_eviction_and_flags_cached_first_beat_with_clock_skew() {
+        let mut live = LiveState::new(10, 2, Vec::new());
+        let t0 = 1_765_000_000.0;
+        let _ = live.status(true, false, None, None, false, false, t0);
+
+        // Session 1: Device A (clock aligned) and Device B (clock 30s behind Hub) both negotiate live and report.
+        live.on_heartbeat(packet("dev-a", t0, 1_000), t0);
+        live.on_heartbeat(packet("dev-a", t0 + 2.0, 1_100), t0 + 2.0);
+        live.on_heartbeat(packet("dev-a", t0 + 4.0, 1_200), t0 + 4.0);
+
+        live.on_heartbeat(packet("dev-b", t0 - 30.0, 500), t0);
+        live.on_heartbeat(packet("dev-b", t0 - 28.0, 500), t0 + 2.0);
+        live.on_heartbeat(packet("dev-b", t0 - 26.0, 500), t0 + 4.0);
+
+        // Device A times out (live timeout = 2*3 + 5 = 11s) -> sweep marks A offline at t0 + 20.
+        let _ = live.status(true, false, None, None, false, false, t0 + 20.0);
+
+        // Device A reconnects at t0 + 30 with a 12s-old cached first beat (sampleAt = t0 + 18, output = 1250),
+        // followed by two rate-only heartbeats (no today) to complete live negotiation.
+        live.on_heartbeat(packet("dev-a", t0 + 18.0, 1_250), t0 + 30.0);
+        let rate_only = |id: &str, state: &str| HeartbeatPacket {
+            today: None,
+            today_outputs: BTreeMap::new(),
+            today_sample_at: None,
+            state: Some(state.to_string()),
+            running_sessions: if state == "working" { 1 } else { 0 },
+            active_tools: if state == "working" { vec!["claude".into()] } else { vec![] },
+            ..packet(id, t0, 0)
+        };
+        live.on_heartbeat(rate_only("dev-a", "working"), t0 + 32.0);
+        live.on_heartbeat(rate_only("dev-a", "working"), t0 + 34.0);
+
+        // Flood > 35 working/idle transitions on Device B so A's offline/online events roll completely out of MAX_EVENTS (30)!
+        for i in 0..36 {
+            let st = if i % 2 == 0 { "idle" } else { "working" };
+            live.on_heartbeat(rate_only("dev-b", st), t0 + 35.0 + (i as f64) * 0.1);
+        }
+
+        // Now Device A sends ONE real post-reconnect reading at t0 + 40 (sampleAt = t0 + 40, output = 1500).
+        live.on_heartbeat(packet("dev-a", t0 + 40.0, 1_500), t0 + 40.0);
+
+        let st = live.status(true, false, None, None, false, false, t0 + 41.0);
+        let events = st.get("events").and_then(Json::as_array).expect("events");
+        assert!(
+            !events.iter().any(|e| e.get("device").and_then(Json::as_str) == Some("dev-a")),
+            "dev-a events should have rolled out of MAX_EVENTS=30"
+        );
+        let devices = st.get("devices").and_then(Json::as_array).expect("devices");
+        let dev_a = devices.iter().find(|d| d.get("id").and_then(Json::as_str) == Some("dev-a")).unwrap();
+        assert_eq!(dev_a.get("onlineGen").and_then(Json::integer), Some(2));
+        assert_eq!(dev_a.get("onlineSince").and_then(Json::number), Some(t0 + 30.0));
+        assert_eq!(dev_a.get("offlineAt").and_then(Json::number), Some(t0 + 20.0));
+
+        let dev_b = devices.iter().find(|d| d.get("id").and_then(Json::as_str) == Some("dev-b")).unwrap();
+        let skew_b = dev_b.get("clockSkew").and_then(Json::number).expect("dev-b clockSkew learned");
+        assert!((skew_b + 30.0).abs() < 1.0, "expected ~-30s clock skew, got {skew_b}");
+
+        let pts = st.get("samples").and_then(|s| s.get("points")).and_then(Json::as_array).expect("points");
+        let a_pts: Vec<&Json> =
+            pts.iter().filter(|p| p.get("device").and_then(Json::as_str) == Some("dev-a")).collect();
+        // Pre-offline points (gen 1) and cached first beat (gen 2, sampleAt = t0+18 < onlineSince t0+30) MUST all be preSession=true!
+        let pre_count = a_pts
+            .iter()
+            .filter(|p| p.get("output").is_some() && p.get("preSession").and_then(Json::as_bool) == Some(true))
+            .count();
+        let current_count = a_pts
+            .iter()
+            .filter(|p| p.get("output").is_some() && p.get("preSession").and_then(Json::as_bool) != Some(true))
+            .count();
+        assert_eq!(pre_count, 4, "3 pre-offline + 1 cached first beat must all be marked preSession");
+        assert_eq!(current_count, 1, "only the 1 real post-reconnect reading counts in current session");
+
+        // Now verify Device B (clock 30s behind Hub) reconnecting with a 12s-old cached first beat (sampleAt = now-30-12):
+        let _ = live.status(true, false, None, None, false, false, t0 + 60.0);
+        // Device B reconnects at t0 + 70 with cached sampleAt = (t0 + 70) - 30 - 12 = t0 + 28 -> preSession=true!
+        live.on_heartbeat(packet("dev-b", t0 + 28.0, 600), t0 + 70.0);
+        // Device B sends real post-reconnect beat at t0 + 76 (sampleAt = (t0 + 76) - 30 = t0 + 46) -> preSession=false!
+        live.on_heartbeat(packet("dev-b", t0 + 46.0, 900), t0 + 76.0);
+        let st2 = live.status(true, false, None, Some("dev-b"), false, false, t0 + 77.0);
+        let b_pts = st2.get("samples").and_then(|s| s.get("points")).and_then(Json::as_array).expect("b points");
+        let cached_b = b_pts.iter().find(|p| p.get("output").and_then(Json::integer) == Some(600)).unwrap();
+        let real_b = b_pts.iter().find(|p| p.get("output").and_then(Json::integer) == Some(900)).unwrap();
+        assert_eq!(cached_b.get("preSession").and_then(Json::as_bool), Some(true));
+        assert_eq!(real_b.get("preSession").and_then(Json::as_bool), None);
+    }
+
+    #[test]
+    fn live_pipeline_handles_usage_first_reconnect_hub_restart_epoch_clock_calibration_slow_first_connect_and_extreme_skew()
+     {
+        let t0 = 1_765_010_000.0;
+
+        // 1) Usage-first reconnect without any status polling during >11s offline still advances onlineGen to 2!
+        let mut live = LiveState::new(10, 2, Vec::new());
+        let _ = live.status(true, false, None, None, false, false, t0);
+        live.on_heartbeat(packet("dev-a", t0, 1_000), t0);
+        live.on_heartbeat(packet("dev-a", t0 + 2.0, 1_100), t0 + 2.0);
+        live.on_heartbeat(packet("dev-a", t0 + 4.0, 1_200), t0 + 4.0);
+        // No status() call for 20s (> 11s live timeout). Device reconnects with POST /usage FIRST, then rate-only heartbeat.
+        live.on_usage("dev-a", "dev-a", "macos", "aarch64", "6.0.47", None, None, t0 + 24.0);
+        let rate_only = HeartbeatPacket {
+            today: None,
+            today_outputs: BTreeMap::new(),
+            today_sample_at: None,
+            ..packet("dev-a", t0, 0)
+        };
+        live.on_heartbeat(rate_only, t0 + 25.0);
+        let st1 = live.status(true, false, None, None, false, false, t0 + 26.0);
+        let dev_a = st1
+            .get("devices")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .find(|d| d.get("id").and_then(Json::as_str) == Some("dev-a"))
+            .unwrap();
+        assert_eq!(
+            dev_a.get("onlineGen").and_then(Json::integer),
+            Some(2),
+            "usage-first reconnect must advance onlineGen"
+        );
+        let pts1 = st1.get("samples").and_then(|s| s.get("points")).and_then(Json::as_array).unwrap();
+        assert!(
+            pts1.iter()
+                .filter(|p| p.get("output").is_some())
+                .all(|p| p.get("preSession").and_then(Json::as_bool) == Some(true)),
+            "all pre-offline samples must be marked preSession after usage-first reconnect"
+        );
+
+        // 2) Distinct Hub boot epochs across restarts.
+        let live2 = LiveState::new(10, 2, Vec::new());
+        assert_ne!(live.epoch(), live2.epoch());
+        assert_eq!(st1.get("samples").and_then(|s| s.get("epoch")).and_then(Json::as_str), Some(live.epoch()));
+
+        // 5) Backward clock calibration (+30s fast -> 0s) with `sentAt`: all 5 post-calibration beats accepted,
+        //    while a true delayed out-of-order regressed packet is still rejected.
+        let mut live_cal = LiveState::new(10, 2, Vec::new());
+        let _ = live_cal.status(true, false, None, None, false, false, t0);
+        let with_sent = |id: &str, sample_at: f64, sent_at: f64, out: i64| HeartbeatPacket {
+            sent_at: Some(sent_at),
+            ..packet(id, sample_at, out)
+        };
+        for i in 0..3 {
+            let now_i = t0 + (i as f64) * 2.0;
+            live_cal.on_heartbeat(with_sent("dev-cal", now_i + 30.0, now_i + 30.0, 1_000 + i * 100), now_i);
+        }
+        // Calibrate backward from +30s to 0s and report 1300..1700.
+        for i in 0..5 {
+            let now_i = t0 + 6.0 + (i as f64) * 2.0;
+            live_cal.on_heartbeat(with_sent("dev-cal", now_i, now_i, 1_300 + i * 100), now_i);
+        }
+        // Send a true delayed regressed packet from 10s ago (out=1100) -> must be rejected!
+        live_cal.on_heartbeat(with_sent("dev-cal", t0 + 4.0, t0 + 4.0, 1_100), t0 + 16.0);
+        let st_cal = live_cal.status(true, false, None, Some("dev-cal"), false, false, t0 + 17.0);
+        let cal_outputs: Vec<i64> = st_cal
+            .get("samples")
+            .and_then(|s| s.get("points"))
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.get("output").and_then(Json::integer))
+            .collect();
+        assert_eq!(cal_outputs, vec![1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700]);
+
+        // 6) Slow-clock legacy client (-30s, NO sentAt) on first connection: right on Beat 3 once skew is learned,
+        //    Beats 1, 2, 3 are ALL retroactively non-preSession (no waiting for Beat 4!).
+        let mut live_slow = LiveState::new(10, 2, Vec::new());
+        let _ = live_slow.status(true, false, None, None, false, false, t0);
+        live_slow.on_heartbeat(packet("dev-slow", t0 - 30.0, 1_000), t0);
+        live_slow.on_heartbeat(packet("dev-slow", t0 - 28.0, 1_100), t0 + 2.0);
+        live_slow.on_heartbeat(packet("dev-slow", t0 - 26.0, 1_200), t0 + 4.0);
+        let st_slow = live_slow.status(true, false, None, Some("dev-slow"), false, false, t0 + 5.0);
+        let slow_pts = st_slow.get("samples").and_then(|s| s.get("points")).and_then(Json::as_array).unwrap();
+        assert_eq!(slow_pts.len(), 3);
+        assert!(
+            slow_pts.iter().all(|p| p.get("preSession").and_then(Json::as_bool) != Some(true)),
+            "all 3 beats from slow-clock legacy client must be non-preSession once skew is learned on Beat 3"
+        );
+
+        // 7) Extreme +/-630s clock skew with `sentAt` (and recovery to 0s) + legacy fallback >600s:
+        let mut live_ext = LiveState::new(10, 2, Vec::new());
+        let _ = live_ext.status(true, false, None, None, false, false, t0);
+        for (id, offset) in [("fast-630", 630.0_f64), ("slow-630", -630.0_f64)] {
+            for i in 0..5 {
+                let now_i = t0 + (i as f64) * 2.0;
+                live_ext.on_heartbeat(with_sent(id, now_i + offset, now_i + offset, 1_000 + i * 100), now_i);
+            }
+            // Clock recovers to 0s:
+            live_ext.on_heartbeat(with_sent(id, t0 + 10.0, t0 + 10.0, 1_500), t0 + 10.0);
+            let st_ext = live_ext.status(true, false, None, Some(id), false, false, t0 + 11.0);
+            let pts = st_ext.get("samples").and_then(|s| s.get("points")).and_then(Json::as_array).unwrap();
+            assert_eq!(pts.len(), 6, "{id} should preserve all 6 readings");
+            assert!(
+                pts.iter().all(|p| p.get("preSession").and_then(Json::as_bool) != Some(true)),
+                "{id} fresh readings must never be marked preSession"
+            );
+        }
+        // Legacy client without sentAt at +630s degrades to Hub receipt time cleanly:
+        for i in 0..3 {
+            let now_i = t0 + (i as f64) * 2.0;
+            live_ext.on_heartbeat(packet("legacy-630", now_i + 630.0, 1_000 + i * 100), now_i);
+        }
+        let st_leg = live_ext.status(true, false, None, Some("legacy-630"), false, false, t0 + 5.0);
+        let leg_pts = st_leg.get("samples").and_then(|s| s.get("points")).and_then(Json::as_array).unwrap();
+        assert_eq!(leg_pts.len(), 3);
+        assert!(leg_pts.iter().all(|p| p.get("preSession").and_then(Json::as_bool) != Some(true)));
     }
 }

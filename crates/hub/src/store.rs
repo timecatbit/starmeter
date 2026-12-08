@@ -548,8 +548,8 @@ impl HubStore {
         let mut total_devices_in_scope = 0i64;
         let mut total_running = 0i64;
         let mut total_rate = 0.0_f64;
-        let mut merged_balances: HashMap<String, (f64, Object, Vec<String>)> = HashMap::new();
-        let mut merged_subs: HashMap<String, (f64, Object, Vec<String>)> = HashMap::new();
+        let mut merged_balances: HashMap<String, ApiServiceMerge> = HashMap::new();
+        let mut merged_subs: HashMap<String, SubServiceMerge> = HashMap::new();
 
         let filter = device_filter.map(str::trim).filter(|s| !s.is_empty() && *s != "all");
         let filter_matches_id = filter.is_some_and(|f| rows.iter().any(|r| database::text(&r[0]) == Some(f)));
@@ -580,13 +580,13 @@ impl HubStore {
                 && let Some(raw_b) = database::text(&row[11])
                 && let Ok(Json::Array(arr)) = Json::parse_str(raw_b)
             {
-                merge_service_items(&mut merged_balances, &arr, last_usage_at, &name);
+                merge_api_items(&mut merged_balances, &arr, last_usage_at, &name);
             }
             if include_in_agg
                 && let Some(raw_s) = database::text(&row[12])
                 && let Ok(Json::Array(arr)) = Json::parse_str(raw_s)
             {
-                merge_service_items(&mut merged_subs, &arr, last_usage_at, &name);
+                merge_sub_items(&mut merged_subs, &arr, last_usage_at, &device_id, &name);
             }
 
             let (online, last_heartbeat, running_sessions, output_rate) =
@@ -748,10 +748,16 @@ impl HubStore {
                     .collect(),
             ),
             "apiBalances" => Json::Array(
-                ordered_service_items(merged_balances).into_iter().map(|(_, (_, obj, _))| Json::Object(obj)).collect(),
+                finalize_api_services(merged_balances)
+                    .into_iter()
+                    .map(|(_, (_, obj, _))| Json::Object(obj))
+                    .collect(),
             ),
             "subscriptions" => Json::Array(
-                ordered_service_items(merged_subs).into_iter().map(|(_, (_, obj, _))| Json::Object(obj)).collect(),
+                finalize_sub_services(merged_subs, false)
+                    .into_iter()
+                    .map(|(_, (_, obj, _))| Json::Object(obj))
+                    .collect(),
             ),
         })
     }
@@ -800,8 +806,8 @@ impl HubStore {
         let mut total_all = 0i64;
         let mut total_running = 0i64;
         let mut total_rate = 0.0_f64;
-        let mut merged_balances: HashMap<String, (f64, Object, Vec<String>)> = HashMap::new();
-        let mut merged_subs: HashMap<String, (f64, Object, Vec<String>)> = HashMap::new();
+        let mut merged_balances: HashMap<String, ApiServiceMerge> = HashMap::new();
+        let mut merged_subs: HashMap<String, SubServiceMerge> = HashMap::new();
         let mut focused_name: Option<String> = None;
         let mut focused_updated: Option<f64> = None;
         let mut latest_day: Option<String> = None;
@@ -876,12 +882,12 @@ impl HubStore {
                 if let Some(raw_b) = database::text(&row[11])
                     && let Ok(Json::Array(arr)) = Json::parse_str(raw_b)
                 {
-                    merge_service_items(&mut merged_balances, &arr, last_usage_at, &display_name);
+                    merge_api_items(&mut merged_balances, &arr, last_usage_at, &display_name);
                 }
                 if let Some(raw_s) = database::text(&row[12])
                     && let Ok(Json::Array(arr)) = Json::parse_str(raw_s)
                 {
-                    merge_service_items(&mut merged_subs, &arr, last_usage_at, &display_name);
+                    merge_sub_items(&mut merged_subs, &arr, last_usage_at, &device_id, &display_name);
                 }
             }
 
@@ -1103,7 +1109,7 @@ impl HubStore {
         };
 
         let mut entries: Vec<Json> = Vec::new();
-        for (id, (at, sub, reporters)) in ordered_service_items(merged_subs) {
+        for (id, (at, sub, reporters)) in finalize_sub_services(merged_subs, filter.is_none()) {
             let label = sub.get("label").and_then(Json::as_str).unwrap_or(&id);
             let raw_value = sub.get("value").and_then(Json::as_str).unwrap_or("");
             let sub_stale = stale_suffix(at);
@@ -1144,13 +1150,33 @@ impl HubStore {
                     row.insert("gauges", Json::Array(gauges));
                 }
             }
+            if let Some(confirmed) = sub.get("confirmedBy").and_then(Json::as_array) {
+                row.insert("confirmedBy", Json::Array(confirmed.clone()));
+            }
+            if let Some(raw_accounts) = sub.get("accounts").and_then(Json::as_array)
+                && raw_accounts.len() >= 2
+            {
+                let mut hydrated_accounts = Vec::with_capacity(raw_accounts.len());
+                for acc_val in raw_accounts {
+                    let Some(acc) = acc_val.as_object() else { continue };
+                    let mut out_acc = acc.clone();
+                    if let Some(g) = acc.get("gauges").and_then(Json::as_array) {
+                        out_acc.insert("gauges", Json::Array(hydrate_hub_gauges(g, &logo_bytes)));
+                    }
+                    let acc_children = normalize_detail_children(acc.get("details"));
+                    out_acc.remove("details");
+                    out_acc.insert("children", Json::Array(acc_children));
+                    hydrated_accounts.push(Json::Object(out_acc));
+                }
+                row.insert("accounts", Json::Array(hydrated_accounts));
+            }
             if !reporters.is_empty() {
                 row.insert("reportedBy", Json::Array(reporters.into_iter().map(Json::from).collect()));
             }
             attach_service_icon(&mut row, &id, &logo_bytes);
             entries.push(row.into());
         }
-        for (id, (at, bal, reporters)) in ordered_service_items(merged_balances) {
+        for (id, (at, bal, reporters)) in finalize_api_services(merged_balances) {
             let label = bal.get("label").and_then(Json::as_str).unwrap_or(&id);
             let raw_value = bal.get("value").and_then(Json::as_str).unwrap_or("");
             let bal_stale = stale_suffix(at);
@@ -1423,35 +1449,818 @@ fn service_richness(obj: &Object) -> usize {
     gauges + details
 }
 
-fn merge_service_items(target: &mut HashMap<String, MergedService>, items: &[Json], at: f64, device_name: &str) {
+fn push_unique_name(list: &mut Vec<String>, name: &str) {
+    if !name.is_empty() && !list.iter().any(|n| n == name) {
+        list.push(name.to_string());
+    }
+}
+
+#[derive(Clone)]
+struct MergedApiKey {
+    fingerprint: String,
+    label: String,
+    kind: String,
+    amount: Option<f64>,
+    currency: String,
+    value: String,
+    failed: bool,
+    at: f64,
+    detail: Option<String>,
+    details: Vec<Json>,
+    reporters: Vec<String>,
+}
+
+#[derive(Default)]
+struct ApiServiceMerge {
+    id: String,
+    label: String,
+    latest_at: f64,
+    legacy_entries: Vec<(String, f64, Object)>,
+    keys: HashMap<String, MergedApiKey>,
+}
+
+fn merge_api_items(target: &mut HashMap<String, ApiServiceMerge>, items: &[Json], at: f64, device_name: &str) {
     for raw in items {
         let Some(obj) = raw.as_object() else { continue };
         let Some(id) = obj.get("id").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
             continue;
         };
-        let entry = target.entry(id.to_string()).or_insert_with(|| (at, obj.clone(), Vec::new()));
-        if !device_name.is_empty() && !entry.2.iter().any(|n| n == device_name) {
-            entry.2.push(device_name.to_string());
+        let svc = target.entry(id.to_string()).or_insert_with(|| ApiServiceMerge {
+            id: id.to_string(),
+            label: obj.get("label").and_then(Json::as_str).unwrap_or(id).to_string(),
+            ..ApiServiceMerge::default()
+        });
+        if at > svc.latest_at {
+            svc.latest_at = at;
+            if let Some(l) = obj.get("label").and_then(Json::as_str).filter(|s| !s.is_empty()) {
+                svc.label = l.to_string();
+            }
         }
-        let newer = at > entry.0 || ((at - entry.0).abs() < 1e-6 && service_richness(obj) > service_richness(&entry.1));
-        if newer {
-            entry.0 = at;
-            entry.1 = obj.clone();
+
+        if let Some(raw_keys) = obj.get("keys").and_then(Json::as_array).filter(|a| !a.is_empty()) {
+            for (idx, key_val) in raw_keys.iter().enumerate() {
+                let Some(kobj) = key_val.as_object() else { continue };
+                let fp = kobj
+                    .get("fingerprint")
+                    .and_then(Json::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("legacy:{device_name}:{idx}"));
+                let key_at =
+                    kobj.get("asOf").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(at);
+                let failed = kobj.get("failed").is_some_and(Json::is_truthy);
+                let details = kobj.get("details").and_then(Json::as_array).cloned().unwrap_or_default();
+                let incoming_label = kobj.get("label").and_then(Json::as_str).unwrap_or("默认").trim().to_string();
+                let incoming_kind = kobj.get("kind").and_then(Json::as_str).unwrap_or("status").to_string();
+                let incoming_amount = kobj.get("amount").filter(|v| v.as_bool().is_none()).and_then(Json::number);
+                let incoming_currency = kobj.get("currency").and_then(Json::as_str).unwrap_or("").to_string();
+                let incoming_value = kobj.get("value").and_then(Json::as_str).unwrap_or("").to_string();
+                let incoming_detail =
+                    kobj.get("detail").and_then(Json::as_str).filter(|s| !s.is_empty()).map(String::from);
+
+                if let Some(existing) = svc.keys.get_mut(&fp) {
+                    push_unique_name(&mut existing.reporters, device_name);
+                    let rank_new = (if failed { 0 } else { 1 }, key_at, details.len());
+                    let rank_old = (if existing.failed { 0 } else { 1 }, existing.at, existing.details.len());
+                    if rank_new.0 > rank_old.0
+                        || (rank_new.0 == rank_old.0 && rank_new.1 > rank_old.1)
+                        || (rank_new.0 == rank_old.0
+                            && (rank_new.1 - rank_old.1).abs() < 1e-6
+                            && rank_new.2 > rank_old.2)
+                    {
+                        if !incoming_label.is_empty() && (incoming_label != "默认" || existing.label == "默认") {
+                            existing.label = incoming_label;
+                        }
+                        existing.kind = incoming_kind;
+                        existing.amount = incoming_amount;
+                        existing.currency = incoming_currency;
+                        existing.value = incoming_value;
+                        existing.failed = failed;
+                        existing.at = key_at;
+                        existing.detail = incoming_detail;
+                        existing.details = details;
+                    }
+                } else {
+                    let mut reps = Vec::new();
+                    push_unique_name(&mut reps, device_name);
+                    svc.keys.insert(
+                        fp.clone(),
+                        MergedApiKey {
+                            fingerprint: fp,
+                            label: if incoming_label.is_empty() { "默认".into() } else { incoming_label },
+                            kind: incoming_kind,
+                            amount: incoming_amount,
+                            currency: incoming_currency,
+                            value: incoming_value,
+                            failed,
+                            at: key_at,
+                            detail: incoming_detail,
+                            details,
+                            reporters: reps,
+                        },
+                    );
+                }
+            }
+        } else {
+            svc.legacy_entries.push((device_name.to_string(), at, obj.clone()));
         }
     }
 }
 
-fn ordered_service_items(mut map: HashMap<String, MergedService>) -> Vec<(String, MergedService)> {
-    let mut out = Vec::with_capacity(map.len());
+fn finalize_api_services(mut map: HashMap<String, ApiServiceMerge>) -> Vec<(String, MergedService)> {
+    let mut ordered = Vec::with_capacity(map.len());
     for service in catalog::SERVICES {
-        if let Some(item) = map.remove(service.key) {
-            out.push((service.key.to_string(), item));
+        if let Some(svc) = map.remove(service.key) {
+            ordered.push(svc);
         }
     }
-    let mut rest: Vec<(String, MergedService)> = map.into_iter().collect();
-    rest.sort_by(|a, b| a.0.cmp(&b.0));
-    out.extend(rest);
-    out
+    let mut rest: Vec<ApiServiceMerge> = map.into_values().collect();
+    rest.sort_by(|a, b| a.id.cmp(&b.id));
+    ordered.extend(rest);
+
+    ordered
+        .into_iter()
+        .map(|mut svc| {
+            let id = svc.id.clone();
+            if svc.keys.is_empty() {
+                svc.legacy_entries.sort_by(|a, b| {
+                    b.1.total_cmp(&a.1)
+                        .then_with(|| service_richness(&b.2).cmp(&service_richness(&a.2)))
+                        .then_with(|| a.0.cmp(&b.0))
+                });
+                let (at, obj, reps) = if let Some((dev, leg_at, leg_obj)) = svc.legacy_entries.into_iter().next() {
+                    (leg_at, leg_obj, vec![dev])
+                } else {
+                    (
+                        svc.latest_at,
+                        object! { "id" => id.as_str(), "label" => svc.label.as_str(), "value" => "" },
+                        vec![],
+                    )
+                };
+                return (id, (at, obj, reps));
+            }
+            let mut keys: Vec<MergedApiKey> = svc.keys.into_values().collect();
+            keys.sort_by(|a, b| a.fingerprint.cmp(&b.fingerprint));
+
+            // Disambiguate colliding key labels (e.g. two devices both having a "默认" key).
+            let mut label_counts: HashMap<String, usize> = HashMap::new();
+            for k in &keys {
+                *label_counts.entry(k.label.clone()).or_default() += 1;
+            }
+            for k in &mut keys {
+                if label_counts.get(&k.label).copied().unwrap_or(0) > 1
+                    && let Some(first_dev) = k.reporters.first()
+                {
+                    k.label = format!("{} · {}", k.label, first_dev);
+                }
+            }
+
+            // Recompute headline across all deduplicated structured keys only (never blindly sum unattributable legacy
+            // devices whose key ownership is unknown, `R14-07`).
+            let mut headline = String::new();
+            for (kind, prefix) in [("balance", "余额 "), ("spend", "本月已用 ")] {
+                let matched: Vec<&MergedApiKey> =
+                    keys.iter().filter(|k| k.kind == kind && k.amount.is_some()).collect();
+                if matched.is_empty() {
+                    continue;
+                }
+                let mut totals: BTreeMap<String, f64> = BTreeMap::new();
+                for k in &matched {
+                    *totals.entry(k.currency.clone()).or_default() += k.amount.unwrap_or(0.0);
+                }
+                let count = if matched.len() > 1 { format!(" ({})", matched.len()) } else { String::new() };
+                let parts: Vec<String> =
+                    totals.iter().map(|(cur, total)| starmeter_core::rows::money_text(*total, cur)).collect();
+                let failed = matched.iter().any(|k| k.failed);
+                headline =
+                    starmeter_core::rows::with_failure(&format!("{prefix}{}{count}", parts.join(" · ")), true, failed);
+                break;
+            }
+            if headline.is_empty() {
+                let mut texts: Vec<String> = Vec::new();
+                for k in &keys {
+                    if !k.value.is_empty() && !texts.contains(&k.value) {
+                        texts.push(k.value.clone());
+                    }
+                }
+                headline = if texts.len() == 1 { texts.remove(0) } else { format!("{} 把 Key", keys.len()) };
+            }
+
+            let mut detail_rows = Vec::with_capacity(keys.len() + svc.legacy_entries.len());
+            let mut keys_json = Vec::with_capacity(keys.len());
+            let mut adopted_reporters: Vec<String> = Vec::new();
+            for k in &keys {
+                for rep in &k.reporters {
+                    push_unique_name(&mut adopted_reporters, rep);
+                }
+                let mut row = object! {
+                    "label" => k.label.as_str(),
+                    "value" => k.value.as_str(),
+                };
+                if let Some(d) = k.detail.as_deref() {
+                    row.insert("detail", d);
+                }
+                if !k.details.is_empty() {
+                    row.insert("children", Json::Array(k.details.clone()));
+                }
+                if !k.reporters.is_empty() {
+                    row.insert("reportedBy", Json::Array(k.reporters.iter().cloned().map(Json::from).collect()));
+                }
+                detail_rows.push(Json::Object(row));
+
+                let mut kj = object! {
+                    "fingerprint" => k.fingerprint.as_str(),
+                    "label" => k.label.as_str(),
+                    "kind" => k.kind.as_str(),
+                    "value" => k.value.as_str(),
+                    "failed" => k.failed,
+                    "asOf" => k.at,
+                    "reportedBy" => Json::Array(k.reporters.iter().cloned().map(Json::from).collect()),
+                };
+                if let Some(a) = k.amount {
+                    kj.insert("amount", a);
+                }
+                if !k.currency.is_empty() {
+                    kj.insert("currency", k.currency.as_str());
+                }
+                keys_json.push(Json::Object(kj));
+            }
+
+            // Preserve unattributable legacy-client readings per device in details without folding them into the total (`R14-07`).
+            svc.legacy_entries.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            for (dev, leg_at, leg_obj) in svc.legacy_entries {
+                let leg_val = leg_obj.get("value").and_then(Json::as_str).unwrap_or("");
+                let mut row = object! {
+                    "label" => format!("{dev}（旧版）"),
+                    "value" => leg_val,
+                    "detail" => "旧版上报，未并入合计",
+                    "asOf" => leg_at,
+                    "reportedBy" => Json::Array(vec![Json::from(dev.as_str())]),
+                };
+                if let Some(children) = leg_obj.get("details").and_then(Json::as_array).filter(|a| !a.is_empty()) {
+                    row.insert("children", Json::Array(children.clone()));
+                }
+                detail_rows.push(Json::Object(row));
+            }
+
+            // Timestamp and top-level reporters reflect the adopted structured keys forming the headline (`R14-07`).
+            let latest_at = keys.iter().map(|k| k.at).fold(0.0_f64, f64::max);
+            let obj = object! {
+                "id" => id.as_str(),
+                "label" => svc.label.as_str(),
+                "value" => headline,
+                "level" => "normal",
+                "details" => Json::Array(detail_rows),
+                "keys" => Json::Array(keys_json),
+            };
+            (id, (latest_at, obj, adopted_reporters))
+        })
+        .collect()
+}
+
+#[derive(Clone)]
+struct ExhaustionConfirmation {
+    device_id: String,
+    device: String,
+    as_of: f64,
+}
+
+fn push_confirmation(list: &mut Vec<ExhaustionConfirmation>, device_id: &str, device: &str, as_of: f64) {
+    if device_id.is_empty() && device.is_empty() {
+        return;
+    }
+    if let Some(existing) = list.iter_mut().find(|c| {
+        if !device_id.is_empty() && !c.device_id.is_empty() { c.device_id == device_id } else { c.device == device }
+    }) {
+        if as_of > existing.as_of {
+            existing.as_of = as_of;
+        }
+        if !device.is_empty() {
+            existing.device = device.to_string();
+        }
+    } else {
+        list.push(ExhaustionConfirmation { device_id: device_id.to_string(), device: device.to_string(), as_of });
+    }
+}
+
+fn confirmations_json(list: &[ExhaustionConfirmation]) -> Json {
+    Json::Array(
+        list.iter()
+            .map(|c| {
+                let mut obj = object! {
+                    "device" => c.device.as_str(),
+                    "asOf" => c.as_of,
+                };
+                if !c.device_id.is_empty() {
+                    obj.insert("id", c.device_id.as_str());
+                }
+                Json::Object(obj)
+            })
+            .collect(),
+    )
+}
+
+fn is_stale_sub_value(value: &str) -> bool {
+    if [
+        "截至",
+        "刷新失败",
+        "刷新失敗",
+        "待更新",
+        "待同步",
+        "过期",
+        "過期",
+        "离线",
+        "離線",
+        "未发现",
+        "未發現",
+        "打开",
+        "打開",
+        "已标记",
+        "已標記",
+    ]
+    .iter()
+    .any(|needle| value.contains(needle))
+    {
+        return true;
+    }
+    let lower = value.to_ascii_lowercase();
+    ["as of", "failed", "stale", "pending", "offline", "not found", "open "].iter().any(|needle| lower.contains(needle))
+}
+
+fn parse_max_percent(value: &str) -> Option<f64> {
+    let bytes = value.as_bytes();
+    let mut best: Option<f64> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let mut start = i;
+            let mut saw_dot = false;
+            while start > 0 {
+                let c = bytes[start - 1];
+                if c.is_ascii_digit() {
+                    start -= 1;
+                } else if c == b'.' && !saw_dot {
+                    saw_dot = true;
+                    start -= 1;
+                } else {
+                    break;
+                }
+            }
+            if start < i
+                && let Ok(v) = value[start..i].parse::<f64>()
+                && v.is_finite()
+            {
+                best = Some(best.map_or(v, |cur| cur.max(v)));
+            }
+        }
+        i += 1;
+    }
+    best
+}
+
+fn gauge_identity(obj: &Object) -> (String, String) {
+    let group = obj.get("group").and_then(Json::as_str).unwrap_or("").trim().to_string();
+    let label = obj.get("label").and_then(Json::as_str).unwrap_or("").trim().to_string();
+    (group, label)
+}
+
+#[derive(Clone, Default)]
+struct ExhaustionTracker {
+    account: Vec<ExhaustionConfirmation>,
+    gauges: HashMap<(String, String), Vec<ExhaustionConfirmation>>,
+}
+
+struct SubReadingMeta<'a> {
+    value: &'a str,
+    percent: Option<f64>,
+    level: &'a str,
+    stale: bool,
+    switched: bool,
+    gauges: &'a [Json],
+    device_id: &'a str,
+    device_name: &'a str,
+    as_of: f64,
+}
+
+impl ExhaustionTracker {
+    fn record(&mut self, meta: &SubReadingMeta<'_>) {
+        if meta.stale || meta.switched || is_stale_sub_value(meta.value) {
+            return;
+        }
+        for g in meta.gauges {
+            let Some(gobj) = g.as_object() else { continue };
+            let Some(used) = gobj.get("used").and_then(Json::number) else { continue };
+            let glevel = gobj.get("level").and_then(Json::as_str).unwrap_or("");
+            if used >= 100.0 && (glevel == "critical" || meta.level == "critical") {
+                let key = gauge_identity(gobj);
+                push_confirmation(self.gauges.entry(key).or_default(), meta.device_id, meta.device_name, meta.as_of);
+            }
+        }
+        let eff_pct = meta.percent.or_else(|| parse_max_percent(meta.value));
+        if meta.level == "critical" && eff_pct.is_some_and(|p| p >= 100.0) {
+            push_confirmation(&mut self.account, meta.device_id, meta.device_name, meta.as_of);
+        }
+    }
+
+    fn annotate_gauges(&self, gauges: &[Json]) -> Vec<Json> {
+        gauges
+            .iter()
+            .map(|g| {
+                let Some(obj) = g.as_object() else { return g.clone() };
+                let used = obj.get("used").and_then(Json::number);
+                if used.is_some_and(|u| u >= 100.0) {
+                    let mut cloned = obj.clone();
+                    let key = gauge_identity(obj);
+                    let list = self.gauges.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+                    cloned.insert("confirmedBy", confirmations_json(list));
+                    Json::Object(cloned)
+                } else {
+                    g.clone()
+                }
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone)]
+struct MergedSubAccount {
+    fingerprint: String,
+    label: String,
+    value: String,
+    percent: Option<f64>,
+    level: String,
+    share_level: Option<String>,
+    detail: Option<String>,
+    stale: bool,
+    switched: bool,
+    at: f64,
+    gauges: Vec<Json>,
+    details: Vec<Json>,
+    reporters: Vec<String>,
+    confirmed: ExhaustionTracker,
+}
+
+#[derive(Default)]
+struct SubServiceMerge {
+    id: String,
+    label: String,
+    latest_at: f64,
+    legacy_entries: Vec<(String, String, f64, Object)>,
+    accounts: HashMap<String, MergedSubAccount>,
+}
+
+fn merge_sub_items(
+    target: &mut HashMap<String, SubServiceMerge>,
+    items: &[Json],
+    at: f64,
+    device_id: &str,
+    device_name: &str,
+) {
+    for raw in items {
+        let Some(obj) = raw.as_object() else { continue };
+        let Some(id) = obj.get("id").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let svc = target.entry(id.to_string()).or_insert_with(|| SubServiceMerge {
+            id: id.to_string(),
+            label: obj.get("label").and_then(Json::as_str).unwrap_or(id).to_string(),
+            ..SubServiceMerge::default()
+        });
+        if at > svc.latest_at {
+            svc.latest_at = at;
+            if let Some(l) = obj.get("label").and_then(Json::as_str).filter(|s| !s.is_empty()) {
+                svc.label = l.to_string();
+            }
+        }
+
+        if let Some(raw_accounts) = obj.get("accounts").and_then(Json::as_array).filter(|a| !a.is_empty()) {
+            for (idx, acc_val) in raw_accounts.iter().enumerate() {
+                let Some(aobj) = acc_val.as_object() else { continue };
+                let fp = aobj
+                    .get("fingerprint")
+                    .and_then(Json::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("legacy:{device_name}:{idx}"));
+                let acc_at =
+                    aobj.get("asOf").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(at);
+                let stale = aobj.get("stale").is_some_and(Json::is_truthy);
+                let switched = aobj.get("switched").is_some_and(Json::is_truthy);
+                let gauges = aobj.get("gauges").and_then(Json::as_array).cloned().unwrap_or_default();
+                let details = aobj.get("details").and_then(Json::as_array).cloned().unwrap_or_default();
+                let incoming_label = aobj.get("label").and_then(Json::as_str).unwrap_or("").trim().to_string();
+                let incoming_value = aobj.get("value").and_then(Json::as_str).unwrap_or("").to_string();
+                let incoming_pct = aobj.get("percent").and_then(Json::number);
+                let incoming_level = aobj.get("level").and_then(Json::as_str).unwrap_or("normal").to_string();
+                let incoming_share_level = aobj.get("shareLevel").and_then(Json::as_str).map(String::from);
+                let incoming_detail =
+                    aobj.get("detail").and_then(Json::as_str).filter(|s| !s.is_empty()).map(String::from);
+
+                let confirm_meta = SubReadingMeta {
+                    value: &incoming_value,
+                    percent: incoming_pct,
+                    level: &incoming_level,
+                    stale,
+                    switched,
+                    gauges: &gauges,
+                    device_id,
+                    device_name,
+                    as_of: acc_at,
+                };
+
+                if let Some(existing) = svc.accounts.get_mut(&fp) {
+                    push_unique_name(&mut existing.reporters, device_name);
+                    existing.confirmed.record(&confirm_meta);
+                    if existing.label.is_empty() && !incoming_label.is_empty() {
+                        existing.label = incoming_label.clone();
+                    }
+                    // Prefer live non-stale reading over stale/switched, then newer timestamp, then richer content.
+                    let rank_new = (if stale || switched { 0 } else { 1 }, acc_at, gauges.len() + details.len());
+                    let rank_old = (
+                        if existing.stale || existing.switched { 0 } else { 1 },
+                        existing.at,
+                        existing.gauges.len() + existing.details.len(),
+                    );
+                    if rank_new.0 > rank_old.0
+                        || (rank_new.0 == rank_old.0 && rank_new.1 > rank_old.1)
+                        || (rank_new.0 == rank_old.0
+                            && (rank_new.1 - rank_old.1).abs() < 1e-6
+                            && rank_new.2 > rank_old.2)
+                    {
+                        if !incoming_label.is_empty() {
+                            existing.label = incoming_label;
+                        }
+                        existing.value = incoming_value;
+                        existing.percent = incoming_pct;
+                        existing.level = incoming_level;
+                        existing.share_level = incoming_share_level;
+                        existing.detail = incoming_detail;
+                        existing.stale = stale;
+                        existing.switched = switched;
+                        existing.at = acc_at;
+                        existing.gauges = gauges;
+                        existing.details = details;
+                    }
+                } else {
+                    let mut reps = Vec::new();
+                    push_unique_name(&mut reps, device_name);
+                    let mut confirmed = ExhaustionTracker::default();
+                    confirmed.record(&confirm_meta);
+                    svc.accounts.insert(
+                        fp.clone(),
+                        MergedSubAccount {
+                            fingerprint: fp,
+                            label: incoming_label,
+                            value: incoming_value,
+                            percent: incoming_pct,
+                            level: incoming_level,
+                            share_level: incoming_share_level,
+                            detail: incoming_detail,
+                            stale,
+                            switched,
+                            at: acc_at,
+                            gauges,
+                            details,
+                            reporters: reps,
+                            confirmed,
+                        },
+                    );
+                }
+            }
+        } else {
+            svc.legacy_entries.push((device_id.to_string(), device_name.to_string(), at, obj.clone()));
+        }
+    }
+}
+
+fn finalize_sub_services(
+    mut map: HashMap<String, SubServiceMerge>,
+    _multi_device_scope: bool,
+) -> Vec<(String, MergedService)> {
+    let mut ordered = Vec::with_capacity(map.len());
+    for service in catalog::SERVICES {
+        if let Some(svc) = map.remove(service.key) {
+            ordered.push(svc);
+        }
+    }
+    let mut rest: Vec<SubServiceMerge> = map.into_values().collect();
+    rest.sort_by(|a, b| a.id.cmp(&b.id));
+    ordered.extend(rest);
+
+    ordered
+        .into_iter()
+        .map(|mut svc| {
+            let id = svc.id.clone();
+            if svc.accounts.is_empty() {
+                svc.legacy_entries.sort_by(|a, b| {
+                    b.2.total_cmp(&a.2)
+                        .then_with(|| service_richness(&b.3).cmp(&service_richness(&a.3)))
+                        .then_with(|| a.1.cmp(&b.1))
+                });
+                let (at, obj, reps) =
+                    if let Some((dev_id, dev, leg_at, mut leg_obj)) = svc.legacy_entries.into_iter().next() {
+                        let leg_val = leg_obj.get("value").and_then(Json::as_str).unwrap_or("").to_string();
+                        let leg_pct = leg_obj.get("percent").and_then(Json::number);
+                        let leg_level = leg_obj.get("level").and_then(Json::as_str).unwrap_or("normal").to_string();
+                        let leg_gauges = leg_obj.get("gauges").and_then(Json::as_array).cloned().unwrap_or_default();
+                        let mut confirmed = ExhaustionTracker::default();
+                        confirmed.record(&SubReadingMeta {
+                            value: &leg_val,
+                            percent: leg_pct,
+                            level: &leg_level,
+                            stale: false,
+                            switched: false,
+                            gauges: &leg_gauges,
+                            device_id: &dev_id,
+                            device_name: &dev,
+                            as_of: leg_at,
+                        });
+                        if !leg_gauges.is_empty() {
+                            leg_obj.insert("gauges", Json::Array(confirmed.annotate_gauges(&leg_gauges)));
+                        }
+                        leg_obj.insert("confirmedBy", confirmations_json(&confirmed.account));
+                        (leg_at, leg_obj, vec![dev])
+                    } else {
+                        (
+                            svc.latest_at,
+                            object! { "id" => id.as_str(), "label" => svc.label.as_str(), "value" => "" },
+                            vec![],
+                        )
+                    };
+                return (id, (at, obj, reps));
+            }
+            let mut accounts: Vec<MergedSubAccount> = svc.accounts.into_values().collect();
+            // When mixed with legacy clients (`R14-07`), keep each legacy device's reading as its own per-device entry
+            // so it stays viewable without falsely merging into an unknown structured account.
+            svc.legacy_entries.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+            for (dev_id, dev, leg_at, leg_obj) in svc.legacy_entries {
+                let leg_val = leg_obj.get("value").and_then(Json::as_str).unwrap_or("").to_string();
+                let leg_pct = leg_obj.get("percent").and_then(Json::number);
+                let leg_level = leg_obj.get("level").and_then(Json::as_str).unwrap_or("normal").to_string();
+                let leg_gauges = leg_obj.get("gauges").and_then(Json::as_array).cloned().unwrap_or_default();
+                let mut confirmed = ExhaustionTracker::default();
+                confirmed.record(&SubReadingMeta {
+                    value: &leg_val,
+                    percent: leg_pct,
+                    level: &leg_level,
+                    stale: false,
+                    switched: false,
+                    gauges: &leg_gauges,
+                    device_id: &dev_id,
+                    device_name: &dev,
+                    as_of: leg_at,
+                });
+                accounts.push(MergedSubAccount {
+                    fingerprint: format!("legacy:{dev}"),
+                    label: format!("{dev}（旧版）"),
+                    value: leg_val,
+                    percent: leg_pct,
+                    level: leg_level,
+                    share_level: leg_obj.get("shareLevel").and_then(Json::as_str).map(String::from),
+                    detail: leg_obj.get("detail").and_then(Json::as_str).map(String::from),
+                    stale: false,
+                    switched: false,
+                    at: leg_at,
+                    gauges: leg_gauges,
+                    details: leg_obj.get("details").and_then(Json::as_array).cloned().unwrap_or_default(),
+                    reporters: vec![dev],
+                    confirmed,
+                });
+            }
+
+            if accounts.len() == 1 {
+                let acc = accounts.remove(0);
+                let annotated_gauges = acc.confirmed.annotate_gauges(&acc.gauges);
+                let mut obj = object! {
+                    "id" => id.as_str(),
+                    "label" => svc.label.as_str(),
+                    "value" => acc.value,
+                    "level" => acc.level,
+                    "confirmedBy" => confirmations_json(&acc.confirmed.account),
+                };
+                if let Some(p) = acc.percent {
+                    obj.insert("percent", p);
+                }
+                if let Some(sl) = acc.share_level {
+                    obj.insert("shareLevel", sl);
+                }
+                if let Some(d) = acc.detail {
+                    obj.insert("detail", d);
+                }
+                if !annotated_gauges.is_empty() {
+                    obj.insert("gauges", Json::Array(annotated_gauges));
+                }
+                if !acc.details.is_empty() {
+                    obj.insert("details", Json::Array(acc.details));
+                }
+                return (id, (acc.at, obj, acc.reporters));
+            }
+
+            // Multiple distinct accounts: active first, then highest usage percent, then newest timestamp, then fingerprint.
+            accounts.sort_by(|a, b| {
+                let a_live = if a.stale || a.switched { 0 } else { 1 };
+                let b_live = if b.stale || b.switched { 0 } else { 1 };
+                b_live
+                    .cmp(&a_live)
+                    .then_with(|| b.percent.unwrap_or(-1.0).total_cmp(&a.percent.unwrap_or(-1.0)))
+                    .then_with(|| b.at.total_cmp(&a.at))
+                    .then_with(|| a.fingerprint.cmp(&b.fingerprint))
+            });
+
+            // Assign clean, disambiguated display labels for every account.
+            let mut used_names: HashMap<String, usize> = HashMap::new();
+            for (idx, acc) in accounts.iter_mut().enumerate() {
+                let base = if !acc.label.is_empty() {
+                    acc.label.clone()
+                } else if let Some(dev) = acc.reporters.first() {
+                    dev.clone()
+                } else {
+                    format!("账号 {}", idx + 1)
+                };
+                let seen = used_names.entry(base.clone()).or_insert(0);
+                *seen += 1;
+                acc.label = if *seen == 1 { base } else { format!("{base} #{}", *seen) };
+            }
+
+            let primary = &accounts[0];
+            let mut accounts_json = Vec::with_capacity(accounts.len());
+            let mut fallback_details = Vec::with_capacity(accounts.len());
+            let mut adopted_reporters: Vec<String> = Vec::new();
+            for acc in &accounts {
+                for rep in &acc.reporters {
+                    push_unique_name(&mut adopted_reporters, rep);
+                }
+                let annotated_gauges = acc.confirmed.annotate_gauges(&acc.gauges);
+                let mut aj = object! {
+                    "fingerprint" => acc.fingerprint.as_str(),
+                    "label" => acc.label.as_str(),
+                    "value" => acc.value.as_str(),
+                    "usageLevel" => acc.level.as_str(),
+                    "stale" => acc.stale,
+                    "switched" => acc.switched,
+                    "asOf" => acc.at,
+                    "reportedBy" => Json::Array(acc.reporters.iter().cloned().map(Json::from).collect()),
+                    "confirmedBy" => confirmations_json(&acc.confirmed.account),
+                };
+                if let Some(p) = acc.percent {
+                    aj.insert("percent", p);
+                }
+                if let Some(sl) = acc.share_level.as_deref() {
+                    aj.insert("shareLevel", sl);
+                }
+                if let Some(d) = acc.detail.as_deref() {
+                    aj.insert("detail", d);
+                }
+                if !annotated_gauges.is_empty() {
+                    aj.insert("gauges", Json::Array(annotated_gauges));
+                }
+                if !acc.details.is_empty() {
+                    aj.insert("details", Json::Array(acc.details.clone()));
+                }
+                accounts_json.push(Json::Object(aj));
+
+                let mut dr = object! {
+                    "label" => acc.label.as_str(),
+                    "value" => acc.value.as_str(),
+                    "usageLevel" => acc.level.as_str(),
+                };
+                if !acc.details.is_empty() {
+                    dr.insert("children", Json::Array(acc.details.clone()));
+                }
+                if !acc.reporters.is_empty() {
+                    dr.insert("reportedBy", Json::Array(acc.reporters.iter().cloned().map(Json::from).collect()));
+                }
+                fallback_details.push(Json::Object(dr));
+            }
+
+            let latest_at = accounts.iter().map(|a| a.at).fold(0.0_f64, f64::max);
+            let primary_gauges = primary.confirmed.annotate_gauges(&primary.gauges);
+            let mut obj = object! {
+                "id" => id.as_str(),
+                "label" => svc.label.as_str(),
+                "value" => primary.value.as_str(),
+                "level" => primary.level.as_str(),
+                "accounts" => Json::Array(accounts_json),
+                "details" => Json::Array(fallback_details),
+                "confirmedBy" => confirmations_json(&primary.confirmed.account),
+            };
+            if let Some(p) = primary.percent {
+                obj.insert("percent", p);
+            }
+            if let Some(sl) = primary.share_level.as_deref() {
+                obj.insert("shareLevel", sl);
+            }
+            if let Some(d) = primary.detail.as_deref() {
+                obj.insert("detail", d);
+            }
+            if !primary_gauges.is_empty() {
+                obj.insert("gauges", Json::Array(primary_gauges));
+            }
+            (id, (latest_at, obj, adopted_reporters))
+        })
+        .collect()
 }
 
 fn normalize_detail_children(raw: Option<&Json>) -> Vec<Json> {
@@ -1477,6 +2286,9 @@ fn normalize_detail_children(raw: Option<&Json>) -> Vec<Json> {
         }
         if let Some(light) = obj.get("statusLight").and_then(Json::as_str) {
             row.insert("statusLight", light);
+        }
+        if let Some(reps) = obj.get("reportedBy").and_then(Json::as_array).filter(|a| !a.is_empty()) {
+            row.insert("reportedBy", Json::Array(reps.clone()));
         }
         out.push(Json::Object(row));
     }
@@ -1514,6 +2326,9 @@ fn hydrate_hub_gauges(raw: &[Json], logo_bytes: &impl Fn(&str) -> Option<&'stati
             if !marks.is_empty() {
                 item.insert("marks", Json::Array(marks));
             }
+        }
+        if let Some(cb) = obj.get("confirmedBy").and_then(Json::as_array) {
+            item.insert("confirmedBy", Json::Array(cb.clone()));
         }
         out.push(Json::Object(item));
     }
@@ -2088,5 +2903,277 @@ mod chart_tests {
         let values = &result.histories["claude"];
         assert_eq!(values.iter().filter_map(Json::integer).sum::<i64>(), 11);
         assert!(values[1..40].iter().all(|v| v.integer() == Some(0)));
+    }
+
+    #[test]
+    fn multi_device_merges_api_keys_by_fingerprint_and_preserves_distinct_subscription_accounts() {
+        let now = 1_800_010_000.0;
+        // API merge: Mac reports key-A (¥100) + key-B (¥50); Linux reports key-B (¥55 newer) + key-C (¥200).
+        // Expected deduplicated union: key-A (¥100, Mac) + key-B (¥55, Mac+Linux) + key-C (¥200, Linux) = ¥355.00 (3).
+        let mut api_map: HashMap<String, ApiServiceMerge> = HashMap::new();
+        let mac_bal = vec![Json::Object(object! {
+            "id" => "deepseek",
+            "label" => "DeepSeek API",
+            "value" => "余额 ¥150.00 (2)",
+            "keys" => Json::Array(vec![
+                object! { "fingerprint" => "key:aaaa11112222", "label" => "个人", "kind" => "balance", "amount" => 100.0, "currency" => "CNY", "value" => "余额 ¥100.00", "asOf" => now - 60.0 }.into(),
+                object! { "fingerprint" => "key:bbbb11112222", "label" => "共用", "kind" => "balance", "amount" => 50.0, "currency" => "CNY", "value" => "余额 ¥50.00", "asOf" => now - 60.0 }.into(),
+            ]),
+        })];
+        let linux_bal = vec![Json::Object(object! {
+            "id" => "deepseek",
+            "label" => "DeepSeek API",
+            "value" => "余额 ¥255.00 (2)",
+            "keys" => Json::Array(vec![
+                object! { "fingerprint" => "key:bbbb11112222", "label" => "共用", "kind" => "balance", "amount" => 55.0, "currency" => "CNY", "value" => "余额 ¥55.00", "asOf" => now - 10.0 }.into(),
+                object! { "fingerprint" => "key:cccc11112222", "label" => "公司", "kind" => "balance", "amount" => 200.0, "currency" => "CNY", "value" => "余额 ¥200.00", "asOf" => now - 10.0 }.into(),
+            ]),
+        })];
+        merge_api_items(&mut api_map, &mac_bal, now - 60.0, "MacBook");
+        merge_api_items(&mut api_map, &linux_bal, now - 10.0, "Linux Box");
+        let finalized_api = finalize_api_services(api_map);
+        assert_eq!(finalized_api.len(), 1);
+        let (_, (_, ds_obj, ds_reps)) = &finalized_api[0];
+        assert_eq!(ds_obj.get("value").and_then(Json::as_str), Some("余额 ¥355.00 (3)"));
+        assert_eq!(ds_reps, &vec!["MacBook".to_string(), "Linux Box".to_string()]);
+        let merged_keys = ds_obj.get("keys").and_then(Json::as_array).unwrap();
+        assert_eq!(merged_keys.len(), 3);
+        let shared = merged_keys
+            .iter()
+            .find(|k| k.get("fingerprint").and_then(Json::as_str) == Some("key:bbbb11112222"))
+            .unwrap();
+        assert_eq!(shared.get("amount").and_then(Json::number), Some(55.0));
+        assert_eq!(shared.get("reportedBy").and_then(Json::as_array).unwrap().len(), 2);
+
+        // Subscription merge:
+        // 1) Claude has TWO distinct accounts (Mac = 个人 83%, Linux = 公司 24%) -> both preserved in accounts[]!
+        // 2) ChatGPT has SAME account on both Mac & Linux -> collapsed into 1 flat entry (no multi-account array)!
+        let mut sub_map: HashMap<String, SubServiceMerge> = HashMap::new();
+        let mac_sub = vec![
+            Json::Object(object! {
+                "id" => "claude-subscription",
+                "label" => "Claude 订阅",
+                "value" => "本周已用 83%",
+                "accounts" => Json::Array(vec![
+                    object! { "fingerprint" => "acct:111111111111", "label" => "个人", "value" => "本周已用 83%", "percent" => 83.0, "level" => "warning", "asOf" => now - 30.0 }.into(),
+                ]),
+            }),
+            Json::Object(object! {
+                "id" => "chatgpt",
+                "label" => "ChatGPT 订阅",
+                "value" => "本周已用 40%",
+                "accounts" => Json::Array(vec![
+                    object! { "fingerprint" => "acct:999999999999", "label" => "", "value" => "本周已用 40%", "percent" => 40.0, "level" => "normal", "asOf" => now - 40.0 }.into(),
+                ]),
+            }),
+        ];
+        let linux_sub = vec![
+            Json::Object(object! {
+                "id" => "claude-subscription",
+                "label" => "Claude 订阅",
+                "value" => "本周已用 24%",
+                "accounts" => Json::Array(vec![
+                    object! { "fingerprint" => "acct:222222222222", "label" => "公司", "value" => "本周已用 24%", "percent" => 24.0, "level" => "normal", "asOf" => now - 10.0 }.into(),
+                ]),
+            }),
+            Json::Object(object! {
+                "id" => "chatgpt",
+                "label" => "ChatGPT 订阅",
+                "value" => "本周已用 45%",
+                "accounts" => Json::Array(vec![
+                    object! { "fingerprint" => "acct:999999999999", "label" => "", "value" => "本周已用 45%", "percent" => 45.0, "level" => "normal", "asOf" => now - 5.0 }.into(),
+                ]),
+            }),
+        ];
+        merge_sub_items(&mut sub_map, &mac_sub, now - 30.0, "dev-mac", "MacBook");
+        merge_sub_items(&mut sub_map, &linux_sub, now - 5.0, "dev-linux", "Linux Box");
+        let finalized_sub = finalize_sub_services(sub_map, true);
+        let (_, (_, gpt, gpt_reps)) = finalized_sub.iter().find(|(id, _)| id == "chatgpt").unwrap();
+        assert_eq!(gpt.get("value").and_then(Json::as_str), Some("本周已用 45%"));
+        assert!(gpt.get("accounts").is_none());
+        assert_eq!(gpt_reps.len(), 2);
+
+        let (_, (_, claude, _)) = finalized_sub.iter().find(|(id, _)| id == "claude-subscription").unwrap();
+        assert_eq!(claude.get("value").and_then(Json::as_str), Some("本周已用 83%"));
+        let claude_accts = claude.get("accounts").and_then(Json::as_array).unwrap();
+        assert_eq!(claude_accts.len(), 2);
+        assert_eq!(claude_accts[0].get("label").and_then(Json::as_str), Some("个人"));
+        assert_eq!(claude_accts[1].get("label").and_then(Json::as_str), Some("公司"));
+
+        // R14-07 & R14-10: Mixed new + legacy clients keep legacy readable without blind summing,
+        // match top-level timestamp & reporters to adopted headline, and keep stale != switched.
+        for reverse in [false, true] {
+            let mut mixed_api: HashMap<String, ApiServiceMerge> = HashMap::new();
+            let new_api = vec![Json::Object(object! {
+                "id" => "deepseek", "label" => "DeepSeek API", "value" => "余额 ¥55.00",
+                "keys" => Json::Array(vec![
+                    object! { "fingerprint" => "key:new000000001", "label" => "默认", "kind" => "balance", "amount" => 55.0, "currency" => "CNY", "value" => "余额 ¥55.00", "failed" => false, "asOf" => 100.0 }.into(),
+                ]),
+            })];
+            let legacy_api = vec![Json::Object(object! {
+                "id" => "deepseek", "label" => "DeepSeek API", "value" => "余额 ¥150.00",
+            })];
+            if reverse {
+                merge_api_items(&mut mixed_api, &legacy_api, 200.0, "OldMac");
+                merge_api_items(&mut mixed_api, &new_api, 100.0, "NewMac");
+            } else {
+                merge_api_items(&mut mixed_api, &new_api, 100.0, "NewMac");
+                merge_api_items(&mut mixed_api, &legacy_api, 200.0, "OldMac");
+            }
+            let fin_api = finalize_api_services(mixed_api);
+            let (_, (api_at, api_obj, api_reps)) = fin_api.iter().find(|(id, _)| id == "deepseek").unwrap();
+            assert_eq!(api_obj.get("value").and_then(Json::as_str), Some("余额 ¥55.00"), "never blind-sum legacy");
+            assert_eq!(*api_at, 100.0, "top-level timestamp matches adopted headline");
+            assert_eq!(api_reps, &vec!["NewMac".to_string()], "top-level reporters match adopted headline");
+            let det = api_obj.get("details").and_then(Json::as_array).unwrap();
+            assert_eq!(det.len(), 2, "legacy device reading preserved per device in details");
+            assert_eq!(det[1].get("value").and_then(Json::as_str), Some("余额 ¥150.00"));
+
+            let mut mixed_sub: HashMap<String, SubServiceMerge> = HashMap::new();
+            let new_sub = vec![Json::Object(object! {
+                "id" => "claude-subscription", "label" => "Claude 订阅", "value" => "本周已用 20%",
+                "accounts" => Json::Array(vec![
+                    object! { "fingerprint" => "acct:new000000001", "label" => "工作", "value" => "本周已用 20%", "percent" => 20.0, "level" => "normal", "stale" => true, "switched" => false, "asOf" => 100.0 }.into(),
+                ]),
+            })];
+            let legacy_sub = vec![Json::Object(object! {
+                "id" => "claude-subscription", "label" => "Claude 订阅", "value" => "本周已用 90%", "percent" => 90.0, "level" => "danger",
+            })];
+            if reverse {
+                merge_sub_items(&mut mixed_sub, &legacy_sub, 200.0, "dev-old", "OldMac");
+                merge_sub_items(&mut mixed_sub, &new_sub, 100.0, "dev-new", "NewMac");
+            } else {
+                merge_sub_items(&mut mixed_sub, &new_sub, 100.0, "dev-new", "NewMac");
+                merge_sub_items(&mut mixed_sub, &legacy_sub, 200.0, "dev-old", "OldMac");
+            }
+            let fin_sub = finalize_sub_services(mixed_sub, true);
+            let (_, (sub_at, sub_obj, sub_reps)) = fin_sub.iter().find(|(id, _)| id == "claude-subscription").unwrap();
+            assert_eq!(*sub_at, 200.0);
+            assert_eq!(sub_reps.len(), 2);
+            let accts = sub_obj.get("accounts").and_then(Json::as_array).unwrap();
+            assert_eq!(accts.len(), 2, "both new and legacy subscription readings preserved");
+            assert_eq!(accts[0].get("value").and_then(Json::as_str), Some("本周已用 90%"));
+            assert_eq!(accts[1].get("stale").and_then(Json::as_bool), Some(true));
+            assert_eq!(accts[1].get("switched").and_then(Json::as_bool), Some(false), "R14-10: stale != switched");
+        }
+    }
+
+    #[test]
+    fn shared_subscription_tracks_per_window_exhaustion_confirmers_separately_from_all_reporters() {
+        let dir = std::env::temp_dir().join(format!(
+            "starmeter-hub-shared-confirm-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = HubStore::open(&dir).unwrap();
+        let now = 1_800_050_000.0;
+
+        let upload = |dev_id: &str, name: &str, week_used: f64, five_h_used: f64, as_of: f64| {
+            let level = if week_used >= 100.0 { "critical" } else { "normal" };
+            let five_h_level = if five_h_used >= 100.0 { "critical" } else { "normal" };
+            store
+                .upsert_usage(
+                    &UsageInput {
+                        device_id: dev_id.into(),
+                        name: name.into(),
+                        os: "macos".into(),
+                        arch: "aarch64".into(),
+                        version: "6.0.47".into(),
+                        usage_payload: object! { "ranges" => object! {} },
+                        balances: None,
+                        subscriptions: Some(vec![
+                            object! {
+                                "id" => "claude-subscription",
+                                "label" => "Claude 订阅",
+                                "value" => format!("本周已用 {}%", week_used as i64),
+                                "accounts" => Json::Array(vec![
+                                    object! {
+                                        "fingerprint" => "acct:shared-claude",
+                                        "label" => "Shared",
+                                        "value" => format!("本周已用 {}%", week_used as i64),
+                                        "percent" => week_used,
+                                        "level" => level,
+                                        "asOf" => as_of,
+                                        "gauges" => Json::Array(vec![
+                                            object! { "label" => "5 小时", "used" => five_h_used, "level" => five_h_level, "place" => 0 }.into(),
+                                            object! { "label" => "本周", "used" => week_used, "level" => level, "place" => 1 }.into(),
+                                        ]),
+                                    }.into(),
+                                ]),
+                            }
+                            .into(),
+                        ]),
+                    },
+                    as_of,
+                )
+                .unwrap();
+        };
+
+        // 1) B reports shared Claude 60% (5h=100% critical), A later reports 100% weekly (5h=30% normal).
+        upload("dev-b", "Device B", 60.0, 100.0, now - 60.0);
+        upload("dev-a", "Device A", 100.0, 30.0, now - 10.0);
+        let overlay = HashMap::from([
+            ("dev-a".to_string(), (false, now - 400.0, 0, 0.0)),
+            ("dev-b".to_string(), (true, now, 0, 0.0)),
+        ]);
+        let snap = store.snapshot("today", "tool", None, now, Some(&overlay), |_| None).unwrap();
+        let entries = snap.get("entries").and_then(Json::as_array).unwrap();
+        let claude =
+            entries.iter().find(|e| e.get("module").and_then(Json::as_str) == Some("claude-subscription")).unwrap();
+        // Details keep full reportedBy list [Device B, Device A] and winning reading's asOf (A's timestamp).
+        let reps: Vec<&str> =
+            claude.get("reportedBy").and_then(Json::as_array).unwrap().iter().filter_map(Json::as_str).collect();
+        assert_eq!(reps.len(), 2);
+        assert!(reps.contains(&"Device A") && reps.contains(&"Device B"));
+        assert_eq!(claude.get("asOf").and_then(Json::number), Some(now - 10.0));
+        // Only Device A confirmed weekly 100%; Device B is NOT in confirmedBy!
+        let gauges = claude.get("gauges").and_then(Json::as_array).unwrap();
+        let week_g = gauges.iter().find(|g| g.get("label").and_then(Json::as_str) == Some("本周")).unwrap();
+        let week_cb = week_g.get("confirmedBy").and_then(Json::as_array).unwrap();
+        assert_eq!(week_cb.len(), 1);
+        assert_eq!(week_cb[0].get("id").and_then(Json::as_str), Some("dev-a"));
+        assert_eq!(week_cb[0].get("asOf").and_then(Json::number), Some(now - 10.0));
+        let top_cb = claude.get("confirmedBy").and_then(Json::as_array).unwrap();
+        assert_eq!(top_cb.len(), 1);
+        assert_eq!(top_cb[0].get("id").and_then(Json::as_str), Some("dev-a"));
+
+        // 2) Device B also confirms 100% weekly -> both A and B appear in confirmedBy with their own timestamps!
+        upload("dev-b", "Device B", 100.0, 40.0, now - 5.0);
+        let snap2 = store.snapshot("today", "tool", None, now, Some(&overlay), |_| None).unwrap();
+        let claude2 = snap2
+            .get("entries")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .find(|e| e.get("module").and_then(Json::as_str) == Some("claude-subscription"))
+            .unwrap();
+        let week_cb2 = claude2
+            .get("gauges")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .find(|g| g.get("label").and_then(Json::as_str) == Some("本周"))
+            .unwrap()
+            .get("confirmedBy")
+            .and_then(Json::as_array)
+            .unwrap();
+        let ids2: Vec<&str> = week_cb2.iter().filter_map(|c| c.get("id").and_then(Json::as_str)).collect();
+        assert_eq!(ids2.len(), 2);
+        assert!(ids2.contains(&"dev-a") && ids2.contains(&"dev-b"));
+
+        // 3) Device B later drops back to 60% (newer than A's 100%) -> winning reading is 60% (not exhausted).
+        upload("dev-b", "Device B", 60.0, 20.0, now - 1.0);
+        let snap3 = store.snapshot("today", "tool", None, now, Some(&overlay), |_| None).unwrap();
+        let claude3 = snap3
+            .get("entries")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .find(|e| e.get("module").and_then(Json::as_str) == Some("claude-subscription"))
+            .unwrap();
+        assert_eq!(claude3.get("value").and_then(Json::as_str), Some("本周已用 60%"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

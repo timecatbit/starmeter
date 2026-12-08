@@ -641,10 +641,13 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                     t.get("end")
                         .or_else(|| t.get("updatedAt"))
                         .or_else(|| t.get("measuredAt"))
+                        .or_else(|| t.get("sampleAt"))
                         .and_then(Json::number)
                         .filter(|v| v.is_finite() && *v > 0.0)
                 })
                 .or_else(|| obj.get("updatedAt").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0));
+            let today_cached = today_obj.is_some_and(|t| t.get("cached").is_some_and(Json::is_truthy));
+            let sent_at = obj.get("sentAt").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0);
             let usage_rev = obj
                 .get("usageRev")
                 .and_then(Json::as_str)
@@ -677,6 +680,8 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 today,
                 today_outputs,
                 today_sample_at,
+                today_cached,
+                sent_at,
                 usage_rev,
                 live: live_flag,
                 live_reason,
@@ -943,17 +948,14 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             let watch = query_param(&head.query, "watch") == Some("1");
             let fresh = query_param(&head.query, "fresh") == Some("1");
             let since = query_param(&head.query, "since").and_then(|s| s.parse::<u64>().ok());
+            let client_epoch = query_param(&head.query, "epoch");
             let device = query_param(&head.query, "device");
             let can_delete = has_agent_auth(state, &head);
-            let status = state.live.lock().expect("the live lock").status(
-                watch,
-                fresh,
-                since,
-                device,
-                can_delete,
-                state.view_token.is_some(),
-                now(),
-            );
+            let mut guard = state.live.lock().expect("the live lock");
+            let effective_since =
+                if client_epoch.is_some_and(|e| !e.is_empty() && e != guard.epoch()) { None } else { since };
+            let status =
+                guard.status(watch, fresh, effective_since, device, can_delete, state.view_token.is_some(), now());
             write_json(&mut stream, 200, "OK", &Json::Object(status));
         }
         ("GET", "/api/v1/widget") => {
@@ -1561,6 +1563,8 @@ mod tests {
             }),
             today_outputs: BTreeMap::new(),
             today_sample_at: None,
+            today_cached: false,
+            sent_at: None,
             usage_rev: rev.map(String::from),
             live: live_flag,
             live_reason: None,
@@ -1808,6 +1812,8 @@ mod tests {
                 }),
                 today_outputs: BTreeMap::new(),
                 today_sample_at: None,
+                today_cached: false,
+                sent_at: None,
                 usage_rev: None,
                 live: Some(true),
                 live_reason: None,
@@ -2033,6 +2039,8 @@ mod tests {
                     }),
                     today_outputs: BTreeMap::new(),
                     today_sample_at: None,
+                    today_cached: false,
+                    sent_at: None,
                     usage_rev: None,
                     live: Some(true),
                     live_reason: None,
@@ -2083,6 +2091,8 @@ mod tests {
                 }),
                 today_outputs: BTreeMap::new(),
                 today_sample_at: None,
+                today_cached: false,
+                sent_at: None,
                 usage_rev: None,
                 live: Some(true),
                 live_reason: None,
@@ -2176,6 +2186,8 @@ mod tests {
                 today: None,
                 today_outputs: BTreeMap::new(),
                 today_sample_at: None,
+                today_cached: false,
+                sent_at: None,
                 usage_rev: None,
                 live: Some(true),
                 live_reason: None,
@@ -2368,6 +2380,8 @@ mod tests {
                 }),
                 today_outputs: BTreeMap::new(),
                 today_sample_at: None,
+                today_cached: false,
+                sent_at: None,
                 usage_rev: None,
                 live: Some(true),
                 live_reason: None,
@@ -2432,6 +2446,8 @@ mod tests {
                     }),
                     today_outputs: BTreeMap::new(),
                     today_sample_at: None,
+                    today_cached: false,
+                    sent_at: None,
                     usage_rev: None,
                     live: Some(true),
                     live_reason: None,
@@ -2479,6 +2495,8 @@ mod tests {
                 }),
                 today_outputs: BTreeMap::new(),
                 today_sample_at: Some(t_hb),
+                today_cached: false,
+                sent_at: None,
                 usage_rev: None,
                 live: Some(true),
                 live_reason: None,
@@ -2611,6 +2629,8 @@ mod tests {
                 }),
                 today_outputs: BTreeMap::new(),
                 today_sample_at: Some(t0 - 20.0),
+                today_cached: false,
+                sent_at: None,
                 usage_rev: None,
                 live: Some(true),
                 live_reason: None,
@@ -2663,6 +2683,8 @@ mod tests {
                     }),
                     today_outputs: BTreeMap::new(),
                     today_sample_at: Some(ts),
+                    today_cached: false,
+                    sent_at: None,
                     usage_rev: None,
                     live: Some(true),
                     live_reason: None,
@@ -2809,6 +2831,8 @@ mod tests {
                 }),
                 today_outputs: BTreeMap::from([("claude".into(), 1_000), ("codex".into(), 500)]),
                 today_sample_at: None,
+                today_cached: false,
+                sent_at: None,
                 usage_rev: None,
                 live: Some(true),
                 live_reason: None,
@@ -2840,6 +2864,8 @@ mod tests {
                 }),
                 today_outputs: BTreeMap::new(),
                 today_sample_at: None,
+                today_cached: false,
+                sent_at: None,
                 usage_rev: None,
                 live: None,
                 live_reason: None,
