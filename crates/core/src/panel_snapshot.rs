@@ -513,7 +513,8 @@ impl Runtime {
                         let raw_id = fields.get("id").and_then(Json::as_str).unwrap_or("");
                         let fp = crate::multi_account::opencodex_account_fingerprint(self, raw_id, idx);
                         let alias = crate::multi_account::alias(state, "chatgpt", &fp).or_else(|| {
-                            let legacy = crate::multi_account::opencodex_legacy_fingerprint(raw_id, idx, &self.device_id());
+                            let legacy =
+                                crate::multi_account::opencodex_legacy_fingerprint(raw_id, idx, &self.device_id());
                             crate::multi_account::alias(state, "chatgpt", &legacy)
                         });
                         let fallback_name = fields

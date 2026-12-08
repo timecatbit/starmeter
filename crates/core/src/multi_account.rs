@@ -207,7 +207,7 @@ pub fn chatgpt_account_fingerprint(codex_home: &str, device_id: &str) -> (String
 fn chatgpt_workspace_member(tokens: &Object) -> Option<String> {
     const PERSONAL: [&str; 4] = ["free", "plus", "pro", "go"];
     ["id_token", "access_token"].iter().find_map(|name| {
-        let jwt = tokens.get(*name).and_then(Json::as_str)?;
+        let jwt = tokens.get(name).and_then(Json::as_str)?;
         let plan = jwt_claim(jwt, "chatgpt_plan_type")?.to_ascii_lowercase();
         if PERSONAL.contains(&plan.as_str()) {
             return Some(None);
@@ -1021,10 +1021,13 @@ mod tests {
             let (codex, ocx) = (dir.join("codex"), dir.join("ocx"));
             std::fs::create_dir_all(&codex).unwrap();
             std::fs::create_dir_all(&ocx).unwrap();
-            std::fs::write(codex.join("auth.json"), format!(r#"{{"tokens":{{"account_id":"{app_account}"}}}}"#)).unwrap();
+            std::fs::write(codex.join("auth.json"), format!(r#"{{"tokens":{{"account_id":"{app_account}"}}}}"#))
+                .unwrap();
             let ledger: Vec<String> = pooled
                 .iter()
-                .map(|(id, account)| format!(r#""{id}":{{"credential":{{"chatgptAccountId":"{account}"}},"generation":1}}"#))
+                .map(|(id, account)| {
+                    format!(r#""{id}":{{"credential":{{"chatgptAccountId":"{account}"}},"generation":1}}"#)
+                })
                 .collect();
             std::fs::write(ocx.join("codex-accounts.json"), format!("{{{}}}", ledger.join(","))).unwrap();
             let runtime = Runtime::new(
