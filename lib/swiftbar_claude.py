@@ -1,4 +1,5 @@
 """Read Claude Desktop's own registry and quota snapshots; never read credentials."""
+import hashlib
 import json
 import math
 import os
@@ -127,4 +128,10 @@ def subscription(root, now=None):
              if type(v:=usage.get(k)) in (int,float) and math.isfinite(v) and 0<=v<=100]
     if not windows:return result
     stamp=row['t']/1000;stale=now-stamp>1800
+    # The App signs in apart from Claude Code: its sample names its organization and its config the account, so the
+    # reading says whose it is the way Claude Code's .claude.json would ("org:account").
+    org=row.get('org')
+    if isinstance(account,str) and UUID.fullmatch(account) and isinstance(org,str) and UUID.fullmatch(org):
+        raw=f'{org}:{account}'.strip().lower()
+        result=dict(result,accountFp='acct:'+hashlib.sha256(f'claude-subscription\0{raw}'.encode()).hexdigest()[:12])
     return dict(result,windows=windows,updatedAt=stamp,stale=stale,state='快照待更新' if stale else '已读取本机快照')
