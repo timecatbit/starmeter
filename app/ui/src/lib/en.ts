@@ -491,6 +491,8 @@ export const phrases: Record<string, string> = {
   'Hub Agent Token 无效（HTTP 401）': 'Invalid Hub agent key (HTTP 401)',
   '找不到 Hub 鉴权接口，请确认 Hub 已更新到最新版本（HTTP 404）': 'Hub auth endpoint not found — update Starmeter Hub to the latest version (HTTP 404)',
   'Hub 可更新': 'Hub update available',
+  当前账号: 'Current account', 已识别: 'Recognised',
+  '切换 Google 账号后，之前账号的读数留在下面；点这里起别名': 'After switching Google accounts, the earlier account\'s figures stay below; click to give this one a name',
   'Hub 可更新到 {v}（现在 {hub}）': 'Hub can be updated to {v} (now {hub})',
   怎么更新: 'How to update',
   '本机名称…': 'This computer\'s name…', 本机名称: 'This computer\'s name', 停止合并: 'Stop combining', 刚刚同步: 'Synced just now',

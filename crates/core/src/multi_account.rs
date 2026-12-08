@@ -251,8 +251,33 @@ pub fn subscription_fingerprint(runtime: &Runtime, service: &str, dir_override: 
             claude_account_fingerprint(&runtime.home, dir_override.or(env_dir), &device_id)
         }
         "cursor-subscription" => cursor_account_fingerprint(&runtime.home, &runtime.environment, &device_id),
+        // The account Antigravity said it was signed in with at the last reading: there is no file to read it from.
+        "gemini-subscription" => runtime
+            .read_cache("gemini_subscription")
+            .get("payload")
+            .and_then(|p| p.get("accountFp"))
+            .and_then(Json::as_str)
+            .filter(|fp| is_valid_fingerprint(fp) && fp.starts_with("acct:"))
+            .map_or_else(|| (hash_fingerprint("dev", service, &device_id), false), |fp| (fp.to_string(), true)),
         _ => (hash_fingerprint("dev", service, &device_id), false),
     }
+}
+
+/// How the signed-in account reads on this computer when it has no alias, if the service says (Gemini's address with
+/// most of it hidden): a switched-away account then shows as that rather than this computer's name.
+pub fn account_hint(runtime: &Runtime, service: &str) -> Option<String> {
+    let cache = match service {
+        "gemini-subscription" => "gemini_subscription",
+        _ => return None,
+    };
+    runtime
+        .read_cache(cache)
+        .get("payload")
+        .and_then(|p| p.get("accountLabel"))
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|s| valid_label(s))
+        .map(String::from)
 }
 
 pub fn load(state: &Path) -> Object {
@@ -682,6 +707,67 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("starmeter-multi-acct-{tag}-{}", crate::runtime::random_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn geminis_account_is_the_one_antigravity_named_at_the_last_reading() {
+        let dir = temp_dir("gemini");
+        let runtime = Runtime::new(
+            HashMap::from([
+                ("OCX_STATE_DIR".to_string(), dir.join("state").to_string_lossy().into_owned()),
+                ("OCX_CACHE_DIR".to_string(), dir.join("cache").to_string_lossy().into_owned()),
+            ]),
+            "starmeter-test",
+        );
+        let _ = std::fs::create_dir_all(&runtime.cache_dir);
+        let reading = |payload: Object| {
+            runtime.write_json_cache(
+                &runtime.cache_path("gemini_subscription"),
+                &Json::Object(object! { "schema" => 1, "fetchedAt" => crate::runtime::now(), "payload" => payload }),
+            );
+        };
+        // An Antigravity that didn't say: this computer's, not an account's, so nothing is kept per account.
+        reading(object! { "windows" => Json::Array(vec![]) });
+        let (fp, known) = subscription_fingerprint(&runtime, "gemini-subscription", None);
+        assert!(!known && fp.starts_with("dev:"));
+        assert_eq!(account_hint(&runtime, "gemini-subscription"), None);
+        // It named an account: that one, its hidden address the name it goes by until it has an alias.
+        let a = hash_fingerprint("acct", "gemini-subscription", "a@example.com");
+        reading(
+            object! { "windows" => Json::Array(vec![]), "accountFp" => a.as_str(), "accountLabel" => "a…@example.com" },
+        );
+        assert_eq!(subscription_fingerprint(&runtime, "gemini-subscription", None), (a.clone(), true));
+        assert_eq!(account_hint(&runtime, "gemini-subscription").as_deref(), Some("a…@example.com"));
+        // Switched to another: the other, and the first one's snapshot shows among the switched-away accounts.
+        let state = Path::new(&runtime.state_dir);
+        let _ = std::fs::create_dir_all(state);
+        let now = crate::runtime::now();
+        record_snapshot(
+            state,
+            "gemini-subscription",
+            &AccountSnapshot {
+                fingerprint: a.clone(),
+                label: "a…@example.com".into(),
+                captured_at: now - 120.0,
+                value: "本周已用 40%".into(),
+                percent: Some(40.0),
+                level: "normal".into(),
+                share_level: None,
+                detail: None,
+                gauges: vec![],
+                details: vec![],
+            },
+        );
+        let b = hash_fingerprint("acct", "gemini-subscription", "b@example.com");
+        reading(
+            object! { "windows" => Json::Array(vec![]), "accountFp" => b.as_str(), "accountLabel" => "b…@example.com" },
+        );
+        let active: HashSet<String> =
+            [subscription_fingerprint(&runtime, "gemini-subscription", None).0].into_iter().collect();
+        let switched = other_snapshots(state, "gemini-subscription", &active, now);
+        assert_eq!(switched.len(), 1);
+        assert_eq!((switched[0].fingerprint.as_str(), switched[0].label.as_str()), (a.as_str(), "a…@example.com"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

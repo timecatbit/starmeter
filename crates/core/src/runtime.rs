@@ -354,7 +354,17 @@ impl Runtime {
                     _ => None,
                 };
                 if let Some(svc) = sub_service {
-                    let (acct_fp, authentic) = if svc == "minimax" {
+                    let (acct_fp, authentic) = if svc == "gemini-subscription" {
+                        // The account Antigravity said it was signed in with, asked with this very reading.
+                        match payload
+                            .get("accountFp")
+                            .and_then(Json::as_str)
+                            .filter(|fp| crate::multi_account::is_valid_fingerprint(fp))
+                        {
+                            Some(fp) => (fp.to_string(), true),
+                            None => (String::new(), false),
+                        }
+                    } else if svc == "minimax" {
                         let secret = self.entry_secret("minimax", "default");
                         match crate::multi_account::api_key_fingerprint("minimax", &secret, None) {
                             Some(fp) => (fp, true),

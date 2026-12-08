@@ -515,6 +515,23 @@ impl Runtime {
         } else {
             rows.push(self.refresh_row("gemini-subscription", &payload, error.as_deref(), 1));
         }
+        // The Google account Antigravity is signed in with (its alias, or its address with most of it hidden): a
+        // switch to another keeps this one's last figures below, marked 已切换.
+        let (fingerprint, known) = crate::multi_account::subscription_fingerprint(self, "gemini-subscription", None);
+        if known {
+            let state = std::path::Path::new(&self.state_dir);
+            let shown = crate::multi_account::alias(state, "gemini-subscription", &fingerprint)
+                .or_else(|| crate::multi_account::account_hint(self, "gemini-subscription"))
+                .unwrap_or_else(|| "已识别".into());
+            rows.push(item(
+                "当前账号",
+                1,
+                merged(&[
+                    &object! { "badge" => shown, "paneldetail" => "切换 Google 账号后，之前账号的读数留在下面；点这里起别名" },
+                    &self.act("set-account-alias", &["gemini-subscription"]),
+                ]),
+            ));
+        }
         self.append_extra_and_switched_rows("gemini-subscription", data, &mut rows);
         if let Some(app) = antigravity_app(&self.home) {
             rows.push(item(

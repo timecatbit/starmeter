@@ -744,7 +744,11 @@ pub fn record_local_subscription_snapshots(runtime: &Runtime, data: &Object, ent
             module,
             &crate::multi_account::AccountSnapshot {
                 fingerprint: primary_fp,
-                label: if alias.is_empty() { runtime.device_name() } else { alias },
+                label: if alias.is_empty() {
+                    crate::multi_account::account_hint(runtime, module).unwrap_or_else(|| runtime.device_name())
+                } else {
+                    alias
+                },
                 captured_at: sample_at.unwrap_or(moment),
                 value: value.to_string(),
                 percent,
@@ -1010,7 +1014,11 @@ fn build_hub_subscription_accounts(
 
         let is_stale_reading = value.contains("截至") || value.contains("刷新失败") || value.contains("待更新");
         if primary_authentic && !is_stale_reading && (percent.is_some() || !gauges.is_empty()) {
-            let snap_label = if primary_label.is_empty() { runtime.device_name() } else { primary_label.clone() };
+            let snap_label = if primary_label.is_empty() {
+                crate::multi_account::account_hint(runtime, module).unwrap_or_else(|| runtime.device_name())
+            } else {
+                primary_label.clone()
+            };
             crate::multi_account::record_snapshot(
                 state_dir,
                 module,
