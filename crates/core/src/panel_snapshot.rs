@@ -706,7 +706,7 @@ impl Runtime {
             );
             let app_snapshot =
                 location_entry("App 快照文件", &[format!("{}/plan-usage-history.json", self.source_path("claude"))]);
-            let children = if cfg!(windows) {
+            let mut children = if cfg!(windows) {
                 let state = Path::new(&self.state_dir);
                 let (fp, _) = crate::multi_account::subscription_fingerprint(self, "claude-subscription", None);
                 let mut alias_fields = object! {
@@ -793,6 +793,32 @@ impl Runtime {
                 children.push(with("打开订阅用量", object! { "href" => service.url }));
                 children
             };
+            // Claude Code's sign-in went back and forth with the App's account: say why figures can go astray, and how
+            // to keep the two apart.
+            if !self.environment.contains_key("CLAUDE_CONFIG_DIR")
+                && let Some(app_fp) = claude_subscription::desktop(&self.source_path("claude"), crate::runtime::now())
+                    .get("accountFp")
+                    .and_then(Json::as_str)
+                && claude_subscription::code_login_goes_back_and_forth(&self.state_dir, app_fp, crate::runtime::now())
+            {
+                children.insert(
+                    0,
+                    with(
+                        "Claude Code 的登录账号在来回变",
+                        object! {
+                            "symbol" => "exclamationmark",
+                            "children" => Json::Array(vec![
+                                leaf("近几天它在两个账号之间来回切换"),
+                                leaf("Claude App 的 Code 标签和终端共用这份登录"),
+                                leaf("用量可能记到另一个账号下"),
+                                leaf("给终端的 Claude Code 单独设 CLAUDE_CONFIG_DIR"),
+                                leaf("再用「添加账号目录…」把那个文件夹加进来"),
+                                with("查看设置方法", object! { "href" => "https://code.claude.com/docs/en/authentication" }),
+                            ]),
+                        },
+                    ),
+                );
+            }
             return object! {
                 "label" => service.label(), "value" => value, "symbol" => "person.crop.circle", "children" => Json::Array(children),
             }
@@ -1743,6 +1769,49 @@ impl Runtime {
 mod tests {
     use super::*;
     use crate::hub_sync::{HubConfig, save_config};
+
+    /// Claude Code's sign-in gone back and forth with the App's account puts a row at the top of Claude 订阅's page
+    /// saying why figures can go astray and how to keep the two apart; without it, or with a folder of Claude Code's
+    /// own, there is none.
+    #[test]
+    fn claude_settings_say_when_claude_codes_sign_in_goes_back_and_forth() {
+        let root = std::env::temp_dir().join(format!("starmeter-panel-claude-{}", crate::runtime::random_hex(8)));
+        let app = root.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let (org, user) = ("bbbbbbbb-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000002");
+        std::fs::write(app.join("config.json"), format!(r#"{{"lastKnownAccountUuid":"{user}"}}"#)).unwrap();
+        let t = (crate::runtime::now() * 1000.0) as i64;
+        std::fs::write(
+            app.join("plan-usage-history.json"),
+            format!(r#"{{"version":2,"samples":[{{"org":"{org}","t":{t},"u":{{"fh":30,"sd":40}}}}]}}"#),
+        )
+        .unwrap();
+        let mut environment: HashMap<String, String> = [
+            ("OCX_CACHE_DIR".into(), root.join("cache").to_string_lossy().into_owned()),
+            ("OCX_STATE_DIR".into(), root.join("state").to_string_lossy().into_owned()),
+            ("CLAUDE_APP_DATA_DIR".into(), app.to_string_lossy().into_owned()),
+        ]
+        .into();
+        let runtime = Runtime::new(environment.clone(), "starmeter");
+        let _ = std::fs::create_dir_all(&runtime.state_dir);
+        let page =
+            |runtime: &Runtime| runtime.service_connection_entry("claude-subscription", &Object::new()).serialized();
+        assert!(!page(&runtime).contains("Claude Code 的登录账号在来回变"));
+        let app_fp = crate::multi_account::hash_fingerprint("acct", "claude-subscription", &format!("{org}:{user}"));
+        let now = crate::runtime::now();
+        for (fp, ago) in [("acct:other", 900.0), (app_fp.as_str(), 600.0), ("acct:other", 300.0)] {
+            claude_subscription::note_code_login(&runtime.state_dir, fp, now - ago);
+        }
+        let shown = page(&runtime);
+        assert!(shown.contains("Claude Code 的登录账号在来回变"));
+        assert!(shown.find("Claude Code 的登录账号在来回变") < shown.find("Claude Code 登录查询"));
+        assert!(
+            shown.contains("CLAUDE_CONFIG_DIR") && shown.contains("https://code.claude.com/docs/en/authentication")
+        );
+        environment.insert("CLAUDE_CONFIG_DIR".into(), root.join("own").to_string_lossy().into_owned());
+        assert!(!page(&Runtime::new(environment, "starmeter")).contains("Claude Code 的登录账号在来回变"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn hub_live_permission_is_offered_only_by_a_live_capable_host() {

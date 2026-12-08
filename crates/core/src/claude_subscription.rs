@@ -213,6 +213,46 @@ fn write_state(path: &str, value: &Object) {
     let _ = files::replace_atomically(path, Json::Object(value.clone()).serialized().as_bytes(), &prefix, || Ok(()));
 }
 
+// Claude Code's sign-in going back and forth
+
+const LOGIN_HISTORY: &str = "claude-code-logins.json";
+const LOGIN_WINDOW: f64 = 3.0 * 86_400.0;
+
+/// Notes the account Claude Code's sign-in file (.claude.json) names now, when it differs from the last one noted,
+/// keeping the changes of the last few days. The Claude App's Code tab shares that file with Claude Code in the
+/// terminal and writes its own account into it (anthropics/claude-code#102201), so it can go back and forth.
+pub fn note_code_login(state: &str, fingerprint: &str, now: f64) {
+    let path = format!("{state}/{LOGIN_HISTORY}");
+    let mut changes = read_state(&path).get("changes").and_then(Json::as_array).cloned().unwrap_or_default();
+    if changes.last().and_then(|change| change.get("fp")).and_then(Json::as_str) == Some(fingerprint) {
+        return;
+    }
+    changes.push(object! { "fp" => fingerprint, "at" => now }.into());
+    changes.retain(|change| change.get("at").and_then(Json::number).is_some_and(|at| now - at <= LOGIN_WINDOW));
+    if changes.len() > 64 {
+        changes.drain(..changes.len() - 64);
+    }
+    write_state(&path, &object! { "schema" => 1, "changes" => Json::Array(changes) });
+}
+
+/// Whether, in the last few days, Claude Code's sign-in went to another account and came back, the Claude App's
+/// account one of the two: the Code tab's doing, or a switch the user made, either way figures can go astray.
+pub fn code_login_goes_back_and_forth(state: &str, app_fingerprint: &str, now: f64) -> bool {
+    let changes: Vec<String> = read_state(&format!("{state}/{LOGIN_HISTORY}"))
+        .get("changes")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|change| change.get("at").and_then(Json::number).is_some_and(|at| now - at <= LOGIN_WINDOW))
+        .filter_map(|change| change.get("fp").and_then(Json::as_str).map(String::from))
+        .collect();
+    (2..changes.len()).any(|last| {
+        (0..last - 1).any(|first| {
+            changes[first] == changes[last] && changes[first..=last].iter().any(|fp| fp == app_fingerprint)
+        })
+    })
+}
+
 // Claude Code's statusline snapshot
 
 pub const SNAPSHOT_FILE: &str = "claude-code-usage.json";
@@ -994,6 +1034,15 @@ impl Runtime {
 
     pub fn claude_subscription_load(&self) -> Loaded {
         let settings = self.settings();
+        let (code_fp, code_known) = crate::multi_account::claude_account_fingerprint(
+            &self.home,
+            self.environment.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            &self.device_id(),
+        );
+        // The shared sign-in file only: a folder of Claude Code's own isn't the Code tab's to write.
+        if code_known && !self.environment.contains_key("CLAUDE_CONFIG_DIR") {
+            note_code_login(&self.state_dir, &code_fp, now());
+        }
         // Code OAuth is independent of browser cookies and does not invoke a model.
         if settings.get("claudeOAuthUsage").is_some_and(Json::is_truthy) {
             let requested = self
@@ -1030,11 +1079,6 @@ impl Runtime {
         let mut code = if local_enabled(&self.state_dir) { local_snapshot(&self.state_dir, now()) } else { None };
         // Claude Code's own figures are its sign-in's (.claude.json). The App may be signed in to another account:
         // then its figures stay out while Claude Code has any of its own, and otherwise go as that other account's.
-        let (code_fp, code_known) = crate::multi_account::claude_account_fingerprint(
-            &self.home,
-            self.environment.get("CLAUDE_CONFIG_DIR").map(String::as_str),
-            &self.device_id(),
-        );
         if code_known && let Some(code) = code.as_mut() {
             code.insert("accountFp", code_fp.as_str());
         }
@@ -1274,6 +1318,38 @@ mod tests {
         assert_eq!(used(&payload), Some(Json::Int(25)));
         assert_eq!(cached(&payload), (fp(org_a, user_a), Some("cod…@example.com".to_string())));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Claude Code's sign-in going to another account and coming back, the App's account one of the two, is the
+    /// sign it is shared with the App's Code tab; one switch, or a back-and-forth the App has no part in, is not.
+    #[test]
+    fn a_sign_in_that_goes_back_and_forth_with_the_apps_account_is_noted() {
+        let state = std::env::temp_dir().join(format!("starmeter-logins-{}", crate::runtime::random_hex(8)));
+        std::fs::create_dir_all(&state).unwrap();
+        let state = state.to_string_lossy().into_owned();
+        let t = now();
+        let noted = |list: &[(&str, f64)]| {
+            let _ = std::fs::remove_file(format!("{state}/{LOGIN_HISTORY}"));
+            for (fp, at) in list {
+                note_code_login(&state, fp, *at);
+            }
+        };
+        // One switch, from A to the App's B: no.
+        noted(&[("acct:a", t - 600.0), ("acct:b", t - 300.0)]);
+        assert!(!code_login_goes_back_and_forth(&state, "acct:b", t));
+        // The same account noted again is no change: still no.
+        noted(&[("acct:a", t - 900.0), ("acct:a", t - 600.0), ("acct:b", t - 300.0), ("acct:b", t - 60.0)]);
+        assert!(!code_login_goes_back_and_forth(&state, "acct:b", t));
+        // A, the App's B, A again: yes; and B, A, B too.
+        noted(&[("acct:a", t - 900.0), ("acct:b", t - 600.0), ("acct:a", t - 300.0)]);
+        assert!(code_login_goes_back_and_forth(&state, "acct:b", t));
+        assert!(code_login_goes_back_and_forth(&state, "acct:a", t));
+        // Back and forth between two accounts neither of which is the App's: no.
+        assert!(!code_login_goes_back_and_forth(&state, "acct:c", t));
+        // Days ago is over: no.
+        noted(&[("acct:a", t - 5.0 * 86_400.0), ("acct:b", t - 4.5 * 86_400.0), ("acct:a", t - 4.0 * 86_400.0)]);
+        assert!(!code_login_goes_back_and_forth(&state, "acct:b", t));
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     #[test]
