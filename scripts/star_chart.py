@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""The READMEs' star chart: the repository's GitHub stars over time, styled in Starmeter's midnight-blue starry
-halftone theme (matching assets/starmeter.svg and the web/desktop stage), into stars.svg and stars-dark.svg.
+"""The READMEs' star chart: the repository's GitHub stars over time on Starmeter's own night sky (the app icon's
+gradient by night, the web view's pale sky by day), with the app icon itself in the corner, into stars.svg and
+stars-dark.svg.
 
 The Star chart workflow (.github/workflows/stars.yml) runs it once a day and keeps the two pictures on the stars branch,
 where the READMEs show them from: the chart never waits on another site (star-history.com's, shown before, sometimes
@@ -13,50 +14,49 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import urllib.request
 
+# The app icon as the panel, the site and the share pictures draw it (用户：github的星星追踪用的为什么不是我们的logo？).
+ICON = Path(__file__).resolve().parent.parent / 'assets' / 'starmeter-small.svg'
+
 THEMES = {
+    # By day: the web view's pale sky, the line in the panel's blue.
     False: {
-        'bg': ('#F2F6FF', '#F8FAFF', '#FFFFFF'),
-        'sheen': '#4F6DF5',
-        'sheen_op': '0.10',
-        'border': 'rgba(30, 58, 138, 0.12)',
-        'star': '#3B5BDB',
-        'star_max': 0.24,
-        'title': '#0F172A',
-        'soft': '#64748B',
-        'rule': 'rgba(30, 58, 138, 0.10)',
-        'line': ('#3B5BDB', '#4C6EF5', '#0EA5E9'),
-        'area': ('#3B5BDB', '0.18', '#0EA5E9', '0.01'),
-        'dot_ring': '#FFFFFF',
-        'dot_fill': '#0EA5E9',
-        'badge_bg': 'rgba(59, 91, 219, 0.08)',
-        'badge_border': 'rgba(59, 91, 219, 0.16)',
-        'badge_text': '#3B5BDB',
+        'bg': ('#E6ECFF', '#F1F2FF', '#FBFBFF'),
+        'sheen': ('#FFFFFF', '0.9'),
+        'border': 'rgba(31, 58, 122, 0.12)',
+        'star': ('#3B5BDB', 0.16),
+        'title': '#14204A',
+        'soft': 'rgba(20, 32, 74, 0.56)',
+        'rule': 'rgba(31, 58, 122, 0.11)',
+        'line': ('#3B5BDB', '#5B7CFA'),
+        'area': ('#4C6EF5', '0.20', '#4C6EF5', '0'),
+        'dot': '#3B5BDB',
+        'ring': '#FFFFFF',
+        'halo': '0.16',
     },
+    # By night: the app icon's own gradient, the line in the light of its stars.
     True: {
-        'bg': ('#1A2F68', '#0C183E', '#050A24'),
-        'sheen': '#7EA6F5',
-        'sheen_op': '0.20',
-        'border': 'rgba(196, 216, 255, 0.16)',
-        'star': '#C4D8FF',
-        'star_max': 0.42,
-        'title': '#F8FAFC',
-        'soft': 'rgba(196, 216, 255, 0.68)',
-        'rule': 'rgba(196, 216, 255, 0.12)',
-        'line': ('#7EA6F5', '#67E8F9', '#A5F3FC'),
-        'area': ('#67E8F9', '0.24', '#1E3A8A', '0.01'),
-        'dot_ring': '#08112E',
-        'dot_fill': '#A5F3FC',
-        'badge_bg': 'rgba(126, 166, 245, 0.14)',
-        'badge_border': 'rgba(196, 216, 255, 0.22)',
-        'badge_text': '#C4D8FF',
+        'bg': ('#1F3A7A', '#0E1D4C', '#050A24'),
+        'sheen': ('#C4D8FF', '0.16'),
+        'border': 'rgba(196, 216, 255, 0.14)',
+        'star': ('#DEE8FC', 0.55),
+        'title': '#F4F7FF',
+        'soft': 'rgba(214, 226, 255, 0.62)',
+        'rule': 'rgba(214, 226, 255, 0.12)',
+        'line': ('#9DB8FF', '#E6EEFF'),
+        'area': ('#9DB8FF', '0.26', '#9DB8FF', '0'),
+        'dot': '#FFFFFF',
+        'ring': '#0E1D4C',
+        'halo': '0.22',
     },
 }
 WIDTH, HEIGHT = 800, 340
-LEFT, RIGHT, TOP, BOTTOM = 66, 44, 102, 290
-FACE = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', sans-serif"
+LEFT, RIGHT, TOP, BOTTOM = 60, 40, 118, 282
+FACE = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
+NUMBERS = 'font-variant-numeric:tabular-nums'
 
 
 def starred(repository, token):
@@ -86,49 +86,62 @@ def ceiling(count):
     return int(math.ceil(top / step) * step), int(step)
 
 
-def sparkle_dots(cx, cy, span, fill, base_opacity):
-    """A small 5x5 halftone four-point star matching Starmeter's logo."""
-    step = span / 4
+def icon(x, y, size):
+    """The app icon, cropped to its rounded square, its gradients' names kept apart from the chart's."""
+    text = ICON.read_text(encoding='utf-8')
+    inner = text[text.index('>') + 1:text.rindex('</svg>')]
+    inner = re.sub(r'id="([^"]+)"', r'id="icon-\1"', inner).replace('url(#', 'url(#icon-')
+    return '<svg x="%d" y="%d" width="%d" height="%d" viewBox="100 100 824 824">%s</svg>' % (x, y, size, size, inner)
+
+
+def sky_stars(color, opacity):
+    """A few small stars in the sky above the curve, the same every day, as the web view's sky has them."""
     out = []
-    for row in range(5):
-        for col in range(5):
-            nx, ny = (col - 2) / 2, (row - 2) / 2
-            edge = (abs(nx) ** 0.66 + abs(ny) ** 0.66) ** (1 / 0.66)
-            bright = min(1.0, max(0.0, 1 - edge) ** 0.8 * 1.25 + 0.3 * math.exp(-(nx * nx + ny * ny) / 0.18))
-            if bright >= 0.16:
-                r = step * (0.14 + 0.30 * math.sqrt(bright))
-                op = min(1.0, base_opacity * (0.35 + 0.65 * bright))
-                out.append('<circle cx="%.1f" cy="%.1f" r="%.2f" fill="%s" fill-opacity="%.2f"/>'
-                           % (cx + (col - 2) * step, cy + (row - 2) * step, r, fill, op))
+    for i in range(16):
+        h = (i * 2654435761 + 97) & 0xFFFFFFFF
+        cx = 300 + (h % 360)
+        cy = 22 + ((h >> 9) % 74)
+        r = 0.7 + ((h >> 17) % 10) / 10
+        out.append('<circle cx="%d" cy="%d" r="%.1f" fill="%s" fill-opacity="%.2f"/>'
+                   % (cx, cy, r, color, opacity * (0.35 + ((h >> 21) % 65) / 100)))
     return out
 
 
-def starfield_dots(color, max_opacity):
-    """Subtle deterministic halftone stars across the card sky, fading away from the top-right."""
-    out = []
-    pitch = 24
-    cols = WIDTH // pitch
-    rows = HEIGHT // pitch
-    for row in range(1, rows):
-        for col in range(1, cols):
-            h = ((row * 37 + col * 17) * 2654435761) & 0xFFFFFFFF
-            if (h % 100) >= 34:
-                continue
-            cx = col * pitch
-            cy = row * pitch
-            if LEFT - 8 <= cx <= WIDTH - RIGHT + 8 and TOP - 6 <= cy <= BOTTOM + 6 and (h % 100) >= 14:
-                continue
-            twinkle = ((h >> 8) % 1000) / 1000.0
-            bright = twinkle > 0.85
-            r = 1.65 if bright else 0.85 + 0.55 * twinkle
-            op = max_opacity * (0.95 if bright else 0.25 + 0.45 * twinkle)
-            out.append('<circle cx="%d" cy="%d" r="%.2f" fill="%s" fill-opacity="%.2f"/>'
-                       % (cx, cy, r, color, op))
-    return out
+def sparkle(cx, cy, size, color, opacity):
+    """A four-pointed star, the web view's sparkle."""
+    a, b = size, size * 0.22
+    return ('<path d="M%.1f %.1f Q%.1f %.1f %.1f %.1f Q%.1f %.1f %.1f %.1f Q%.1f %.1f %.1f %.1f Q%.1f %.1f %.1f %.1fZ" '
+            'fill="%s" fill-opacity="%.2f"/>'
+            % (cx, cy - a, cx + b, cy - b, cx + a, cy, cx + b, cy + b, cx, cy + a, cx - b, cy + b, cx - a, cy,
+               cx - b, cy - b, cx, cy - a, color, opacity))
+
+
+def monotone(points):
+    """A smooth path through the points that never overshoots them (Fritsch–Carlson), as the panel's curves are."""
+    if len(points) < 2:
+        return 'M%.1f,%.1f' % points[0]
+    n = len(points)
+    dx = [points[i + 1][0] - points[i][0] for i in range(n - 1)]
+    slope = [(points[i + 1][1] - points[i][1]) / dx[i] if dx[i] else 0 for i in range(n - 1)]
+    tangent = [slope[0]] + [0 if slope[i - 1] * slope[i] <= 0 else (slope[i - 1] + slope[i]) / 2 for i in range(1, n - 1)] + [slope[-1]]
+    for i in range(n - 1):
+        if slope[i] == 0:
+            tangent[i] = tangent[i + 1] = 0
+            continue
+        a, b = tangent[i] / slope[i], tangent[i + 1] / slope[i]
+        if a * a + b * b > 9:
+            t = 3 / math.sqrt(a * a + b * b)
+            tangent[i], tangent[i + 1] = t * a * slope[i], t * b * slope[i]
+    path = ['M%.1f,%.1f' % points[0]]
+    for i in range(n - 1):
+        (x0, y0), (x1, y1) = points[i], points[i + 1]
+        h = dx[i] / 3
+        path.append('C%.1f,%.1f %.1f,%.1f %.1f,%.1f' % (x0 + h, y0 + tangent[i] * h, x1 - h, y1 - tangent[i + 1] * h, x1, y1))
+    return ' '.join(path)
 
 
 def chart(days, today, dark):
-    """The chart as SVG: a luminous step line of the running star count over a starry halftone card."""
+    """The chart as SVG: the running star count as a smooth line from the first star to today, shaded beneath."""
     theme = THEMES[dark]
     first = (days[0] if days else today) - timedelta(days=1)
     span = max((today - first).days, 1)
@@ -136,86 +149,72 @@ def chart(days, today, dark):
     x = lambda day: LEFT + (WIDTH - LEFT - RIGHT) * (day - first).days / span
     y = lambda count: BOTTOM - (BOTTOM - TOP) * count / top
 
-    points = [(x(first), y(0))]
+    # One point a day a star came, at that day's running count; the line runs on flat to today.
+    counts = {}
     for count, day in enumerate(days, 1):
-        points += [(x(day), points[-1][1]), (x(day), y(count))]
-    points.append((x(today), y(len(days))))
-    line = ' '.join('%.1f,%.1f' % point for point in points)
-    area = line + ' %.1f,%.1f %.1f,%.1f' % (x(today), y(0), x(first), y(0))
+        counts[day] = count
+    points = [(x(first), y(0))] + [(x(day), y(count)) for day, count in sorted(counts.items())]
+    if points[-1][0] < x(today) - 0.5:
+        points.append((x(today), y(len(days))))
+    line = monotone(points)
+    area = '%s L%.1f,%.1f L%.1f,%.1fZ' % (line, points[-1][0], y(0), points[0][0], y(0))
 
     rules = []
     for count in range(0, top + 1, step):
-        dash = '' if count == 0 else ' stroke-dasharray="3 5"'
-        rules.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="%s"%s/>'
-                     % (LEFT, WIDTH - RIGHT, y(count), y(count), theme['rule'], dash))
-        rules.append('<text x="%d" y="%.1f" text-anchor="end" font-size="12" fill="%s" style="font-variant-numeric:tabular-nums">%d</text>'
-                     % (LEFT - 12, y(count) + 4, theme['soft'], count))
+        solid = count == 0
+        rules.append('<line x1="%d" x2="%d" y1="%.1f" y2="%.1f" stroke="%s" stroke-width="1"%s/>'
+                     % (LEFT, WIDTH - RIGHT, y(count), y(count), theme['rule'], '' if solid else ' stroke-dasharray="2 6"'))
+        rules.append('<text x="%d" y="%.1f" text-anchor="end" font-size="13" fill="%s" style="%s">%d</text>'
+                     % (LEFT - 14, y(count) + 4.5, theme['soft'], NUMBERS, count))
     ticks = []
     shown = '%Y-%m' if span > 180 else '%m-%d'
     marked = sorted({first + timedelta(days=round(span * part / 4)) for part in range(5)})
     for day in marked:
         anchor = 'start' if day == first else 'end' if day == today else 'middle'
-        ticks.append('<text x="%.1f" y="%d" text-anchor="%s" font-size="12" fill="%s" style="font-variant-numeric:tabular-nums">%s</text>'
-                     % (x(day), BOTTOM + 24, anchor, theme['soft'], day.strftime(shown)))
+        ticks.append('<text x="%.1f" y="%d" text-anchor="%s" font-size="13" fill="%s" style="%s">%s</text>'
+                     % (x(day), BOTTOM + 30, anchor, theme['soft'], NUMBERS, day.strftime(shown)))
     end = points[-1]
-    stars_bg = starfield_dots(theme['star'], theme['star_max'])
-    accent_sparkles = (
-        sparkle_dots(WIDTH - 196, 52, 22, theme['star'], 0.34 if dark else 0.22)
-        + sparkle_dots(WIDTH - 246, 38, 12, theme['star'], 0.22 if dark else 0.14)
-    )
-    logo_dots = sparkle_dots(50, 52, 20, '#FFFFFF', 0.96)
+    star, star_opacity = theme['star']
     return '\n'.join([
         '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" font-family="%s">'
         % (WIDTH, HEIGHT, WIDTH, HEIGHT, FACE),
         '<defs>',
-        '<linearGradient id="sky" x1="0" y1="0" x2="0.4" y2="1">'
-        '<stop offset="0" stop-color="%s"/><stop offset="0.52" stop-color="%s"/><stop offset="1" stop-color="%s"/>'
-        '</linearGradient>' % theme['bg'],
-        '<radialGradient id="sheen" cx="0.82" cy="0.12" r="0.65">'
-        '<stop offset="0" stop-color="%s" stop-opacity="%s"/><stop offset="1" stop-color="%s" stop-opacity="0"/>'
-        '</radialGradient>' % (theme['sheen'], theme['sheen_op'], theme['sheen']),
-        '<linearGradient id="badgeSky" x1="0" y1="0" x2="0.35" y2="1">'
-        '<stop offset="0" stop-color="#1F3A7A"/><stop offset="0.55" stop-color="#0E1D4C"/><stop offset="1" stop-color="#050A24"/>'
-        '</linearGradient>',
-        '<linearGradient id="stroke" x1="0" y1="0" x2="1" y2="0">'
+        '<linearGradient id="sky" x1="0" y1="0" x2="0.35" y2="1">'
         '<stop offset="0" stop-color="%s"/><stop offset="0.55" stop-color="%s"/><stop offset="1" stop-color="%s"/>'
-        '</linearGradient>' % theme['line'],
+        '</linearGradient>' % theme['bg'],
+        '<radialGradient id="sheen" cx="0.2" cy="0" r="0.85">'
+        '<stop offset="0" stop-color="%s" stop-opacity="%s"/><stop offset="1" stop-color="%s" stop-opacity="0"/>'
+        '</radialGradient>' % (theme['sheen'][0], theme['sheen'][1], theme['sheen'][0]),
+        '<linearGradient id="stroke" x1="0" y1="0" x2="1" y2="0">'
+        '<stop offset="0" stop-color="%s"/><stop offset="1" stop-color="%s"/></linearGradient>' % theme['line'],
         '<linearGradient id="area" x1="0" y1="0" x2="0" y2="1">'
         '<stop offset="0" stop-color="%s" stop-opacity="%s"/><stop offset="1" stop-color="%s" stop-opacity="%s"/>'
         '</linearGradient>' % theme['area'],
-        '<filter id="glow" x="-12%" y="-24%" width="124%" height="148%">'
-        '<feGaussianBlur stdDeviation="3.2" result="blur"/>'
-        '<feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>'
-        '</filter>',
-        '<clipPath id="card"><rect x="1" y="1" width="%d" height="%d" rx="20"/></clipPath>' % (WIDTH - 2, HEIGHT - 2),
+        '<clipPath id="card"><rect x="1" y="1" width="%d" height="%d" rx="22"/></clipPath>' % (WIDTH - 2, HEIGHT - 2),
         '</defs>',
         '<g clip-path="url(#card)">',
-        '<rect x="1" y="1" width="%d" height="%d" rx="20" fill="url(#sky)"/>' % (WIDTH - 2, HEIGHT - 2),
-        '<rect x="1" y="1" width="%d" height="%d" rx="20" fill="url(#sheen)"/>' % (WIDTH - 2, HEIGHT - 2),
-        *stars_bg,
-        *accent_sparkles,
+        '<rect width="%d" height="%d" fill="url(#sky)"/>' % (WIDTH, HEIGHT),
+        '<rect width="%d" height="%d" fill="url(#sheen)"/>' % (WIDTH, HEIGHT),
+        *sky_stars(star, star_opacity),
+        sparkle(560, 44, 7, star, star_opacity),
+        sparkle(452, 76, 4.5, star, star_opacity * 0.7),
         '</g>',
-        '<rect x="1" y="1" width="%d" height="%d" rx="20" fill="none" stroke="%s" stroke-width="1.2"/>'
+        '<rect x="1" y="1" width="%d" height="%d" rx="22" fill="none" stroke="%s" stroke-width="1.2"/>'
         % (WIDTH - 2, HEIGHT - 2, theme['border']),
-        '<rect x="32" y="34" width="36" height="36" rx="10" fill="url(#badgeSky)" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>',
-        *logo_dots,
-        '<text x="79" y="47" font-size="12.5" font-weight="600" fill="%s" letter-spacing="0.02em">Starmeter · Star History</text>'
-        % theme['soft'],
-        '<text x="79" y="70" font-size="23" font-weight="700" fill="%s" style="font-variant-numeric:tabular-nums">★ %d</text>'
-        % (theme['title'], len(days)),
-        '<rect x="%d" y="38" width="98" height="26" rx="13" fill="%s" stroke="%s" stroke-width="1"/>'
-        % (WIDTH - RIGHT - 98, theme['badge_bg'], theme['badge_border']),
-        '<text x="%d" y="55" text-anchor="middle" font-size="12" font-weight="500" fill="%s" style="font-variant-numeric:tabular-nums">%s</text>'
-        % (WIDTH - RIGHT - 49, theme['badge_text'], today.isoformat()),
+        icon(30, 26, 56),
+        '<text x="100" y="52" font-size="22" font-weight="700" fill="%s" letter-spacing="-0.01em">Starmeter</text>'
+        % theme['title'],
+        '<text x="100" y="75" font-size="14" font-weight="500" fill="%s">GitHub stars</text>' % theme['soft'],
+        '<text x="%d" y="58" text-anchor="end" font-size="36" font-weight="700" fill="%s" style="%s">%d</text>'
+        % (WIDTH - RIGHT, theme['title'], NUMBERS, len(days)),
+        '<text x="%d" y="80" text-anchor="end" font-size="13" fill="%s" style="%s">%s</text>'
+        % (WIDTH - RIGHT, theme['soft'], NUMBERS, today.isoformat()),
         *rules,
         *ticks,
-        '<polygon points="%s" fill="url(#area)"/>' % area,
-        '<polyline points="%s" fill="none" stroke="url(#stroke)" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"%s/>'
-        % (line, ' filter="url(#glow)"' if dark else ''),
-        '<circle cx="%.1f" cy="%.1f" r="8.5" fill="%s" fill-opacity="%s"/>'
-        % (end[0], end[1], theme['dot_fill'], '0.26' if dark else '0.18'),
-        '<circle cx="%.1f" cy="%.1f" r="4.4" fill="%s" stroke="%s" stroke-width="2"/>'
-        % (end[0], end[1], theme['dot_fill'], theme['dot_ring']),
+        '<path d="%s" fill="url(#area)"/>' % area,
+        '<path d="%s" fill="none" stroke="url(#stroke)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>' % line,
+        '<circle cx="%.1f" cy="%.1f" r="10" fill="%s" fill-opacity="%s"/>' % (end[0], end[1], theme['dot'], theme['halo']),
+        '<circle cx="%.1f" cy="%.1f" r="5" fill="%s" stroke="%s" stroke-width="2.2"/>' % (end[0], end[1], theme['dot'], theme['ring']),
         '</svg>',
         '',
     ])
