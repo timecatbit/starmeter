@@ -27,7 +27,7 @@
 <div class="card open" data-card={p.id} class:glow class:off={!p.available} class:enter={entering} style:--tint={colour} style:--pen={colour}
   style:--halo={alpha(colour, panel.dark ? 0.22 : 0.16)} style:--order={order}>
   <div class="head">
-    <span class="mark">{#if p.image || p.symbol}<Glyph image={p.image} template={p.template} symbol={p.symbol} size={18} tint={colour} />{:else}<span
+    <span class="mark">{#if p.image || p.symbol}<Glyph image={p.image} template={p.template} symbol={p.symbol} size={18} tint="var(--ink)" />{:else}<span
         class="initial">{[...p.name][0] ?? '·'}</span>{/if}</span>
     <span class="who">
       <span class="name">{p.name}</span>

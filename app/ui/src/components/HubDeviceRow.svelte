@@ -1,7 +1,5 @@
 <script lang="ts">
   import { money, tokens } from '../lib/format';
-  import { toolColour } from '../lib/colors';
-  import { panel } from '../lib/ui.svelte';
   import Glyph from './Glyph.svelte';
   import HubSpark from './HubSpark.svelte';
   import { language, t } from '../lib/i18n.svelte';
@@ -173,7 +171,7 @@
           {#if shownTools.length}
             <span class="tool-marks" title={toolsTitle}>
               {#each shownTools as tool (tool.id)}
-                <span class="tool-mark"><Glyph image={tool.image} template={tool.template} symbol={tool.symbol} size={13} tint={toolColour(tool.id, panel.dark)} /></span>
+                <span class="tool-mark"><Glyph image={tool.image} template={tool.template} symbol={tool.symbol} size={13} tint="var(--ink)" /></span>
               {/each}
             </span>
           {/if}
@@ -234,7 +232,7 @@
       <span class="col-tools" class:reading title={toolsTitle || excludedTitle}>
         {#if shownTools.length}
           {#each shownTools as tool (tool.id)}
-            <span class="tool-mark"><Glyph image={tool.image} template={tool.template} symbol={tool.symbol} size={15} tint={toolColour(tool.id, panel.dark)} /></span>
+            <span class="tool-mark"><Glyph image={tool.image} template={tool.template} symbol={tool.symbol} size={15} tint="var(--ink)" /></span>
           {/each}
           {#if tools.length > shownTools.length}<span class="tool-more">+{tools.length - shownTools.length}</span>{/if}
         {:else}
