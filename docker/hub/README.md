@@ -1,6 +1,6 @@
 # Starmeter Hub 部署说明
 
-`starmeter-hub` 是 Starmeter 的自建多设备汇总服务（单个程序，内置 SQLite 与同一套 Starmeter 网页版）：接收 Mac / Windows / Linux 桌面端和服务器 `starmeter agent` 的心跳与用量，也把其他设备的用量同步回桌面端合并。浏览器打开 Hub 先看各台设备的在线状态与用量，点一台可看明细。平时每 10 秒报告状态，用量变化时上传。进入「实时」后，支持的设备每 2 秒报告速度；离开页面约 20 秒恢复。实时页 10 分钟没人操作会暂停，点一下继续；带上报 Key 打开的看板（从已连接的电脑点“打开网页看板”，或在设备页“⋯”里填过 Key）不暂停。单台设备可以关闭实时：桌面端在“网络访问 → 多设备”里关掉“允许在 Hub 上实时查看”，命令行运行 `starmeter agent live off`（接入时也可加 `--no-live`），设置会一直保留。
+`starmeter-hub` 是 Starmeter 的自建多设备汇总服务（单个程序，内置 SQLite 与同一套 Starmeter 网页版）：接收 Mac / Windows / Linux 桌面端和服务器 `starmeter agent` 的心跳与用量，也把其他设备的用量同步回桌面端合并。浏览器打开 Hub 先看各台设备的在线状态与用量，点一台可看明细。平时每 10 秒报告状态，用量变化时上传。进入「实时」后，支持的设备每 2 秒报告速度；离开页面约 20 秒恢复。实时页 10 分钟没人操作会暂停，点一下继续；标签页进入管理模式后不暂停（从已连接的电脑点“打开网页看板”，或在设备页“⋯”里填上报 Key）。单台设备可以关闭实时：桌面端在“网络访问 → 多设备”里关掉“允许在 Hub 上实时查看”，命令行运行 `starmeter agent live off`（接入时也可加 `--no-live`），设置会一直保留。
 
 ## 端口、时区与 Key
 
@@ -74,7 +74,7 @@ docker exec starmeter-hub cat /data/agent-token   # 设备连接与上报 Key
 ```
 
 - **更换 Key**：删除文件并重启容器即可重新生成（`docker exec starmeter-hub rm /data/agent-token && docker restart starmeter-hub`），或在环境变量里显式指定 `STARMETER_HUB_AGENT_TOKEN`（环境变量优先于文件）。
-- **给网页看板加密码（可选）**：默认浏览器可直接打开看板；如需密码保护，在环境变量里设 `STARMETER_HUB_VIEW_TOKEN=<你的密码>`，打开看板时输入这个密码。
+- **给网页看板加密码（可选）**：默认浏览器可直接打开看板；如需密码保护，在环境变量里设 `STARMETER_HUB_VIEW_TOKEN=<你的密码>`，打开看板时输入这个密码（不是上报 Key）。
 - **仓库内本地构建镜像**：`docker compose -f docker/hub/docker-compose.yml up -d --build`（同目录 `.env` 可设 `STARMETER_HUB_PORT`、`STARMETER_HUB_BIND=0.0.0.0`、`TZ=Asia/Shanghai`）。
 
 ---
@@ -158,4 +158,4 @@ starmeter agent leave             # 从 Hub 移除本机、清除本地配置，
 
 按 `install-service` 终端输出的命令启用并启动服务即可；它也接受 `--no-live`、`--interval`、`--usage-interval`，Linux 上加 `--system` 装成全系统服务。如需前台运行，直接执行 `starmeter agent run`。Mac 上已装 Starmeter App 并连着同一个 Hub 时，`agent run` 会等着，由 App 上报，不会重复。
 
-4. **移除设备**：在已连接的桌面 App 里打开 **网络访问 → 多设备 → 打开网页看板**，点进这台设备，在右上角“⋯”里点“移除设备”（需要 Hub 6.0.48 或更新的版本，旧版 Hub 这样打开的看板没有管理权限）。用手机或别的浏览器时，在“⋯”里粘贴上报 Key（电脑上 网络访问 → 多设备 → 复制上报 Key），Key 只保存到关掉这个标签页。在线的设备下次心跳会重新出现，先在那台电脑上断开 Hub 或运行 `starmeter agent leave`，再移除。
+4. **移除设备**：在已连接的桌面 App 里打开 **网络访问 → 多设备 → 打开网页看板**，点进这台设备，在右上角“⋯”里点“移除设备”（需要 Hub 6.0.48 或更新的版本，旧版 Hub 这样打开的看板没有管理权限）。用手机或别的浏览器时，在“⋯”里粘贴上报 Key（电脑上 网络访问 → 多设备 → 复制上报 Key），Key 只保存到关掉这个标签页。有 Key 的标签页会标出“管理模式”，可以移除设备、实时不暂停；点“管理模式”旁的退出按钮或关掉标签页就退出。在线的设备下次心跳会重新出现，先在那台电脑上断开 Hub 或运行 `starmeter agent leave`，再移除。
