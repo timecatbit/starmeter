@@ -178,7 +178,7 @@ pub static WHOLE: [Rule; 4] = [
 ];
 
 /// One part of the engine's text.
-pub static RULES: [Rule; 105] = [
+pub static RULES: [Rule; 107] = [
     rule!(r"^已用 (\d+(?:\.\d+)?%)$", |m| format!("{} used", group(m, 1))),
     rule!(r"^已用 (\d+(?:\.\d+)?%) 截至 (.+)$", |m| format!("{} used as of {}", group(m, 1), group(m, 2))),
     rule!(r"^已用 (.+)$", |m| format!("Used: {}", translate(group(m, 1)))),
@@ -215,6 +215,11 @@ pub static RULES: [Rule; 105] = [
         group(m, 1)
     )),
     rule!(r"^WebDAV (.+) 失败（HTTP (\d+)）$", |m| format!("WebDAV failed (HTTP {})", group(m, 2))),
+    rule!(r"^Hub 可更新到 (.+)$", |m| format!("Hub can be updated to {}", group(m, 1))),
+    rule!(r"^现在 (.+)；在服务器上拉取新镜像、重启容器即可，记录和 Key 都保留$", |m| format!(
+        "Now {}: pull the new image on the server and restart the container; records and keys stay",
+        group(m, 1)
+    )),
     rule!(r"^(\d+) 分钟前同步$", |m| format!("Synced {} min ago", group(m, 1))),
     rule!(r"^(\d+) 小时前同步$", |m| format!("Synced {} h ago", group(m, 1))),
     rule!(r"^(\d+) 天前同步$", |m| format!("Synced {} {} ago", group(m, 1), plural(group(m, 1), "day", "days"))),

@@ -1332,6 +1332,8 @@ impl LiveState {
             "liveInterval" => self.live_interval_secs as i64,
             "hubCanDelete" => can_delete,
             "hubAuthProtected" => auth_protected,
+            // For the board to say when a device runs a newer Starmeter than this Hub.
+            "hubVersion" => starmeter_core::VERSION,
             "devices" => Json::Array(devices_json),
         };
 

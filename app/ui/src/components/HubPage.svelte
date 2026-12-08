@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { HubReader, relativeTime, toolName, type HubRoute } from '../lib/hubStatus.svelte';
+  import { HubReader, newestVersion, olderVersion, relativeTime, toolName, type HubRoute } from '../lib/hubStatus.svelte';
   import { usageShare } from '../lib/detail';
   import { acceptHashToken, applyHubEntryTimes, clearHubToken, deleteHubDevice, hasHubToken, prepareHubSnapshot, readStatus, setHubAdminKey, setHubToken } from '../lib/hubBackend';
   import { language, chooseLanguage, NAMES, localize, shown, t } from '../lib/i18n.svelte';
@@ -86,6 +86,21 @@
   let password = $state(''), sharing = $state(false), problem = $state('');
   let confirmRemove = $state(false), removing = $state(false);
   let notice = $state<{ text: string; at: number } | null>(null);
+  /** A device runs a newer Starmeter than this Hub: said to whoever manages the Hub (its key in this tab), with how to
+   *  update it, since a Hub doesn't update itself. Closed, it stays closed for that version in this tab. */
+  const HUB_UPDATE_DOC = `${PROJECT_URL}/blob/main/docker/hub/README.md#%E6%9B%B4%E6%96%B0-hub`;
+  let hubUpdateClosed = $state(readClosedUpdate());
+  function readClosedUpdate() { try { return sessionStorage.getItem('starmeter.hubUpdateClosed') ?? ''; } catch { return ''; } }
+  const hubUpdate = $derived.by(() => {
+    if (!status?.hubCanDelete || !status.hubVersion) return '';
+    const newest = newestVersion(status.devices);
+    return newest && olderVersion(status.hubVersion, newest) && newest !== hubUpdateClosed ? newest : '';
+  });
+  function closeHubUpdate() {
+    const version = hubUpdate;
+    hubUpdateClosed = version;
+    try { sessionStorage.setItem('starmeter.hubUpdateClosed', version); } catch { /* the tab forgets it */ }
+  }
   let eventsExpanded = $state(false);
   let recoveringFromTrouble = $state(false);
 
@@ -641,6 +656,13 @@
       <button type="button" class="notice-close" aria-label={t('关闭提示')} onclick={() => (notice = null)}>×</button>
     </div>
   {/if}
+  {#if hubUpdate && status?.hubVersion}
+    <div class="hub-notice hub-update" role="status">
+      <span>{t('Hub 可更新到 {v}（现在 {hub}）', { v: hubUpdate, hub: status.hubVersion })}
+        <a href={HUB_UPDATE_DOC} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">{t('怎么更新')}</a></span>
+      <button type="button" class="notice-close" aria-label={t('关闭提示')} onclick={closeHubUpdate}>×</button>
+    </div>
+  {/if}
   {#if reader.livePaused && reader.watching}
     <button type="button" class="hub-notice live-paused" onclick={wakeLive}>{t('实时已暂停 · 点一下继续')}</button>
   {/if}
@@ -869,7 +891,7 @@
               onlanguage: lang,
               onhome: () => goTab('home'),
             },
-            top: !status || !!notice || reader.livePaused ? topBanner : undefined,
+            top: !status || !!notice || !!hubUpdate || reader.livePaused ? topBanner : undefined,
             headline: status ? liveHeadline : undefined,
             activity: status ? liveActivity : undefined,
             footer,
@@ -893,7 +915,7 @@
                 onlanguage: lang,
                 onhome: () => goTab('home'),
               },
-              top: !status || !!notice || !selected || showStatsTrouble || reader.livePaused ? topBanner : undefined,
+              top: !status || !!notice || !!hubUpdate || !selected || showStatsTrouble || reader.livePaused ? topBanner : undefined,
               deviceHeader: status && selected ? deviceHeader : undefined,
               headline: isDeviceLive && status && selected ? deviceNow : undefined,
               deviceActivity: showDeviceActivity ? deviceActivity : undefined,
@@ -922,7 +944,7 @@
                 onlanguage: lang,
                 onhome: () => goTab('home'),
               },
-              top: !homeReady || !!notice || showStatsTrouble ? topBanner : undefined,
+              top: !homeReady || !!notice || !!hubUpdate || showStatsTrouble ? topBanner : undefined,
               fleet: homeReady ? fleet : undefined,
               exhaustedAlerts: exhaustedAlerts.length ? exhaustedAlerts : undefined,
               latestTitle: t('最新状态'),
@@ -1038,6 +1060,9 @@
     color: var(--ink);
   }
   .live-paused { width: 100%; justify-content: center; border: none; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer; }
+  .hub-update { box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--orange) 45%, var(--glass-edge)), var(--lift); }
+  .hub-update a { margin-left: 6px; color: var(--star); font-weight: 600; text-decoration: none; }
+  .hub-update a:hover { text-decoration: underline; }
   .notice-close {
     width: 24px;
     height: 24px;

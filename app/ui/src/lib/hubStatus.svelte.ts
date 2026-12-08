@@ -159,6 +159,21 @@ export interface Activity { seq: number; t: number; device: string; name: string
 export interface HubStatus {
   now: number; today?: string; usageVersion: number; heartbeat: number; liveInterval: number; devices: Device[];
   hubCanDelete: boolean; hubAuthProtected: boolean; samples?: { epoch?: string; seq: number; points: Point[] }; events?: Activity[];
+  /** The Hub's own Starmeter version (older Hubs leave it out). */
+  hubVersion?: string;
+}
+
+/** Whether Starmeter version `a` is older than `b` (6.0.9 before 6.0.10). */
+export function olderVersion(a: string, b: string): boolean {
+  const parts = (v: string) => v.split(/[.+-]/).map((x) => Number.parseInt(x, 10) || 0);
+  const x = parts(a), y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+  return false;
+}
+
+/** The newest Starmeter among the devices, or ''. */
+export function newestVersion(devices: { version?: string }[]): string {
+  return devices.reduce<string>((best, d) => (d.version && (!best || olderVersion(best, d.version)) ? d.version : best), '');
 }
 
 export class HubReader {

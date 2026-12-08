@@ -13,7 +13,7 @@ use crate::client_accounts::qoder;
 use crate::dashboard::{Selected, summary_cost_value, summary_usage};
 use crate::files::paths;
 use crate::json::{Json, Object};
-use crate::more_rows::update_attention_count;
+use crate::more_rows::{update_attention_count, version_tuple};
 use crate::opencodex::ENDPOINTS;
 use crate::rows::{FALLBACK_SEPARATOR, GAUGE_FIELD};
 use crate::runtime::{self, PRODUCT, RANGES, Runtime, now};
@@ -1416,8 +1416,17 @@ impl Runtime {
             // One link, the Hub's own address. From this computer it carries the upload key, which the board keeps for
             // its tab only to manage devices (UX-10), once the Hub has said it takes it off the address: an older Hub
             // would leave the key showing in the address bar.
-            let takes_key =
-                self.read_cache("hub-pacing").get("hubVersion").and_then(Json::as_str).is_some_and(|v| !v.is_empty());
+            let hub_version =
+                self.read_cache("hub-pacing").get("hubVersion").and_then(Json::as_str).unwrap_or("").to_string();
+            let takes_key = !hub_version.is_empty();
+            // The Hub behind the newest release this computer knows of (its own update check): said here, with the
+            // way to update it, since a Hub doesn't update itself.
+            let release = self.read_cache("self_update").get("payload").and_then(|p| p.get("latest")).cloned();
+            let hub_behind =
+                match (version_tuple(Some(&Json::from(hub_version.as_str()))), version_tuple(release.as_ref())) {
+                    (Some(hub), Some(latest)) => hub < latest,
+                    _ => false,
+                };
             let board = if takes_key {
                 format!("{}/#admin={}", cfg.base_url(), crate::runtime::quote(&cfg.token))
             } else {
@@ -1427,6 +1436,17 @@ impl Runtime {
                 object! { "label" => cfg.display_url(), "verbatim" => true, "children" => Json::Array(vec![]) }.into(),
                 hub_status_leaf,
             ];
+            if hub_behind {
+                let latest = py::str(release.as_ref());
+                rows.push(with(
+                    &format!("Hub 可更新到 {latest}"),
+                    object! {
+                        "symbol" => "arrow.down.circle",
+                        "detail" => format!("现在 {hub_version}；在服务器上拉取新镜像、重启容器即可，记录和 Key 都保留"),
+                        "href" => format!("{}/blob/main/docker/hub/README.md#%E6%9B%B4%E6%96%B0-hub", crate::self_update::REPOSITORY),
+                    },
+                ));
+            }
             // SwiftBar reports on the plugin timer and always sends live=false.
             if self.mac_app || self.is_desktop() {
                 rows.push(with(
@@ -1454,7 +1474,7 @@ impl Runtime {
                 "自建 Hub",
                 object! {
                     "symbol" => "server.rack",
-                    "value" => if last_err.is_some() { "同步失败" } else { "已连接" },
+                    "value" => if last_err.is_some() { "同步失败" } else if hub_behind { "Hub 可更新" } else { "已连接" },
                     "statusLight" => if last_err.is_some() { "fail" } else { "ok" },
                     "children" => Json::Array(rows),
                 },
@@ -1746,6 +1766,20 @@ mod tests {
         let shown = runtime.devices_row().serialized();
         assert!(shown.contains("https://hub.example/#admin=fixture"));
         assert_eq!(shown.matches("打开网页看板").count(), 1);
+        // A Hub behind the newest release this computer knows of is said, with where to read how to update it.
+        assert!(!shown.contains("Hub 可更新"));
+        let release = |latest: &str| {
+            Json::Object(
+                object! { "schema" => 1, "fetchedAt" => crate::runtime::now(), "payload" => object! { "latest" => latest } },
+            )
+        };
+        runtime.write_json_cache(&runtime.cache_path("self_update"), &release("6.0.50"));
+        let behind = runtime.devices_row().serialized();
+        assert!(behind.contains("Hub 可更新到 6.0.50"));
+        assert!(behind.contains("现在 6.0.48"));
+        assert!(behind.contains("docker/hub/README.md#%E6%9B%B4%E6%96%B0-hub"));
+        runtime.write_json_cache(&runtime.cache_path("self_update"), &release("6.0.48"));
+        assert!(!runtime.devices_row().serialized().contains("Hub 可更新"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

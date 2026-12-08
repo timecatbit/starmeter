@@ -66,6 +66,7 @@ async function hub(page: Page, options?: {
     password: false,
     canDelete: false,
     deleteFails: false,
+    hubVersion: undefined as string | undefined,
     deviceCount: 3,
     seq: 1,
     epoch: 'boot-1',
@@ -166,6 +167,7 @@ async function hub(page: Page, options?: {
           ...(watch ? { samples: { epoch: state.epoch, seq: state.seq, points }, events } : {}),
           hubCanDelete: state.canDelete || headers['x-starmeter-token'] === 'agent-key',
           hubAuthProtected: state.password,
+          ...(state.hubVersion ? { hubVersion: state.hubVersion } : {}),
         },
       });
     }
@@ -842,6 +844,31 @@ test('管理模式 is marked only in a tab holding the key, beside the Hub\'s st
   await expect(strip).toHaveCount(0);
   await page.locator('.more-btn').click();
   await expect(page.getByRole('menuitem', { name: '移除设备' })).toHaveCount(0);
+});
+
+test('a device on a newer Starmeter than the Hub: whoever manages it is told how to update it, a visitor is not, and closed it stays closed in that tab', async ({ page }) => {
+  const h = await hub(page);
+  h.hubVersion = '6.0.40';
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh');
+  await expect(page.locator('.device-row').first()).toBeVisible();
+  await expect(page.locator('.hub-update')).toHaveCount(0);
+  await page.goto('about:blank');
+  await page.goto('/#l=zh&admin=agent-key');
+  const notice = page.locator('.hub-update');
+  await expect(notice).toContainText('Hub 可更新到 6.0.42（现在 6.0.40）');
+  await expect(notice.getByRole('link', { name: '怎么更新' })).toHaveAttribute('href', /docker\/hub\/README\.md#/);
+  await notice.getByRole('button', { name: '关闭提示' }).click();
+  await expect(notice).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('.device-row').first()).toBeVisible();
+  await expect(page.locator('.hub-update')).toHaveCount(0);
+  // The Hub up to date: nothing said.
+  h.hubVersion = '6.0.42';
+  await page.evaluate(() => sessionStorage.removeItem('starmeter.hubUpdateClosed'));
+  await page.reload();
+  await expect(page.locator('.device-row').first()).toBeVisible();
+  await expect(page.locator('.hub-update')).toHaveCount(0);
 });
 
 test('a visitor puts the upload key in on a device page to manage devices; a key that can\'t leaves the page as it was (UX-10)', async ({ page }) => {

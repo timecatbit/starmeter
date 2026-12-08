@@ -1,7 +1,7 @@
 <script lang="ts">
   import { closeList, listOpen, openList } from '../lib/expanded.svelte';
   import { t } from '../lib/i18n.svelte';
-  import { deviceHref, type Device } from '../lib/hubStatus.svelte';
+  import { deviceHref, newestVersion, olderVersion, type Device } from '../lib/hubStatus.svelte';
   import type { Dashboard } from '../lib/types';
   import HubDeviceRow from './HubDeviceRow.svelte';
 
@@ -55,16 +55,8 @@
     return fleetTokens > 0 && row && row.fresh !== false ? (row.tokens ?? 0) / fleetTokens : null;
   };
   /** The newest Starmeter among the devices: a device behind it is marked on its row. */
-  function parts(v: string) { return v.split(/[.+-]/).map((x) => Number.parseInt(x, 10) || 0); }
-  function older(a: string, b: string) {
-    const x = parts(a), y = parts(b);
-    for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
-    return false;
-  }
-  const newest = $derived(
-    devices.reduce<string>((best, d) => (d.version && (!best || older(best, d.version)) ? d.version : best), ''),
-  );
-  const isOlder = (d: Device) => !!d.version && !!newest && older(d.version, newest);
+  const newest = $derived(newestVersion(devices));
+  const isOlder = (d: Device) => !!d.version && !!newest && olderVersion(d.version, newest);
 </script>
 
 <div class="fleet-wrap" class:stale bind:clientWidth={boxWidth}>

@@ -490,6 +490,9 @@ export const phrases: Record<string, string> = {
   '没能从原来的 Hub 移除这台电脑': 'Couldn\'t remove this computer from the previous Hub',
   'Hub Agent Token 无效（HTTP 401）': 'Invalid Hub agent key (HTTP 401)',
   '找不到 Hub 鉴权接口，请确认 Hub 已更新到最新版本（HTTP 404）': 'Hub auth endpoint not found — update Starmeter Hub to the latest version (HTTP 404)',
+  'Hub 可更新': 'Hub update available',
+  'Hub 可更新到 {v}（现在 {hub}）': 'Hub can be updated to {v} (now {hub})',
+  怎么更新: 'How to update',
   '本机名称…': 'This computer\'s name…', 本机名称: 'This computer\'s name', 停止合并: 'Stop combining', 刚刚同步: 'Synced just now',
   '其他电脑选同一个文件夹后会出现在这里': 'Other computers appear here once they choose the same folder',
   '每台电脑都选同一个同步文件夹（iCloud 云盘、Dropbox、OneDrive…），各自写一份用量，合起来显示；文件里只有工具、模型和用量数字':
@@ -605,6 +608,8 @@ export const rules: Rule[] = [
   [/^心跳上报失败（HTTP (\d+)）$/, (m) => `Hub heartbeat failed (HTTP ${m[1]})`],
   [/^从 Hub 删除本机记录失败（HTTP (\d+)）$/, (m) => `Failed to remove device from Hub (HTTP ${m[1]})`],
   [/^WebDAV (.+) 失败（HTTP (\d+)）$/, (m) => `WebDAV failed (HTTP ${m[2]})`],
+  [/^Hub 可更新到 (.+)$/, (m) => `Hub can be updated to ${m[1]}`],
+  [/^现在 (.+)；在服务器上拉取新镜像、重启容器即可，记录和 Key 都保留$/, (m) => `Now ${m[1]}: pull the new image on the server and restart the container; records and keys stay`],
   [/^(\d+) 分钟前同步$/, (m) => `Synced ${m[1]} min ago`],
   [/^(\d+) 小时前同步$/, (m) => `Synced ${m[1]} h ago`],
   [/^(\d+) 天前同步$/, (m) => `Synced ${m[1]} ${plural(m[1], 'day', 'days')} ago`],
