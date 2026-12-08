@@ -50,7 +50,7 @@ Download from the [latest release](https://github.com/timecatbit/starmeter/relea
 | **Windows** | Installer / Portable | Download **Windows · Installer** (no admin required) or **Windows · Portable** ZIP |
 | **Linux** | `.deb` / `AppImage` | `sudo apt install ./starmeter_*.deb` or `chmod +x starmeter-*.AppImage && ./starmeter-*.AppImage` |
 | **CLI only** | macOS & Linux | `brew install timecatbit/tap/starmeter-cli` (`.deb` and Windows builds include `starmeter`) |
-| **Self-Hosted Hub** | Docker / Source | See [docker/hub/README.md](docker/hub/README.md) for Docker Compose, reverse proxy, and headless agents |
+| **Self-Hosted Hub** | Docker / Source | See [docker/hub/README.md](docker/hub/README.md) for Docker Compose, reverse proxy, updates, and headless agents |
 
 > [!NOTE]
 > The standalone macOS DMG is currently not Apple-notarized. If macOS blocks the first launch, allow it under **System Settings → Privacy & Security → Open Anyway** — or use the **SwiftBar plugin**, which runs the exact same panel without that step.

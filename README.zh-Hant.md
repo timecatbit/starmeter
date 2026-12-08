@@ -50,7 +50,7 @@
 | **Windows** | 安裝版 / 免安裝版 | 下載 **Windows · Installer**（無需管理員權限）或 **Windows · Portable** ZIP |
 | **Linux** | `.deb` / `AppImage` | `sudo apt install ./starmeter_*.deb`，或 `chmod +x starmeter-*.AppImage && ./starmeter-*.AppImage` |
 | **僅命令行** | macOS & Linux | `brew install timecatbit/tap/starmeter-cli`（`.deb` 與 Windows 版已自帶 `starmeter`） |
-| **自建 Hub** | Docker / 源碼 | 詳見 [docker/hub/README.md](docker/hub/README.md)（含 Docker Compose、反代與無界面服務器上報） |
+| **自建 Hub** | Docker / 源碼 | 詳見 [docker/hub/README.md](docker/hub/README.md)（含 Docker Compose、反代、更新與無界面服務器上報） |
 
 > [!NOTE]
 > macOS 獨立版 DMG 暫未經過 Apple 公證，首次打開若被系統攔截，請在「系統設置 → 隱私與安全性 → 仍要打開」中放行；也可以先用 **SwiftBar 插件版**，面板與統計完全一致且無需放行步驟。
