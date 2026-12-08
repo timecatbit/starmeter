@@ -334,13 +334,23 @@ pub fn extract_hub_balances_and_subscriptions(entries: &[Json]) -> (Vec<Json>, V
     extract_services(entries, true)
 }
 
+/// A key's text in it: a word starting with a known key prefix and going on as a key does (sk-…, xai-…, AIza…,
+/// ghp_…, even shortened or masked), or a bearer token. A name like Desk-Mac or Task-01 is not one: there the prefix
+/// is inside a word (HUB-ACCT-7).
 fn looks_like_secret(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.contains("sk-")
-        || lower.contains("xai-")
-        || lower.contains("aiza")
-        || lower.contains("ghp_")
-        || lower.contains("bearer ")
+    if lower.contains("bearer ") {
+        return true;
+    }
+    ["sk-", "xai-", "aiza", "ghp_"].iter().any(|prefix| {
+        lower.match_indices(prefix).any(|(at, _)| {
+            let starts_word = lower[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+            let rest = &lower[at + prefix.len()..];
+            let run = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').count();
+            let masked = rest.chars().nth(run).is_some_and(|c| matches!(c, '…' | '*' | '•'));
+            starts_word && (run >= 6 || (run >= 1 && masked))
+        })
+    })
 }
 
 fn looks_like_local_path(text: &str) -> bool {
@@ -372,9 +382,15 @@ fn redact_email_tokens(text: &str) -> Option<String> {
             if !trimmed.contains('@') {
                 return Some(trimmed.to_string());
             }
+            // An address shown with most of it hidden (go7…@gmail.com) keeps its first letters (go7…), so two of
+            // someone's accounts stay apart on the Hub; any other address goes.
             let words: Vec<&str> = trimmed
                 .split_whitespace()
-                .filter(|w| !w.contains('@'))
+                .filter_map(|w| match w.split_once('@') {
+                    Some((name, _)) if name.ends_with('…') && name.chars().count() <= 4 => Some(name),
+                    Some(_) => None,
+                    None => Some(w),
+                })
                 .map(|w| w.trim_matches(['(', ')', '（', '）', '<', '>', ',', ';']))
                 .filter(|w| !w.is_empty())
                 .collect();
@@ -976,6 +992,7 @@ fn build_hub_subscription_accounts(
     active_fps.insert(primary_fp.clone());
 
     let primary_label = crate::multi_account::alias(state_dir, module, &primary_fp)
+        .or_else(|| primary_authentic.then(|| crate::multi_account::account_hint(runtime, module)).flatten())
         .map(|a| sanitize_hub_label(&a, ""))
         .unwrap_or_default();
     let (cache_fp, sample_at) = subscription_cache_sample(data, module);
@@ -1361,6 +1378,28 @@ pub fn disconnect(runtime: &Runtime) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_with_sk_inside_a_word_is_no_key_and_a_hidden_address_keeps_its_first_letters() {
+        for name in ["Desk-Mac", "Task-01", "risk-free plan", "Ask-me"] {
+            assert!(!looks_like_secret(name), "{name} is no key");
+            assert_eq!(sanitize_hub_label(name, "x"), name);
+        }
+        for key in [
+            "sk-proj-abcdef123456",
+            "sk-ab12…ef34",
+            "key xai-ABCDEFGHIJ",
+            "AIzaSyA1234567",
+            "ghp_abcdefgh",
+            "Bearer abc",
+        ] {
+            assert!(looks_like_secret(key), "{key} is a key");
+        }
+        // An address with most of it hidden keeps its first letters; a whole one goes.
+        assert_eq!(sanitize_hub_label("go7…@gmail.com", "x"), "go7…");
+        assert_eq!(sanitize_hub_label("someone@example.com", "fallback"), "fallback");
+        assert_eq!(sanitize_hub_label("个人 · a…@x.io", "x"), "个人 · a…");
+    }
 
     #[test]
     fn a_failed_heartbeat_is_the_hubs_error_until_one_goes_through() {

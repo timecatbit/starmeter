@@ -186,6 +186,36 @@ pub fn claude_account_fingerprint(home: &str, config_dir: Option<&str>, device_i
 }
 
 /// Local Cursor (`state.vscdb` / `~/.config/cursor/auth.json`) account fingerprint without prompting Keychain.
+/// One value of Cursor's own state database, read without prompting the Keychain; None when it isn't there.
+fn cursor_state_value(home: &str, environment: &HashMap<String, String>, key: &str) -> Option<String> {
+    let app_db = Path::new(&cursor::app_root(home, environment)).join("state.vscdb");
+    if !app_db.is_file() {
+        return None;
+    }
+    let resolved = paths::resolve(&app_db).unwrap_or(app_db.clone());
+    let resolved_s = resolved.to_string_lossy().into_owned();
+    let try_open = |immutable: bool| -> Option<Option<Value>> {
+        let uri = crate::database::file_uri(&resolved_s, if immutable { "immutable=1" } else { "mode=ro" });
+        let db = Database::open(Path::new(&uri), 1.0, Mode::ReadOnlyUri).ok()?;
+        let row = db.first("SELECT value FROM ItemTable WHERE key=? LIMIT 1", &[Value::Text(key.into())]).ok()?;
+        Some(row.and_then(|r| r.into_iter().next()))
+    };
+    let val = match try_open(false) {
+        Some(v) => v,
+        None => {
+            if ["-wal", "-shm"].iter().any(|s| Path::new(&format!("{resolved_s}{s}")).exists()) {
+                return None;
+            }
+            try_open(true)?
+        }
+    };
+    match val? {
+        Value::Text(t) => Some(t.trim().to_string()).filter(|s| !s.is_empty()),
+        Value::Blob(b) => Some(String::from_utf8_lossy(&b).trim().to_string()).filter(|s| !s.is_empty()),
+        _ => None,
+    }
+}
+
 pub fn cursor_account_fingerprint(
     home: &str,
     environment: &HashMap<String, String>,
@@ -193,30 +223,7 @@ pub fn cursor_account_fingerprint(
 ) -> (String, bool) {
     let app_db = Path::new(&cursor::app_root(home, environment)).join("state.vscdb");
     if app_db.is_file() {
-        let resolved = paths::resolve(&app_db).unwrap_or(app_db.clone());
-        let resolved_s = resolved.to_string_lossy().into_owned();
-        let read_key = |key: &str| -> Option<String> {
-            let try_open = |immutable: bool| -> Option<Option<Value>> {
-                let uri = crate::database::file_uri(&resolved_s, if immutable { "immutable=1" } else { "mode=ro" });
-                let db = Database::open(Path::new(&uri), 1.0, Mode::ReadOnlyUri).ok()?;
-                let row = db.first(&format!("SELECT value FROM ItemTable WHERE key='{key}' LIMIT 1"), &[]).ok()?;
-                Some(row.and_then(|r| r.into_iter().next()))
-            };
-            let val = match try_open(false) {
-                Some(v) => v,
-                None => {
-                    if ["-wal", "-shm"].iter().any(|s| Path::new(&format!("{resolved_s}{s}")).exists()) {
-                        return None;
-                    }
-                    try_open(true)?
-                }
-            };
-            match val? {
-                Value::Text(t) => Some(t.trim().to_string()).filter(|s| !s.is_empty()),
-                Value::Blob(b) => Some(String::from_utf8_lossy(&b).trim().to_string()).filter(|s| !s.is_empty()),
-                _ => None,
-            }
-        };
+        let read_key = |key: &str| -> Option<String> { cursor_state_value(home, environment, key) };
         if let Some(email) = read_key("cursorAuth/cachedEmail") {
             return (hash_fingerprint("acct", "cursor-subscription", &email), true);
         }
@@ -282,19 +289,46 @@ fn named_account(runtime: &Runtime, cache: &str) -> Option<String> {
 /// How the signed-in account reads on this computer when it has no alias, if the service says (Gemini's address with
 /// most of it hidden): a switched-away account then shows as that rather than this computer's name.
 pub fn account_hint(runtime: &Runtime, service: &str) -> Option<String> {
-    let cache = match service {
-        "gemini-subscription" => "gemini_subscription",
-        "qoder-subscription" => "qoder_subscription",
-        _ => return None,
-    };
-    runtime
-        .read_cache(cache)
-        .get("payload")
-        .and_then(|p| p.get("accountLabel"))
-        .and_then(Json::as_str)
-        .map(str::trim)
-        .filter(|s| valid_label(s))
-        .map(String::from)
+    let address = match service {
+        "gemini-subscription" | "qoder-subscription" => {
+            let cache = if service == "qoder-subscription" { "qoder_subscription" } else { "gemini_subscription" };
+            return runtime
+                .read_cache(cache)
+                .get("payload")
+                .and_then(|p| p.get("accountLabel"))
+                .and_then(Json::as_str)
+                .map(str::trim)
+                .filter(|s| valid_label(s))
+                .map(String::from);
+        }
+        // Claude Code's sign-in (its folder's .claude.json), as its fingerprint reads it.
+        "claude-subscription" => {
+            let base = runtime
+                .environment
+                .get("CLAUDE_CONFIG_DIR")
+                .map(|dir| paths::expand_user(dir.trim()))
+                .filter(|dir| !dir.as_os_str().is_empty());
+            let files = match base {
+                Some(dir) => vec![dir.join(".claude.json"), dir.join("claude.json")],
+                None => vec![Path::new(&runtime.home).join(".claude.json")],
+            };
+            files.iter().find_map(|path| {
+                let root = Json::parse(&std::fs::read(path).ok()?).ok()?;
+                root.get("oauthAccount")?.get("emailAddress")?.as_str().map(String::from)
+            })
+        }
+        // The ChatGPT client's sign-in, from its id token; OpenCodex's accounts have names of their own.
+        "chatgpt" if runtime.chatgpt_source() != "proxy" => {
+            let root =
+                Json::parse(&std::fs::read(Path::new(&runtime.codex_home_absolute()).join("auth.json")).ok()?).ok()?;
+            let token = root.get("tokens")?.get("id_token")?.as_str()?.to_string();
+            jwt_claim(&token, "email")
+        }
+        "cursor-subscription" => cursor_state_value(&runtime.home, &runtime.environment, "cursorAuth/cachedEmail"),
+        _ => None,
+    }?;
+    let address = address.trim();
+    address.contains('@').then(|| hidden_address(address)).filter(|label| valid_label(label))
 }
 
 pub fn load(state: &Path) -> Object {
@@ -724,6 +758,45 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("starmeter-multi-acct-{tag}-{}", crate::runtime::random_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn claudes_and_chatgpts_accounts_go_by_their_hidden_addresses() {
+        let dir = temp_dir("hints");
+        let home = dir.join("home");
+        let codex = dir.join("codex");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&codex).unwrap();
+        let mut runtime = Runtime::new(
+            HashMap::from([
+                ("CODEX_HOME".to_string(), codex.to_string_lossy().into_owned()),
+                ("OCX_STATE_DIR".to_string(), dir.join("state").to_string_lossy().into_owned()),
+                ("OCX_CACHE_DIR".to_string(), dir.join("cache").to_string_lossy().into_owned()),
+            ]),
+            "starmeter-test",
+        );
+        // This test's own home, never the real one's sign-ins.
+        runtime.home = home.to_string_lossy().into_owned();
+        assert_eq!(account_hint(&runtime, "claude-subscription"), None);
+        std::fs::write(
+            Path::new(&runtime.home).join(".claude.json"),
+            br#"{"oauthAccount":{"accountUuid":"u1","emailAddress":"claude.person@example.com"}}"#,
+        )
+        .unwrap();
+        assert_eq!(account_hint(&runtime, "claude-subscription").as_deref(), Some("cla…@example.com"));
+        // ChatGPT's id token carries its address; only its first letters are shown.
+        let claims = crate::dashboard::base64_encode(br#"{"email":"gpt.user@example.org","sub":"x"}"#)
+            .trim_end_matches("=")
+            .to_string();
+        std::fs::write(
+            codex.join("auth.json"),
+            format!(r#"{{"tokens":{{"account_id":"a1","id_token":"h.{claims}.s"}}}}"#),
+        )
+        .unwrap();
+        if runtime.chatgpt_source() != "proxy" {
+            assert_eq!(account_hint(&runtime, "chatgpt").as_deref(), Some("gpt…@example.org"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
