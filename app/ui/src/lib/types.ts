@@ -208,7 +208,7 @@ export interface Dashboard {
   /** Per-device range summaries when >= 2 computers participate in sync, or all machines on Starmeter Hub. */
   deviceList?: {
     id: string; name: string; local?: boolean; fresh?: boolean; updatedAt?: number; tokens?: number; costUsd?: number | null;
-    requests?: number; todayHours?: number[]; online?: boolean; os?: string; arch?: string; version?: string; runningSessions?: number; outputRate?: number;
+    requests?: number; todayHours?: number[]; tools?: { id: string; tokens: number }[]; online?: boolean; os?: string; arch?: string; version?: string; runningSessions?: number; outputRate?: number;
   }[];
   /** Self-hosted Starmeter Hub live probe totals for the active device scope. */
   hubOnline?: number;

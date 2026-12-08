@@ -1392,6 +1392,33 @@ mod tests {
         let mut sorted = names.clone();
         sorted.sort_by_key(|s| s.to_ascii_lowercase());
         assert_eq!(names, sorted);
+        // A device's row names the tools it used most in the range, most first, each with its tokens.
+        let device_tools: Vec<Vec<(String, f64)>> = snap
+            .get("dashboard")
+            .and_then(|d| d.get("deviceList"))
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .map(|d| {
+                d.get("tools")
+                    .and_then(Json::as_array)
+                    .expect("every device row has its tools")
+                    .iter()
+                    .map(|t| {
+                        (
+                            t.get("id").and_then(Json::as_str).unwrap_or_default().to_string(),
+                            t.get("tokens").and_then(Json::number).unwrap_or(0.0),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        assert!(device_tools.iter().any(|tools| !tools.is_empty()));
+        for tools in &device_tools {
+            assert!(tools.len() <= 4);
+            assert!(tools.iter().all(|(id, tokens)| !id.is_empty() && *tokens > 0.0));
+            assert!(tools.windows(2).all(|w| w[0].1 >= w[1].1));
+        }
 
         // HUB-13: a device whose local clock is 1 hour fast (`updatedAt = now + 3600`) must still be counted!
         let fast_clock_resp = post(

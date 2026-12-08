@@ -895,6 +895,8 @@ impl HubStore {
             let mut dev_cost = 0.0_f64;
             let mut has_cost = false;
             let mut dev_requests = 0.0;
+            // The tools this device used most in the range, by tokens, for its row on the overview.
+            let mut dev_tools: Vec<(f64, String)> = Vec::new();
             if fresh_usage && let Some(sources) = range_obj.and_then(|r| r.get("sources")).and_then(Json::as_object) {
                 for (source, usage) in sources.iter() {
                     if !USAGE.contains(&source.as_str()) {
@@ -903,7 +905,11 @@ impl HubStore {
                     let Some(usage_map) = usage.as_object() else { continue };
                     if let Some(summary) = usage_map.get("summary").and_then(Json::as_object) {
                         dev_requests += summary.get("requests").and_then(Json::number).unwrap_or(0.0);
-                        dev_tokens += summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
+                        let source_tokens = summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
+                        dev_tokens += source_tokens;
+                        if source_tokens > 0.0 {
+                            dev_tools.push((source_tokens, source.clone()));
+                        }
                         if let Some(c) = dashboard::summary_cost_value(summary).and_then(Json::number) {
                             dev_cost += c;
                             has_cost = true;
@@ -918,6 +924,12 @@ impl HubStore {
             }
 
             let today_hours = device_today_hours(&usage_obj, last_usage_at, now);
+            dev_tools.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            let tools: Vec<Json> = dev_tools
+                .into_iter()
+                .take(4)
+                .map(|(t, id)| object! { "id" => id, "tokens" => t.round() as i64 }.into())
+                .collect();
 
             device_list.push(
                 object! {
@@ -935,6 +947,7 @@ impl HubStore {
                     "tokens" => dev_tokens.round() as i64, "requests" => dev_requests as i64,
                     "costUsd" => if has_cost { Json::from(dev_cost) } else { Json::Null },
                     "todayHours" => Json::Array(today_hours.into_iter().map(Json::from).collect()),
+                    "tools" => Json::Array(tools),
                 }
                 .into(),
             );
@@ -1308,7 +1321,9 @@ fn device_today_hours(usage_obj: &Object, last_usage_at: f64, now: f64) -> Vec<i
     }
     let start =
         today_obj.get("start").and_then(Json::number).map(|s| ((s as i64) / 3600) * 3600).unwrap_or(min_ts).min(min_ts);
-    let end = max_ts.min(start + 23 * 3600);
+    // Up to the hour under way (not only the last hour used), so every device's line ends at now.
+    let now_hour = ((now as i64) / 3600) * 3600;
+    let end = max_ts.max(now_hour).min(start + 23 * 3600);
     let mut series = Vec::new();
     let mut cur = start;
     while cur <= end && series.len() < 24 {

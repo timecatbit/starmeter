@@ -17,6 +17,8 @@ export const phrases: Record<string, string> = {
   '{tools} · {n} 个会话': '{tools} · {n} sessions',
   '{tools} · {n} 个会话|1': '{tools} · 1 session',
   '今天每小时': 'Hourly',
+  '常用工具': 'Top tools',
+  '比其他设备的 Starmeter 旧，可以更新': 'Older Starmeter than another device: worth updating',
   '查看全部 {n} 台': 'Show all {n} devices',
   '查看全部 {n} 台 · {w} 台在工作': 'Show all {n} devices · {w} working',
   '{name}，{status}，今天 {cost}，{tokens}': '{name}, {status}, today {cost}, {tokens}',

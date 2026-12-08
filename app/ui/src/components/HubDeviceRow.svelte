@@ -1,9 +1,12 @@
 <script lang="ts">
   import { money, tokens } from '../lib/format';
+  import { toolColour } from '../lib/colors';
+  import { panel } from '../lib/ui.svelte';
+  import Glyph from './Glyph.svelte';
+  import HubSpark from './HubSpark.svelte';
   import { language, t } from '../lib/i18n.svelte';
   import { rateText } from '../lib/live';
   import {
-    formatOutputRate,
     formatRowOfflineTime,
     liveUnavailableReason,
     platformLabel,
@@ -24,6 +27,9 @@
     rangeLabel = '',
     rangeStats = null,
     todayHours = [],
+    tools = [],
+    tokenShare = null,
+    older = false,
     liveInterval = 2,
     liveRate = null,
     sharePct = 0,
@@ -42,6 +48,12 @@
     rangeLabel?: string;
     rangeStats?: { fresh?: boolean; tokens?: number; requests?: number; costUsd?: number | null } | null;
     todayHours?: number[];
+    /** The tools this device used most in the range, with their logos, for the overview (most first). */
+    tools?: { id: string; name: string; share: number; image?: string; template?: boolean; symbol?: string }[];
+    /** This device's part of every device's tokens in the range (0–1), or null when there is nothing to divide. */
+    tokenShare?: number | null;
+    /** Its Starmeter is older than another device's: said beside its version. */
+    older?: boolean;
     liveInterval?: number;
     liveRate?: number | null;
     sharePct?: number;
@@ -51,6 +63,17 @@
   const working = $derived(device.online && device.state === 'working');
   const liveReady = $derived(mode === 'live' && device.online && device.live === 'on');
   const plat = $derived(platformLabel(device, t));
+  const versionText = $derived(device.version ? `v${device.version}` : '');
+  const olderTitle = $derived(older ? t('比其他设备的 Starmeter 旧，可以更新') : undefined);
+  const shownTools = $derived(tools.slice(0, 3));
+  const toolsTitle = $derived(
+    tools.map((tool) => `${tool.name} ${Math.round(tool.share * 100)}%`).join(' · '),
+  );
+  const shareText = $derived(
+    tokenShare != null && tokenShare > 0
+      ? t('占 {n}', { n: `${tokenShare >= 0.995 ? 100 : tokenShare < 0.01 ? '<1' : Math.round(tokenShare * 100)}%` })
+      : '',
+  );
 
   const pillKind = $derived<'working' | 'online' | 'offline'>(
     !device.online ? 'offline' : working ? 'working' : 'online',
@@ -96,12 +119,9 @@
   const tokensText = $derived(hasRangeData ? tokens(rangeStats?.tokens ?? 0) : '—');
   const requestsText = $derived(hasRangeData ? (rangeStats?.requests ?? 0).toLocaleString('en-US') : '—');
 
-  const homeRateNum = $derived(
-    device.online && device.outputRate > 0 ? formatOutputRate(device.outputRate) : null,
-  );
   const mobileMetaLine = $derived(
     mode === 'home'
-      ? [detailText, unavailableText].filter(Boolean).join(' · ')
+      ? [detailText, unavailableText].filter(Boolean).join(' · ') || [plat, versionText].filter(Boolean).join(' · ')
       : [plat, detailText, unavailableText].filter(Boolean).join(' · '),
   );
 
@@ -150,12 +170,12 @@
       </span>
       <span class="mob-end">
         {#if mode === 'home'}
-          {#if !device.online}
-            <span class="muted num">—</span>
-          {:else if homeRateNum !== null}
-            <span class="mob-live-rate num"><b>{homeRateNum}</b>{' '}<span class="unit">Token/s</span></span>
-          {:else}
-            <span class="zero-val num">0</span>
+          {#if shownTools.length}
+            <span class="tool-marks" title={toolsTitle}>
+              {#each shownTools as tool (tool.id)}
+                <span class="tool-mark"><Glyph image={tool.image} template={tool.template} symbol={tool.symbol} size={13} tint={toolColour(tool.id, panel.dark)} /></span>
+              {/each}
+            </span>
           {/if}
         {:else if liveReady && liveRate !== null}
           <span class="mob-live-rate num"><b>{rateText(liveRate)}</b>{' '}<span class="unit">Token/s</span></span>
@@ -192,7 +212,11 @@
         <i class="dot" class:on={device.online && !stale} class:working={working && !stale} aria-hidden="true"></i>
         <strong class="dev-name" title={displayName}>{displayName}</strong>
       </span>
-      {#if plat && !(mode === 'home' && single)}<span class="dev-meta" title={plat}>{plat}</span>{/if}
+      {#if mode === 'home' && (plat || versionText)}
+        <span class="dev-meta" title={[plat, versionText].filter(Boolean).join(' · ')}>{plat}{#if plat && versionText}{' · '}{/if}{#if versionText}<span class="ver" class:older title={olderTitle}>{versionText}</span>{/if}</span>
+      {:else if plat}
+        <span class="dev-meta" title={plat}>{plat}</span>
+      {/if}
     </span>
 
     <span class="col-status">
@@ -207,34 +231,29 @@
     </span>
 
     {#if mode === 'home'}
-      <span class="col-rate num">
-        {#if !device.online}
-          <span class="muted">—</span>
-        {:else if homeRateNum !== null}
-          <span class="rate-val">{homeRateNum}</span>{' '}<span class="unit">Token/s</span>
+      <span class="col-tools" class:reading title={toolsTitle || excludedTitle}>
+        {#if shownTools.length}
+          {#each shownTools as tool (tool.id)}
+            <span class="tool-mark"><Glyph image={tool.image} template={tool.template} symbol={tool.symbol} size={15} tint={toolColour(tool.id, panel.dark)} /></span>
+          {/each}
+          {#if tools.length > shownTools.length}<span class="tool-more">+{tools.length - shownTools.length}</span>{/if}
         {:else}
-          <span class="zero-val">0</span>
+          <span class="muted">—</span>
         {/if}
       </span>
-
-      {#if !single}
-        <span class="col-cost num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{costText}</span>
-        <span class="col-tokens num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{tokensText}</span>
-        <span class="col-req num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{requestsText}</span>
-
-        <span class="col-spark">
-          {#if todayHours.length}
-            {@const peak = Math.max(1, ...todayHours)}
-            <svg viewBox="0 0 120 24" preserveAspectRatio="none" role="img" aria-label={t('今天每小时的 Token 用量')}>
-              <title>{t('今天每小时的 Token 用量')}</title>
-              {#each todayHours as amount, hour}
-                {@const height = amount > 0 ? Math.max(2.5, (20 * amount) / peak) : 1.2}
-                <rect x={hour * 5} y={23 - height} width="3.6" {height} rx="1.2" class:zero={amount === 0} />
-              {/each}
-            </svg>
-          {/if}
-        </span>
-      {/if}
+      <span class="col-cost num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{costText}</span>
+      <span class="col-tokens num" class:reading class:muted={!hasRangeData} title={excludedTitle}>
+        <span class="tok-val">{tokensText}</span>
+        {#if hasRangeData && shareText}<span class="token-share">{shareText}</span>{/if}
+      </span>
+      <span class="col-req num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{requestsText}</span>
+      <span class="col-spark">
+        {#if todayHours.length}
+          <HubSpark hours={todayHours} label={t('今天每小时的 Token 用量')} />
+        {:else}
+          <span class="muted">—</span>
+        {/if}
+      </span>
     {:else}
       <span class="col-live-rate num">
         {#if liveReady && liveRate !== null}
@@ -421,15 +440,61 @@
     color: var(--ink);
   }
 
-  /* Numeric & chart columns */
-  .col-rate, .col-cost, .col-tokens, .col-req, .col-live-rate {
+  /* Numeric & chart columns: on the overview each sits in the middle under its heading. */
+  .col-cost, .col-tokens, .col-req {
+    text-align: center;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .col-live-rate {
     text-align: right;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
-  .col-rate {
-    font-size: 13px;
-    color: var(--ink);
+  .col-tokens {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+  }
+  .token-share {
+    font: 500 11px/1.2 var(--text-face);
+    color: var(--ink-3);
+  }
+  .col-tools {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 0;
+    transition: opacity 0.35s;
+  }
+  .tool-mark {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 7px;
+    background: color-mix(in srgb, var(--ink) 7%, transparent);
+  }
+  .tool-more {
+    font: 600 11px/1 var(--rounded);
+    color: var(--ink-3);
+  }
+  .tool-marks {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .tool-marks .tool-mark {
+    width: 19px;
+    height: 19px;
+    border-radius: 6px;
+  }
+  .ver.older {
+    color: var(--orange);
   }
   .rate-val {
     font: 600 13.5px/1.2 var(--rounded);
@@ -443,13 +508,10 @@
     font-weight: 500;
     color: var(--ink-2);
   }
-  .zero-val {
-    font: 500 13px/1.2 var(--rounded);
-    color: var(--ink-3);
-  }
   .col-cost, .col-tokens, .col-req, .mob-cost, .mob-tokens {
     transition: opacity 0.35s;
   }
+  .col-tools.reading { opacity: 0.45; }
   .reading { opacity: 0.45; }
   .col-cost {
     font: 600 14.5px/1.2 var(--rounded);
@@ -471,21 +533,8 @@
   .col-spark {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: center;
     min-width: 0;
-  }
-  .col-spark svg {
-    display: block;
-    width: 100%;
-    height: 22px;
-    color: color-mix(in srgb, var(--star) 60%, var(--ink-2));
-  }
-  .col-spark rect {
-    fill: currentColor;
-    opacity: 0.78;
-  }
-  .col-spark .zero {
-    opacity: 0.24;
   }
 
   /* Live mode rate + mini share bar */

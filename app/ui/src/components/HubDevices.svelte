@@ -28,6 +28,43 @@
 
   const byId = $derived(new Map(data?.deviceList?.map((row) => [row.id, row])));
   const rangeLabel = $derived(data?.rangeLabel || t('今天'));
+  /** Every device's tokens in the range, for each row's part of it (the devices whose figures count). */
+  const fleetTokens = $derived(
+    (data?.deviceList ?? []).reduce((sum, row) => sum + (row.fresh !== false ? (row.tokens ?? 0) : 0), 0),
+  );
+  /** The tools' names and logos, from the tool cards (always per tool, whatever the grouping). */
+  const toolInfo = $derived(new Map((data?.providers ?? []).map((p) => [p.id, p])));
+  function toolsOf(id: string) {
+    const row = byId.get(id);
+    const list = row?.tools ?? [];
+    const total = list.reduce((sum, tool) => sum + tool.tokens, 0);
+    return list.map((tool) => {
+      const info = toolInfo.get(tool.id);
+      return {
+        id: tool.id,
+        name: info?.name ?? tool.id,
+        share: total > 0 ? tool.tokens / total : 0,
+        image: info?.image,
+        template: info?.template,
+        symbol: info?.symbol,
+      };
+    });
+  }
+  const shareOf = (id: string) => {
+    const row = byId.get(id);
+    return fleetTokens > 0 && row && row.fresh !== false ? (row.tokens ?? 0) / fleetTokens : null;
+  };
+  /** The newest Starmeter among the devices: a device behind it is marked on its row. */
+  function parts(v: string) { return v.split(/[.+-]/).map((x) => Number.parseInt(x, 10) || 0); }
+  function older(a: string, b: string) {
+    const x = parts(a), y = parts(b);
+    for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+    return false;
+  }
+  const newest = $derived(
+    devices.reduce<string>((best, d) => (d.version && (!best || older(best, d.version)) ? d.version : best), ''),
+  );
+  const isOlder = (d: Device) => !!d.version && !!newest && older(d.version, newest);
 </script>
 
 <div class="fleet-wrap" class:stale bind:clientWidth={boxWidth}>
@@ -53,6 +90,9 @@
           {rangeLabel}
           rangeStats={stats ?? null}
           todayHours={stats?.todayHours ?? []}
+          tools={toolsOf(d.id)}
+          tokenShare={shareOf(d.id)}
+          older={isOlder(d)}
           onselect={choose}
         />
       {/each}
@@ -62,11 +102,11 @@
       <div class="fleet-head-row" aria-hidden="true">
         <span class="col-device">{t('设备')}</span>
         <span class="col-status">{t('状态')}</span>
-        <span class="col-rate num">{t('此刻')}</span>
+        <span class="col-tools" class:reading>{t('常用工具')}</span>
         <span class="col-cost num" class:reading>{t('{range}费用', { range: rangeLabel })}</span>
-        <span class="col-tokens num">{t('Token')}</span>
-        <span class="col-req num">{t('请求')}</span>
-        <span class="col-spark num">{t('今天每小时')}</span>
+        <span class="col-tokens num" class:reading>{t('Token')}</span>
+        <span class="col-req num" class:reading>{t('请求')}</span>
+        <span class="col-spark">{t('今天每小时')}</span>
         <span class="col-go"></span>
       </div>
       {#each visibleDevices as d (d.id)}
@@ -84,6 +124,9 @@
           {rangeLabel}
           rangeStats={stats ?? null}
           todayHours={stats?.todayHours ?? []}
+          tools={toolsOf(d.id)}
+          tokenShare={shareOf(d.id)}
+          older={isOlder(d)}
           onselect={choose}
         />
       {/each}
@@ -118,7 +161,7 @@
   .fleet-wrap.stale { opacity: 0.68; }
 
   .fleet-table {
-    --fleet-cols: minmax(0, 1.02fr) minmax(0, 1.22fr) 104px 92px 74px 64px 92px 14px;
+    --fleet-cols: minmax(0, 1fr) minmax(0, 1.15fr) 84px 92px 84px 60px 124px 14px;
     --fleet-gap: clamp(10px, 1.4cqi, 16px);
     --fleet-px: clamp(14px, 1.5cqi, 18px);
     display: flex;
@@ -149,12 +192,15 @@
     white-space: nowrap;
   }
   .fleet-head-row .reading { opacity: 0.45; transition: opacity 0.35s; }
-  .fleet-head-row .col-rate,
+  /* 设备 over the names, not over their dots. */
+  .fleet-head-row .col-device { padding-left: 15px; }
+  /* The data columns' headings sit in the middle of their columns, over values that sit there too. */
+  .fleet-head-row .col-tools,
   .fleet-head-row .col-cost,
   .fleet-head-row .col-tokens,
   .fleet-head-row .col-req,
   .fleet-head-row .col-spark {
-    text-align: right;
+    text-align: center;
   }
 
   .fleet-cards {
@@ -198,7 +244,7 @@
 
   @container hub-fleet (max-width: 879px) {
     .fleet-table {
-      --fleet-cols: minmax(0, 1fr) minmax(0, 1.15fr) 100px 88px 70px 14px;
+      --fleet-cols: minmax(0, 1fr) minmax(0, 1.1fr) 76px 88px 80px 14px;
       --fleet-gap: 10px;
       --fleet-px: 14px;
     }

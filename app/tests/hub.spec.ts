@@ -276,7 +276,8 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   await expect(page.locator('.device-row .dev-name')).toHaveText(['Desktop', 'Legacy', 'Server']);
   await expect(page.locator('.device-chips')).toHaveCount(0);
   await expect(page.locator('.device-row.selected')).toHaveCount(0);
-  await expect(page.locator('.device-row').first()).toContainText('42 Token/s');
+  // The overview says no 此刻: a device's speed is on 实时 (用户：主页的设备那里此刻可以不展示).
+  await expect(page.locator('.device-row').first()).not.toContainText('Token/s');
   await expect(page.locator('.device-row').first()).toContainText('今天');
   await expect(page.locator('.device-row').first()).toHaveAttribute('href', '#device=Desktop');
   expect(h.calls[0].get('watch')).toBe('0');
@@ -1286,7 +1287,8 @@ test('HUB-ROW-1 & HUB-ROW-2: totals -> full-width table -> breakdown, first-scre
     await expect(page.locator('.fleet-table a.device-row')).toHaveCount(expectedShown);
     // One device or many, the same table with every column (用户：总览这里的设备也太丑了吧，还没原来好看，还没原来有信息量).
     await expect(page.locator('.fleet-head-row')).toHaveAttribute('aria-hidden', 'true');
-    await expect(page.locator('.fleet-head-row .col-rate')).toHaveText('此刻');
+    await expect(page.locator('.fleet-head-row .col-rate')).toHaveCount(0);
+    await expect(page.locator('.fleet-head-row .col-tools')).toHaveText('常用工具');
     await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天费用');
     await expect(page.locator('.fleet-table a.device-row .col-cost')).toHaveCount(expectedShown);
 
@@ -1582,33 +1584,32 @@ test('HUB-ROW-1 & HUB-ROW-2: all device row states, range-synced figures, exclud
   // Heading pill matches Hub Live wording: `{w} 工作中 · {on}/{total} 在线`.
   await expect(page.locator('.fleet-head .fleet-pill')).toContainText('1 工作中 · 6/8 在线');
 
-  // Working row: `工作中` pill, `Claude · ChatGPT · 2 个会话`, `12.8 Token/s`, `$4.56`, `321.0K`, `28`.
+  // Working row: `工作中` pill, `Claude · ChatGPT · 2 个会话`, `$4.56`, `321.0K`, `28`; no 此刻 on the overview.
   const workRow = page.locator('a.device-row[href="#device=dev-working"]');
   await expect(workRow.locator('.status-pill')).toHaveText('工作中');
   await expect(workRow.locator('.status-detail')).toHaveText('Claude · ChatGPT · 2 个会话');
-  await expect(workRow.locator('.col-rate')).toHaveText('12.8 Token/s');
+  await expect(workRow.locator('.col-rate')).toHaveCount(0);
+  await expect(workRow).not.toContainText('Token/s');
   await expect(workRow.locator('.col-cost')).toHaveText('$4.56');
-  await expect(workRow.locator('.col-tokens')).toHaveText('321.0K');
+  await expect(workRow.locator('.col-tokens .tok-val')).toHaveText('321.0K');
   await expect(workRow.locator('.col-req')).toHaveText('28');
   await expect(workRow).toHaveAttribute('aria-label', /WorkMac.*工作中.*\$4\.56/);
 
-  // Online idle row: `在线` pill, NO follow-up sentence, NO `刚刚`, `0` rate.
+  // Online idle row: `在线` pill, NO follow-up sentence, NO `刚刚`.
   const idleRow = page.locator('a.device-row[href="#device=dev-idle"]');
   await expect(idleRow.locator('.status-pill')).toHaveText('在线');
   await expect(idleRow.locator('.status-detail')).toHaveCount(0);
   await expect(idleRow).not.toContainText('刚刚');
-  await expect(idleRow.locator('.col-rate')).toHaveText('0');
 
-  // Offline rows: `离线` pill, `上次在线 ...`, `—` rate; earlier day includes month/day date.
+  // Offline rows: `离线` pill, `上次在线 ...`; earlier day includes month/day date.
   const offTodayRow = page.locator('a.device-row[href="#device=dev-off-today"]');
   await expect(offTodayRow.locator('.status-pill')).toHaveText('离线');
   await expect(offTodayRow.locator('.status-detail')).toContainText('上次在线');
-  await expect(offTodayRow.locator('.col-rate')).toHaveText('—');
   // Offline old (`fresh: false`) shows `—` across all 3 columns with excluded hover tooltip.
   const offOldRow = page.locator('a.device-row[href="#device=dev-off-old"]');
   await expect(offOldRow.locator('.status-detail')).toHaveText(/上次在线 .*\d+.*:/);
   await expect(offOldRow.locator('.col-cost')).toHaveText('—');
-  await expect(offOldRow.locator('.col-tokens')).toHaveText('—');
+  await expect(offOldRow.locator('.col-tokens .tok-val')).toHaveText('—');
   await expect(offOldRow.locator('.col-req')).toHaveText('—');
   await expect(offOldRow.locator('.col-cost')).toHaveAttribute('title', '这台设备的数据过期，未计入');
   await expect(offOldRow.locator('.col-tokens')).toHaveAttribute('title', '这台设备的数据过期，未计入');
@@ -1617,11 +1618,11 @@ test('HUB-ROW-1 & HUB-ROW-2: all device row states, range-synced figures, exclud
   // Fresh device with 0 usage shows `$0.00`, `0`, `0` (not `—`); online never-uploaded (`lastUsage = 0`, even with `fresh: true`) shows `—` with HUB-ROW-3 tooltip!
   const legacyRow = page.locator('a.device-row[href="#device=dev-legacy"]');
   await expect(legacyRow.locator('.col-cost')).toHaveText('$0.00');
-  await expect(legacyRow.locator('.col-tokens')).toHaveText('0');
+  await expect(legacyRow.locator('.col-tokens .tok-val')).toHaveText('0');
   await expect(legacyRow.locator('.col-req')).toHaveText('0');
   const dup2Row = page.locator('a.device-row[href="#device=dev-dup-2"]');
   await expect(dup2Row.locator('.col-cost')).toHaveText('—');
-  await expect(dup2Row.locator('.col-tokens')).toHaveText('—');
+  await expect(dup2Row.locator('.col-tokens .tok-val')).toHaveText('—');
   await expect(dup2Row.locator('.col-req')).toHaveText('—');
   await expect(dup2Row.locator('.col-cost')).toHaveAttribute('title', '这台设备还没上传过用量');
   await expect(dup2Row.locator('.col-tokens')).toHaveAttribute('title', '这台设备还没上传过用量');
@@ -1642,7 +1643,7 @@ test('HUB-ROW-1 & HUB-ROW-2: all device row states, range-synced figures, exclud
   expect(longStyle.overflow).toBe('hidden');
 
   // HUB-ROW-2: Switching range to `近 7 天` updates cost column header + device figures from deviceList,
-  // while keeping status pill, `此刻` rate, and `今天每小时` unchanged!
+  // while keeping status pill and `今天每小时` unchanged!
   await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天费用');
   await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
   await page.locator('.hub-totals .ranges').getByRole('radio', { name: '近 7 天', exact: true }).click();
@@ -1650,16 +1651,15 @@ test('HUB-ROW-1 & HUB-ROW-2: all device row states, range-synced figures, exclud
   await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('近 7 天费用');
   await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
   await expect(workRow.locator('.col-cost')).toHaveText('$99.99');
-  await expect(workRow.locator('.col-tokens')).toHaveText('10.00M');
+  await expect(workRow.locator('.col-tokens .tok-val')).toHaveText('10.00M');
   await expect(workRow.locator('.col-req')).toHaveText('999');
   await expect(workRow.locator('.status-pill')).toHaveText('工作中');
-  await expect(workRow.locator('.col-rate')).toHaveText('12.8 Token/s');
 
   // Switch back to `今天` -> restores today header & figures.
   await page.locator('.hub-totals .ranges').getByRole('radio', { name: '今天', exact: true }).click();
   await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天费用');
   await expect(workRow.locator('.col-cost')).toHaveText('$4.56');
-  await expect(workRow.locator('.col-tokens')).toHaveText('321.0K');
+  await expect(workRow.locator('.col-tokens .tok-val')).toHaveText('321.0K');
   await expect(workRow.locator('.col-req')).toHaveText('28');
 
   // Medium width (768px): hides 请求 and 今天每小时, keeps header + 5 aligned columns.
@@ -1854,14 +1854,13 @@ test('HUB-ROW-2: totals as four even tiles under the heading and ranges, right-a
   await expect(page.locator('.hub-totals .amount .number')).toHaveAttribute('data-value', '$40.00');
   await expect(page.locator('.hub-totals .figures .figure-value .number').first()).toHaveAttribute('data-value', '3.00M');
   await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost')).toHaveText('$25.00');
-  await expect(page.locator('a.device-row[href="#device=dev-a"] .col-tokens')).toHaveText('2.00M');
+  await expect(page.locator('a.device-row[href="#device=dev-a"] .col-tokens .tok-val')).toHaveText('2.00M');
   await expect(page.locator('a.device-row[href="#device=dev-a"] .col-req')).toHaveText('200');
   await expect(page.locator('a.device-row[href="#device=dev-b"] .col-cost')).toHaveText('$15.00');
-  await expect(page.locator('a.device-row[href="#device=dev-b"] .col-tokens')).toHaveText('1.00M');
+  await expect(page.locator('a.device-row[href="#device=dev-b"] .col-tokens .tok-val')).toHaveText('1.00M');
   await expect(page.locator('a.device-row[href="#device=dev-b"] .col-req')).toHaveText('100');
-  // Status & live rate & today spark column stay intact!
+  // Status & today spark column stay intact!
   await expect(page.locator('a.device-row[href="#device=dev-a"] .status-pill')).toHaveText('工作中');
-  await expect(page.locator('a.device-row[href="#device=dev-a"] .col-rate')).toHaveText('45.2 Token/s');
   await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
 
   // Switch back to `今天` and verify atomic switch back.
@@ -2933,7 +2932,7 @@ test('HUB-UX-01 & HUB-UX-02: 0/1/3(1-online)/12 devices, single-device deduplica
   await expect(soloRow).toHaveCount(1);
   await expect(soloRow.locator('.col-cost')).toHaveCount(1);
   await expect(soloRow.locator('.col-tokens')).toHaveCount(1);
-  await expect(soloRow).toContainText('36.4 Token/s');
+  await expect(soloRow).not.toContainText('Token/s');
 
   // Live page with 1 device: legend has 1 entry with device name, no `总量` duplicate.
   await page.locator('.hub-nav button').nth(1).click();
@@ -2952,20 +2951,20 @@ test('HUB-UX-01 & HUB-UX-02: 0/1/3(1-online)/12 devices, single-device deduplica
   const soloOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(soloOverflow).toBeLessThanOrEqual(1);
 
-  // 3. 3 devices (only 1 online): still uses multi-device table (`此刻` / `今天用量`), true zero (`$0.00`/`0`) vs never-uploaded (`—`).
+  // 3. 3 devices (only 1 online): still uses multi-device table (`今天费用`), true zero (`$0.00`/`0`) vs never-uploaded (`—`).
   scenario.mode = 'three-one-online';
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/#l=zh');
   await page.reload();
-  await expect(page.locator('.fleet-head-row .col-rate')).toHaveText('此刻');
+  await expect(page.locator('.fleet-head-row .col-tools')).toHaveText('常用工具');
   await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天费用');
   await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
   const zeroRow = page.locator('a.device-row[href="#device=dev-zero"]');
   const neverRow = page.locator('a.device-row[href="#device=dev-never"]');
   await expect(zeroRow.locator('.col-cost')).toHaveText('$0.00');
-  await expect(zeroRow.locator('.col-tokens')).toHaveText('0');
+  await expect(zeroRow.locator('.col-tokens .tok-val')).toHaveText('0');
   await expect(neverRow.locator('.col-cost')).toHaveText('—');
-  await expect(neverRow.locator('.col-tokens')).toHaveText('—');
+  await expect(neverRow.locator('.col-tokens .tok-val')).toHaveText('—');
 
   // Mobile 320px English with 3 devices + long name: zero overflow, status/speed/amount/chevron all remain visible inside viewport.
   await page.setViewportSize({ width: 320, height: 640 });
