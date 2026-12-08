@@ -190,6 +190,15 @@ function entry(e: Entry): Entry {
     ...e, label, value, detail,
     ...(e.fallbacks ? { fallbacks: e.fallbacks.map(shown) } : {}),
     ...(e.gauges ? { gauges: e.gauges.map((bar) => ({ ...bar, label: shown(bar.label), ...(bar.group ? { group: shown(bar.group) } : {}) })) } : {}),
+    ...(e.accounts ? {
+      accounts: e.accounts.map((acc) => ({
+        ...acc,
+        value: acc.value === undefined ? undefined : shown(acc.value),
+        detail: acc.detail === undefined ? undefined : shown(acc.detail),
+        ...(acc.gauges ? { gauges: acc.gauges.map((bar) => ({ ...bar, label: shown(bar.label), ...(bar.group ? { group: shown(bar.group) } : {}) })) } : {}),
+        ...(acc.children ? { children: acc.children.map(entry) } : {}),
+      })),
+    } : {}),
     ...(changed ? { source: { label: e.label, value: e.value, detail: e.detail } } : {}),
     children: e.children.map(entry),
   };

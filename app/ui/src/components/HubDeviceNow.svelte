@@ -9,7 +9,6 @@
     toolName,
     TOTAL_ONLY_ID,
     workingSentence,
-    type Activity,
     type Device,
     type HubReader,
     type HubStatus,
@@ -22,13 +21,11 @@
     reader,
     status,
     device,
-    events,
     stale = false,
   }: {
     reader: HubReader;
     status: HubStatus;
     device: Device;
-    events: Activity[];
     stale?: boolean;
   } = $props();
 
@@ -40,10 +37,8 @@
     return () => clearInterval(timer);
   });
 
-  const deviceEvents = $derived(events.filter((e) => e.device === device.id));
   const liveReady = $derived(device.online && status.liveInterval > 0 && device.live === 'on');
   const liveStarting = $derived(device.online && status.liveInterval > 0 && device.live === 'starting');
-  const canLive = $derived(liveReady || liveStarting);
   const working = $derived(device.online && device.state === 'working');
   const chartSource = $derived(reader.deviceChartSource(device));
 
@@ -148,30 +143,6 @@
         {/if}
       </div>
     {/if}
-
-    {#if deviceEvents.length || canLive}
-      <div class="events-wrap">
-        <div class="events-label">{t('最近动态')}</div>
-        <div class="events-list">
-          {#each deviceEvents.slice().reverse().slice(0, 6) as e (e.seq)}
-            <div class="event">
-              <span class="event-text">
-                <i class="ev-dot {e.kind}" aria-hidden="true"></i>
-                <span>
-                  {t(({ online: '上线', offline: '离线', working: '开始工作', idle: '空闲' })[e.kind])}
-                  {#if e.tools.length} · {e.tools.map(toolName).join(' · ')}{/if}
-                </span>
-              </span>
-              <time class="num" datetime={new Date(e.t * 1000).toISOString()}>
-                {new Date(e.t * 1000).toLocaleTimeString(language.current)}
-              </time>
-            </div>
-          {:else}
-            <p class="quiet-empty">{t('一有动静就会出现在这里')}</p>
-          {/each}
-        </div>
-      </div>
-    {/if}
   </div>
 </section>
 
@@ -262,7 +233,6 @@
     line-height: 1.4;
     overflow-wrap: anywhere;
   }
-  .primary-state.working { color: var(--ink); }
   .hb-rate { font-weight: 500; color: var(--ink-2); }
   .sub-state {
     margin: 0;
@@ -271,32 +241,4 @@
     line-height: 1.45;
     overflow-wrap: anywhere;
   }
-
-  .events-wrap {
-    border-top: 1px solid var(--line-faint);
-    padding-top: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  :global(.desk) .events-wrap { display: none; }
-  .events-label { font-size: 12px; font-weight: 600; color: var(--ink-2); }
-  .events-list { display: flex; flex-direction: column; }
-  .event {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 8px 14px;
-    padding: 7px 0;
-    font-size: 12.5px;
-    color: var(--ink);
-  }
-  .event + .event { border-top: 1px solid var(--line-faint); }
-  .event-text { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
-  .ev-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); flex: none; }
-  .ev-dot.online { background: var(--good); }
-  .ev-dot.working { background: var(--star); }
-  .ev-dot.offline { background: var(--warn); }
-  .event time { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
-  .quiet-empty { margin: 0; padding: 6px 0 2px; font-size: 12.5px; color: var(--ink-3); }
 </style>

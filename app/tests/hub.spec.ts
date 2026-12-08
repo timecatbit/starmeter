@@ -18,12 +18,21 @@ type MockDevice = {
   next: number;
   live: 'on' | 'starting' | 'standby' | 'off' | 'unsupported';
   liveReason?: string;
+  onlineGen?: number;
+  onlineSince?: number;
+  offlineAt?: number;
+  clockSkew?: number;
   today?: { day: string; tokens: number; outputTokens: number; requests: number; costUsd?: number };
   fresh?: boolean;
 };
 
 type MockPoint = {
   t: number;
+  at?: number;
+  sampleAt?: number;
+  coarse?: boolean;
+  gen?: number;
+  preSession?: boolean;
   device: string;
   rate: number;
   tools: Record<string, number>;
@@ -42,7 +51,7 @@ type MockEvent = {
 
 async function hub(page: Page, options?: {
   devices?: (now: number, todayDay: string) => MockDevice[];
-  points?: (now: number, deviceFilter: string | null) => MockPoint[];
+  points?: (now: number, deviceFilter: string | null, since: number, clientEpoch: string | null) => MockPoint[];
   events?: (now: number) => MockEvent[];
   dashboardOverride?: (params: URLSearchParams) => Record<string, unknown>;
   entriesOverride?: (params: URLSearchParams) => unknown[] | undefined;
@@ -59,6 +68,7 @@ async function hub(page: Page, options?: {
     deleteFails: false,
     deviceCount: 3,
     seq: 1,
+    epoch: 'boot-1',
     calls: [] as URLSearchParams[],
     snapshots: [] as { range: string | null; group: string | null; device: string | null; etag: string | null }[],
     deletes: [] as string[],
@@ -122,13 +132,15 @@ async function hub(page: Page, options?: {
       const watch = url.searchParams.get('watch') === '1';
       const devFilter = url.searchParams.get('device');
       const since = Number(url.searchParams.get('since') ?? 0);
+      const clientEpoch = url.searchParams.get('epoch');
+      const effectiveSince = clientEpoch && state.epoch && clientEpoch !== state.epoch ? 0 : since;
       let points: MockPoint[] = [];
       let events: MockEvent[] = [];
       if (watch) {
         const rawPoints = state.customPoints
           ?? (options?.points
-            ? options.points(now, devFilter)
-            : since === 0 && state.live
+            ? options.points(now, devFilter, effectiveSince, clientEpoch)
+            : effectiveSince === 0 && state.live
               ? [
                   { t: now - 4, device: 'Desktop', rate: 0, tools: {}, output: 1000, outputs: { claude: 1000 } },
                   { t: now - 2, device: 'Desktop', rate: 200, tools: { claude: 200 }, output: 1400, outputs: { claude: 1400 } },
@@ -138,7 +150,7 @@ async function hub(page: Page, options?: {
         const rawEvents = state.customEvents
           ?? (options?.events
             ? options.events(now)
-            : since === 0
+            : effectiveSince === 0
               ? [{ seq: 1, t: now - 3, device: 'Desktop', name: 'Desktop', kind: 'working', tools: ['claude'] }]
               : []);
         events = rawEvents.filter((e) => !state.deletedIds.has(e.device) && (!devFilter || e.device === devFilter));
@@ -151,7 +163,7 @@ async function hub(page: Page, options?: {
           heartbeat: state.heartbeat,
           liveInterval: state.interval,
           usageVersion: state.version,
-          ...(watch ? { samples: { seq: state.seq, points }, events } : {}),
+          ...(watch ? { samples: { epoch: state.epoch, seq: state.seq, points }, events } : {}),
           hubCanDelete: state.canDelete || headers['x-starmeter-token'] === 'agent-key',
           hubAuthProtected: state.password,
         },
@@ -259,12 +271,13 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   await page.setViewportSize({ width: 390, height: 640 });
   await page.goto('/#l=zh');
 
-  // 1. Home page (`#`): NO device filter chips beside 统计, NO selected highlight on device rows, friendly chip names.
+  // 1. Home page (`#`): NO device filter chips beside 统计, NO selected highlight on device rows.
+  // Mobile Overview cards prioritize name/status/speed + period figures (`HUB-UX-02`), leaving chip/OS to Device Detail.
   await expect(page.locator('.device-row .dev-name')).toHaveText(['Desktop', 'Legacy', 'Server']);
   await expect(page.locator('.device-chips')).toHaveCount(0);
   await expect(page.locator('.device-row.selected')).toHaveCount(0);
-  await expect(page.locator('.device-row').first()).toContainText('Apple 芯片');
-  await expect(page.locator('.device-row').nth(2)).toContainText('x64');
+  await expect(page.locator('.device-row').first()).toContainText('42 Token/s');
+  await expect(page.locator('.device-row').first()).toContainText('今天');
   await expect(page.locator('.device-row').first()).toHaveAttribute('href', '#device=Desktop');
   expect(h.calls[0].get('watch')).toBe('0');
   expect(h.calls[0].get('fresh')).toBe('1');
@@ -285,25 +298,26 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   await expect(page).toHaveURL(/#l=zh&device=Server$|#device=Server/);
   expect(await page.title()).toBe('Server · Starmeter Hub');
   await expect(page.locator('.device-header h1')).toContainText('Server');
-  await expect(page.locator('.device-header .back-btn')).toContainText('设备');
+  await expect(page.locator('.device-header .meta-line')).toContainText('x64');
+  await expect(page.locator('.device-header .back-btn')).toContainText('总览');
   // Device page purity: NO 查看实时, NO 查看统计, NO fleet list, NO device chips, top bar says Hub 已连接 (not X/Y 在线).
   await expect(page.locator('.device-row')).toHaveCount(0);
   await expect(page.locator('.device-chips')).toHaveCount(0);
   await expect(page.getByText('查看设备实时状态')).toHaveCount(0);
   await expect(page.getByText('查看统计')).toHaveCount(0);
   await expect(page.locator('header.bar .mode-badge')).toHaveAttribute('aria-label', 'Hub 已连接');
-  // Device page shows 此刻, 用量, 这台设备的订阅 / API 服务, and Share button.
-  await expect(page.locator('.now-section h2')).toHaveText('此刻');
+  // Device stats page (entered from Overview) shows 用量, 这台设备的订阅 / API 服务, and Share button — NO live curve!
+  await expect(page.locator('.now-section')).toHaveCount(0);
+  await expect(page.locator('.hub-device-activity')).toHaveCount(0);
   await expect(page.locator('.stats-title')).toHaveText('用量');
   await expect(page.locator('.services-band .group-head').first()).toContainText('这台设备的订阅');
   await expect(page.locator('.share-btn')).toBeVisible();
-  // Device page polls status with watch=1&device=Server and fetches device snapshot.
-  await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
-  expect(h.calls.at(-1)?.get('device')).toBe('Server');
+  // Device stats page stays on watch=0 (no live stream) and fetches device snapshot.
+  await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('0');
   await expect.poll(() => h.snapshots.some((s) => s.device === 'Server')).toBe(true);
   expect(await page.evaluate(() => document.querySelector<HTMLElement>('.stage .scroll')!.scrollTop)).toBe(0);
 
-  // Return via ‹ 设备 -> restores Home scroll position and drops watch=1!
+  // Return via ‹ 总览 -> restores Home scroll position!
   await page.locator('.device-header .back-btn').click();
   await expect(page.locator('.device-row')).toHaveCount(3);
   await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('0');
@@ -332,13 +346,21 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   await page.clock.runFor(4500);
   expect(h.snapshots.length).toBe(snapCountBeforeLive);
 
-  // Click device from Fleet Live -> `#device=Desktop&from=live`, Back says ‹ 实时 and returns to Live.
+  // Click device from Fleet Live -> `#device=Desktop&from=live`: pure single-device Live view (curve + activity, NO stats/plans/snapshot)!
   const liveDesktopRow = page.locator('.details .list a.device-row', { hasText: 'Desktop' });
   await expect(liveDesktopRow).toHaveAttribute('href', '#device=Desktop&from=live');
   await liveDesktopRow.click();
   await expect(page).toHaveURL(/device=Desktop/);
   await expect(page).toHaveURL(/from=live/);
   await expect(page.locator('.device-header .back-btn')).toContainText('实时');
+  await expect(page.locator('.now-section h2')).toHaveText('此刻');
+  await expect(page.locator('.hub-totals')).toHaveCount(0);
+  await expect(page.locator('.stats')).toHaveCount(0);
+  await expect(page.locator('.services-band')).toHaveCount(0);
+  await expect(page.locator('.share-btn')).toHaveCount(0);
+  await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
+  expect(h.calls.at(-1)?.get('device')).toBe('Desktop');
+  expect(h.snapshots.length).toBe(snapCountBeforeLive);
   await expect(page.locator('nav button').nth(1)).toHaveAttribute('aria-pressed', 'true');
   await page.locator('.device-header .back-btn').click();
   await expect(page).toHaveURL(/view=live/);
@@ -429,15 +451,16 @@ test('all 11 device page states render accurately', async ({ page }) => {
     ),
   });
 
-  // 1. Working + live on
-  await page.goto('/#l=zh&device=dev-1');
+  // 1. Working + live on (single-device Live view `#device=dev-1&from=live`)
+  await page.goto('/#l=zh&device=dev-1&from=live');
   await expect(page.locator('.device-header .status-line')).toContainText('正在用 Claude · ChatGPT · 2 个会话');
   await expect(page.locator('.now-section canvas')).toBeVisible();
   await expect(page.locator('.now-section .cadence')).toContainText('实时 · 每 2 秒');
+  await expect(page.locator('.hub-totals')).toHaveCount(0);
 
   // 2. Idle + live on
   scenario.mode = 'idle';
-  await page.goto('/#l=zh&device=dev-1');
+  await page.goto('/#l=zh&device=dev-1&from=live');
   await page.reload();
   await expect(page.locator('.device-header .status-line')).toContainText('在线 · 空闲');
   await expect(page.locator('.now-section canvas')).toBeVisible();
@@ -478,15 +501,16 @@ test('all 11 device page states render accurately', async ({ page }) => {
   await expect(page.locator('.now-section .primary-state')).toContainText('这台设备关闭了实时');
   await expect(page.locator('.now-section .sub-state')).toContainText('状态每 10 秒更新');
 
-  // 8. Hub live disabled (`liveInterval = 0`): hides 实时 tab, redirects `#view=live` to `#`, device page says Hub 已关闭实时
+  // 8. Hub live disabled (`liveInterval = 0`): hides 实时 tab, redirects `#view=live` to `#` and `#device=dev-1&from=live` to stats-only `#device=dev-1`
   scenario.mode = 'hub-off';
   h.interval = 0;
   await page.goto('/#l=zh&view=live');
   await expect(page).not.toHaveURL(/view=live/);
   await expect(page.locator('nav button')).toHaveCount(1);
-  await page.goto('/#l=zh&device=dev-1');
-  await expect(page.locator('.now-section canvas')).toHaveCount(0);
-  await expect(page.locator('.now-section .primary-state')).toContainText('Hub 已关闭实时');
+  await page.goto('/#l=zh&device=dev-1&from=live');
+  await expect(page).not.toHaveURL(/from=live/);
+  await expect(page.locator('.now-section')).toHaveCount(0);
+  await expect(page.locator('.stats-title')).toHaveText('用量');
 
   // 9. Never uploaded (`lastUsage = 0`, UX-25 & HUB-NAV-5: reason directly under 用量, no empty figures/trend/ranges/share)
   h.interval = 2;
@@ -560,7 +584,7 @@ test('Hub curve shares LiveFeed math with PhoneLive, handles legacy total-only d
     ],
   });
 
-  await page.goto('/#l=zh&device=legacy-total');
+  await page.goto('/#l=zh&device=legacy-total&from=live');
   await expect(page.locator('.now-section canvas')).toBeVisible();
   // Legacy device without `outputs` draws total curve only and NO fake tool legend!
   await expect(page.locator('.now-section .legend')).toHaveCount(0);
@@ -672,16 +696,19 @@ test('switcher uses replaceState keeping range/group, legacy hash redirects, lan
   });
   h.canDelete = true;
 
-  // Legacy URL `#view=live&device=mac-online` redirects via replaceState to `#device=mac-online&from=live`.
+  // Legacy URL `#view=live&device=mac-online` redirects via replaceState to `#device=mac-online&from=live` (pure live view).
   await page.goto('/#l=en&view=live&device=mac-online');
   await expect(page).toHaveURL(/device=mac-online/);
   await expect(page).toHaveURL(/from=live/);
   await expect(page).not.toHaveURL(/view=live/);
+  await expect(page.locator('.now-section')).toBeVisible();
+  await expect(page.locator('.stats')).toHaveCount(0);
   // UX-29: runningSessions === 0 omits "0 sessions" cleanly!
   await expect(page.locator('.device-header .status-line')).toHaveText('Using Claude');
   await expect(page.locator('.device-header .meta-line')).toContainText('Apple silicon');
 
-  // Switch range to Last 7 days and group to Model, then switch device via dropdown: range & group persist, replaceState used.
+  // On Device Stats page (`#device=mac-online`), switch range to Last 7 days and group to Model, then switch device via dropdown: range & group persist, replaceState used.
+  await page.goto('/#l=en&device=mac-online');
   await page.locator('.stage .ranges').getByRole('radio', { name: 'Last 7 days', exact: true }).click();
   await page.locator('.stage .tabs').getByRole('radio', { name: 'Model', exact: true }).click();
   await expect(page.locator('.stage .ranges').getByRole('radio', { name: 'Last 7 days', exact: true })).toHaveAttribute('aria-checked', 'true');
@@ -700,7 +727,7 @@ test('switcher uses replaceState keeping range/group, legacy hash redirects, lan
   await page.locator('.lang-choices .look-choice', { hasText: '简体中文' }).click();
   await expect(page).toHaveURL(/device=linux-off/);
   await expect(page).toHaveURL(/l=zh/);
-  await expect(page.locator('.now-section h2')).toHaveText('此刻');
+  await expect(page.locator('.stats-title')).toHaveText('用量');
   await page.keyboard.press('Escape');
 
   // Admin remove on ONLINE device shows online warning & 仍然移除.
@@ -730,7 +757,7 @@ test('switcher uses replaceState keeping range/group, legacy hash redirects, lan
   await page.getByRole('menuitem', { name: '移除设备' }).click();
   await page.locator('.confirm-card .btn-danger').click();
   expect(h.deletes).toContain('linux-off');
-  await expect(page).toHaveURL(/view=live/);
+  await expect(page).toHaveURL(/#l=zh$/);
   await expect(page.locator('.hub-notice')).toContainText('已移除 LinuxOffline');
 });
 
@@ -874,6 +901,39 @@ test('authentication gate, hash token stripping, and Hub unreachable dimming (UX
   await expect(page.getByText('Just now')).toHaveCount(0);
 });
 
+
+/** The breakdown on a computer's screen, on the page's one pair of equal columns: the trend and the shares side by side
+ *  and as tall as each other, `用量明细` under them, then the cards two to a row, each row as tall as its tallest card,
+ *  every edge meeting the columns above (用户：东一块西一块的). Returns what is off, empty when all is in place. */
+async function gridOff(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const off: string[] = [];
+    const box = (el: Element | null) => el?.getBoundingClientRect() ?? null;
+    const trend = box(document.querySelector('.stats-a .trend'));
+    const shares = box(document.querySelector('.stats-a .shares'));
+    const head = box(document.querySelector('.stats-b .details-head'));
+    const cards = [...document.querySelectorAll('.stats-b .cards-grid > .card')].map((c) => c.getBoundingClientRect());
+    if (!trend) return ['no trend'];
+    const near = (a: number, b: number) => Math.abs(a - b) <= 1.5;
+    if (shares) {
+      if (!near(trend.top, shares.top) || !near(trend.bottom, shares.bottom)) off.push('trend and shares not one row');
+      if (shares.left <= trend.right) off.push('shares not beside the trend');
+    }
+    if (head && head.top < trend.bottom) off.push('用量明细 not under the charts');
+    const left = trend.left;
+    const right = shares ? shares.right : trend.right;
+    const mid = shares ? shares.left : null;
+    cards.forEach((c, i) => {
+      const col = i % 2;
+      if (col === 0 && !near(c.left, left)) off.push(`card ${i} left edge off`);
+      if (col === 1 && !near(c.right, right)) off.push(`card ${i} right edge off`);
+      if (col === 1 && mid !== null && !near(c.left, mid)) off.push(`card ${i} not on the right column`);
+      if (col === 1 && (!near(c.top, cards[i - 1].top) || !near(c.height, cards[i - 1].height))) off.push(`row ${i >> 1} uneven`);
+    });
+    return off;
+  });
+}
+
 for (const width of [320, 390, 768, 1240, 1440]) {
   test(`three-page layout stays unclipped and balanced at width ${width}`, async ({ page }) => {
     const h = await hub(page);
@@ -896,12 +956,7 @@ for (const width of [320, 390, 768, 1240, 1440]) {
       const homeOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       expect(homeOverflow, `home overflow ${width} ${langKey}`).toBeLessThanOrEqual(1);
       if (width >= 1000) {
-        // Fixed semantic bands: trend top aligns with first card top, charts stay in .stats-a, services sit full-width below.
-        await expect.poll(async () => page.evaluate(() => {
-          const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
-          const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
-          return Math.abs(trend.top - card.top);
-        })).toBeLessThanOrEqual(2);
+        await expect.poll(() => gridOff(page)).toEqual([]);
         await expect(page.locator('.stats-b .shares')).toHaveCount(0);
       }
 
@@ -916,21 +971,25 @@ for (const width of [320, 390, 768, 1240, 1440]) {
       expect(listBox.y).toBeGreaterThanOrEqual(plotBox.y + plotBox.height - 2);
       expect(evBox.y).toBeGreaterThanOrEqual(listBox.y + listBox.height - 2);
 
-      // Device page
+      // Device stats page (`#device=Desktop`): stats-only, NO live curve
       await page.goto(`/#l=${langKey}&device=Desktop`);
       await expect(page.locator('.device-header h1')).toContainText('Desktop');
-      await expect(page.locator('.now-section canvas')).toBeVisible();
+      await expect(page.locator('.now-section')).toHaveCount(0);
+      await expect(page.locator('.hub-totals')).toBeVisible();
       const devOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-      expect(devOverflow, `device overflow ${width} ${langKey}`).toBeLessThanOrEqual(1);
+      expect(devOverflow, `device stats overflow ${width} ${langKey}`).toBeLessThanOrEqual(1);
       if (width >= 1000) {
-        // Fixed semantic bands: trend top aligns with first card top, charts stay in .stats-a, services sit full-width below.
-        await expect.poll(async () => page.evaluate(() => {
-          const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
-          const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
-          return Math.abs(trend.top - card.top);
-        })).toBeLessThanOrEqual(2);
+        await expect.poll(() => gridOff(page)).toEqual([]);
         await expect(page.locator('.stats-b .shares')).toHaveCount(0);
       }
+
+      // Single-device live page (`#device=Desktop&from=live`): live curve + activity only, NO stats/plans
+      await page.goto(`/#l=${langKey}&device=Desktop&from=live`);
+      await expect(page.locator('.device-header h1')).toContainText('Desktop');
+      await expect(page.locator('.now-section canvas')).toBeVisible();
+      await expect(page.locator('.hub-totals')).toHaveCount(0);
+      const devLiveOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(devLiveOverflow, `device live overflow ${width} ${langKey}`).toBeLessThanOrEqual(1);
       // Only run all 3 themes on representative widths (390 & 1240) to keep CI fast while testing every width.
       if (width !== 390 && width !== 1240) break;
     }
@@ -1106,31 +1165,15 @@ test('HUB-TEST-1: fixed semantic bands stay consistent across 1, 3, 6, and 10 to
       await page.goto(hash);
       await page.reload();
       await expect(page.locator('.stats .card')).toHaveCount(count);
-      // Fixed band consistency: trend top aligns with first card top; share ring stays in .stats-a (hidden for 1 tool).
-      await expect.poll(async () => page.evaluate(() => {
-        const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
-        const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
-        return Math.abs(trend.top - card.top);
-      }), { message: `trend/card top alignment count=${count} ${hash}` }).toBeLessThanOrEqual(1);
+      // One grid (用户：东一块西一块的): the trend and the shares one row, the cards two to a row on the same columns, the
+      // share ring there even for 1 tool.
+      await expect.poll(() => gridOff(page), { message: `one grid count=${count} ${hash}` }).toEqual([]);
       await expect(page.locator('.stats-b .shares')).toHaveCount(0);
-      await expect(page.locator('.stats-a .shares')).toHaveCount(count >= 2 ? 1 : 0);
+      await expect(page.locator('.stats-a .shares')).toHaveCount(1);
+      await expect(page.locator('.stats-c')).toHaveCount(0);
       // Every tool card is expanded by default with no collapse chevron.
       await expect(page.locator('.stats .card.open')).toHaveCount(count);
       await expect(page.locator('.stats .card .chevron')).toHaveCount(0);
-      // No gap beside the charts: when the cards are taller than the charts, the right column ends where the charts do and
-      // the rest go on in two columns under both, neither column much shorter than the other.
-      const band = await page.evaluate(() => {
-        document.getAnimations().forEach((a) => { if (a.effect?.getTiming().iterations !== Infinity) a.finish(); });
-        const a = document.querySelector('.stats-a')!.getBoundingClientRect();
-        const b = document.querySelector('.stats-b')!.getBoundingClientRect();
-        const lanes = [...document.querySelectorAll('.stats-c .lane')].map((l) => l.getBoundingClientRect().height);
-        return { beside: document.querySelectorAll('.stats-b .card').length, under: document.querySelectorAll('.stats-c .card').length, bottoms: Math.abs(a.bottom - b.bottom), lanes };
-      });
-      if (band.under) {
-        expect(band.bottoms, `charts and cards end together count=${count} ${hash}`).toBeLessThanOrEqual(2);
-        expect(band.beside + band.under).toBe(count);
-        expect(Math.max(...band.lanes) - Math.min(...band.lanes), `columns under the charts end near each other count=${count} ${hash}`).toBeLessThanOrEqual(180);
-      }
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       expect(overflow, `fixed band overflow count=${count} ${hash}`).toBeLessThanOrEqual(1);
     }
@@ -1209,7 +1252,15 @@ test('HUB-ROW-1 & HUB-ROW-2: totals -> full-width table -> breakdown, first-scre
     await page.reload();
     const expectedShown = Math.min(count, 10);
     await expect(page.locator('.fleet-table a.device-row')).toHaveCount(expectedShown);
-    await expect(page.locator('.fleet-head-row')).toHaveAttribute('aria-hidden', 'true');
+    if (count === 1) {
+      // Single registered Hub device (`HUB-UX-02`): sleek bar without repeated period table header/columns.
+      await expect(page.locator('.fleet-head-row')).toHaveCount(0);
+      await expect(page.locator('.fleet-table a.device-row .col-cost')).toHaveCount(0);
+    } else {
+      await expect(page.locator('.fleet-head-row')).toHaveAttribute('aria-hidden', 'true');
+      await expect(page.locator('.fleet-group-row .grp-now')).toHaveText('此刻');
+      await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
+    }
 
     // HUB-ROW-2 order: .hub-totals -> .hub-fleet -> .stats.hub-breakdown, full width.
     const layoutInfo = await page.evaluate(() => {
@@ -1219,7 +1270,7 @@ test('HUB-ROW-1 & HUB-ROW-2: totals -> full-width table -> breakdown, first-scre
       const stats = document.querySelector('.stats.hub-breakdown')!.getBoundingClientRect();
       const table = document.querySelector('.fleet-table')!.getBoundingClientRect();
       const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
-      const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
+      const card = document.querySelector('.stats-a .shares')!.getBoundingClientRect();
       const rows = [...document.querySelectorAll('.fleet-table a.device-row')].map((r) => r.getBoundingClientRect());
       return {
         totalsBottom: totals.bottom,
@@ -1239,29 +1290,31 @@ test('HUB-ROW-1 & HUB-ROW-2: totals -> full-width table -> breakdown, first-scre
     expect(layoutInfo.fleetBottom, `count=${count} fleet above breakdown`).toBeLessThanOrEqual(layoutInfo.statsTop + 1);
     expect(Math.abs(layoutInfo.tableWidth - layoutInfo.statsWidth), `count=${count} full width`).toBeLessThanOrEqual(2);
     if (count === 4) {
-      // HUB-ROW-2 §5: on 1440x900 first screen, all 4 devices AND top of trend & tool card are visible.
+      // HUB-ROW-2 §5: on 1440x900 first screen, all 4 devices AND the top of the trend and the shares beside it are visible.
       expect(layoutInfo.lastRowBottom, '4 devices fit in first screen').toBeLessThan(900);
       expect(layoutInfo.trendTop, 'trend top peeks into first screen').toBeLessThan(900);
-      expect(layoutInfo.cardTop, 'card top peeks into first screen').toBeLessThan(900);
+      expect(layoutInfo.cardTop, 'shares top peeks into first screen').toBeLessThan(900);
     }
 
-    // Column left/right edge alignment between header and EVERY row <= 1px.
-    const maxEdgeDiff = await page.evaluate(() => {
-      const headCols = [...document.querySelectorAll<HTMLElement>('.fleet-head-row > span')].filter((el) => getComputedStyle(el).display !== 'none');
-      const rows = [...document.querySelectorAll<HTMLElement>('.fleet-table > a.device-row')];
-      let worst = 0;
-      for (const row of rows) {
-        const cols = [...row.children].filter((el) => getComputedStyle(el as HTMLElement).display !== 'none') as HTMLElement[];
-        if (cols.length !== headCols.length) return 999;
-        for (let i = 0; i < headCols.length; i++) {
-          const hr = headCols[i].getBoundingClientRect();
-          const rr = cols[i].getBoundingClientRect();
-          worst = Math.max(worst, Math.abs(hr.left - rr.left), Math.abs(hr.right - rr.right));
+    // Column left/right edge alignment between header and EVERY row <= 1px (for 2+ device table).
+    if (count >= 2) {
+      const maxEdgeDiff = await page.evaluate(() => {
+        const headCols = [...document.querySelectorAll<HTMLElement>('.fleet-head-row > span')].filter((el) => getComputedStyle(el).display !== 'none');
+        const rows = [...document.querySelectorAll<HTMLElement>('.fleet-table > a.device-row')];
+        let worst = 0;
+        for (const row of rows) {
+          const cols = [...row.children].filter((el) => getComputedStyle(el as HTMLElement).display !== 'none') as HTMLElement[];
+          if (cols.length !== headCols.length) return 999;
+          for (let i = 0; i < headCols.length; i++) {
+            const hr = headCols[i].getBoundingClientRect();
+            const rr = cols[i].getBoundingClientRect();
+            worst = Math.max(worst, Math.abs(hr.left - rr.left), Math.abs(hr.right - rr.right));
+          }
         }
-      }
-      return worst;
-    });
-    expect(maxEdgeDiff, `column alignment error for ${count} devices`).toBeLessThanOrEqual(1);
+        return worst;
+      });
+      expect(maxEdgeDiff, `column alignment error for ${count} devices`).toBeLessThanOrEqual(1);
+    }
 
     // 24 devices: collapsed to 10 with hidden working count -> expand shows all 24 -> reload persists expanded -> collapse back!
     if (count === 24) {
@@ -1562,11 +1615,13 @@ test('HUB-ROW-1 & HUB-ROW-2: all device row states, range-synced figures, exclud
 
   // HUB-ROW-2: Switching range to `近 7 天` updates cost column header + device figures from deviceList,
   // while keeping status pill, `此刻` rate, and `今天每小时` unchanged!
-  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天');
+  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('费用');
   await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
   await page.locator('.hub-totals .ranges').getByRole('radio', { name: '近 7 天', exact: true }).click();
   await expect(page.locator('.hub-totals .ranges').getByRole('radio', { name: '近 7 天', exact: true })).toHaveAttribute('aria-checked', 'true');
-  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('近 7 天');
+  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('近 7 天用量');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('费用');
   await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
   await expect(workRow.locator('.col-cost')).toHaveText('$99.99');
   await expect(workRow.locator('.col-tokens')).toHaveText('10.00M');
@@ -1576,7 +1631,8 @@ test('HUB-ROW-1 & HUB-ROW-2: all device row states, range-synced figures, exclud
 
   // Switch back to `今天` -> restores today header & figures.
   await page.locator('.hub-totals .ranges').getByRole('radio', { name: '今天', exact: true }).click();
-  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天');
+  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('费用');
   await expect(workRow.locator('.col-cost')).toHaveText('$4.56');
   await expect(workRow.locator('.col-tokens')).toHaveText('321.0K');
   await expect(workRow.locator('.col-req')).toHaveText('28');
@@ -1709,9 +1765,9 @@ test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tab
       const figs = document.querySelector('.hub-totals .figures')!.getBoundingClientRect();
       const statsA = document.querySelector('.stats-a')!.getBoundingClientRect();
       const statsB = document.querySelector('.stats-b')!.getBoundingClientRect();
-      const tabs = document.querySelector('.hub-tabs-row .pills')!.getBoundingClientRect();
+      const tabs = document.querySelector('.stats-b .details-head .pills')!.getBoundingClientRect();
       const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
-      const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
+      const detailsHead = document.querySelector('.stats-b .details-head')!.getBoundingClientRect();
       const stacked = document.querySelector('.hub-totals')!.classList.contains('stacked');
       return {
         stacked,
@@ -1722,29 +1778,18 @@ test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tab
         totalWidth: document.querySelector('.hub-totals')!.getBoundingClientRect().width,
         tabsRightDiff: Math.abs(tabs.right - statsB.right),
         tabsAboveRightCol: tabs.left >= statsB.left - 1,
-        trendCardTopDiff: Math.abs(trend.top - card.top),
+        trendHeadTopDiff: Math.abs(trend.top - detailsHead.top),
         rightColMatch: Math.abs(figs.right - statsB.right),
         leftColMatch: Math.abs(amount.left - statsA.left),
       };
     });
-    if (width >= 1240) {
-      expect(m.stacked, `w=${width} side-by-side`).toBe(false);
-      expect(m.bottomDiff, `w=${width} KPI bottom aligns with amount bottom <= 1px`).toBeLessThanOrEqual(1);
-      expect(m.rightColMatch, `w=${width} KPI aligns with right column`).toBeLessThanOrEqual(2);
-    } else {
-      // 1000px: right col = (920 - 28) / 2.6 = 343.1 < 350 -> stacked below amount full width!
-      expect(m.stacked, `w=${width} stacks KPIs`).toBe(true);
-      expect(m.figsTop, `w=${width} KPIs below amount`).toBeGreaterThanOrEqual(m.amountBottom - 1);
-      expect(Math.abs(m.figsWidth - m.totalWidth), `w=${width} KPIs full width`).toBeLessThanOrEqual(2);
-    }
-    expect(m.tabsRightDiff, `w=${width} tabs right-aligned with right column`).toBeLessThanOrEqual(2);
+    // The page's two columns are equal now: even at 1000 the right one holds the three figures beside the amount.
+    expect(m.stacked, `w=${width} side-by-side`).toBe(false);
+    expect(m.bottomDiff, `w=${width} KPI bottom aligns with amount bottom <= 1px`).toBeLessThanOrEqual(1);
+    expect(m.rightColMatch, `w=${width} KPI aligns with right column`).toBeLessThanOrEqual(2);
+    expect(m.tabsRightDiff, `w=${width} tabs right-aligned with right column`).toBeLessThanOrEqual(4);
     expect(m.tabsAboveRightCol, `w=${width} tabs sit over right column`).toBe(true);
-    // Wait for `.card.enter` 0.5s rise animation to settle before measuring `getBoundingClientRect().top`.
-    await expect.poll(async () => page.evaluate(() => {
-      const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
-      const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
-      return Math.abs(trend.top - card.top);
-    }), { message: `w=${width} trend top aligns with card top <= 1px` }).toBeLessThanOrEqual(1);
+    await expect.poll(() => gridOff(page), { message: `w=${width} one grid` }).toEqual([]);
     const clippedTotals = await cutWords(page, '.hub-totals');
     expect(clippedTotals, `w=${width} no clipped words in totals`).toEqual([]);
   }
@@ -1753,7 +1798,8 @@ test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tab
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/#l=zh');
   await expect(page.locator('.hub-totals .amount .number')).toHaveAttribute('data-value', '$4.00');
-  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天');
+  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('费用');
   await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost')).toHaveText('$2.50');
   await expect(page.locator('a.device-row[href="#device=dev-b"] .col-cost')).toHaveText('$1.50');
   await expect(page.locator('a.device-row[href="#device=dev-c"] .col-cost')).toHaveText('—');
@@ -1764,7 +1810,7 @@ test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tab
     (window as unknown as { __desyncFrames: string[] }).__desyncFrames = [];
     const check = () => {
       const topRange = document.querySelector('.hub-totals .hero-label .range')?.textContent?.trim();
-      const headRange = document.querySelector('.fleet-head-row .col-cost')?.textContent?.trim();
+      const headRange = document.querySelector('.fleet-group-row .grp-range')?.textContent?.trim().replace(/用量$/, '');
       const topAmount = document.querySelector<HTMLElement>('.hub-totals .amount .number')?.dataset.value?.trim();
       const devACost = document.querySelector('a.device-row[href="#device=dev-a"] .col-cost')?.textContent?.trim();
       if (topRange && headRange && topRange !== headRange) {
@@ -1795,14 +1841,16 @@ test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tab
   await expect.poll(() => intercepted7d).toBe(true);
   // While loading: BOTH totals and device rows dim with `.reading` and BOTH still show `今天`!
   await expect(page.locator('.hub-totals .hero-words.reading')).toBeVisible();
-  await expect(page.locator('.fleet-head-row .col-cost.reading')).toBeVisible();
+  await expect(page.locator('.fleet-group-row .grp-range.reading')).toBeVisible();
   await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost.reading')).toBeVisible();
   await expect(page.locator('.hub-totals .hero-label .range')).toHaveText('今天');
-  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天');
+  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('费用');
   await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost')).toHaveText('$2.50');
 
   release7d();
-  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('近 7 天');
+  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('近 7 天用量');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('费用');
   await expect(page.locator('.hub-totals .amount .number')).toHaveAttribute('data-value', '$40.00');
   await expect(page.locator('.hub-totals .figures .figure-value .number').first()).toHaveAttribute('data-value', '3.00M');
   await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost')).toHaveText('$25.00');
@@ -1818,7 +1866,8 @@ test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tab
 
   // Switch back to `今天` and verify atomic switch back.
   await page.locator('.hub-totals .ranges').getByRole('radio', { name: '今天', exact: true }).click();
-  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天');
+  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('费用');
   await expect(page.locator('.hub-totals .amount .number')).toHaveAttribute('data-value', '$4.00');
   await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost')).toHaveText('$2.50');
 
@@ -1862,18 +1911,15 @@ test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tab
 
   for (const width of [1440, 1240, 1000]) {
     await page.setViewportSize({ width, height: 900 });
+    await expect(page.locator('.hub-totals .ranges')).toBeVisible();
+    await expect(page.locator('.hub-totals .tabs')).toHaveCount(0);
     await expect.poll(async () => page.evaluate(() => {
-      const r = document.querySelector('.hub-totals .ranges')!.getBoundingClientRect();
-      const t = document.querySelector('.hub-totals .tabs')!.getBoundingClientRect();
-      return Math.abs((r.top + r.bottom) / 2 - (t.top + t.bottom) / 2);
-    }), { message: `device page ranges/tabs row alignment w=${width}` }).toBeLessThanOrEqual(1);
-    if (width < 1240) await expect(page.locator('.hub-totals')).toHaveClass(/\bstacked\b/);
-    else await expect(page.locator('.hub-totals')).not.toHaveClass(/\bstacked\b/);
-    await expect.poll(async () => page.evaluate(() => {
-      const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
-      const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
-      return Math.abs(trend.top - card.top);
-    }), { message: `device page trend/card top w=${width}` }).toBeLessThanOrEqual(1);
+      const title = document.querySelector('.stats-b .details-head .details-title')!.getBoundingClientRect();
+      const t = document.querySelector('.stats-b .details-head .tabs')!.getBoundingClientRect();
+      return Math.abs((title.top + title.bottom) / 2 - (t.top + t.bottom) / 2);
+    }), { message: `device page details-head title/tabs alignment w=${width}` }).toBeLessThanOrEqual(2);
+    await expect(page.locator('.hub-totals')).not.toHaveClass(/\bstacked\b/);
+    await expect.poll(() => gridOff(page), { message: `device page one grid w=${width}` }).toEqual([]);
   }
 });
 
@@ -2194,33 +2240,30 @@ test('HUB-DISP-1, HUB-DISP-2, HUB-DISP-4, HUB-DISP-6: asOf locale/1h rule, Live 
   await expect(swiftRow.locator('.status-detail')).toHaveText('Claude · Gemini · 2 sessions');
   await expect(swiftRow.locator('.status-reason')).toContainText('SwiftBar');
 
-  // HUB-DISP-4 on Desktop Device page: HubDeviceHeader & HubDeviceNow side-by-side matching .stats columns, top & bottom aligned!
+  // Single-device live page (`#device=swift-mac&from=live`): compact full-width HubDeviceHeader stacked above full-width HubDeviceNow, NO stats/plans!
   await swiftRow.click();
   await expect(page.locator('.hub-device-pair .device-header')).toBeVisible();
   await expect(page.locator('.hub-device-pair .now-section')).toBeVisible();
+  await expect(page.locator('.hub-totals')).toHaveCount(0);
+  await expect(page.locator('.stats')).toHaveCount(0);
   const pairMetrics = await page.evaluate(() => {
     const headEl = document.querySelector('.hub-device-pair .device-header')!;
     const head = headEl.getBoundingClientRect();
-    const headCard = document.querySelector('.hub-device-pair .device-card')!.getBoundingClientRect();
     const nowSecEl = document.querySelector('.hub-device-pair .now-section')!.getBoundingClientRect();
-    const nowCard = document.querySelector('.hub-device-pair .now-card')!.getBoundingClientRect();
-    const statsA = document.querySelector('.stats-a')!.getBoundingClientRect();
-    const statsB = document.querySelector('.stats-b')!.getBoundingClientRect();
+    const pair = document.querySelector('.hub-device-pair')!.getBoundingClientRect();
     const headCs = getComputedStyle(headEl);
     return {
-      sideBySide: nowSecEl.left > head.right,
-      leftAlignDiff: Math.abs(head.left - statsA.left),
-      rightAlignDiff: Math.abs(nowSecEl.right - statsB.right),
-      cardTopDiff: Math.abs(headCard.top - nowCard.top),
-      bottomDiff: Math.abs(head.bottom - nowSecEl.bottom),
+      stackedFullWidth: nowSecEl.top >= head.bottom - 1,
+      leftAlignDiff: Math.abs(nowSecEl.left - pair.left),
+      rightAlignDiff: Math.abs(nowSecEl.right - pair.right),
+      headFullWidthDiff: Math.abs(head.width - pair.width),
       wrapperBackdrop: headCs.backdropFilter || headCs.webkitBackdropFilter || 'none',
     };
   });
-  expect(pairMetrics.sideBySide).toBe(true);
+  expect(pairMetrics.stackedFullWidth).toBe(true);
   expect(pairMetrics.leftAlignDiff).toBeLessThanOrEqual(2);
   expect(pairMetrics.rightAlignDiff).toBeLessThanOrEqual(2);
-  expect(pairMetrics.cardTopDiff).toBeLessThanOrEqual(1);
-  expect(pairMetrics.bottomDiff).toBeLessThanOrEqual(2);
+  expect(pairMetrics.headFullWidthDiff).toBeLessThanOrEqual(2);
   expect(pairMetrics.wrapperBackdrop).toBe('none');
 });
 
@@ -2306,7 +2349,8 @@ test('GITHUB-1: wide top-bar icon, narrow Display menu row, login page link, sec
   expect(popup.url()).toBe('https://github.com/timecatbit/starmeter');
   await popup.close();
 
-  // Dark / Light / Sketch icon color matches adjacent share button, and sketch never applies wobble filter to GitHubMark.
+  // Dark / Light / Sketch icon color matches adjacent share button (on Device Stats page), and sketch never applies wobble filter to GitHubMark.
+  await page.goto('/#l=zh&device=Desktop');
   for (const theme of ['dark', 'light', 'sketch'] as const) {
     await page.evaluate((t) => localStorage.setItem('starmeter.stage.theme', t), theme);
     await page.reload();
@@ -2545,4 +2589,1957 @@ test('Hub services show rich gauges & per-key summaries inline, open read-only d
   await expect(sheet).toContainText('Linux Box');
   await page.locator('.sheet-backdrop').click({ position: { x: 10, y: 10 } });
   await expect(sheet).toHaveCount(0);
+});
+
+test('multi-account subscriptions show inline summary + per-account drawer sections and merged API keys show reporters', async ({ page }) => {
+  await hub(page, {
+    entriesOverride: (now) => [
+      {
+        label: 'Claude 订阅',
+        module: 'claude-subscription',
+        category: 'subscription',
+        value: '本周已用 86%',
+        usageLevel: 'warning',
+        share: 0.86,
+        shareLevel: 'warning',
+        asOf: now - 20,
+        reportedBy: ['Charles MBA', 'Linux Box'],
+        accounts: [
+          {
+            fingerprint: 'acct:111111111111',
+            label: '个人',
+            value: '本周已用 86%',
+            percent: 86,
+            usageLevel: 'warning',
+            asOf: now - 20,
+            reportedBy: ['Charles MBA'],
+            gauges: [
+              { label: '5 小时', used: 40, level: 'normal', place: 0 },
+              { label: '本周', used: 86, level: 'warning', place: 1 },
+            ],
+            children: [
+              { label: '本周', value: '已用 86%', detail: '重置于 周五 20:00 · 比匀速多用 12%', children: [] },
+            ],
+          },
+          {
+            fingerprint: 'acct:222222222222',
+            label: '公司',
+            value: '本周已用 24%',
+            percent: 24,
+            usageLevel: 'normal',
+            stale: true,
+            switched: false,
+            asOf: now - 600,
+            reportedBy: ['Linux Box'],
+            gauges: [
+              { label: '5 小时', used: 10, level: 'normal', place: 0 },
+              { label: '本周', used: 24, level: 'normal', place: 1 },
+            ],
+            children: [
+              { label: '本周', value: '已用 24%', detail: '重置于 周日 08:00 · 与匀速持平', children: [] },
+            ],
+          },
+          {
+            fingerprint: 'acct:333333333333',
+            label: '旧号',
+            value: '本周已用 55%',
+            percent: 55,
+            usageLevel: 'normal',
+            stale: false,
+            switched: true,
+            asOf: now - 3600,
+            reportedBy: ['Charles MBA'],
+            gauges: [{ label: '本周', used: 55, level: 'normal', place: 0 }],
+            children: [],
+          },
+        ],
+        children: [],
+      },
+      {
+        label: 'DeepSeek API',
+        module: 'deepseek',
+        category: 'api',
+        value: '余额 ¥355.00 (3)',
+        usageLevel: 'normal',
+        asOf: now - 15,
+        reportedBy: ['Charles MBA', 'Linux Box'],
+        children: [
+          { label: '个人', value: '余额 ¥100.00', reportedBy: ['Charles MBA'], children: [] },
+          { label: '共用', value: '余额 ¥55.00', reportedBy: ['Charles MBA', 'Linux Box'], children: [] },
+          { label: '公司', value: '余额 ¥200.00', reportedBy: ['Linux Box'], children: [] },
+        ],
+      },
+    ],
+  });
+
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto('/#l=zh');
+  await expect(page.locator('.services-band .plan')).toHaveCount(1);
+  const subCard = page.locator('.services-band .plan').first();
+  await expect(subCard.locator('.acct-count')).toContainText('3 个账号');
+  await expect(subCard.locator('.acct-item')).toHaveCount(2);
+  await expect(subCard).toContainText('个人');
+  await expect(subCard).toContainText('公司');
+  // R14-10: 公司 has stale=true, switched=false -> must NOT render 已切换 tag on the home card!
+  await expect(subCard.locator('.acct-tag')).toHaveCount(0);
+  await expect(subCard.locator('.acct-more')).toContainText('还有 1 个账号');
+
+  await subCard.click();
+  const sheet = page.locator('.sheet[role="dialog"]');
+  await expect(sheet).toBeVisible();
+  await expect(sheet.locator('.account-card')).toHaveCount(3);
+  await expect(sheet).toContainText('比匀速多用 12%');
+  await expect(sheet).toContainText('与匀速持平');
+  // R14-10: ONLY the genuinely switched account (旧号) renders the 已切换 badge in the detail drawer.
+  await expect(sheet.locator('.account-card .account-tag')).toHaveCount(1);
+  await expect(sheet.locator('.account-card').nth(2)).toContainText('已切换');
+  await expect(sheet.locator('.account-card').nth(1)).not.toContainText('已切换');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+
+  await page.locator('.services-band .tile').first().click();
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toContainText('上报设备 · Charles MBA、Linux Box');
+  await page.keyboard.press('Escape');
+});
+
+test('auto-detects system/browser language and falls back to English for unsupported locales (Desktop & Hub)', async ({ browser }) => {
+  const cases: Array<[string, string]> = [
+    ['ja-JP', 'en'],
+    ['fr-FR', 'en'],
+    ['en-US', 'en'],
+    ['zh-TW', 'zh-Hant'],
+    ['zh-HK', 'zh-Hant'],
+    ['zh-CN', 'zh-Hans'],
+  ];
+  for (const [locale, expectedHtmlLang] of cases) {
+    // 1. Desktop panel / default web view without saved language
+    const desktopCtx = await browser.newContext({ locale });
+    const desktopPage = await desktopCtx.newPage();
+    await desktopPage.goto('/');
+    await expect(desktopPage.locator('html')).toHaveAttribute('lang', expectedHtmlLang);
+    await desktopCtx.close();
+
+    // 2. Hub web page without `#l=` or saved language
+    const hubCtx = await browser.newContext({ locale });
+    const hubPage = await hubCtx.newPage();
+    await hub(hubPage);
+    await hubPage.goto('/');
+    await expect(hubPage.locator('html')).toHaveAttribute('lang', expectedHtmlLang);
+    await hubCtx.close();
+  }
+});
+
+test('R14-15: cutWords ignores left-column-only sticky elements for right-column text while still catching full-width sticky occlusion', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 600 });
+  // Case 1: Left-column-only sticky chart beside right-column text -> 0 false positives.
+  await page.setContent(`
+    <style>
+      body { margin: 0; }
+      .stage { height: 500px; overflow-y: auto; display: grid; grid-template-columns: 500px 500px; gap: 20px; }
+      .left-sticky { position: sticky; top: 0; height: 420px; background: #1e293b; color: #fff; }
+      .right-col { display: flex; flex-direction: column; gap: 16px; }
+      .card { height: 80px; background: #f1f5f9; color: #0f172a; padding: 12px; }
+    </style>
+    <div class="stage">
+      <div><div class="left-sticky">Sticky Chart</div></div>
+      <div class="right-col">
+        <div class="card">Right Item 1</div>
+        <div class="card">Right Item 2</div>
+        <div class="card">Right Item 3</div>
+        <div class="card">Right Item 4</div>
+        <div class="card">Right Item 5</div>
+        <div class="card">Right Item 6</div>
+        <div class="card">Right Item 7</div>
+      </div>
+    </div>
+  `);
+  expect(await cutWords(page, '.stage')).toEqual([]);
+
+  // Case 2: Full-width sticky bar taller than the viewport -> genuinely occludes scrolling content underneath.
+  await page.setContent(`
+    <style>
+      body { margin: 0; }
+      .stage { height: 400px; overflow-y: auto; }
+      .full-sticky { position: sticky; top: 0; height: 390px; width: 100%; background: #1e293b; color: #fff; z-index: 2; }
+      .body { padding: 12px; height: 900px; }
+    </style>
+    <div class="stage">
+      <div class="full-sticky">Tall Full Sticky Bar</div>
+      <div class="body"><p>Occluded Paragraph</p></div>
+    </div>
+  `);
+  const issues = await cutWords(page, '.stage');
+  expect(issues.some((line) => line.includes('Occluded Paragraph'))).toBe(true);
+});
+
+test('HUB-UX-01 & HUB-UX-02: 0/1/3(1-online)/12 devices, single-device deduplication & Live legend, narrow 320px English & long names', async ({ page }) => {
+  const scenario = {
+    mode: 'zero' as 'zero' | 'one' | 'three-one-online' | 'twelve',
+    sendSample: false,
+    sampleRate: 0,
+  };
+  const longName = 'Production-Ultra-Long-Workstation-Cluster-Node-Alpha-2026';
+  const baseProvider = demo.dashboards.today.providers[0];
+
+  const h = await hub(page, {
+    devices: (now, todayDay) => {
+      if (scenario.mode === 'zero') return [];
+      if (scenario.mode === 'one') {
+        return [{
+          id: 'solo-mac',
+          name: longName,
+          os: 'macos',
+          arch: 'aarch64',
+          version: '6.0.47',
+          online: true,
+          lastSeen: now,
+          lastUsage: now - 15,
+          state: 'working',
+          runningSessions: 2,
+          activeTools: ['claude'],
+          outputRate: 36.4,
+          next: 10,
+          live: 'on',
+          today: { day: todayDay, tokens: 180_000, outputTokens: 3200, requests: 18, costUsd: 2.34 },
+        }];
+      }
+      if (scenario.mode === 'three-one-online') {
+        return [
+          {
+            id: 'dev-online',
+            name: longName,
+            os: 'macos',
+            arch: 'aarch64',
+            version: '6.0.47',
+            online: true,
+            lastSeen: now,
+            lastUsage: now - 10,
+            state: 'working',
+            runningSessions: 1,
+            activeTools: ['claude'],
+            outputRate: 24.5,
+            next: 10,
+            live: 'on',
+            today: { day: todayDay, tokens: 120_000, outputTokens: 2000, requests: 12, costUsd: 1.50 },
+          },
+          {
+            id: 'dev-zero',
+            name: 'Idle Zero Box',
+            os: 'linux',
+            arch: 'x86_64',
+            version: '6.0.47',
+            online: false,
+            lastSeen: now - 300,
+            lastUsage: now - 60,
+            state: 'idle',
+            runningSessions: 0,
+            activeTools: [],
+            outputRate: 0,
+            next: 10,
+            live: 'off',
+            today: { day: todayDay, tokens: 0, outputTokens: 0, requests: 0, costUsd: 0 },
+          },
+          {
+            id: 'dev-never',
+            name: 'Fresh Unsynced',
+            os: 'linux',
+            arch: 'x86_64',
+            version: '6.0.47',
+            online: false,
+            lastSeen: now - 1200,
+            lastUsage: 0,
+            state: 'idle',
+            runningSessions: 0,
+            activeTools: [],
+            outputRate: 0,
+            next: 10,
+            live: 'off',
+          },
+        ];
+      }
+      return Array.from({ length: 12 }, (_, i) => ({
+        id: `node-${i + 1}`,
+        name: i === 0 ? longName : `Cluster Node ${i + 1}`,
+        os: 'linux',
+        arch: 'x86_64',
+        version: '6.0.47',
+        online: i < 4,
+        lastSeen: i < 4 ? now : now - 3600,
+        lastUsage: now - 30,
+        state: i === 0 ? 'working' : 'idle',
+        runningSessions: i === 0 ? 1 : 0,
+        activeTools: i === 0 ? ['claude'] : [],
+        outputRate: i === 0 ? 18.2 : 0,
+        next: 10,
+        live: 'on',
+        today: { day: todayDay, tokens: 10_000 * (i + 1), outputTokens: 500, requests: i + 1, costUsd: 0.5 * (i + 1) },
+      }));
+    },
+    dashboardOverride: () => {
+      if (scenario.mode === 'zero') {
+        return { providers: [], deviceList: [] };
+      }
+      if (scenario.mode === 'one') {
+        return {
+          providers: [{ ...baseProvider, tokens: 180_000, requests: 18, cost: 2.34, available: true, summaryIncluded: true }],
+          deviceList: [{ id: 'solo-mac', name: longName, online: true, fresh: true, tokens: 180_000, requests: 18, costUsd: 2.34, todayHours: [] }],
+        };
+      }
+      if (scenario.mode === 'three-one-online') {
+        return {
+          providers: [{ ...baseProvider, tokens: 120_000, requests: 12, cost: 1.50, available: true, summaryIncluded: true }],
+          deviceList: [
+            { id: 'dev-online', name: longName, online: true, fresh: true, tokens: 120_000, requests: 12, costUsd: 1.50, todayHours: [] },
+            { id: 'dev-zero', name: 'Idle Zero Box', online: false, fresh: true, tokens: 0, requests: 0, costUsd: 0, todayHours: [] },
+            { id: 'dev-never', name: 'Fresh Unsynced', online: false, fresh: false, tokens: 0, requests: 0, costUsd: null, todayHours: [] },
+          ],
+        };
+      }
+      return {
+        providers: [{ ...baseProvider, tokens: 780_000, requests: 78, cost: 39.0, available: true, summaryIncluded: true }],
+        deviceList: Array.from({ length: 12 }, (_, i) => ({
+          id: `node-${i + 1}`,
+          name: i === 0 ? longName : `Cluster Node ${i + 1}`,
+          online: i < 4,
+          fresh: true,
+          tokens: 10_000 * (i + 1),
+          requests: i + 1,
+          costUsd: 0.5 * (i + 1),
+          todayHours: [],
+        })),
+      };
+    },
+  });
+  h.live = true;
+  h.working = true;
+
+  // 1. 0 devices: Overview shows empty state without figures/quotas; Live shows `暂无设备上报` without chart.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh');
+  await expect(page.locator('.hub-nav button').first()).toHaveText('总览');
+  await expect(page.locator('.hub-totals')).toHaveCount(0);
+  await expect(page.locator('.services-band')).toHaveCount(0);
+  await expect(page.locator('.fleet .fleet-empty')).toBeVisible();
+  await page.locator('.hub-nav button').nth(1).click();
+  await expect(page.locator('.empty-card')).toContainText('暂无设备上报');
+  await expect(page.locator('section.plot canvas')).toHaveCount(0);
+
+  // 2. 1 device: Overview omits repeated cost/tokens/requests on device row (desktop + mobile);
+  //    Live legend shows single curve labeled with device name (not `总量` + device).
+  scenario.mode = 'one';
+  await page.goto('/#l=zh');
+  await page.reload();
+  await expect(page.locator('.hub-totals')).toBeVisible();
+  await expect(page.locator('.fleet-head-row')).toHaveCount(0);
+  const soloRow = page.locator('.fleet-table.single-table a.device-row');
+  await expect(soloRow).toHaveCount(1);
+  await expect(soloRow.locator('.col-cost')).toHaveCount(0);
+  await expect(soloRow.locator('.col-tokens')).toHaveCount(0);
+  await expect(soloRow).toContainText('36.4 Token/s');
+
+  // Live page with 1 device: legend has 1 entry with device name, no `总量` duplicate.
+  await page.locator('.hub-nav button').nth(1).click();
+  await expect(page.locator('.plot .legend li')).toHaveCount(1);
+  await expect(page.locator('.plot .legend li').first()).toContainText(longName);
+  await expect(page.locator('.plot .legend')).not.toContainText('总量');
+
+  // Mobile 320px in English with long device name: zero overflow, single-device card omits period cost/tokens.
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto('/#l=en');
+  await page.reload();
+  await expect(page.locator('.hub-nav button').first()).toHaveText('Overview');
+  await expect(page.locator('.details-title')).toHaveText('Usage breakdown');
+  await expect(page.locator('.latest-title')).toHaveText('Latest status');
+  await expect(page.locator('.fleet-cards a.device-row .mob-cost')).toHaveCount(0);
+  const soloOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(soloOverflow).toBeLessThanOrEqual(1);
+
+  // 3. 3 devices (only 1 online): still uses multi-device table (`此刻` / `今天用量`), true zero (`$0.00`/`0`) vs never-uploaded (`—`).
+  scenario.mode = 'three-one-online';
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh');
+  await page.reload();
+  await expect(page.locator('.fleet-group-row .grp-now')).toHaveText('此刻');
+  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
+  await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
+  const zeroRow = page.locator('a.device-row[href="#device=dev-zero"]');
+  const neverRow = page.locator('a.device-row[href="#device=dev-never"]');
+  await expect(zeroRow.locator('.col-cost')).toHaveText('$0.00');
+  await expect(zeroRow.locator('.col-tokens')).toHaveText('0');
+  await expect(neverRow.locator('.col-cost')).toHaveText('—');
+  await expect(neverRow.locator('.col-tokens')).toHaveText('—');
+
+  // Mobile 320px English with 3 devices + long name: zero overflow, status/speed/amount/chevron all remain visible inside viewport.
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto('/#l=en');
+  await page.reload();
+  await expect(page.locator('.fleet-cards a.device-row')).toHaveCount(3);
+  const multi320 = await page.evaluate(() => {
+    const row = document.querySelector<HTMLElement>('.fleet-cards a.device-row')!;
+    const rect = row.getBoundingClientRect();
+    const go = row.querySelector<HTMLElement>('.go')!.getBoundingClientRect();
+    const pill = row.querySelector<HTMLElement>('.status-pill')!.getBoundingClientRect();
+    const cost = row.querySelector<HTMLElement>('.mob-cost')!.getBoundingClientRect();
+    return {
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      goInside: go.right <= rect.right + 1 && go.width > 0,
+      pillInside: pill.right <= rect.right + 1 && pill.width > 0,
+      costInside: cost.right <= rect.right + 1 && cost.width > 0,
+    };
+  });
+  expect(multi320.overflow).toBeLessThanOrEqual(1);
+  expect(multi320.goInside).toBe(true);
+  expect(multi320.pillInside).toBe(true);
+  expect(multi320.costInside).toBe(true);
+
+  // 4. 12 devices (> fold limit): folds cleanly and expands in place.
+  scenario.mode = 'twelve';
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh');
+  await page.reload();
+  await expect(page.locator('.fleet-table a.device-row')).toHaveCount(10);
+  await page.locator('.fleet-more').click();
+  await expect(page.locator('.fleet-table a.device-row')).toHaveCount(12);
+});
+
+test('HUB-UX-01, HUB-UX-03, HUB-UX-04: range/grouping scope, Device Detail order + collapsible activity, context restore, and confirmed vs stale exhausted quota alert', async ({ page }) => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const baseProvider = demo.dashboards.today.providers[0];
+  const alertState = { staleMode: false };
+
+  const h = await hub(page, {
+    devices: (now, todayDay) => [
+      {
+        id: 'mac-main',
+        name: 'Studio Mac',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.47',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 15,
+        state: 'working',
+        runningSessions: 2,
+        activeTools: ['claude'],
+        outputRate: 51.3,
+        next: 10,
+        live: 'on',
+        today: { day: todayDay, tokens: 240_000, outputTokens: 5000, requests: 24, costUsd: 3.20 },
+      },
+      {
+        id: 'linux-box',
+        name: 'Linux Runner',
+        os: 'linux',
+        arch: 'x86_64',
+        version: '6.0.47',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 30,
+        state: 'idle',
+        runningSessions: 0,
+        activeTools: [],
+        outputRate: 0,
+        next: 10,
+        live: 'on',
+        today: { day: todayDay, tokens: 60_000, outputTokens: 1000, requests: 6, costUsd: 0.80 },
+      },
+    ],
+    dashboardOverride: (params) => {
+      const r = params.get('range') ?? 'today';
+      const g = params.get('group') ?? 'tool';
+      const label = r === '7d' ? '近 7 天' : r === 'yesterday' ? '昨天' : '今天';
+      const mult = r === '7d' ? 7 : r === 'yesterday' ? 2 : 1;
+      return {
+        rangeKey: r,
+        rangeLabel: label,
+        grouping: g,
+        groupings: [
+          { key: 'tool', label: '工具' },
+          { key: 'model', label: '模型' },
+        ],
+        providers: [
+          {
+            ...baseProvider,
+            id: 'claude',
+            name: 'Claude',
+            tokens: 300_000 * mult,
+            requests: 30 * mult,
+            cost: 4.0 * mult,
+            available: true,
+            summaryIncluded: true,
+          },
+        ],
+        cards: g === 'model'
+          ? [{ ...baseProvider, id: 'claude-opus-4-6', name: 'claude-opus-4-6', tokens: 300_000 * mult, requests: 30 * mult, cost: 4.0 * mult, available: true, summaryIncluded: true }]
+          : undefined,
+        deviceList: [
+          { id: 'mac-main', name: 'Studio Mac', online: true, fresh: true, tokens: 240_000 * mult, requests: 24 * mult, costUsd: 3.20 * mult, todayHours: [0, 1000, 2000] },
+          { id: 'linux-box', name: 'Linux Runner', online: true, fresh: true, tokens: 60_000 * mult, requests: 6 * mult, costUsd: 0.80 * mult, todayHours: [0, 500, 0] },
+        ],
+      };
+    },
+    entriesOverride: () => [
+      {
+        module: 'claude-subscription',
+        category: 'subscription',
+        label: 'Claude 订阅',
+        value: '本周已用 100%',
+        usageLevel: 'critical',
+        share: 1,
+        asOf: alertState.staleMode ? nowSec - 7200 : nowSec - 60,
+        gauges: [
+          { label: '5 小时', used: 42, level: 'normal', place: 0 },
+          { label: '本周', used: 100, level: 'critical', place: 1 },
+        ],
+        children: [
+          { label: '本周', value: '已用 100%', detail: '重置于 周一 08:00', children: [] },
+        ],
+      },
+      {
+        module: 'chatgpt',
+        category: 'subscription',
+        label: 'ChatGPT',
+        value: '本周已用 68%',
+        usageLevel: 'normal',
+        share: 0.68,
+        asOf: alertState.staleMode ? nowSec - 7200 : nowSec - 45,
+        gauges: [
+          { label: '5 小时', used: 100, level: 'critical', place: 0 },
+          { label: '本周', used: 68, level: 'normal', place: 1 },
+        ],
+        children: [
+          { label: '5 小时', value: '已用 100%', detail: '重置于 16:00', children: [] },
+        ],
+      },
+    ],
+    events: (now) => [
+      { seq: 1, t: now - 300, device: 'mac-main', name: 'Studio Mac', kind: 'online', tools: [] },
+      { seq: 2, t: now - 240, device: 'mac-main', name: 'Studio Mac', kind: 'working', tools: ['claude'] },
+      { seq: 3, t: now - 180, device: 'mac-main', name: 'Studio Mac', kind: 'idle', tools: [] },
+      { seq: 4, t: now - 60, device: 'mac-main', name: 'Studio Mac', kind: 'working', tools: ['claude', 'codex'] },
+    ],
+  });
+  h.live = true;
+  h.working = true;
+
+  // 1. Overview (Desktop 1440x900): confirmed exhausted alerts right below totals, clickable into detail drawer!
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh');
+  const alertBar = page.locator('.exhausted-bar');
+  await expect(alertBar).toBeVisible();
+  await expect(alertBar).toContainText('Claude 本周额度已用完');
+  await expect(alertBar).toContainText('ChatGPT 5 小时 额度已用完');
+  const alertPos = await page.evaluate(() => {
+    const totals = document.querySelector('.hub-totals')!.getBoundingClientRect();
+    const bar = document.querySelector('.exhausted-bar')!.getBoundingClientRect();
+    const fleet = document.querySelector('.hub-fleet')!.getBoundingClientRect();
+    return { belowTotals: bar.top >= totals.bottom - 1, aboveFleet: bar.bottom <= fleet.top + 1 };
+  });
+  expect(alertPos.belowTotals).toBe(true);
+  expect(alertPos.aboveFleet).toBe(true);
+
+  // Clicking alert opens Claude subscription detail drawer directly.
+  await alertBar.getByRole('button', { name: /Claude 本周额度已用完/ }).click();
+  await expect(page.locator('.sheet[role="dialog"]')).toBeVisible();
+  await expect(page.locator('.sheet[role="dialog"]')).toContainText('Claude');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.sheet[role="dialog"]')).toHaveCount(0);
+
+  // 2. Range switching (`今天` -> `近 7 天` -> `昨天`) + grouping (`工具` -> `模型`) with 1 tool:
+  //    Share ring (`工具占比`) stays visible; `用量明细` + `工具 / 模型` stay together; `最新状态` keeps `本周已用`.
+  await expect(page.locator('.stats-a .shares')).toHaveCount(1);
+  await expect(page.locator('.stats-b .details-head .details-title')).toHaveText('用量明细');
+  await page.locator('.hub-totals .ranges').getByRole('radio', { name: '近 7 天', exact: true }).click();
+  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('近 7 天用量');
+  await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
+  await page.locator('.hub-totals .ranges').getByRole('radio', { name: '昨天', exact: true }).click();
+  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('昨天用量');
+  await expect(page.locator('.services-band .latest-title')).toHaveText('最新状态');
+  await expect(page.locator('.services-band .plan').first()).toContainText('本周已用');
+
+  // Switch back to `近 7 天` and switch grouping to `模型`: left ring stays `工具占比`, right list shows model card.
+  await page.locator('.hub-totals .ranges').getByRole('radio', { name: '近 7 天', exact: true }).click();
+  await page.locator('.stats-b .details-head .pills').getByRole('radio', { name: '模型', exact: true }).click();
+  await expect(page.locator('.stats-a .shares')).toContainText('工具占比');
+  await expect(page.locator('.stats-b .card')).toContainText('claude-opus-4-6');
+
+  // 3. Enter Device Stats from Overview -> stats-only (NO live curve, NO activity); verify order: header -> totals -> stats -> services!
+  await page.locator('a.device-row[href="#device=mac-main"]').click();
+  await expect(page.locator('.device-header .back-btn')).toContainText('总览');
+  await expect(page.locator('.now-section')).toHaveCount(0);
+  await expect(page.locator('.hub-device-activity')).toHaveCount(0);
+  for (const vp of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(vp);
+    const statsOrder = await page.evaluate(() => {
+      const y = (sel: string) => document.querySelector(sel)!.getBoundingClientRect().top;
+      return {
+        header: y('.device-header'),
+        totals: y('.hub-totals'),
+        stats: y('.stats'),
+        services: y('.services-band'),
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+    expect(statsOrder.header, `vp=${vp.width} header < totals`).toBeLessThan(statsOrder.totals);
+    expect(statsOrder.totals, `vp=${vp.width} totals < stats`).toBeLessThan(statsOrder.stats);
+    expect(statsOrder.stats, `vp=${vp.width} stats < services`).toBeLessThan(statsOrder.services);
+    expect(statsOrder.overflow, `vp=${vp.width} no overflow`).toBeLessThanOrEqual(1);
+  }
+
+  // Return via `‹ 总览` preserves `近 7 天` and `模型`!
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('.device-header .back-btn').click();
+  await expect(page.locator('.hub-totals .ranges').getByRole('radio', { name: '近 7 天', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('.stats-b .details-head .pills').getByRole('radio', { name: '模型', exact: true })).toHaveAttribute('aria-checked', 'true');
+
+  // Enter Single-Device Live from `实时` -> live-only (header -> now -> collapsible 2-item activity, NO stats/services), returning goes back to Live!
+  await page.locator('.hub-nav button').nth(1).click();
+  await expect(page).toHaveURL(/view=live/);
+  await page.locator('.details .live-table a.device-row[href="#device=mac-main&from=live"]').click();
+  await expect(page.locator('.device-header .back-btn')).toContainText('实时');
+  await expect(page.locator('.hub-totals')).toHaveCount(0);
+  await expect(page.locator('.stats')).toHaveCount(0);
+  await expect(page.locator('.services-band')).toHaveCount(0);
+  for (const vp of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(vp);
+    await expect(page.locator('.device-events-list .device-event')).toHaveCount(2);
+    const toggleBtn = page.locator('.device-events .events-toggle');
+    await expect(toggleBtn).toHaveText('查看全部动态');
+    await toggleBtn.click();
+    await expect(page.locator('.device-events-list .device-event')).toHaveCount(4);
+    await expect(toggleBtn).toHaveText('收起');
+    await toggleBtn.click();
+    await expect(page.locator('.device-events-list .device-event')).toHaveCount(2);
+
+    const liveOrder = await page.evaluate(() => {
+      const y = (sel: string) => document.querySelector(sel)!.getBoundingClientRect().top;
+      return {
+        header: y('.device-header'),
+        now: y('.now-section'),
+        activity: y('.hub-device-activity'),
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+    expect(liveOrder.header, `live vp=${vp.width} header < now`).toBeLessThan(liveOrder.now);
+    expect(liveOrder.now, `live vp=${vp.width} now < activity`).toBeLessThan(liveOrder.activity);
+    expect(liveOrder.overflow, `live vp=${vp.width} no overflow`).toBeLessThanOrEqual(1);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('.device-header .back-btn').click();
+  await expect(page).toHaveURL(/view=live/);
+
+  // 4. Stale / old-cache readings (`asOf` > 10 min ago): exhausted alert stays completely quiet!
+  alertState.staleMode = true;
+  await page.goto('/#l=zh');
+  await page.reload();
+  await expect(page.locator('.services-band .plan').first()).toContainText('截至');
+  await expect(page.locator('.exhausted-bar')).toHaveCount(0);
+});
+
+test('HUB-UX-R1 & HUB-UX-R2: Device Detail filter does not overwrite Overview on back/popstate, and Fleet Live checks rate readiness per device', async ({ page }) => {
+  const baseProvider = demo.dashboards.today.providers[0];
+  let liveTick = 0;
+
+  const h = await hub(page, {
+    devices: (now, todayDay) => [
+      {
+        id: 'dev-a',
+        name: 'Mac Alpha',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.47',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 10,
+        state: 'working',
+        runningSessions: 1,
+        activeTools: ['claude'],
+        outputRate: 40,
+        next: 10,
+        live: 'on',
+        today: { day: todayDay, tokens: 100_000, outputTokens: 2000, requests: 10, costUsd: 10 },
+      },
+      {
+        id: 'dev-b',
+        name: 'Mac Beta',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.47',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 10,
+        state: 'working',
+        runningSessions: 1,
+        activeTools: ['codex'],
+        outputRate: 30,
+        next: 10,
+        live: 'on',
+        today: { day: todayDay, tokens: 80_000, outputTokens: 1500, requests: 8, costUsd: 8 },
+      },
+      {
+        id: 'dev-c',
+        name: 'Linux Gamma',
+        os: 'linux',
+        arch: 'x86_64',
+        version: '6.0.47',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 10,
+        state: 'working',
+        runningSessions: 1,
+        activeTools: ['gemini'],
+        outputRate: 0,
+        next: 10,
+        live: 'on',
+        today: { day: todayDay, tokens: 50_000, outputTokens: 500, requests: 5, costUsd: 5 },
+      },
+    ],
+    dashboardOverride: (params) => {
+      const r = params.get('range') ?? 'today';
+      const g = params.get('group') ?? 'tool';
+      const dev = params.get('device');
+      const costAll = r === 'all' ? 210 : r === 'yesterday' ? 18 : 23;
+      const costA = r === 'all' ? 70 : r === 'yesterday' ? 6 : 10;
+      const cost = dev === 'dev-a' ? costA : costAll;
+      return {
+        rangeKey: r,
+        rangeLabel: r === 'all' ? '全部' : r === 'yesterday' ? '昨天' : '今天',
+        grouping: g,
+        groupings: [
+          { key: 'tool', label: '工具' },
+          { key: 'model', label: '模型' },
+        ],
+        providers: [{ ...baseProvider, tokens: cost * 10_000, requests: cost, cost, available: true, summaryIncluded: true }],
+        cards: g === 'model'
+          ? [{ ...baseProvider, id: 'claude-opus-4-6', name: 'claude-opus-4-6', tokens: cost * 10_000, requests: cost, cost, available: true, summaryIncluded: true }]
+          : undefined,
+        deviceList: [
+          { id: 'dev-a', name: 'Mac Alpha', online: true, fresh: true, tokens: costA * 10_000, requests: costA, costUsd: costA, todayHours: [] },
+          { id: 'dev-b', name: 'Mac Beta', online: true, fresh: true, tokens: 80_000, requests: 8, costUsd: 8, todayHours: [] },
+          { id: 'dev-c', name: 'Linux Gamma', online: true, fresh: true, tokens: 50_000, requests: 5, costUsd: 5, todayHours: [] },
+        ],
+      };
+    },
+    points: (now) => {
+      liveTick++;
+      // A has 2+ cumulative output samples (positive rate);
+      // B only gets a rate-only heartbeat (no cumulative output/outputs -> MUST stay `—`, never `0`);
+      // C gets 2 identical cumulative output samples (genuinely measured 0 -> MUST show `0 Token/s`).
+      const pts: { t: number; sampleAt?: number; device: string; rate: number; tools: Record<string, number>; output?: number }[] = [
+        { t: now - 4, sampleAt: now - 4, device: 'dev-a', rate: 40, tools: { claude: 40 }, output: 1000 },
+        { t: now - 2, sampleAt: now - 2, device: 'dev-a', rate: 50, tools: { claude: 50 }, output: 1100 + liveTick * 20 },
+        { t: now - 2, sampleAt: now - 2, device: 'dev-b', rate: 30, tools: { codex: 30 } },
+        { t: now - 4, sampleAt: now - 4, device: 'dev-c', rate: 0, tools: {}, output: 500 },
+        { t: now - 2, sampleAt: now - 2, device: 'dev-c', rate: 0, tools: {}, output: 500 },
+      ];
+      return pts;
+    },
+  });
+  h.live = true;
+  h.working = true;
+
+  // 1. HUB-UX-R1 on Desktop (1440) and Mobile (390):
+  for (const vp of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(vp);
+    await page.goto('/#l=zh');
+    await page.locator('.hub-totals .ranges').getByRole('radio', { name: '全部', exact: true }).click();
+    await page.locator('.stats-b .details-head .pills').getByRole('radio', { name: '模型', exact: true }).click();
+    await expect(page.locator('.hub-totals .amount')).toContainText('$210.00');
+
+    // Enter Device A -> inherits `全部 / 模型` ($70).
+    await page.locator('a.device-row[href="#device=dev-a"]').click();
+    await expect(page.locator('.device-header h1')).toContainText('Mac Alpha');
+    await expect(page.locator('.hub-totals .ranges').getByRole('radio', { name: '全部', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.locator('.stats-b .details-head .pills').getByRole('radio', { name: '模型', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.locator('.hub-totals .amount')).toContainText('$70.00');
+
+    // Change Device A to `昨天 / 工具` ($6).
+    await page.locator('.hub-totals .ranges').getByRole('radio', { name: '昨天', exact: true }).click();
+    await page.locator('.stats-b .details-head .pills').getByRole('radio', { name: '工具', exact: true }).click();
+    await expect(page.locator('.hub-totals .amount')).toContainText('$6.00');
+
+    // Return via in-app `< 总览` -> Overview MUST still be `全部 / 模型` ($210)!
+    await page.locator('.device-header .back-btn').click();
+    await expect(page.locator('.hub-totals .ranges').getByRole('radio', { name: '全部', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.locator('.stats-b .details-head .pills').getByRole('radio', { name: '模型', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.locator('.hub-totals .amount')).toContainText('$210.00');
+
+    // Browser Forward back to Device A -> restores Device A's `昨天 / 工具` ($6); Browser Back -> restores Overview `全部 / 模型` ($210)!
+    await page.goForward();
+    await expect(page.locator('.device-header h1')).toContainText('Mac Alpha');
+    await expect(page.locator('.hub-totals .ranges').getByRole('radio', { name: '昨天', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.locator('.hub-totals .amount')).toContainText('$6.00');
+    await page.goBack();
+    await expect(page.locator('.hub-totals .ranges').getByRole('radio', { name: '全部', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.locator('.stats-b .details-head .pills').getByRole('radio', { name: '模型', exact: true })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.locator('.hub-totals .amount')).toContainText('$210.00');
+  }
+
+  // 2. HUB-UX-R2 on Fleet Live: A has measured positive rate, B (rate-only / no cumulative sample) shows `—`, C (2 equal samples) shows `0 Token/s`!
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.locator('.hub-nav button').nth(1).click();
+  await expect(page.locator('.details .live-table a.device-row')).toHaveCount(3);
+  const rowA = page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"] .col-live-rate');
+  const rowB = page.locator('.details .live-table a.device-row[href="#device=dev-b&from=live"] .col-live-rate');
+  const rowC = page.locator('.details .live-table a.device-row[href="#device=dev-c&from=live"] .col-live-rate');
+  await expect(rowA).toContainText('Token/s');
+  await expect(rowA).not.toContainText('—');
+  await expect(rowB).toHaveText('—');
+  await expect(rowC).toContainText('0 Token/s');
+});
+
+test('HUB-UX-R3, HUB-UX-R4, HUB-UX-R5: exact 100% exhaustion threshold, offline reporter silence, and mobile collapsible multi-alert bar', async ({ page }) => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const baseProvider = demo.dashboards.today.providers[0];
+  const cfg = {
+    mode: 'threshold' as 'threshold' | 'sole-offline' | 'mixed-reporters' | 'four-alerts' | 'one-long',
+  };
+
+  await hub(page, {
+    devices: (now, todayDay) => {
+      if (cfg.mode === 'sole-offline') {
+        return [{
+          id: 'solo-off',
+          name: 'Offline Mac',
+          os: 'macos',
+          arch: 'aarch64',
+          version: '6.0.47',
+          online: false,
+          lastSeen: now - 30,
+          lastUsage: now - 30,
+          state: 'idle',
+          runningSessions: 0,
+          activeTools: [],
+          outputRate: 0,
+          next: 10,
+          live: 'off',
+          today: { day: todayDay, tokens: 10_000, outputTokens: 500, requests: 5, costUsd: 1 },
+        }];
+      }
+      return [
+        {
+          id: 'dev-off',
+          name: 'Offline Mac',
+          os: 'macos',
+          arch: 'aarch64',
+          version: '6.0.47',
+          online: false,
+          lastSeen: now - 30,
+          lastUsage: now - 30,
+          state: 'idle',
+          runningSessions: 0,
+          activeTools: [],
+          outputRate: 0,
+          next: 10,
+          live: 'off',
+          today: { day: todayDay, tokens: 10_000, outputTokens: 500, requests: 5, costUsd: 1 },
+        },
+        {
+          id: 'dev-on',
+          name: 'Online Studio',
+          os: 'macos',
+          arch: 'aarch64',
+          version: '6.0.47',
+          online: true,
+          lastSeen: now,
+          lastUsage: now - 15,
+          state: 'working',
+          runningSessions: 1,
+          activeTools: ['claude'],
+          outputRate: 25,
+          next: 10,
+          live: 'on',
+          today: { day: todayDay, tokens: 20_000, outputTokens: 800, requests: 8, costUsd: 2 },
+        },
+      ];
+    },
+    dashboardOverride: () => ({
+      providers: [{ ...baseProvider, tokens: 30_000, requests: 13, cost: 3, available: true, summaryIncluded: true }],
+    }),
+    entriesOverride: () => {
+      if (cfg.mode === 'threshold') {
+        return [
+          // Single-account gauge at 99.6% -> MUST NOT alert!
+          {
+            module: 'claude-subscription',
+            category: 'subscription',
+            label: 'Claude 订阅',
+            value: '本周已用 100%',
+            usageLevel: 'critical',
+            share: 0.996,
+            asOf: nowSec - 30,
+            reportedBy: ['Online Studio'],
+            gauges: [{ label: '本周', used: 99.6, level: 'critical', place: 1 }],
+            children: [],
+          },
+          // Multi-account: 99.5% & 99.9% MUST NOT alert; 100% MUST alert!
+          {
+            module: 'chatgpt',
+            category: 'subscription',
+            label: 'ChatGPT',
+            value: '2 个账号',
+            usageLevel: 'critical',
+            asOf: nowSec - 30,
+            reportedBy: ['Online Studio'],
+            accounts: [
+              { fingerprint: 'a1', label: 'A995', value: '本周已用 99.5%', percent: 99.5, usageLevel: 'critical', asOf: nowSec - 30, reportedBy: ['Online Studio'] },
+              { fingerprint: 'a2', label: 'A999', value: '本周已用 99.9%', percent: 99.9, usageLevel: 'critical', asOf: nowSec - 30, reportedBy: ['Online Studio'], gauges: [{ label: '本周', used: 99.9, level: 'critical', place: 1 }] },
+              { fingerprint: 'a3', label: 'Full', value: '本周已用 100%', percent: 100, usageLevel: 'critical', asOf: nowSec - 30, reportedBy: ['Online Studio'], gauges: [{ label: '本周', used: 100, level: 'critical', place: 1 }] },
+            ],
+            children: [],
+          },
+          // Summary-only (no gauges) at 99.9% -> MUST NOT alert!
+          {
+            module: 'cursor-subscription',
+            category: 'subscription',
+            label: 'Grok Build 订阅',
+            value: '已用 99.9%',
+            usageLevel: 'critical',
+            share: 0.999,
+            asOf: nowSec - 30,
+            reportedBy: ['Online Studio'],
+            children: [],
+          },
+          // Summary-only (no gauges) at 100% -> MUST alert!
+          {
+            module: 'gemini-subscription',
+            category: 'subscription',
+            label: 'Gemini 订阅',
+            value: '本周已用 100%',
+            usageLevel: 'critical',
+            share: 1,
+            asOf: nowSec - 30,
+            reportedBy: ['Online Studio'],
+            children: [],
+          },
+        ];
+      }
+      if (cfg.mode === 'sole-offline') {
+        return [{
+          module: 'claude-subscription',
+          category: 'subscription',
+          label: 'Claude 订阅',
+          value: '本周已用 100%',
+          usageLevel: 'critical',
+          share: 1,
+          asOf: nowSec - 30,
+          reportedBy: ['Offline Mac'],
+          gauges: [{ label: '本周', used: 100, level: 'critical', place: 1 }],
+          children: [],
+        }];
+      }
+      if (cfg.mode === 'mixed-reporters') {
+        return [
+          // Only reported by offline device -> MUST be silent!
+          {
+            module: 'claude-subscription',
+            category: 'subscription',
+            label: 'Claude 订阅',
+            value: '本周已用 100%',
+            usageLevel: 'critical',
+            share: 1,
+            asOf: nowSec - 30,
+            reportedBy: ['Offline Mac'],
+            gauges: [{ label: '本周', used: 100, level: 'critical', place: 1 }],
+            children: [],
+          },
+          // Confirmed by both offline and online device -> MUST alert!
+          {
+            module: 'gemini-subscription',
+            category: 'subscription',
+            label: 'Gemini 订阅',
+            value: '本周已用 100%',
+            usageLevel: 'critical',
+            share: 1,
+            asOf: nowSec - 30,
+            reportedBy: ['Offline Mac', 'Online Studio'],
+            gauges: [{ label: '本周', used: 100, level: 'critical', place: 1 }],
+            children: [],
+          },
+          // Multi-account: offline account silent, online account alerts!
+          {
+            module: 'chatgpt',
+            category: 'subscription',
+            label: 'ChatGPT',
+            value: '2 个账号',
+            usageLevel: 'critical',
+            asOf: nowSec - 30,
+            accounts: [
+              { fingerprint: 'off', label: 'OffAcct', value: '本周已用 100%', percent: 100, usageLevel: 'critical', asOf: nowSec - 30, reportedBy: ['Offline Mac'] },
+              { fingerprint: 'on', label: 'OnAcct', value: '本周已用 100%', percent: 100, usageLevel: 'critical', asOf: nowSec - 30, reportedBy: ['Online Studio'] },
+            ],
+            children: [],
+          },
+        ];
+      }
+      if (cfg.mode === 'one-long') {
+        return [{
+          module: 'claude-subscription',
+          category: 'subscription',
+          label: 'Ultra-Long-Enterprise-Workspace-Claude-Subscription',
+          value: '本周已用 100%',
+          usageLevel: 'critical',
+          share: 1,
+          asOf: nowSec - 30,
+          reportedBy: ['Online Studio'],
+          gauges: [{ label: '本周', used: 100, level: 'critical', place: 1 }],
+          children: [],
+        }];
+      }
+      // four-alerts: 4 confirmed 100% subscriptions including a long service name
+      return [
+        { module: 'claude-subscription', category: 'subscription', label: 'Claude 订阅', value: '本周已用 100%', usageLevel: 'critical', share: 1, asOf: nowSec - 30, reportedBy: ['Online Studio'], gauges: [{ label: '本周', used: 100, level: 'critical', place: 1 }], children: [] },
+        { module: 'chatgpt', category: 'subscription', label: 'ChatGPT', value: '本周已用 60%', usageLevel: 'normal', share: 0.6, asOf: nowSec - 30, reportedBy: ['Online Studio'], gauges: [{ label: '5 小时', used: 100, level: 'critical', place: 0 }, { label: '本周', used: 60, level: 'normal', place: 1 }], children: [] },
+        { module: 'gemini-subscription', category: 'subscription', label: 'Gemini 订阅', value: '本周已用 100%', usageLevel: 'critical', share: 1, asOf: nowSec - 30, reportedBy: ['Online Studio'], gauges: [{ label: '本周', used: 100, level: 'critical', place: 1 }], children: [] },
+        { module: 'cursor-subscription', category: 'subscription', label: 'Ultra-Long-Cursor-Enterprise-Team 订阅', value: '已用 100%', usageLevel: 'critical', share: 1, asOf: nowSec - 30, reportedBy: ['Online Studio'], children: [] },
+      ];
+    },
+  });
+
+  // 1. HUB-UX-R3: 99.5/99.6/99.9 do NOT trigger alert; only exact 100% triggers.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh');
+  const bar = page.locator('.exhausted-bar');
+  await expect(bar).toBeVisible();
+  await expect(bar).not.toContainText('Claude');
+  await expect(bar).not.toContainText('A995');
+  await expect(bar).not.toContainText('A999');
+  await expect(bar).not.toContainText('Cursor');
+  await expect(bar).toContainText('ChatGPT (Full) 本周额度已用完');
+  await expect(bar).toContainText('Gemini 本周额度已用完');
+
+  // 2. HUB-UX-R4 (sole offline device): bottom card stays visible, homepage alert is silent!
+  cfg.mode = 'sole-offline';
+  await page.reload();
+  await expect(page.locator('.services-band .plan').first()).toContainText('Claude');
+  await expect(page.locator('.exhausted-bar')).toHaveCount(0);
+
+  // 3. HUB-UX-R4 (mixed online + offline reporters, including per-account check):
+  cfg.mode = 'mixed-reporters';
+  await page.reload();
+  await expect(bar).toBeVisible();
+  await expect(bar).not.toContainText('Claude');
+  await expect(bar).not.toContainText('OffAcct');
+  await expect(bar).toContainText('Gemini 本周额度已用完');
+  await expect(bar).toContainText('ChatGPT (OnAcct) 本周额度已用完');
+
+  // 4. HUB-UX-R5 (4 alerts on 390px and 320px): 1 compact line `4 项订阅额度已用完` -> click expands 4 rows -> each opens detail drawer!
+  cfg.mode = 'four-alerts';
+  for (const vp of [{ width: 390, height: 844 }, { width: 320, height: 700 }]) {
+    await page.setViewportSize(vp);
+    await page.reload();
+    const summaryBtn = page.locator('.exhausted-bar .exhausted-summary');
+    await expect(summaryBtn).toHaveText('4 项订阅额度已用完');
+    const collapsedBox = (await page.locator('.exhausted-bar').boundingBox())!;
+    expect(collapsedBox.height, `collapsed 4-alert height at ${vp.width}`).toBeLessThanOrEqual(44);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+
+    await summaryBtn.click();
+    const rows = page.locator('.exhausted-bar .exhausted-row');
+    await expect(rows).toHaveCount(4);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+
+    // Clicking the 4th (long name) row opens its detail drawer directly!
+    await rows.nth(3).click();
+    await expect(page.locator('.sheet[role="dialog"]')).toBeVisible();
+    await expect(page.locator('.sheet[role="dialog"]')).toContainText('Ultra-Long-Cursor-Enterprise-Team');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.sheet[role="dialog"]')).toHaveCount(0);
+  }
+
+  // 5. HUB-UX-R5 (1 long alert on 320px & 390px): single line directly opens detail drawer with zero overflow!
+  cfg.mode = 'one-long';
+  for (const vp of [{ width: 390, height: 844 }, { width: 320, height: 700 }]) {
+    await page.setViewportSize(vp);
+    await page.reload();
+    const singleBtn = page.locator('.exhausted-bar .exhausted-single');
+    await expect(singleBtn).toBeVisible();
+    const box = (await page.locator('.exhausted-bar').boundingBox())!;
+    expect(box.height, `single long alert height at ${vp.width}`).toBeLessThanOrEqual(44);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    await singleBtn.click();
+    await expect(page.locator('.sheet[role="dialog"]')).toBeVisible();
+    await page.keyboard.press('Escape');
+  }
+});
+
+test('HUB-UX-R1..R5 follow-up: live offline transition, unified baseline/reconnect readiness, reload-on-detail back restore, and target account scroll', async ({ page, browser }) => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const baseProvider = demo.dashboards.today.providers[0];
+  const state = {
+    aOnline: true,
+    bOnline: true,
+    liveMode: 'single-one' as 'single-one' | 'single-two-equal' | 'single-two-inc' | 'two-online' | 'two-b-offline' | 'two-b-reconnected',
+    eightAccounts: false,
+  };
+  let seqTick = 0;
+
+  const h = await hub(page, {
+    devices: (now, todayDay) => {
+      if (state.liveMode.startsWith('single-')) {
+        return [{
+          id: 'dev-a',
+          name: 'Mac Alpha',
+          os: 'macos',
+          arch: 'aarch64',
+          version: '6.0.47',
+          online: state.aOnline,
+          lastSeen: state.aOnline ? now : now - 30,
+          lastUsage: now - 10,
+          state: 'working',
+          runningSessions: 1,
+          activeTools: ['claude'],
+          outputRate: 20,
+          next: 2,
+          live: 'on',
+          today: { day: todayDay, tokens: 100_000, outputTokens: 2000, requests: 10, costUsd: 10 },
+        }];
+      }
+      return [
+        {
+          id: 'dev-a',
+          name: 'Mac Alpha',
+          os: 'macos',
+          arch: 'aarch64',
+          version: '6.0.47',
+          online: state.aOnline,
+          lastSeen: state.aOnline ? now : now - 30,
+          lastUsage: now - 10,
+          state: 'working',
+          runningSessions: 1,
+          activeTools: ['claude'],
+          outputRate: 25,
+          next: 2,
+          live: 'on',
+          today: { day: todayDay, tokens: 100_000, outputTokens: 2000, requests: 10, costUsd: 10 },
+        },
+        {
+          id: 'dev-b',
+          name: 'Linux Beta',
+          os: 'linux',
+          arch: 'x86_64',
+          version: '6.0.47',
+          online: state.bOnline,
+          lastSeen: state.bOnline ? now : now - 30,
+          lastUsage: now - 10,
+          state: 'working',
+          runningSessions: 1,
+          activeTools: ['gemini'],
+          outputRate: 15,
+          next: 2,
+          live: 'on',
+          today: { day: todayDay, tokens: 100_000, outputTokens: 2000, requests: 10, costUsd: 10 },
+        },
+      ];
+    },
+    dashboardOverride: (params) => {
+      const r = params.get('range') ?? 'today';
+      const g = params.get('group') ?? 'tool';
+      const dev = params.get('device');
+      const cost = dev === 'dev-a' ? (r === 'all' ? 70 : r === 'yesterday' ? 6 : 10) : (r === 'all' ? 210 : r === 'yesterday' ? 18 : 20);
+      return {
+        rangeKey: r,
+        rangeLabel: r === 'all' ? '全部' : r === 'yesterday' ? '昨天' : '今天',
+        grouping: g,
+        groupings: [{ key: 'tool', label: '工具' }, { key: 'model', label: '模型' }],
+        providers: [{ ...baseProvider, tokens: cost * 10_000, requests: cost, cost, available: true, summaryIncluded: true }],
+        cards: g === 'model'
+          ? [{ ...baseProvider, id: 'claude-opus-4-6', name: 'claude-opus-4-6', tokens: cost * 10_000, requests: cost, cost, available: true, summaryIncluded: true }]
+          : undefined,
+        // Intentionally keep cached snapshot deviceList marking BOTH online even when status later flips A offline!
+        deviceList: [
+          { id: 'dev-a', name: 'Mac Alpha', online: true, fresh: true, tokens: 100_000, requests: 10, costUsd: 10, todayHours: [] },
+          { id: 'dev-b', name: 'Linux Beta', online: true, fresh: true, tokens: 100_000, requests: 10, costUsd: 10, todayHours: [] },
+        ],
+      };
+    },
+    entriesOverride: () => {
+      if (state.eightAccounts) {
+        return [{
+          module: 'claude-subscription',
+          category: 'subscription',
+          label: 'Claude 订阅',
+          value: '8 个账号',
+          usageLevel: 'critical',
+          asOf: nowSec - 20,
+          reportedBy: ['Mac Alpha'],
+          accounts: Array.from({ length: 8 }, (_, i) => ({
+            fingerprint: `acct-${i + 1}`,
+            label: `Account ${i + 1}`,
+            value: '本周已用 100%',
+            percent: 100,
+            usageLevel: 'critical' as const,
+            asOf: nowSec - 20,
+            reportedBy: ['Mac Alpha'],
+            gauges: [
+              { label: '5 小时', used: 50, level: 'normal' as const, place: 0 },
+              { label: '本周', used: 100, level: 'critical' as const, place: 1 },
+            ],
+            children: [
+              { label: '本周', value: '已用 100%', detail: '重置于 周一 08:00', children: [] },
+            ],
+          })),
+          children: [],
+        }];
+      }
+      return [
+        {
+          module: 'claude-subscription',
+          category: 'subscription',
+          label: 'Claude 订阅',
+          value: '本周已用 100%',
+          usageLevel: 'critical',
+          share: 1,
+          asOf: nowSec - 20,
+          reportedBy: ['Mac Alpha'],
+          gauges: [{ label: '本周', used: 100, level: 'critical', place: 1 }],
+          children: [],
+        },
+        {
+          module: 'gemini-subscription',
+          category: 'subscription',
+          label: 'Gemini 订阅',
+          value: '本周已用 100%',
+          usageLevel: 'critical',
+          share: 1,
+          asOf: nowSec - 20,
+          reportedBy: ['Linux Beta'],
+          gauges: [{ label: '本周', used: 100, level: 'critical', place: 1 }],
+          children: [],
+        },
+      ];
+    },
+    points: (now) => {
+      seqTick++;
+      if (state.liveMode === 'single-one') {
+        // Only 1 cumulative baseline sample -> headline, row, and device detail must ALL show `—`!
+        return seqTick === 1 ? [{ t: now - 1, sampleAt: now - 1, device: 'dev-a', rate: 0, tools: {}, output: 1000 }] : [];
+      }
+      if (state.liveMode === 'single-two-equal') {
+        return [
+          { t: now - 4, sampleAt: now - 4, device: 'dev-a', rate: 0, tools: {}, output: 1000 },
+          { t: now - 2, sampleAt: now - 2, device: 'dev-a', rate: 0, tools: {}, output: 1000 },
+        ];
+      }
+      if (state.liveMode === 'single-two-inc') {
+        return [
+          { t: now - 4, sampleAt: now - 4, device: 'dev-a', rate: 0, tools: {}, output: 1000 },
+          { t: now - 2, sampleAt: now - 2, device: 'dev-a', rate: 50, tools: { claude: 50 }, output: 1200 },
+        ];
+      }
+      if (state.liveMode === 'two-online') {
+        return [
+          { t: now - 4, sampleAt: now - 4, device: 'dev-a', rate: 20, tools: { claude: 20 }, output: 1000 },
+          { t: now - 2, sampleAt: now - 2, device: 'dev-a', rate: 30, tools: { claude: 30 }, output: 1060 + seqTick * 10 },
+          { t: now - 4, sampleAt: now - 4, device: 'dev-b', rate: 15, tools: { gemini: 15 }, output: 500 },
+          { t: now - 2, sampleAt: now - 2, device: 'dev-b', rate: 25, tools: { gemini: 25 }, output: 550 + seqTick * 10 },
+        ];
+      }
+      if (state.liveMode === 'two-b-offline') {
+        return [
+          { t: now - 2, sampleAt: now - 2, device: 'dev-a', rate: 30, tools: { claude: 30 }, output: 1120 + seqTick * 10 },
+        ];
+      }
+      // two-b-reconnected: B comes back online with same ID and sends ONLY a rate-only heartbeat (no cumulative output) while A keeps reporting!
+      return [
+        { t: now - 2, sampleAt: now - 2, device: 'dev-a', rate: 30, tools: { claude: 30 }, output: 1200 + seqTick * 10 },
+        { t: now - 1, sampleAt: now - 1, device: 'dev-b', rate: 18, tools: { gemini: 18 } },
+      ];
+    },
+  });
+  h.live = true;
+  h.working = true;
+
+  // 1. P2 · R4 live online -> offline -> online transition WITHOUT snapshot version change!
+  state.liveMode = 'two-online';
+  await page.clock.install();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh');
+  await expect(page.locator('.exhausted-bar')).toContainText('Claude 本周额度已用完');
+  await expect(page.locator('.exhausted-bar')).toContainText('Gemini 本周额度已用完');
+  const snapCountBeforeOffline = h.snapshots.length;
+
+  // Flip A offline; advance 5s for next status heartbeat (same usageVersion -> NO snapshot refetch!).
+  state.aOnline = false;
+  await page.clock.runFor(5200);
+  await expect(page.locator('a.device-row[href="#device=dev-a"] .status-pill')).toHaveText('离线');
+  await expect(page.locator('.exhausted-bar')).not.toContainText('Claude');
+  await expect(page.locator('.exhausted-bar')).toContainText('Gemini 本周额度已用完');
+  await expect(page.locator('.services-band .plan', { hasText: 'Claude' })).toBeVisible();
+  expect(h.snapshots.length).toBe(snapCountBeforeOffline);
+
+  // Flip A back online -> Claude alert returns immediately!
+  state.aOnline = true;
+  await page.clock.runFor(5200);
+  await expect(page.locator('.exhausted-bar')).toContainText('Claude 本周额度已用完');
+
+  // 2. P3 · R1 reload on Device Detail -> Browser Back restores Overview's `全部 / 模型` ($210), while a new tab uses default `今天 / 工具`!
+  await page.locator('.hub-totals .ranges').getByRole('radio', { name: '全部', exact: true }).click();
+  await page.locator('.stats-b .details-head .pills').getByRole('radio', { name: '模型', exact: true }).click();
+  await expect(page.locator('.hub-totals .amount')).toContainText('$210.00');
+  await page.locator('a.device-row[href="#device=dev-a"]').click();
+  await expect(page.locator('.hub-totals .amount')).toContainText('$70.00');
+  await page.locator('.hub-totals .ranges').getByRole('radio', { name: '昨天', exact: true }).click();
+  await page.locator('.stats-b .details-head .pills').getByRole('radio', { name: '工具', exact: true }).click();
+  await expect(page.locator('.hub-totals .amount')).toContainText('$6.00');
+
+  await page.reload();
+  await expect(page.locator('.hub-totals .ranges').getByRole('radio', { name: '昨天', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('.hub-totals .amount')).toContainText('$6.00');
+
+  await page.goBack();
+  await expect(page.locator('.hub-totals .ranges').getByRole('radio', { name: '全部', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('.stats-b .details-head .pills').getByRole('radio', { name: '模型', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.locator('.hub-totals .amount')).toContainText('$210.00');
+
+  // Fresh tab starts at product defaults (`今天 / 工具`), never inheriting another tab's filter.
+  const freshCtx = await browser.newContext({ locale: 'zh-CN' });
+  const freshPage = await freshCtx.newPage();
+  await hub(freshPage);
+  await freshPage.goto('/#l=zh');
+  await expect(freshPage.locator('.hub-totals .ranges').getByRole('radio', { name: '今天', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await freshCtx.close();
+
+  // 3. P2 · R2 unified rate readiness (1 baseline -> `—` everywhere; 2 equal -> `0`; 2 inc -> positive; reconnect with rate-only -> `—`)!
+  state.liveMode = 'single-one';
+  seqTick = 0;
+  await page.goto('/#l=zh&view=live');
+  await expect(page.locator('.plot .metric strong[data-figure="rate"]')).toHaveClass(/\bunknown\b/);
+  await expect(page.locator('.plot .metric strong[data-figure="rate"]')).toContainText('—');
+  await expect(page.locator('.details .live-table a.device-row .col-live-rate')).toHaveText('—');
+  await page.goto('/#l=zh&device=dev-a&from=live');
+  seqTick = 0;
+  await page.reload();
+  await expect(page.locator('.now-section strong[data-figure="rate"]')).toHaveClass(/\bunknown\b/);
+  await expect(page.locator('.now-section strong[data-figure="rate"]')).toContainText('—');
+
+  state.liveMode = 'single-two-equal';
+  await page.goto('/#l=zh&view=live');
+  await expect(page.locator('.plot .metric strong[data-figure="rate"]')).not.toHaveClass(/\bunknown\b/);
+  await expect(page.locator('.plot .metric strong[data-figure="rate"]')).toContainText('0');
+  await expect(page.locator('.details .live-table a.device-row .col-live-rate')).toContainText('0 Token/s');
+
+  state.liveMode = 'two-online';
+  state.bOnline = true;
+  await page.goto('/#l=zh&view=live');
+  await expect(page.locator('.details .live-table a.device-row[href="#device=dev-b&from=live"] .col-live-rate')).toContainText('Token/s');
+  // B goes offline -> drops baseline -> reconnects with rate-only heartbeat -> MUST show `—` (NOT stale `0 Token/s`) while A keeps streaming!
+  state.bOnline = false;
+  state.liveMode = 'two-b-offline';
+  await page.clock.runFor(2200);
+  await expect(page.locator('.details .live-table a.device-row[href="#device=dev-b&from=live"] .status-pill')).toHaveText('离线');
+  state.bOnline = true;
+  state.liveMode = 'two-b-reconnected';
+  await page.clock.runFor(2200);
+  await expect(page.locator('.details .live-table a.device-row[href="#device=dev-b&from=live"] .col-live-rate')).toHaveText('—');
+  await expect(page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"] .col-live-rate')).toContainText('Token/s');
+
+  // 4. P3 · R5 clicking Account 8 among 8 exhausted accounts scrolls Account 8 directly into visible drawer bounds on 390px and 320px!
+  state.eightAccounts = true;
+  state.liveMode = 'single-two-inc';
+  for (const vp of [{ width: 390, height: 844 }, { width: 320, height: 700 }]) {
+    await page.setViewportSize(vp);
+    await page.goto('/#l=zh');
+    await page.locator('.exhausted-bar .exhausted-summary').click();
+    await page.locator('.exhausted-bar .exhausted-row', { hasText: 'Account 8' }).click();
+    await expect(page.locator('.sheet[role="dialog"]')).toBeVisible();
+    await expect.poll(async () => page.evaluate(() => {
+      const body = document.querySelector<HTMLElement>('.sheet .sheet-body')!;
+      const card = document.querySelector<HTMLElement>('.sheet .account-card[data-account-key="acct-8"]')!;
+      const b = body.getBoundingClientRect();
+      const c = card.getBoundingClientRect();
+      return {
+        visibleInDrawer: c.top >= b.top - 2 && c.bottom <= b.bottom + 2,
+        scrolled: body.scrollTop > 0,
+        allEightPresent: document.querySelectorAll('.sheet .account-card').length === 8,
+      };
+    }), { message: `Account 8 visible in drawer at ${vp.width}` }).toEqual({
+      visibleInDrawer: true,
+      scrolled: true,
+      allEightPresent: true,
+    });
+    await page.keyboard.press('Escape');
+  }
+});
+
+test('HUB-UX-R6: shared-account confirmation, replay reconnect boundary, <500ms dual-device merge, and poll-safe drawer scroll', async ({ page }) => {
+  test.setTimeout(120_000);
+  const state = {
+    aOnline: false,
+    bOnline: true,
+    bConfirmsClaude: false,
+    mode: 'shared-confirm' as 'shared-confirm' | 'replay-reconnect' | 'near-sync-ab' | 'near-sync-ba' | 'near-sync-same' | 'eight-scroll',
+    tick: 0,
+  };
+
+  const h = await hub(page, {
+    devices: (now, todayDay) => [
+      {
+        id: 'dev-a',
+        name: 'Device A',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.47',
+        online: state.aOnline,
+        lastSeen: state.aOnline ? now : now - 120,
+        lastUsage: now - 10,
+        state: state.aOnline ? 'working' : 'idle',
+        runningSessions: state.aOnline ? 1 : 0,
+        activeTools: state.aOnline ? ['claude'] : [],
+        outputRate: state.aOnline ? 50 : 0,
+        next: 2,
+        live: state.aOnline ? 'on' : 'off',
+        today: { day: todayDay, tokens: 100_000, outputTokens: 2000, requests: 20, costUsd: 10 },
+      },
+      {
+        id: 'dev-b',
+        name: 'Device B',
+        os: 'linux',
+        arch: 'x86_64',
+        version: '6.0.47',
+        online: state.bOnline,
+        lastSeen: now,
+        lastUsage: now - 10,
+        state: 'working',
+        runningSessions: 1,
+        activeTools: ['gemini'],
+        outputRate: 0,
+        next: 2,
+        live: 'on',
+        today: { day: todayDay, tokens: 50_000, outputTokens: 500, requests: 10, costUsd: 5 },
+      },
+    ],
+    entriesOverride: () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (state.mode === 'eight-scroll') {
+        const accounts = Array.from({ length: 8 }, (_, idx) => ({
+          fingerprint: `acct-${idx + 1}`,
+          label: `Account ${idx + 1}`,
+          value: '本周已用 100%',
+          percent: 100,
+          usageLevel: 'critical',
+          asOf: nowSec - 10,
+          reportedBy: ['Device B'],
+          confirmedBy: [{ id: 'dev-b', device: 'Device B', asOf: nowSec - 10 }],
+          gauges: [
+            { label: '5 小时', used: 25, level: 'normal', place: 0 },
+            { label: '本周', used: 100, level: 'critical', place: 1, confirmedBy: [{ id: 'dev-b', device: 'Device B', asOf: nowSec - 10 }] },
+          ],
+          children: [{ label: '套餐窗口', value: '本周 100%', children: [] }],
+        }));
+        return [
+          {
+            label: 'Claude 订阅',
+            module: 'claude-subscription',
+            category: 'subscription',
+            value: '本周已用 100%',
+            usageLevel: 'critical',
+            asOf: nowSec - 10,
+            reportedBy: ['Device B'],
+            accounts,
+            children: [],
+          },
+        ];
+      }
+      const claudeConfirmed = state.bConfirmsClaude
+        ? [
+            { id: 'dev-a', device: 'Device A', asOf: nowSec - 10 },
+            { id: 'dev-b', device: 'Device B', asOf: nowSec - 5 },
+          ]
+        : [{ id: 'dev-a', device: 'Device A', asOf: nowSec - 10 }];
+      return [
+        {
+          label: 'Claude 订阅',
+          module: 'claude-subscription',
+          category: 'subscription',
+          value: '本周已用 100%',
+          usageLevel: 'critical',
+          asOf: nowSec - 10,
+          reportedBy: ['Device B', 'Device A'],
+          confirmedBy: claudeConfirmed,
+          gauges: [
+            { label: '5 小时', used: 20, level: 'normal', place: 0 },
+            { label: '本周', used: 100, level: 'critical', place: 1, confirmedBy: claudeConfirmed },
+          ],
+          children: [],
+        },
+        {
+          label: 'Gemini 订阅',
+          module: 'gemini-subscription',
+          category: 'subscription',
+          value: '本周已用 100%',
+          usageLevel: 'critical',
+          asOf: nowSec - 10,
+          reportedBy: ['Device B'],
+          confirmedBy: [{ id: 'dev-b', device: 'Device B', asOf: nowSec - 10 }],
+          gauges: [
+            { label: '5 小时', used: 10, level: 'normal', place: 0 },
+            { label: '本周', used: 100, level: 'critical', place: 1, confirmedBy: [{ id: 'dev-b', device: 'Device B', asOf: nowSec - 10 }] },
+          ],
+          children: [],
+        },
+      ];
+    },
+    events: (now) => {
+      if (state.mode === 'replay-reconnect') {
+        return [
+          { seq: 1, t: now - 40, device: 'dev-a', name: 'Device A', kind: 'online', tools: [] },
+          { seq: 2, t: now - 16, device: 'dev-a', name: 'Device A', kind: 'offline', tools: [] },
+          { seq: 3, t: now - 8, device: 'dev-a', name: 'Device A', kind: 'online', tools: [] },
+        ];
+      }
+      return [];
+    },
+    points: (now, deviceFilter) => {
+      if (state.mode === 'replay-reconnect') {
+        // Pre-offline positive-rate samples (t < now - 8) followed by 2 rate-only post-reconnect heartbeats (no output/outputs)!
+        const pts: MockPoint[] = [
+          { t: now - 30, sampleAt: now - 30, device: 'dev-a', rate: 40, tools: { claude: 40 }, output: 500, outputs: { claude: 500 } },
+          { t: now - 28, sampleAt: now - 28, device: 'dev-a', rate: 50, tools: { claude: 50 }, output: 600, outputs: { claude: 600 } },
+          { t: now - 8, device: 'dev-a', rate: 0, tools: {} },
+          { t: now - 6, device: 'dev-a', rate: 0, tools: {} },
+          { t: now - 6, sampleAt: now - 6, device: 'dev-b', rate: 0, tools: {}, output: 500, outputs: { gemini: 500 } },
+          { t: now - 4, sampleAt: now - 4, device: 'dev-b', rate: 0, tools: {}, output: 500, outputs: { gemini: 500 } },
+        ];
+        return deviceFilter ? pts.filter((p) => p.device === deviceFilter) : pts;
+      }
+      if (state.mode === 'near-sync-ab' || state.mode === 'near-sync-ba' || state.mode === 'near-sync-same') {
+        // 5 ticks, every 2s: Device A adds +100 output tokens each tick (~50 Token/s), Device B stays flat at 500!
+        const gap = state.mode === 'near-sync-same' ? 0 : 0.12;
+        const pts: MockPoint[] = [];
+        for (let k = 0; k < 5; k++) {
+          const base = now - (4 - k) * 2 - 0.5;
+          const aT = state.mode === 'near-sync-ba' ? base + gap : base;
+          const bT = state.mode === 'near-sync-ab' ? base + gap : base;
+          const ptA: MockPoint = { t: aT, sampleAt: aT, device: 'dev-a', rate: 50, tools: { claude: 50 }, output: 1000 + k * 100, outputs: { claude: 1000 + k * 100 } };
+          const ptB: MockPoint = { t: bT, sampleAt: bT, device: 'dev-b', rate: 0, tools: {}, output: 500, outputs: { gemini: 500 } };
+          if (state.mode === 'near-sync-ba') pts.push(ptB, ptA);
+          else pts.push(ptA, ptB);
+        }
+        return deviceFilter ? pts.filter((p) => p.device === deviceFilter) : pts;
+      }
+      return [];
+    },
+  });
+  h.live = true;
+  h.working = true;
+
+  await page.clock.install();
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // 1) Shared account: B online (60%) + A offline (100%) -> Claude stays silent while Gemini (confirmed by online B) alerts;
+  //    drawer still displays full reportedBy list (Device B · Device A).
+  await page.goto('/#l=zh');
+  await expect(page.locator('.exhausted-bar')).toContainText('Gemini 本周额度已用完');
+  await expect(page.locator('.exhausted-bar')).not.toContainText('Claude');
+  await page.locator('.services-band .plan', { hasText: 'Claude' }).click();
+  await expect(page.locator('.sheet[role="dialog"]')).toContainText('Device B');
+  await expect(page.locator('.sheet[role="dialog"]')).toContainText('Device A');
+  await page.keyboard.press('Escape');
+
+  // When B also confirms 100% -> Claude alert appears; when B drops back and A reconnects confirming 100% -> Claude alert still appears!
+  state.bConfirmsClaude = true;
+  h.version++;
+  await page.clock.runFor(5200);
+  await expect(page.locator('.exhausted-bar')).toContainText('Claude 本周额度已用完');
+  state.bConfirmsClaude = false;
+  state.aOnline = true;
+  h.version++;
+  await page.clock.runFor(5200);
+  await expect(page.locator('.exhausted-bar')).toContainText('Claude 本周额度已用完');
+
+  // 2) Replay reconnect boundary: refreshing Fleet Live OR entering Device Live after offline->online + rate-only heartbeats shows `—` (NEVER `0 Token/s`).
+  state.mode = 'replay-reconnect';
+  state.aOnline = true;
+  await page.goto('/#l=zh&view=live');
+  await expect(page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"] .col-live-rate')).toHaveText('—');
+  await expect(page.locator('.details .live-table a.device-row[href="#device=dev-b&from=live"] .col-live-rate')).toContainText('0 Token/s');
+  // Click into Device A live view -> `此刻` must also be `—` (not 0)!
+  await page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"]').click();
+  await expect(page.locator('.now-section strong[data-figure="rate"]')).toHaveClass(/\bunknown\b/);
+  await expect(page.locator('.now-section strong[data-figure="rate"]')).toContainText('—');
+
+  // 3) Dual-device near-simultaneous sampling (< 500ms A->B, < 500ms B->A, and 0ms same timestamp):
+  //    A retains positive rate, B stays 0 Token/s, global headline includes A!
+  for (const mode of ['near-sync-ab', 'near-sync-ba', 'near-sync-same'] as const) {
+    state.mode = mode;
+    await page.goto('/#l=zh&view=live');
+    await page.reload();
+    const rateA = await page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"] .col-live-rate').textContent();
+    const rateB = await page.locator('.details .live-table a.device-row[href="#device=dev-b&from=live"] .col-live-rate').textContent();
+    const totalVal = await page.locator('.plot .metric strong[data-figure="rate"] .said').textContent();
+    const numA = Number((rateA ?? '').match(/[\d.]+/)?.[0] ?? 0);
+    const numB = Number((rateB ?? '').match(/[\d.]+/)?.[0] ?? -1);
+    const numTotal = Number((totalVal ?? '').match(/[\d.]+/)?.[0] ?? 0);
+    expect(numA, `${mode} Device A positive rate (${rateA})`).toBeGreaterThan(20);
+    expect(numB, `${mode} Device B flat zero (${rateB})`).toBe(0);
+    expect(numTotal, `${mode} Fleet total includes A (${totalVal})`).toBeGreaterThan(20);
+  }
+
+  // 4) Poll-safe drawer scroll: open Account 8 -> scroll manually back to top (0) -> advance across 2 status polls -> scrollTop stays 0;
+  //    close drawer and open Account 6 -> scrolls cleanly to Account 6!
+  state.mode = 'eight-scroll';
+  state.aOnline = false;
+  h.version++;
+  await page.goto('/#l=zh');
+  await page.locator('.exhausted-bar button', { hasText: 'Account 8' }).click();
+  await expect(page.locator('.sheet[role="dialog"]')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>('.sheet .sheet-body')?.scrollTop ?? 0)).toBeGreaterThan(0);
+
+  // User manually scrolls back to top to inspect Account 1.
+  await page.evaluate(() => {
+    const body = document.querySelector<HTMLElement>('.sheet .sheet-body')!;
+    body.scrollTop = 0;
+  });
+  // Advance across 2 full 5s status polls (11s) while keeping drawer open.
+  await page.clock.runFor(5500);
+  await page.clock.runFor(5500);
+  const keptTop = await page.evaluate(() => document.querySelector<HTMLElement>('.sheet .sheet-body')!.scrollTop);
+  expect(keptTop, 'manual scrollTop=0 must survive background status polls').toBe(0);
+
+  // Close drawer and click Account 6 -> should scroll to Account 6 cleanly.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.sheet[role="dialog"]')).toHaveCount(0);
+  await page.locator('.exhausted-bar button', { hasText: 'Account 6' }).click();
+  await expect(page.locator('.sheet[role="dialog"]')).toBeVisible();
+  await expect.poll(async () => page.evaluate(() => {
+    const body = document.querySelector<HTMLElement>('.sheet .sheet-body')!;
+    const card = document.querySelector<HTMLElement>('.sheet .account-card[data-account-key="acct-6"]')!;
+    const b = body.getBoundingClientRect();
+    const c = card.getBoundingClientRect();
+    return c.top >= b.top - 2 && c.bottom <= b.bottom + 2;
+  })).toBe(true);
+});
+
+test('HUB-UX-R7: event-ring eviction, cached first beat with clock skew, and 6 staggered devices every 350ms', async ({ page }) => {
+  test.setTimeout(120_000);
+  const state = {
+    mode: 'evicted-events' as 'evicted-events' | 'cached-first-1' | 'cached-first-2' | 'six-staggered',
+  };
+
+  const h = await hub(page, {
+    devices: (now, todayDay) => {
+      if (state.mode === 'six-staggered') {
+        return ['dev-a', 'dev-b', 'dev-c', 'dev-d', 'dev-e', 'dev-f'].map((id, idx) => ({
+          id,
+          name: `Node ${String.fromCharCode(65 + idx)}`,
+          os: 'linux',
+          arch: 'x86_64',
+          version: '6.0.47',
+          online: true,
+          lastSeen: now,
+          lastUsage: now - 5,
+          state: 'working',
+          runningSessions: 1,
+          activeTools: ['claude'],
+          outputRate: idx === 0 ? 48 : 0,
+          next: 2,
+          live: 'on',
+          onlineGen: 1,
+          onlineSince: now - 60,
+          today: { day: todayDay, tokens: 80_000, outputTokens: idx === 0 ? 1800 : 500, requests: 10, costUsd: 4 },
+        }));
+      }
+      return [
+        {
+          id: 'dev-a',
+          name: 'Device A',
+          os: 'macos',
+          arch: 'aarch64',
+          version: '6.0.47',
+          online: true,
+          lastSeen: now,
+          lastUsage: now - 5,
+          state: 'working',
+          runningSessions: 1,
+          activeTools: ['claude'],
+          outputRate: 0,
+          next: 2,
+          live: 'on',
+          onlineGen: 2,
+          onlineSince: now - 10,
+          offlineAt: now - 20,
+          today: { day: todayDay, tokens: 80_000, outputTokens: 1500, requests: 10, costUsd: 4 },
+        },
+        {
+          id: 'dev-b',
+          name: 'Device B',
+          os: 'linux',
+          arch: 'x86_64',
+          version: '6.0.47',
+          online: true,
+          lastSeen: now,
+          lastUsage: now - 5,
+          state: 'working',
+          runningSessions: 1,
+          activeTools: ['gemini'],
+          outputRate: 50,
+          next: 2,
+          live: 'on',
+          onlineGen: 1,
+          onlineSince: now - 60,
+          // Device B's local clock is 30s behind Hub's clock!
+          clockSkew: -30,
+          today: { day: todayDay, tokens: 40_000, outputTokens: 700, requests: 8, costUsd: 2 },
+        },
+      ];
+    },
+    events: (now) => {
+      if (state.mode === 'evicted-events') {
+        // 30 recent events all belonging to dev-b -> dev-a's offline/online events have rolled off MAX_EVENTS=30!
+        return Array.from({ length: 30 }, (_, i) => ({
+          seq: 100 + i,
+          t: now - 30 + i * 0.5,
+          device: 'dev-b',
+          name: 'Device B',
+          kind: i % 2 === 0 ? 'working' : 'idle',
+          tools: i % 2 === 0 ? ['gemini'] : [],
+        }));
+      }
+      return [];
+    },
+    points: (now, deviceFilter) => {
+      if (state.mode === 'evicted-events') {
+        const pts: MockPoint[] = [
+          // Pre-offline samples for dev-a (gen 1 < onlineGen 2) + rate-only heartbeats after reconnect.
+          { t: now - 30, sampleAt: now - 30, gen: 1, preSession: true, device: 'dev-a', rate: 45, tools: { claude: 45 }, output: 900, outputs: { claude: 900 } },
+          { t: now - 28, sampleAt: now - 28, gen: 1, preSession: true, device: 'dev-a', rate: 45, tools: { claude: 45 }, output: 1000, outputs: { claude: 1000 } },
+          { t: now - 10, gen: 2, device: 'dev-a', rate: 0, tools: {} },
+          { t: now - 8, gen: 2, device: 'dev-a', rate: 0, tools: {} },
+          // Device B (clockSkew = -30s) reports real live samples whose raw sampleAt is ~30s behind Hub `now`!
+          { t: now - 6, sampleAt: now - 36, gen: 1, device: 'dev-b', rate: 50, tools: { gemini: 50 }, output: 500, outputs: { gemini: 500 } },
+          { t: now - 4, sampleAt: now - 34, gen: 1, device: 'dev-b', rate: 50, tools: { gemini: 50 }, output: 600, outputs: { gemini: 600 } },
+          { t: now - 2, sampleAt: now - 32, gen: 1, device: 'dev-b', rate: 50, tools: { gemini: 50 }, output: 700, outputs: { gemini: 700 } },
+        ];
+        return deviceFilter ? pts.filter((p) => p.device === deviceFilter) : pts;
+      }
+      if (state.mode === 'cached-first-1' || state.mode === 'cached-first-2') {
+        const pts: MockPoint[] = [
+          // Cached fast_first_beat arriving at reconnect (t = now - 10) with sampleAt 12s earlier (now - 22, output 1100)
+          { t: now - 10, sampleAt: now - 22, coarse: true, gen: 2, preSession: true, device: 'dev-a', rate: 0, tools: {}, output: 1100, outputs: { claude: 1100 } },
+          { t: now - 8, gen: 2, device: 'dev-a', rate: 0, tools: {} },
+          { t: now - 6, gen: 2, device: 'dev-a', rate: 0, tools: {} },
+          // 1st real post-reconnect measurement (output 1500) -> MUST only establish baseline (`—`), NEVER 73 Token/s!
+          { t: now - 4, sampleAt: now - 4, gen: 2, device: 'dev-a', rate: 0, tools: {}, output: 1500, outputs: { claude: 1500 } },
+        ];
+        if (state.mode === 'cached-first-2') {
+          pts.push({ t: now - 2, sampleAt: now - 2, gen: 2, device: 'dev-a', rate: 50, tools: { claude: 50 }, output: 1600, outputs: { claude: 1600 } });
+        }
+        return deviceFilter ? pts.filter((p) => p.device === deviceFilter) : pts;
+      }
+      // six-staggered: 6 devices reporting every 2.1s, staggered by 350ms, for 9 rounds (54 samples).
+      // Node A climbs 1000 -> 1800 (+100 per 2.1s ≈ 48 Token/s); Nodes B..F stay flat at 500!
+      const ids = ['dev-a', 'dev-b', 'dev-c', 'dev-d', 'dev-e', 'dev-f'];
+      const pts: MockPoint[] = [];
+      for (let round = 0; round < 9; round++) {
+        for (let d = 0; d < ids.length; d++) {
+          const ts = now - (8 - round) * 2.1 - (5 - d) * 0.35 - 0.5;
+          const out = d === 0 ? 1000 + round * 100 : 500;
+          pts.push({
+            t: ts,
+            sampleAt: ts,
+            gen: 1,
+            device: ids[d],
+            rate: d === 0 ? 48 : 0,
+            tools: d === 0 ? { claude: 48 } : {},
+            output: out,
+            outputs: { claude: out },
+          });
+        }
+      }
+      return deviceFilter ? pts.filter((p) => p.device === deviceFilter) : pts;
+    },
+  });
+  h.live = true;
+  h.working = true;
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // 1) Even after 30 events evict dev-a's offline/online events, onlineGen keeps dev-a at `—` on both Fleet Live & Device Live,
+  //    while clock-skewed dev-b (-30s) still displays its true positive live rate!
+  await page.goto('/#l=zh&view=live');
+  await expect(page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"] .col-live-rate')).toHaveText('—');
+  const rateBText = await page.locator('.details .live-table a.device-row[href="#device=dev-b&from=live"] .col-live-rate').textContent();
+  expect(Number((rateBText ?? '').match(/[\d.]+/)?.[0] ?? 0), `clock-skewed dev-b positive rate (${rateBText})`).toBeGreaterThan(25);
+  await page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"]').click();
+  await expect(page.locator('.now-section strong[data-figure="rate"]')).toHaveClass(/\bunknown\b/);
+  await expect(page.locator('.now-section strong[data-figure="rate"]')).toContainText('—');
+
+  // 2) Cached first beat (1100 at now-22) + 1 real post-reconnect reading (1500 at now-4) -> MUST stay `—` (NEVER 73 Token/s)!
+  state.mode = 'cached-first-1';
+  await page.goto('/#l=zh&view=live');
+  await page.reload();
+  await expect(page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"] .col-live-rate')).toHaveText('—');
+  await page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"]').click();
+  await expect(page.locator('.now-section strong[data-figure="rate"]')).toHaveClass(/\bunknown\b/);
+  await expect(page.locator('.now-section strong[data-figure="rate"]')).toContainText('—');
+
+  // Adding a 2nd real post-reconnect measurement (1600 at now-2) -> positive rate appears cleanly!
+  state.mode = 'cached-first-2';
+  await page.goto('/#l=zh&view=live');
+  await page.reload();
+  const afterSecond = await page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"] .col-live-rate').textContent();
+  expect(Number((afterSecond ?? '').match(/[\d.]+/)?.[0] ?? 0), `dev-a after 2 real post-reconnect beats (${afterSecond})`).toBeGreaterThan(10);
+
+  // 3) 6 staggered devices every 350ms for 9 rounds (54 samples):
+  //    Fleet global total, Node A row, AND Node A detail page ALL agree (~48 Token/s), while Nodes B..F show 0 Token/s!
+  state.mode = 'six-staggered';
+  await page.goto('/#l=zh&view=live');
+  await page.reload();
+  const fleetTotalText = await page.locator('.plot .metric strong[data-figure="rate"] .said').textContent();
+  const nodeARowText = await page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"] .col-live-rate').textContent();
+  const nodeBRowText = await page.locator('.details .live-table a.device-row[href="#device=dev-b&from=live"] .col-live-rate').textContent();
+  const fleetNum = Number((fleetTotalText ?? '').match(/[\d.]+/)?.[0] ?? 0);
+  const rowANum = Number((nodeARowText ?? '').match(/[\d.]+/)?.[0] ?? 0);
+  const rowBNum = Number((nodeBRowText ?? '').match(/[\d.]+/)?.[0] ?? -1);
+  expect(fleetNum, `6-device fleet total (${fleetTotalText})`).toBeGreaterThanOrEqual(42);
+  expect(fleetNum, `6-device fleet total (${fleetTotalText})`).toBeLessThanOrEqual(54);
+  expect(rowANum, `6-device Node A row (${nodeARowText})`).toBeGreaterThanOrEqual(42);
+  expect(rowANum, `6-device Node A row (${nodeARowText})`).toBeLessThanOrEqual(54);
+  expect(Math.abs(fleetNum - rowANum), 'Fleet total matches Node A row').toBeLessThanOrEqual(2);
+  expect(rowBNum, `Node B flat zero (${nodeBRowText})`).toBe(0);
+
+  await page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"]').click();
+  const detailAText = await page.locator('.now-section strong[data-figure="rate"] .said').textContent();
+  const detailANum = Number((detailAText ?? '').match(/[\d.]+/)?.[0] ?? 0);
+  expect(Math.abs(detailANum - rowANum), `Device A detail (${detailAText}) matches Fleet row (${nodeARowText})`).toBeLessThanOrEqual(2);
+});
+
+test('HUB-UX-R8: Hub restart epoch replay (7->7, 19->7, 9->23), duplicate live sample dedup, and per-tool <-> total-only switch', async ({ page }) => {
+  test.setTimeout(120_000);
+  const state = {
+    mode: 'restart-before' as 'restart-before' | 'restart-after' | 'dup-live' | 'true-zero' | 'fmt-reconnect-total' | 'fmt-mid-pertool',
+    onlineGen: 1,
+  };
+
+  const h = await hub(page, {
+    devices: (now, todayDay) => [
+      {
+        id: 'dev-a',
+        name: 'Device A',
+        os: 'macos',
+        arch: 'aarch64',
+        version: '6.0.47',
+        online: true,
+        lastSeen: now,
+        lastUsage: now - 5,
+        state: 'working',
+        runningSessions: 1,
+        activeTools: ['claude'],
+        outputRate: 50,
+        next: 2,
+        live: 'on',
+        onlineGen: state.onlineGen,
+        onlineSince: now - 30,
+        offlineAt: state.onlineGen > 1 ? now - 40 : undefined,
+        today: { day: todayDay, tokens: 80_000, outputTokens: 1500, requests: 10, costUsd: 4 },
+      },
+    ],
+    points: (now, _dev, effectiveSince) => {
+      if (state.mode === 'restart-before') {
+        if (effectiveSince > 0) return [];
+        return [{ t: now - 4, at: now - 4, sampleAt: now - 4, gen: 1, device: 'dev-a', rate: 0, tools: {}, output: 1000, outputs: { claude: 1000 } }];
+      }
+      if (state.mode === 'restart-after') {
+        // Real Hub only returns points when effectiveSince === 0 (epoch mismatch forced full replay!).
+        if (effectiveSince > 0) return [];
+        return [
+          { t: now - 6, at: now - 6, sampleAt: now - 6, gen: 1, device: 'dev-a', rate: 0, tools: {}, output: 1300, outputs: { claude: 1300 } },
+          { t: now - 4, at: now - 4, sampleAt: now - 4, gen: 1, device: 'dev-a', rate: 50, tools: { claude: 50 }, output: 1400, outputs: { claude: 1400 } },
+          { t: now - 2, at: now - 2, sampleAt: now - 2, gen: 1, device: 'dev-a', rate: 50, tools: { claude: 50 }, output: 1500, outputs: { claude: 1500 } },
+        ];
+      }
+      if (state.mode === 'dup-live') {
+        // Confirmed live mode (coarse=false): same measurement retransmitted twice -> MUST stay `—` (NOT fake 0)!
+        return [
+          { t: now - 4, at: now - 4, sampleAt: now - 4, gen: 1, device: 'dev-a', rate: 0, tools: {}, output: 1000, outputs: { claude: 1000 } },
+          { t: now - 2, at: now - 4, sampleAt: now - 4, gen: 1, device: 'dev-a', rate: 0, tools: {}, output: 1000, outputs: { claude: 1000 } },
+        ];
+      }
+      if (state.mode === 'true-zero') {
+        // Two distinct measurement timestamps with identical output -> genuine 0 Token/s!
+        return [
+          { t: now - 4, at: now - 4, sampleAt: now - 4, gen: 1, device: 'dev-a', rate: 0, tools: {}, output: 1000, outputs: { claude: 1000 } },
+          { t: now - 2, at: now - 2, sampleAt: now - 2, gen: 1, device: 'dev-a', rate: 0, tools: {}, output: 1000, outputs: { claude: 1000 } },
+        ];
+      }
+      if (state.mode === 'fmt-reconnect-total') {
+        // Gen 1 reported per-tool `outputs`, then reconnected as Gen 2 reporting ONLY total `output` (1300 -> 1400 -> 1500)!
+        return [
+          { t: now - 50, at: now - 50, sampleAt: now - 50, gen: 1, preSession: true, device: 'dev-a', rate: 30, tools: { claude: 30 }, output: 900, outputs: { claude: 900 } },
+          { t: now - 48, at: now - 48, sampleAt: now - 48, gen: 1, preSession: true, device: 'dev-a', rate: 30, tools: { claude: 30 }, output: 960, outputs: { claude: 960 } },
+          { t: now - 6, at: now - 6, sampleAt: now - 6, gen: 2, device: 'dev-a', rate: 0, tools: {}, output: 1300 },
+          { t: now - 4, at: now - 4, sampleAt: now - 4, gen: 2, device: 'dev-a', rate: 50, tools: {}, output: 1400 },
+          { t: now - 2, at: now - 2, sampleAt: now - 2, gen: 2, device: 'dev-a', rate: 50, tools: {}, output: 1500 },
+        ];
+      }
+      // fmt-mid-pertool: starts total-only, switches mid-session to per-tool outputs -> no double-counting!
+      return [
+        { t: now - 10, at: now - 10, sampleAt: now - 10, gen: 2, device: 'dev-a', rate: 0, tools: {}, output: 1300 },
+        { t: now - 8, at: now - 8, sampleAt: now - 8, gen: 2, device: 'dev-a', rate: 50, tools: {}, output: 1400 },
+        { t: now - 6, at: now - 6, sampleAt: now - 6, gen: 2, device: 'dev-a', rate: 50, tools: { claude: 50 }, output: 1500, outputs: { claude: 1500 } },
+        { t: now - 4, at: now - 4, sampleAt: now - 4, gen: 2, device: 'dev-a', rate: 50, tools: { claude: 50 }, output: 1600, outputs: { claude: 1600 } },
+        { t: now - 2, at: now - 2, sampleAt: now - 2, gen: 2, device: 'dev-a', rate: 50, tools: { claude: 50 }, output: 1700, outputs: { claude: 1700 } },
+      ];
+    },
+  });
+  h.live = true;
+  h.working = true;
+
+  await page.clock.install();
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // 1) Hub restart while page stays open: cover old->new cursor transitions 7->7, 19->7, and 9->23!
+  for (const [oldSeq, newSeq, nextEpoch] of [[7, 7, 'boot-2'], [19, 7, 'boot-3'], [9, 23, 'boot-4']] as const) {
+    state.mode = 'restart-before';
+    h.epoch = `pre-${nextEpoch}`;
+    h.seq = oldSeq;
+    await page.goto('/#l=zh&view=live');
+    await page.reload();
+    await expect(page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"] .col-live-rate')).toHaveText('—');
+
+    // Simulate Hub process restart without reloading the browser tab.
+    state.mode = 'restart-after';
+    h.epoch = nextEpoch;
+    h.seq = newSeq;
+    await page.clock.runFor(2200);
+    const rateText = await page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"] .col-live-rate').textContent();
+    expect(Number((rateText ?? '').match(/[\d.]+/)?.[0] ?? 0), `Hub restart ${oldSeq}->${newSeq} (${rateText})`).toBeGreaterThan(25);
+  }
+
+  // 2) Duplicate live measurement retransmission stays `—`, while distinct timestamps with same output show genuine `0 Token/s`.
+  state.mode = 'dup-live';
+  h.epoch = 'boot-dup';
+  h.seq = 1;
+  await page.goto('/#l=zh&view=live');
+  await page.reload();
+  await expect(page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"] .col-live-rate')).toHaveText('—');
+  await page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"]').click();
+  await expect(page.locator('.now-section strong[data-figure="rate"]')).toHaveClass(/\bunknown\b/);
+
+  state.mode = 'true-zero';
+  h.epoch = 'boot-zero';
+  await page.goto('/#l=zh&view=live');
+  await page.reload();
+  await expect(page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"] .col-live-rate')).toContainText('0 Token/s');
+
+  // 3) Reconnect switches per-tool -> total-only AND mid-session switches total-only -> per-tool:
+  //    Device Detail `此刻` matches Fleet Live row (~50 Token/s) with zero double-counting!
+  for (const mode of ['fmt-reconnect-total', 'fmt-mid-pertool'] as const) {
+    state.mode = mode;
+    state.onlineGen = 2;
+    h.epoch = `boot-${mode}`;
+    await page.goto('/#l=zh&view=live');
+    await page.reload();
+    const rowRate = await page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"] .col-live-rate').textContent();
+    const rowNum = Number((rowRate ?? '').match(/[\d.]+/)?.[0] ?? 0);
+    expect(rowNum, `${mode} Fleet row rate (${rowRate})`).toBeGreaterThan(30);
+    expect(rowNum, `${mode} Fleet row rate not double-counted (${rowRate})`).toBeLessThan(75);
+    await page.locator('.details .live-table a.device-row[href="#device=dev-a&from=live"]').click();
+    const detRate = await page.locator('.now-section strong[data-figure="rate"] .said').textContent();
+    const detNum = Number((detRate ?? '').match(/[\d.]+/)?.[0] ?? 0);
+    expect(detNum, `${mode} Device detail rate (${detRate})`).toBeGreaterThan(30);
+    expect(detNum, `${mode} Device detail rate not double-counted (${detRate})`).toBeLessThan(75);
+  }
 });

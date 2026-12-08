@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { HubReader, relativeTime, type HubRoute } from '../lib/hubStatus.svelte';
+  import { HubReader, relativeTime, toolName, type HubRoute } from '../lib/hubStatus.svelte';
+  import { usageShare } from '../lib/detail';
   import { acceptHashToken, applyHubEntryTimes, clearHubToken, deleteHubDevice, hasHubToken, prepareHubSnapshot, readStatus, setHubAdminKey, setHubToken } from '../lib/hubBackend';
   import { language, chooseLanguage, NAMES, localize, shown, t } from '../lib/i18n.svelte';
   import { paintEdges } from '../lib/edges';
@@ -8,7 +9,7 @@
   import { applyStageTheme, stageLook } from '../lib/stageLook.svelte';
   import { panel } from '../lib/ui.svelte';
   import PhoneStage from './PhoneStage.svelte';
-  import type { Dashboard } from '../lib/types';
+  import type { Dashboard, Entry } from '../lib/types';
   import AppIcon from './AppIcon.svelte';
   import GitHubMark from './GitHubMark.svelte';
   import HubDevices from './HubDevices.svelte';
@@ -55,10 +56,52 @@
   let focusVersion = $state(0);
   let lastFocusedRoute = '';
 
-  let range = $state('today'), group = $state('tool');
+  let homeRange = $state('today'), homeGroup = $state('tool');
+  let deviceRange = $state('today'), deviceGroup = $state('tool');
+  const range = $derived(route === 'device' ? deviceRange : homeRange);
+  const group = $derived(route === 'device' ? deviceGroup : homeGroup);
+  type DeviceHistoryState = { pushedFrom?: 'home' | 'live'; devRange?: string; devGroup?: string; homeRange?: string; homeGroup?: string };
+
+  function setActiveRange(next: string) {
+    const st = (history.state ?? {}) as DeviceHistoryState;
+    if (route === 'device') {
+      deviceRange = next;
+      history.replaceState({ ...st, devRange: next, devGroup: deviceGroup }, '', location.href);
+    } else {
+      homeRange = next;
+      history.replaceState({ ...st, homeRange: next, homeGroup }, '', location.href);
+    }
+  }
+
+  function setActiveGroup(next: string) {
+    const st = (history.state ?? {}) as DeviceHistoryState;
+    if (route === 'device') {
+      deviceGroup = next;
+      history.replaceState({ ...st, devRange: deviceRange, devGroup: next }, '', location.href);
+    } else {
+      homeGroup = next;
+      history.replaceState({ ...st, homeRange, homeGroup: next }, '', location.href);
+    }
+  }
   let password = $state(''), sharing = $state(false), problem = $state('');
   let confirmRemove = $state(false), removing = $state(false);
   let notice = $state<{ text: string; at: number } | null>(null);
+  let eventsExpanded = $state(false);
+  let recoveringFromTrouble = $state(false);
+
+  $effect(() => {
+    void route;
+    void deviceId;
+    eventsExpanded = false;
+  });
+
+  $effect(() => {
+    if (reader.trouble) {
+      recoveringFromTrouble = true;
+    } else if (recoveringFromTrouble && !reader.fetching && !reader.statsTrouble) {
+      recoveringFromTrouble = false;
+    }
+  });
 
   const snap = $derived(reader.snapshot ? localize(prepareHubSnapshot(reader.snapshot)) : null);
   const data = $derived(snap?.dashboard);
@@ -167,9 +210,16 @@
     if (fromPop && route !== 'device') {
       restoreScroll = true;
     }
-    // R13-15: read pushedFrom from history.state so Back -> Forward -> `< 设备` still pops cleanly without duplicating history.
-    const st = typeof history !== 'undefined' ? (history.state as { pushedFrom?: 'home' | 'live' } | null) : null;
+    // R13-15 & HUB-UX-R1: read pushedFrom and per-view filter state from history.state so Overview filters survive
+    // reload-on-detail + Back/Forward while fresh new-tab opens keep default today/tool.
+    const st = typeof history !== 'undefined' ? (history.state as DeviceHistoryState | null) : null;
     pushedFrom = route === 'device' ? (st?.pushedFrom ?? null) : null;
+    if (st?.homeRange) homeRange = st.homeRange;
+    if (st?.homeGroup) homeGroup = st.homeGroup;
+    if (route === 'device') {
+      deviceRange = st?.devRange ?? homeRange;
+      deviceGroup = st?.devGroup ?? homeGroup;
+    }
     sharing = false;
     confirmRemove = false;
     problem = '';
@@ -196,9 +246,19 @@
   }
 
   function openDevice(id: string, source: 'home' | 'live') {
+    if (route === 'home') {
+      const cur = (history.state ?? {}) as DeviceHistoryState;
+      history.replaceState({ ...cur, homeRange, homeGroup }, '', location.href);
+    }
     pushedFrom = source;
     restoreScroll = false;
-    history.pushState({ pushedFrom: source }, '', buildHash('device', id, source));
+    deviceRange = homeRange;
+    deviceGroup = homeGroup;
+    history.pushState(
+      { pushedFrom: source, devRange: homeRange, devGroup: homeGroup, homeRange, homeGroup },
+      '',
+      buildHash('device', id, source),
+    );
     fromHash();
   }
 
@@ -357,12 +417,12 @@
   });
 
   $effect(() => {
-    const [rt, dev, r, g, epoch] = [route, deviceId, range, group, resume] as const;
+    const [rt, dev, r, g, epoch, devLive] = [route, deviceId, range, group, resume, isDeviceLive] as const;
     void liveWake;
     if (!visible) return;
     const fresh = seenResume !== epoch;
     seenResume = epoch;
-    return untrack(() => reader.start(rt, dev, r, g, fresh));
+    return untrack(() => reader.start(rt, dev, r, g, fresh, devLive));
   });
 
   $effect(() => {
@@ -377,16 +437,169 @@
     }
   });
 
-  const stageRoute = $derived(route === 'device' ? `device:${deviceId}` : route);
+  const isDeviceLive = $derived(route === 'device' && from === 'live');
+  const isDeviceStats = $derived(route === 'device' && from !== 'live');
+  const deviceEvents = $derived(isDeviceLive && selected ? reader.events.filter((e) => e.device === selected.id) : []);
+  const showDeviceActivity = $derived(
+    isDeviceLive
+      && !!status
+      && !!selected
+      && (deviceEvents.length > 0 || (status.liveInterval > 0 && selected.online && (selected.live === 'on' || selected.live === 'starting'))),
+  );
+
+  const STALE_VALUE_RE = /(截至|刷新失败|刷新失敗|待更新|待同步|过期|過期|离线|離線|未发现|未發現|打开|打開|已标记|已標記|\bas of\b|failed|stale|pending|offline|not found|open\s)/i;
+  const WEEKLY_GAUGE_RE = /^(本周|本週|每周|每週|weekly)$/i;
+  const SUB_MODULES = new Set([
+    'chatgpt', 'claude-subscription', 'cursor-subscription', 'gemini-subscription',
+    'grok-subscription', 'kimi-subscription', 'minimax', 'minimax-subscription', 'qoder-subscription',
+  ]);
+  const FRESH_ALERT_MAX_AGE = 600;
+
+  function cleanServiceName(label: string): string {
+    return label.replace(/\s*(订阅|訂閱|Subscription)$/i, '').trim() || label;
+  }
+
+  function gaugeAlertText(name: string, gaugeLabel: string, group?: string): string {
+    const cleanGauge = gaugeLabel.trim();
+    if (!group && WEEKLY_GAUGE_RE.test(cleanGauge)) {
+      return t('{name} 本周额度已用完', { name });
+    }
+    const win = group ? `${group} ${cleanGauge}` : cleanGauge;
+    return t('{name} {window} 额度已用完', { name, window: win });
+  }
+
+  function parseExactPercent(value?: string): number | null {
+    if (!value) return null;
+    const shares = [...value.matchAll(/(\d+(?:\.\d+)?)(?=%)/g)].map((m) => Number(m[1]));
+    return shares.length ? Math.max(...shares) : null;
+  }
+
+  function reportersOf(reportedBy?: string[], children?: Entry[]): string[] | undefined {
+    if (reportedBy && reportedBy.length > 0) return reportedBy;
+    const row = (children ?? []).find((c) => /^(上报设备|上報裝置|Reported by)$/i.test(c.source?.label ?? c.label) && c.value);
+    if (!row?.value) return undefined;
+    const parsed = row.value.split(/\s*[·,、]\s*/).map((s) => s.trim()).filter(Boolean);
+    return parsed.length ? parsed : undefined;
+  }
+
+  /** Lightweight confirmed exhausted-subscription alerts for Hub Overview (`HUB-UX-04`, `HUB-UX-R3`, `HUB-UX-R4`).
+   *  Requires exact confirmed exhaustion (>= 100% / >= 1), fresh reading (<= 10 min), and at least one online reporting
+   *  device. Stale, unknown, offline-only, or network-recovering readings stay quiet. */
+  const exhaustedAlerts = $derived.by((): { key: string; text: string; entry: Entry; accountKey?: string }[] => {
+    if (route !== 'home' || !status || reader.trouble || reader.statsTrouble || recoveringFromTrouble) return [];
+    if (onlineCount <= 0) return [];
+    // HUB-UX-R4: determine online eligibility strictly from live `status.devices` (not cached `dashboard.deviceList`,
+    // which stays at the previous snapshot until usageVersion bumps); use `deviceList` only to alias disambiguated names
+    // for devices confirmed online in `status.devices`.
+    const onlineIds = new Set<string>();
+    const onlineReporters = new Set<string>();
+    for (const d of machines) {
+      if (!d.online) continue;
+      onlineIds.add(d.id);
+      onlineReporters.add(d.id);
+      if (d.name) onlineReporters.add(d.name);
+    }
+    for (const row of data?.deviceList ?? []) {
+      if (!onlineIds.has(row.id)) continue;
+      if (row.name) onlineReporters.add(row.name);
+    }
+    const hasOnlineReporter = (reporters?: string[]) => {
+      if (!reporters || reporters.length === 0) return true;
+      return reporters.some((rep) => onlineReporters.has(rep));
+    };
+
+    const nowSec = status.now;
+    const hasOnlineConfirmation = (
+      confirmed: { id?: string; device: string; asOf?: number }[] | undefined,
+      fallbackReporters: string[] | undefined,
+      fallbackAsOf: number | undefined,
+    ) => {
+      if (confirmed !== undefined) {
+        return confirmed.some((c) => {
+          const online = c.id ? onlineIds.has(c.id) : onlineReporters.has(c.device);
+          if (!online) return false;
+          const ts = c.asOf ?? fallbackAsOf ?? 0;
+          return ts > 0 && nowSec - ts <= FRESH_ALERT_MAX_AGE;
+        });
+      }
+      if (!fallbackAsOf || fallbackAsOf <= 0 || nowSec - fallbackAsOf > FRESH_ALERT_MAX_AGE) return false;
+      return hasOnlineReporter(fallbackReporters);
+    };
+
+    const out: { key: string; text: string; entry: Entry; accountKey?: string }[] = [];
+    for (const e of hubEntries) {
+      if (e.separator || e.section || !e.label) continue;
+      const isSub = e.category === 'subscription' || usageShare(e) !== null || (!!e.module && SUB_MODULES.has(e.module));
+      if (!isSub) continue;
+      const rawVal = e.source?.value ?? e.value ?? '';
+      if (!rawVal || STALE_VALUE_RE.test(rawVal) || e.asOfLabel) continue;
+      const baseName = cleanServiceName(e.label);
+      const entryReporters = reportersOf(e.reportedBy, e.children);
+
+      if (e.accounts && e.accounts.length >= 2) {
+        for (const acc of e.accounts) {
+          if (acc.switched || acc.stale) continue;
+          if (!acc.asOf || acc.asOf <= 0 || nowSec - acc.asOf > FRESH_ALERT_MAX_AGE) continue;
+          if (acc.value && STALE_VALUE_RE.test(acc.value)) continue;
+          const accReporters = reportersOf(acc.reportedBy, acc.children) ?? entryReporters;
+          const accName = acc.label ? `${baseName} (${acc.label})` : baseName;
+          const accountKey = acc.fingerprint || acc.label;
+          if (acc.gauges && acc.gauges.length > 0) {
+            const accGauges = acc.gauges.filter(
+              (g) => g.used >= 100 && g.level === 'critical' && hasOnlineConfirmation(g.confirmedBy, accReporters, acc.asOf),
+            );
+            if (accGauges.length) {
+              const weekly = accGauges.find((g) => !g.group && WEEKLY_GAUGE_RE.test(g.label.trim()));
+              const pick = weekly ?? accGauges[0];
+              out.push({ key: `${e.module ?? e.label}:${accountKey}:${pick.label}`, text: gaugeAlertText(accName, pick.label, pick.group), entry: e, accountKey });
+            }
+          } else {
+            const accPct = acc.percent !== undefined ? acc.percent : parseExactPercent(acc.value);
+            if (accPct !== null && accPct >= 100 && acc.usageLevel === 'critical' && hasOnlineConfirmation(acc.confirmedBy, accReporters, acc.asOf)) {
+              const text = /^(本周已用|本週已用)/.test(acc.value ?? '') ? t('{name} 本周额度已用完', { name: accName }) : t('{name} 额度已用完', { name: accName });
+              out.push({ key: `${e.module ?? e.label}:${accountKey}`, text, entry: e, accountKey });
+            }
+          }
+        }
+        continue;
+      }
+
+      if (!e.asOf || e.asOf <= 0 || nowSec - e.asOf > FRESH_ALERT_MAX_AGE) continue;
+      if (e.gauges && e.gauges.length > 0) {
+        const hitGauges = e.gauges.filter(
+          (g) => g.used >= 100 && (g.level === 'critical' || e.usageLevel === 'critical') && hasOnlineConfirmation(g.confirmedBy, entryReporters, e.asOf),
+        );
+        if (hitGauges.length) {
+          const weekly = hitGauges.find((g) => !g.group && WEEKLY_GAUGE_RE.test(g.label.trim()));
+          if (weekly) {
+            out.push({ key: `${e.module ?? e.label}:weekly`, text: gaugeAlertText(baseName, weekly.label), entry: e });
+          } else {
+            for (const g of hitGauges.slice(0, 2)) {
+              out.push({ key: `${e.module ?? e.label}:${g.group ?? ''}:${g.label}`, text: gaugeAlertText(baseName, g.label, g.group), entry: e });
+            }
+          }
+        }
+      } else {
+        const pct = usageShare(e);
+        if (pct !== null && pct >= 1 && e.usageLevel === 'critical' && hasOnlineConfirmation(e.confirmedBy, entryReporters, e.asOf)) {
+          const text = /^(本周已用|本週已用)/.test(rawVal) ? t('{name} 本周额度已用完', { name: baseName }) : t('{name} 额度已用完', { name: baseName });
+          out.push({ key: `${e.module ?? e.label}:main`, text, entry: e });
+        }
+      }
+    }
+    return out;
+  });
+
+  const stageRoute = $derived(route === 'device' ? `device:${from}:${deviceId}` : route);
   const canShare = $derived(
-    (route === 'home' && !!data) || (route === 'device' && !!selected && !!data && !deviceUsageEmpty),
+    (route === 'home' && !!data) || (isDeviceStats && !!selected && !!data && !deviceUsageEmpty),
   );
   const shareDashboard = $derived(
-    route === 'device' && data && selected && displayName
+    isDeviceStats && data && selected && displayName
       ? { ...data, deviceScope: selected.id, deviceName: displayName }
       : data,
   );
-  const showStatsTrouble = $derived(reader.statsTrouble && !reader.trouble && (route === 'home' || route === 'device'));
+  const showStatsTrouble = $derived(reader.statsTrouble && !reader.trouble && (route === 'home' || isDeviceStats));
   const hubStatusTone = $derived<'ok' | 'idle' | 'bad'>(
     reader.trouble
       ? 'bad'
@@ -410,7 +623,7 @@
       type="button"
       aria-pressed={route === 'home' || (route === 'device' && from === 'home')}
       onclick={() => goTab('home')}
-    >{t('设备')}</button>
+    >{t('总览')}</button>
     {#if status && status.liveInterval > 0}
       <button
         type="button"
@@ -443,7 +656,7 @@
   {:else if route === 'device' && !selected}
     <div class="missing-bar">
       <button type="button" class="back" onclick={goBack}>
-        <Icon name="chevron.left" size={13} />{from === 'live' ? t('实时') : t('设备')}
+        <Icon name="chevron.left" size={13} />{from === 'live' ? t('实时') : t('总览')}
       </button>
       <p class="unavailable">{t('找不到这台设备，可能已被移除')}</p>
     </div>
@@ -461,8 +674,6 @@
         admin={status.hubCanDelete}
         now={status.now}
         {stale}
-        events={reader.events}
-        showDesktopEvents={status.liveInterval > 0 && selected.online && (selected.live === 'on' || selected.live === 'starting')}
         onback={goBack}
         onswitch={switchDevice}
         onremove={() => { problem = ''; confirmRemove = true; }}
@@ -534,9 +745,50 @@
       {reader}
       {status}
       device={selected}
-      events={reader.events}
       {stale}
     />
+  {/if}
+{/snippet}
+
+{#snippet deviceActivity()}
+  {#if showDeviceActivity}
+    {@const ordered = deviceEvents.slice().reverse()}
+    {@const shownEvents = eventsExpanded ? ordered : ordered.slice(0, 2)}
+    <div class="device-events">
+      <div class="device-events-head">
+        <h2>{t('最近动态')}</h2>
+      </div>
+      <div class="device-events-card">
+        <div class="device-events-list">
+          {#each shownEvents as e (e.seq)}
+            <div class="device-event">
+              <span class="device-event-text">
+                <i class="ev-dot {e.kind}" aria-hidden="true"></i>
+                <span>
+                  {t(({ online: '上线', offline: '离线', working: '开始工作', idle: '空闲' })[e.kind])}
+                  {#if e.tools.length} · {e.tools.map(toolName).join(' · ')}{/if}
+                </span>
+              </span>
+              <time class="num" datetime={new Date(e.t * 1000).toISOString()}>
+                {new Date(e.t * 1000).toLocaleTimeString(language.current)}
+              </time>
+            </div>
+          {:else}
+            <p class="quiet-empty">{t('一有动静就会出现在这里')}</p>
+          {/each}
+        </div>
+        {#if ordered.length > 2}
+          <button
+            type="button"
+            class="events-toggle"
+            aria-expanded={eventsExpanded}
+            onclick={() => (eventsExpanded = !eventsExpanded)}
+          >
+            {eventsExpanded ? t('收起') : t('查看全部动态')}
+          </button>
+        {/if}
+      </div>
+    </div>
   {/if}
 {/snippet}
 
@@ -590,7 +842,7 @@
         project={snap.project ?? { name: 'Starmeter', url: PROJECT_URL }}
         {rangeOptions}
         showDeviceName={route === 'device'}
-        onrange={(action) => { range = action[1]; }}
+        onrange={(action) => setActiveRange(action[1])}
         onback={() => (sharing = false)}
         onheight={() => {}}
       />
@@ -643,16 +895,18 @@
               },
               top: !status || !!notice || !selected || showStatsTrouble || reader.livePaused ? topBanner : undefined,
               deviceHeader: status && selected ? deviceHeader : undefined,
-              headline: status && selected ? deviceNow : undefined,
+              headline: isDeviceLive && status && selected ? deviceNow : undefined,
+              deviceActivity: showDeviceActivity ? deviceActivity : undefined,
               footer,
               route: stageRoute,
               restoreScroll: false,
               working: working > 0,
-              statistics: !!status && !!selected && (!!data || selected.lastUsage <= 0),
+              statistics: isDeviceStats && !!status && !!selected && (!!data || selected.lastUsage <= 0),
               statsTitle: t('用量'),
               plansTitle: t('这台设备的订阅与服务'),
+              latestTitle: t('最新状态'),
               emptyUsage: emptyDeviceUsage,
-              emptyUsageOnly: deviceUsageEmpty,
+              emptyUsageOnly: isDeviceStats && deviceUsageEmpty,
               hideRanges: selected ? selected.lastUsage <= 0 : false,
               stale,
             }
@@ -670,6 +924,8 @@
               },
               top: !homeReady || !!notice || showStatsTrouble ? topBanner : undefined,
               fleet: homeReady ? fleet : undefined,
+              exhaustedAlerts: exhaustedAlerts.length ? exhaustedAlerts : undefined,
+              latestTitle: t('最新状态'),
               footer,
               route: stageRoute,
               restoreScroll,
@@ -678,8 +934,8 @@
               scopeLabel: homeScopeLabel,
               stale,
             }}
-      onrange={(action) => { range = action[1]; }}
-      ongroup={(key) => { group = key; }}
+      onrange={(action) => setActiveRange(action[1])}
+      ongroup={(key) => setActiveGroup(key)}
       onview={() => {}}
       onshare={() => (sharing = true)}
     />
@@ -833,6 +1089,53 @@
     border-radius: 20px;
   }
   .problem { margin: 0; font-size: 13px; color: var(--warn); }
+
+  .device-events { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .device-events-head { display: flex; align-items: center; justify-content: space-between; margin: 0 2px; }
+  .device-events-head h2 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
+  :global(.desk) .device-events-head h2 { font-size: 20px; font-weight: 700; letter-spacing: -0.015em; }
+  .device-events-card {
+    display: flex;
+    flex-direction: column;
+    padding: 10px 18px;
+    border-radius: 22px;
+    background: var(--glass);
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
+    min-width: 0;
+  }
+  .device-events-list { display: flex; flex-direction: column; }
+  .device-event {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px 14px;
+    padding: 9px 0;
+    font-size: 13px;
+    color: var(--ink);
+  }
+  .device-event + .device-event { border-top: 1px solid var(--line-faint); }
+  .device-event-text { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+  .ev-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); flex: none; }
+  .ev-dot.online { background: var(--good); }
+  .ev-dot.working { background: var(--star); }
+  .ev-dot.offline { background: var(--warn); }
+  .device-event time { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+  .quiet-empty { margin: 0; padding: 8px 0; font-size: 13px; color: var(--ink-3); }
+  .events-toggle {
+    align-self: flex-start;
+    margin-top: 4px;
+    padding: 6px 0 4px;
+    border-top: 1px solid var(--line-faint);
+    width: 100%;
+    text-align: center;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--ink-2);
+    cursor: pointer;
+    transition: color 0.15s;
+  }
+  .events-toggle:hover { color: var(--ink); }
 
   .confirm-backdrop {
     position: fixed;

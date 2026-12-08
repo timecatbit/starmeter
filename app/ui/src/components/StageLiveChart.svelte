@@ -6,7 +6,7 @@
   // Named in a legend over it. The plot is the monitor's whole width: the end's halo in its own room at the right,
   // 现在 under it at the edge. Each request that lands drops in from above onto the end, ripples there, and says what
   // it added (+12.3K) as it rises and fades. Reduced motion: drawn again at each reading, nothing falling or flowing.
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { monotoneCurve, tracePath, type Point } from '../lib/chart';
   import { alpha, summaryColour, toolColour } from '../lib/colors';
   import { style } from '../lib/style.svelte';
@@ -154,16 +154,25 @@
   let frame = 0;
   let running = false;
   let lastDrawn = 0;
-  /** The next drawing while nothing on the curve moves but its flow left (a timer, not every frame). */
-  let later: ReturnType<typeof setTimeout> | undefined;
-  /** How many times drawn (for the tests: every frame only while something moves). */
+  /** Wall-clock anchor for sub-millisecond VSync-locked progression at 60/120Hz (no Date.now() jitter). */
+  let clockOrigin = 0;
+  /** How many times drawn (for the tests: native display cadence while active, 0 while resting flat). */
   let draws = 0;
   function queue() {
-    clearTimeout(later);
     if (running) return;
     running = true;
     frame = requestAnimationFrame(draw);
   }
+  onMount(() => {
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        clockOrigin = 0;
+        queue();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  });
   /** The page's own faces and ink, as it shows them (by hand in 手绘): read again when the look changes. */
   let faces = { text: 'system-ui, sans-serif', figure: 'ui-rounded, system-ui, sans-serif', ink: 'rgb(214, 222, 255)' };
   $effect(() => {
@@ -176,13 +185,13 @@
       queue();
     });
   });
-  onDestroy(() => { cancelAnimationFrame(frame); clearTimeout(later); running = false; });
+  onDestroy(() => { cancelAnimationFrame(frame); running = false; });
 
   const ease = (x: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, x)), 3);
   const bounce = (x: number) => { const k = Math.min(1, Math.max(0, x)); return k < 0.8 ? ease(k / 0.8) * 1.04 : 1.04 - 0.04 * ease((k - 0.8) / 0.2); };
   const setAttr = (d: DOMStringMap, key: string, value: string) => { if (d[key] !== value) d[key] = value; };
 
-  function draw() {
+  function draw(rafTime?: number) {
     running = false;
     if (!canvas || width <= 0) return;
     // At the screen's own density: the curve is the page's main figure, and at 2x on a phone's 3x screen it went soft.
@@ -193,7 +202,15 @@
     const ctx = canvas.getContext('2d')!;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, W, H);
-    const now = Date.now(), still = panel.reduceMotion, dt = lastDrawn ? Math.min(250, now - lastDrawn) : 1000;
+    const wall = Date.now();
+    let now = wall;
+    if (typeof rafTime === 'number' && Number.isFinite(rafTime)) {
+      if (!clockOrigin || Math.abs(wall - (clockOrigin + rafTime)) > 250) {
+        clockOrigin = wall - rafTime;
+      }
+      now = clockOrigin + rafTime;
+    }
+    const still = panel.reduceMotion, dt = lastDrawn ? Math.max(0, Math.min(250, now - lastDrawn)) : 1000;
     lastDrawn = now;
     // The right edge is now; a reading is placed at its moment, so the curve flows left between readings.
     const end = still ? readingAt || now : now;
@@ -326,26 +343,25 @@
     } else if (tip) tip.style.opacity = '0';
     setAttr(canvas.dataset, 'hand', sketch ? 'twice' : '');
     setAttr(canvas.dataset, 'draws', String(++draws));
-    // Keep flowing while the page shows it; reduced motion draws only at readings. Every frame while something moves on
-    // it (a request landing, its sparks, the scale easing); otherwise only as the flow left moves it half a point (a
-    // minute across the width: about 12 times a second).
+    // Adaptive native refresh rate (60Hz / 120Hz ProMotion via requestAnimationFrame) while the curve is actively
+    // flowing or animated; stop completely when resting on a flat zero line so idle uses zero CPU/battery (`R10-12`).
     if (still || document.visibilityState !== 'visible') return;
-    // A drop is moving for its fall and its rise, not for as long as it is kept (until the next reading: STAGE-19, a
-    // computer gone quiet just after one kept every frame drawn).
     const waitingActive = runningIds.size > 0 && highest <= 0.05;
     const moving = drops.some((d) => now - d.born < DROP + RISE) || sparks.some((s) => now - s.born < SPARK) || shownTop !== top || waitingActive;
-    if (moving) queue();
-    // Resting on a completely flat zero line: nothing changes between readings, so stop idle redraws until the next reading (R10-12).
-    else if (highest > 0 || isWorking || runningIds.size > 0) later = setTimeout(queue, Math.min(1000, Math.max(33, (span / Math.max(1, right)) * 0.5)));
+    if (moving || highest > 0 || isWorking || runningIds.size > 0) queue();
   }
 </script>
 
 <div class="live-chart" bind:this={box} style:height="{height}px">
-  {#if named.length}
+  {#if source?.singleSeriesLabel}
+    <ul class="legend" bind:offsetHeight={legendHeight}>
+      <li><span class="swatch total"></span><span class="legend-label">{source.singleSeriesLabel}</span></li>
+    </ul>
+  {:else if named.length}
     <!-- What each line is: the total's, then each tool's in its colour. -->
     <ul class="legend" bind:offsetHeight={legendHeight}>
-      <li><span class="swatch total"></span>{t('总量')}</li>
-      {#each named as n (n.id)}<li class:idle={n.idle}><span class="swatch" style:background={colourOf(n.id, panel.dark)}></span>{n.name}</li>{/each}
+      <li><span class="swatch total"></span><span class="legend-label">{t('总量')}</span></li>
+      {#each named as n (n.id)}<li class:idle={n.idle}><span class="swatch" style:background={colourOf(n.id, panel.dark)}></span><span class="legend-label">{n.name}</span></li>{/each}
     </ul>
   {/if}
   <div class="plot" role="img" aria-label={t('实时用量图')} data-tap="beam">
@@ -371,10 +387,11 @@
   }
   /* The room under the legend inside it (padding, not margin): its height, measured, is what the plot leaves, and a
      margin outside it would push the plot's foot, its 1 分钟前 · 现在, 4 points past the curve's box (cut off). */
-  .legend { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0; padding: 0 0 4px; list-style: none; font-size: 11px; line-height: 16px; color: var(--ink-2); }
-  .legend li { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; transition: opacity 0.4s; }
+  .legend { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0; padding: 0 0 4px; list-style: none; font-size: 11px; line-height: 16px; color: var(--ink-2); max-width: 100%; }
+  .legend li { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; transition: opacity 0.4s; }
+  .legend-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .legend li.idle { opacity: 0.45; }
-  .swatch { width: 10px; height: 2.5px; border-radius: 2px; }
+  .swatch { flex: none; width: 10px; height: 2.5px; border-radius: 2px; }
   .swatch.total { height: 3px; background: var(--ink); box-shadow: 0 0 6px var(--halo); }
   :global(.sketch) .swatch.total { background: var(--coral); box-shadow: none; }
 </style>

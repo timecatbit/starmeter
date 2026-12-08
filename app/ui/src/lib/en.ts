@@ -536,6 +536,16 @@ export const phrases: Record<string, string> = {
   'Key 状态': 'Key status', 上报设备: 'Reported by', 更新于: 'Updated', 额度窗口: 'Quota windows',
   当前进度: 'Usage', 'Key 明细': 'API keys', 详细信息: 'Details',
   '暂无更多明细（升级客户端同步后将显示完整窗口与 Key 信息）': 'No additional details yet (update client to sync full windows and key details)',
+  '{n} 个账号': '{n} accounts', '还有 {n} 个账号 · 点击查看全部': '+{n} more · click to view all',
+  '还有 {n} 个账号 · 点击查看全部|1': '+1 more · click to view all',
+  已切换: 'Switched', 账号明细: 'Accounts', '账号别名…': 'Account alias…', '添加账号目录…': 'Add account folder…',
+  移除快照: 'Remove snapshot', 历史账号: 'Previous account',
+  总览: 'Overview', 用量明细: 'Usage breakdown', 最新状态: 'Latest status', 这台设备的最新状态: 'Latest status on this device',
+  查看全部动态: 'Show all activity', '查看全部动态 ({n})': 'Show all activity ({n})',
+  '{range}用量': '{range} usage', 暂无设备上报: 'No devices reporting yet',
+  '{name} 本周额度已用完': '{name} weekly limit reached', '{name} {window} 额度已用完': '{name} {window} limit reached',
+  '{name} 额度已用完': '{name} limit reached', 额度已用完: 'Limit reached',
+  '{n} 项订阅额度已用完': '{n} subscriptions reached limit', '{n} 项订阅额度已用完|1': '1 subscription reached limit',
 };
 
 type Rule = [RegExp, (m: RegExpMatchArray, tr: (text: string) => string) => string];

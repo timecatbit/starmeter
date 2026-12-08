@@ -1,8 +1,8 @@
 <script lang="ts">
-  // Full-width adaptive sections for subscriptions (订阅), API services (API 服务), and other services (其他).
-  // Sections NEVER teleport across columns; each group chooses its grid column count from (viewport width × item count)
-  // while keeping every card at its natural height (no stretched empty boxes). Everyday info (window bars, reset hints,
-  // reserve credits, per-key balances) is readable right on the card; clicking opens the full read-only detail drawer.
+  // Full-width sections for subscriptions (订阅), API services (API 服务), and other services (其他), on the page's own
+  // two columns where there is room: every row as tall as its tallest card, each card read from its top down, and an
+  // odd last card across the whole row (用户：东一块西一块的). Everyday info (window
+  // bars, reset hints, reserve credits, per-key balances) is readable right on the card; a click opens the detail drawer.
   import { onMount } from 'svelte';
   import { barColor, usageColor } from '../lib/colors';
   import { configured, usageShare } from '../lib/detail';
@@ -11,11 +11,13 @@
   import type { Entry } from '../lib/types';
   import Glyph from './Glyph.svelte';
 
-  let { entries, enter = true, devicePrefix = false, onselect }: {
+  let { entries, enter = true, devicePrefix = false, sectionTitle, onselect }: {
     entries: Entry[];
     enter?: boolean;
     /** When true (Hub device page), prefix headings with "这台设备的…" so scope is unmistakable. */
     devicePrefix?: boolean;
+    /** Optional top-level section title (e.g. "最新状态" on Hub) separating live quota/API cards from historical usage. */
+    sectionTitle?: string;
     onselect?: (entry: Entry) => void;
   } = $props();
 
@@ -25,7 +27,7 @@
   ]);
   const SUB_KEYS = new Set([
     'chatgpt', 'claude-subscription', 'cursor-subscription', 'gemini-subscription',
-    'grok-subscription', 'kimi-subscription', 'minimax-subscription', 'qoder-subscription',
+    'grok-subscription', 'kimi-subscription', 'minimax', 'minimax-subscription', 'qoder-subscription',
   ]);
 
   const rows = $derived(entries.filter((e) => !e.separator && !e.section && e.label));
@@ -114,32 +116,19 @@
     return { shown, extra: Math.max(0, keys.length - shown.length) };
   }
 
-  function planCols(n: number): number {
-    if (n <= 1) return 1;
-    if (n === 2 || n === 4) return 2;
-    return 3;
-  }
-
-  function apiCols(n: number): number {
-    if (n <= 1) return 1;
-    if (n === 2) return 2;
-    if (n === 3 || n === 5 || n === 6) return 3;
-    return 4;
-  }
-
-  function otherCols(n: number): number {
-    if (n <= 1) return 1;
-    if (n === 2 || n === 4) return 2;
-    return 3;
-  }
+  const cols = (n: number) => (n <= 1 ? 1 : 2);
 
   const tint = $derived(panel.dark ? 'rgb(230,230,240)' : 'rgb(30,40,80)');
 </script>
 
+{#if sectionTitle && (plans.length || apis.length || others.length)}
+  <h2 class="latest-title">{sectionTitle}</h2>
+{/if}
+
 {#if plans.length}
   <section class="service-group">
     <div class="group-head">{devicePrefix ? t('这台设备的订阅') : t('订阅')}</div>
-    <div class="plans" data-cols={planCols(plans.length)}>
+    <div class="plans" data-cols={cols(plans.length)}>
       {#each plans as e, i (e.module ?? e.label)}
         {@const used = usageShare(e) ?? 0}
         {@const level = e.shareLevel ?? e.usageLevel}
@@ -162,33 +151,76 @@
           </div>
           <div class="plan-body">
             <div class="plan-top">
-              <span class="plan-name">{e.label}</span>
+              <span class="plan-title-wrap">
+                <span class="plan-name">{e.label}</span>
+                {#if e.accounts && e.accounts.length >= 2}
+                  <span class="acct-count">{t('{n} 个账号', { n: e.accounts.length })}</span>
+                {/if}
+              </span>
               <span class="plan-value num" style:color={usageColor(e.usageLevel) === 'var(--label)' ? 'var(--ink)' : usageColor(e.usageLevel) ?? 'var(--ink)'}>{#if words.lead}<span
                   class="said lead">{words.lead}</span>{/if}{words.figure}{#if words.tail}<span class="said tail">{words.tail}</span>{/if}</span>
               <svg class="detail-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
             </div>
-            {#if e.gauges && e.gauges.length >= 1}
-              {#each lines(e) as line, l (l)}
-                {#if line.group}
-                  <div class="group">{line.group}{#each line.marks as mark, m (m)}<Glyph image={mark.image} template={mark.template} size={10} {tint} />{/each}</div>
-                {/if}
-                <div class="windows" class:single={e.gauges.length === 1} style:--across={across(e)}>
-                  {#each line.meters as g, k (k)}
-                    {#if g || e.gauges.length > 1}
-                      <div class="window">
-                        {#if g}
-                          <span class="window-bar"><span class="window-fill" style:width="{filled ? Math.max(2, g.used) : 0}%" style:background={barColor(g.level, panel.dark)}
-                            style:transition-delay="{i * 60 + (l * 2 + k) * 45}ms"></span></span>
-                          <span class="window-name"><span class="window-label">{g.label}</span><span class="num">{g.used}%</span></span>
-                        {/if}
+            {#if e.accounts && e.accounts.length >= 2}
+              <div class="acct-list">
+                {#each e.accounts.slice(0, 2) as acc, ai (acc.fingerprint ?? acc.label + ai)}
+                  {@const accGauges = (acc.gauges ?? []).slice(0, 2)}
+                  {@const accPct = acc.percent ?? 0}
+                  <div class="acct-item" class:stale={acc.switched}>
+                    <div class="acct-head">
+                      <span class="acct-name">{acc.label}{#if acc.switched}<span class="acct-tag">{t('已切换')}</span>{/if}</span>
+                      {#if acc.value}
+                        <span class="acct-val num" style:color={usageColor(acc.usageLevel) === 'var(--label)' ? 'var(--ink)' : usageColor(acc.usageLevel) ?? 'var(--ink)'}>{acc.value}</span>
+                      {/if}
+                    </div>
+                    {#if accGauges.length}
+                      <div class="windows" class:single={accGauges.length === 1}>
+                        {#each accGauges as g, k (k)}
+                          <div class="window">
+                            <span class="window-bar"><span class="window-fill" style:width="{filled ? Math.max(2, g.used) : 0}%" style:background={barColor(g.level, panel.dark)}
+                              style:transition-delay="{i * 60 + (ai * 2 + k) * 45}ms"></span></span>
+                            <span class="window-name"><span class="window-label">{g.label}</span><span class="num">{g.used}%</span></span>
+                          </div>
+                        {/each}
+                      </div>
+                    {:else if acc.percent !== undefined}
+                      <div class="windows single">
+                        <div class="window">
+                          <span class="window-bar"><span class="window-fill" style:width="{filled ? Math.max(2, accPct) : 0}%" style:background={barColor(acc.shareLevel ?? acc.usageLevel, panel.dark)}
+                            style:transition-delay="{i * 60 + ai * 60}ms"></span></span>
+                        </div>
                       </div>
                     {/if}
-                  {/each}
-                </div>
-              {/each}
-            {/if}
-            {#if hint}
-              <div class="plan-detail">{hint}</div>
+                  </div>
+                {/each}
+                {#if e.accounts.length > 2}
+                  <div class="acct-more">{t('还有 {n} 个账号 · 点击查看全部', { n: e.accounts.length - 2 })}</div>
+                {/if}
+              </div>
+            {:else}
+              {#if e.gauges && e.gauges.length >= 1}
+                {#each lines(e) as line, l (l)}
+                  {#if line.group}
+                    <div class="group">{line.group}{#each line.marks as mark, m (m)}<Glyph image={mark.image} template={mark.template} size={10} {tint} />{/each}</div>
+                  {/if}
+                  <div class="windows" class:single={e.gauges.length === 1} style:--across={across(e)}>
+                    {#each line.meters as g, k (k)}
+                      {#if g || e.gauges.length > 1}
+                        <div class="window">
+                          {#if g}
+                            <span class="window-bar"><span class="window-fill" style:width="{filled ? Math.max(2, g.used) : 0}%" style:background={barColor(g.level, panel.dark)}
+                              style:transition-delay="{i * 60 + (l * 2 + k) * 45}ms"></span></span>
+                            <span class="window-name"><span class="window-label">{g.label}</span><span class="num">{g.used}%</span></span>
+                          {/if}
+                        </div>
+                      {/if}
+                    {/each}
+                  </div>
+                {/each}
+              {/if}
+              {#if hint}
+                <div class="plan-detail">{hint}</div>
+              {/if}
             {/if}
           </div>
         </button>
@@ -200,7 +232,7 @@
 {#if apis.length}
   <section class="service-group">
     <div class="group-head">{devicePrefix ? t('这台设备的 API 服务') : t('API 服务')}</div>
-    <div class="tiles apis" data-cols={apiCols(apis.length)}>
+    <div class="tiles apis" data-cols={cols(apis.length)}>
       {#each apis as e, i (e.module ?? e.label)}
         {@const state = configured(e.value)}
         {@const keys = apiKeySummaries(e)}
@@ -240,7 +272,7 @@
 {#if others.length}
   <section class="service-group">
     <div class="group-head">{t('其他')}</div>
-    <div class="tiles others" data-cols={otherCols(others.length)}>
+    <div class="tiles others" data-cols={cols(others.length)}>
       {#each others as e, i (e.module ?? e.label)}
         {@const state = configured(e.value)}
         <button
@@ -265,6 +297,14 @@
 {/if}
 
 <style>
+  .latest-title {
+    margin: 0 2px 12px;
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+  :global(.desk) .latest-title { font-size: 20px; font-weight: 700; letter-spacing: -0.015em; margin-bottom: 14px; }
   .service-group { container-type: inline-size; display: flex; flex-direction: column; gap: 10px; }
   .service-group + .service-group { margin-top: 18px; }
   .group-head {
@@ -275,26 +315,20 @@
     padding: 0 2px;
   }
 
-  /* Quantity-aware full-width adaptive rows driven by container width (safe inside landscape phone's split pane too).
-     A last row that isn't full shares the whole width, so five plans read three and two, with no empty slot at the
-     end (用户：有时候还是有些空隙). */
-  .plans, .tiles { --cols: 1; display: flex; flex-wrap: wrap; gap: 12px; align-items: stretch; }
-  .plans > :global(*), .tiles > :global(*) { flex: 1 0 calc((100% - (var(--cols) - 1) * 12px) / var(--cols)); min-width: 0; }
+  /* Two columns on the page's gutter where the group is wide enough (inside landscape phone's split pane too), every
+     row as tall as its tallest card; an odd last card takes the whole row, so no slot is left empty (用户：有时候还是有些
+     空隙) and every edge still meets the columns above. */
+  .plans, .tiles { --cols: 1; --gap: var(--gutter, 12px); display: flex; flex-wrap: wrap; gap: var(--gap); align-items: stretch; }
+  .plans > :global(*), .tiles > :global(*) { flex: 1 0 calc((100% - (var(--cols) - 1) * var(--gap)) / var(--cols)); min-width: 0; }
 
-  @container (min-width: 680px) {
-    .plans[data-cols='2'], .plans[data-cols='3'] { --cols: 2; }
-    .tiles[data-cols='2'], .tiles[data-cols='3'], .tiles[data-cols='4'] { --cols: 2; }
-  }
-  @container (min-width: 1020px) {
-    .plans[data-cols='3'] { --cols: 3; }
-    .tiles[data-cols='3'] { --cols: 3; }
-    .tiles[data-cols='4'] { --cols: 4; }
+  @container (min-width: 600px) {
+    .plans[data-cols='2'], .tiles[data-cols='2'] { --cols: 2; }
   }
 
   .plan {
     width: 100%;
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 14px;
     padding: 14px 16px;
     border-radius: 20px;
@@ -348,9 +382,44 @@
   }
   .dial-mark { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 
-  .plan-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  /* Read from the card's top in a row taller than it; a card with less to say than its dial is tall sits beside the
+     dial's middle, as before. */
+  .plan-body { flex: 1; min-width: 0; min-height: 56px; display: flex; flex-direction: column; justify-content: center; gap: 6px; }
   .plan-top { display: flex; align-items: center; gap: 8px; }
-  .plan-name { flex: 1; min-width: 0; font-size: var(--type-title, 15px); font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .plan-title-wrap { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+  .plan-name { min-width: 0; font-size: var(--type-title, 15px); font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .acct-count {
+    flex: none;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--ink-2);
+    background: var(--glass-strong, color-mix(in srgb, var(--ink) 8%, transparent));
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+  }
+  .acct-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 0.5px solid var(--line-faint);
+  }
+  .acct-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .acct-item.stale { opacity: 0.72; }
+  .acct-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; }
+  .acct-name { min-width: 0; display: inline-flex; align-items: center; gap: 5px; font-weight: 550; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .acct-tag {
+    flex: none;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--ink-2);
+    background: var(--line-faint);
+  }
+  .acct-val { flex: none; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+  .acct-more { font-size: 11px; color: var(--ink-3); }
   .plan-value { flex: none; font-family: var(--rounded); font-size: var(--fig-m, 16px); font-weight: 600; white-space: nowrap; }
   .said { font-family: var(--text-face); font-size: var(--type-small, 11px); font-weight: 500; color: var(--ink-2); }
   .said.lead { margin-right: 4px; }

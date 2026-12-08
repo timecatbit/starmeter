@@ -15,6 +15,7 @@
     device,
     displayName,
     mode,
+    single = false,
     now,
     stale = false,
     reading = false,
@@ -24,13 +25,15 @@
     rangeStats = null,
     todayHours = [],
     liveInterval = 2,
-    liveRate = 0,
+    liveRate = null,
     sharePct = 0,
     onselect,
   }: {
     device: Device;
     displayName: string;
     mode: 'home' | 'live';
+    /** True when the Hub has exactly 1 registered device: omit repeated period totals on Overview (`HUB-UX-02`). */
+    single?: boolean;
     now: number;
     stale?: boolean;
     reading?: boolean;
@@ -40,7 +43,7 @@
     rangeStats?: { fresh?: boolean; tokens?: number; requests?: number; costUsd?: number | null } | null;
     todayHours?: number[];
     liveInterval?: number;
-    liveRate?: number;
+    liveRate?: number | null;
     sharePct?: number;
     onselect?: (id: string) => void;
   } = $props();
@@ -96,11 +99,15 @@
   const homeRateNum = $derived(
     device.online && device.outputRate > 0 ? formatOutputRate(device.outputRate) : null,
   );
-  const mobileMetaLine = $derived([plat, detailText, unavailableText].filter(Boolean).join(' · '));
+  const mobileMetaLine = $derived(
+    mode === 'home'
+      ? [detailText, unavailableText].filter(Boolean).join(' · ')
+      : [plat, detailText, unavailableText].filter(Boolean).join(' · '),
+  );
 
   const statusSummary = $derived([pillText, detailText, unavailableText].filter(Boolean).join(' · '));
   const ariaLabel = $derived(
-    mode === 'home'
+    mode === 'home' && !single
       ? t('{name}，{status}，{range} {cost}，{tokens}', {
           name: displayName,
           status: statusSummary,
@@ -143,8 +150,14 @@
       </span>
       <span class="mob-end">
         {#if mode === 'home'}
-          <span class="mob-cost num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{costText}</span>
-        {:else if liveReady}
+          {#if !device.online}
+            <span class="muted num">—</span>
+          {:else if homeRateNum !== null}
+            <span class="mob-live-rate num"><b>{homeRateNum}</b>{' '}<span class="unit">Token/s</span></span>
+          {:else}
+            <span class="zero-val num">0</span>
+          {/if}
+        {:else if liveReady && liveRate !== null}
           <span class="mob-live-rate num"><b>{rateText(liveRate)}</b>{' '}<span class="unit">Token/s</span></span>
         {:else}
           <span class="muted num">—</span>
@@ -152,29 +165,34 @@
         <span class="go" aria-hidden="true">›</span>
       </span>
     </span>
-    <span class="mob-sub">
-      <span class="mob-left" title={mobileMetaLine}>{mobileMetaLine}</span>
-      {#if mode === 'home'}
-        <span class="mob-right num">
-          {#if working && homeRateNum !== null}
-            <span class="mob-rate">{homeRateNum}{' '}<span class="unit">Token/s</span></span>
-            <span class="sep" aria-hidden="true">·</span>
-            <span class="mob-tokens" class:reading title={excludedTitle}>{tokensText}</span>
-          {:else}
-            <span class="mob-tokens" class:reading title={excludedTitle}>{hasRangeData ? t('{n} Token', { n: tokensText }) : '—'}</span>
-          {/if}
+    {#if mode === 'home' && single}
+      {#if mobileMetaLine}
+        <span class="mob-sub">
+          <span class="mob-left" title={mobileMetaLine}>{mobileMetaLine}</span>
         </span>
-      {:else if liveReady && sharePct > 0}
-        <span class="mini-bar mob-bar" aria-hidden="true"><i style:width="{Math.max(8, sharePct)}%"></i></span>
       {/if}
-    </span>
+    {:else}
+      <span class="mob-sub">
+        <span class="mob-left" title={mobileMetaLine}>{mobileMetaLine}</span>
+        {#if mode === 'home'}
+          <span class="mob-right num">
+            <span class="mob-range-tag" class:reading>{rangeLabel || t('今天')}</span>
+            <span class="mob-cost" class:reading class:muted={!hasRangeData} title={excludedTitle}>{costText}</span>
+            <span class="sep" aria-hidden="true">·</span>
+            <span class="mob-tokens" class:reading class:muted={!hasRangeData} title={excludedTitle}>{tokensText}</span>
+          </span>
+        {:else if liveReady && sharePct > 0}
+          <span class="mini-bar mob-bar" aria-hidden="true"><i style:width="{Math.max(8, sharePct)}%"></i></span>
+        {/if}
+      </span>
+    {/if}
   {:else}
     <span class="col-device">
       <span class="dev-head">
         <i class="dot" class:on={device.online && !stale} class:working={working && !stale} aria-hidden="true"></i>
         <strong class="dev-name" title={displayName}>{displayName}</strong>
       </span>
-      {#if plat}<span class="dev-meta" title={plat}>{plat}</span>{/if}
+      {#if plat && !(mode === 'home' && single)}<span class="dev-meta" title={plat}>{plat}</span>{/if}
     </span>
 
     <span class="col-status">
@@ -199,25 +217,27 @@
         {/if}
       </span>
 
-      <span class="col-cost num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{costText}</span>
-      <span class="col-tokens num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{tokensText}</span>
-      <span class="col-req num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{requestsText}</span>
+      {#if !single}
+        <span class="col-cost num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{costText}</span>
+        <span class="col-tokens num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{tokensText}</span>
+        <span class="col-req num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{requestsText}</span>
 
-      <span class="col-spark">
-        {#if todayHours.length}
-          {@const peak = Math.max(1, ...todayHours)}
-          <svg viewBox="0 0 120 24" preserveAspectRatio="none" role="img" aria-label={t('今天每小时的 Token 用量')}>
-            <title>{t('今天每小时的 Token 用量')}</title>
-            {#each todayHours as amount, hour}
-              {@const height = amount > 0 ? Math.max(2.5, (20 * amount) / peak) : 1.2}
-              <rect x={hour * 5} y={23 - height} width="3.6" {height} rx="1.2" class:zero={amount === 0} />
-            {/each}
-          </svg>
-        {/if}
-      </span>
+        <span class="col-spark">
+          {#if todayHours.length}
+            {@const peak = Math.max(1, ...todayHours)}
+            <svg viewBox="0 0 120 24" preserveAspectRatio="none" role="img" aria-label={t('今天每小时的 Token 用量')}>
+              <title>{t('今天每小时的 Token 用量')}</title>
+              {#each todayHours as amount, hour}
+                {@const height = amount > 0 ? Math.max(2.5, (20 * amount) / peak) : 1.2}
+                <rect x={hour * 5} y={23 - height} width="3.6" {height} rx="1.2" class:zero={amount === 0} />
+              {/each}
+            </svg>
+          {/if}
+        </span>
+      {/if}
     {:else}
       <span class="col-live-rate num">
-        {#if liveReady}
+        {#if liveReady && liveRate !== null}
           <span class="live-rate-text"><b class="rate-val">{rateText(liveRate)}</b>{' '}<span class="unit">Token/s</span></span>
           {#if sharePct > 0}
             <span class="mini-bar" aria-hidden="true"><i style:width="{Math.max(8, sharePct)}%"></i></span>
@@ -526,9 +546,16 @@
     flex: none;
   }
   .mob-cost {
-    font: 600 14.5px/1.2 var(--rounded);
+    font: 600 12.5px/1.2 var(--rounded);
     color: var(--ink);
     white-space: nowrap;
+  }
+  .mob-range-tag {
+    font-size: 11px;
+    font-weight: 500;
+    font-family: var(--text-face);
+    color: var(--ink-3);
+    transition: opacity 0.35s;
   }
   .mob-live-rate {
     font-size: 13px;
@@ -563,9 +590,6 @@
     font-family: var(--rounded);
     color: var(--ink-2);
     white-space: nowrap;
-  }
-  .mob-rate {
-    color: var(--star);
   }
   .mob-right .sep {
     opacity: 0.45;

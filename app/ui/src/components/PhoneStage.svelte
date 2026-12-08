@@ -30,7 +30,7 @@
   // sweeps the shares round (a whole). Working, the curve flows and each request lands on it; a turn done is said at the
   // top with a tick; waking, a light runs down the page and the headline turns from the estimate to the speed. The sky
   // drifts, and stops while the page is hidden. Reduced motion: everything simply shows.
-  import { onMount, tick, untrack, type Snippet } from 'svelte';
+  import { onMount, untrack, type Snippet } from 'svelte';
   import { byUsage } from '../lib/order';
   import { currency, grouped, summaryPart, tokens } from '../lib/format';
   import { summaryProviders } from '../lib/chart';
@@ -85,6 +85,8 @@
       fleet?: Snippet;
       headline?: Snippet;
       activity?: Snippet;
+      deviceActivity?: Snippet;
+      exhaustedAlerts?: { key: string; text: string; entry: Entry; accountKey?: string }[];
       footer: Snippet;
       route: string;
       /** When true, restore the previously saved scroll position for `route` (e.g. Back from a device page to Home/Live). */
@@ -94,6 +96,7 @@
       scopeLabel?: string;
       statsTitle?: string;
       plansTitle?: string;
+      latestTitle?: string;
       emptyUsage?: string;
       /** When true (e.g. a Hub device with no data in the chosen range), render only the heading + reason card instead of empty figures/chart (`HUB-NAV-5`). */
       emptyUsageOnly?: boolean;
@@ -134,9 +137,11 @@
   const desk = $derived(layout === 'desk');
   /** Hub Home (HUB-ROW-2): totals band -> full-width devices table -> two-column breakdown. */
   const hubSplit = $derived(!!sections?.fleet && !sections?.deviceHeader);
+  /** Hub Overview & Device Detail share the same breakdown structure: range pills in totals, `用量明细` + `工具 / 模型` beside it, and share ring even for 1 tool (`HUB-UX-01`, `HUB-UX-03`). */
+  const hubBreakdown = $derived(!!sections && (!!sections.fleet || !!sections.deviceHeader));
   let hubTotalsW = $state(typeof window === 'undefined' ? 1240 : Math.min(1240, window.innerWidth - 80));
   /** Right column holds 3 KPI figures side-by-side only when each box gets at least 110px (`3*110 + 2*10 = 350`). */
-  const totalsStacked = $derived(!desk || (hubTotalsW - 28) / 2.6 < 350);
+  const totalsStacked = $derived(!desk || (hubTotalsW - 16) / 2 < 350);
   /** Summary on the homepage (主页模块): the estimate, its figures, the trend and the shares; without it, as on the
    *  panel, the figures for a range are the cards and the plans. */
   const summary = $derived(data.showSummary !== false);
@@ -496,12 +501,16 @@
   const countedWithTokens = $derived(counted.filter((p) => p.available && p.tokens > 0).length);
   const entryKey = (e: Entry) => e.module ?? e.label;
   let inspectedKey = $state<string | null>(null);
+  let inspectedAccount = $state<string | null>(null);
+  let exhaustedOpen = $state(false);
   const inspectedEntry = $derived(inspectedKey ? (shownRows.find((e) => entryKey(e) === inspectedKey) ?? null) : null);
-  function openDetail(entry: Entry) {
+  function openDetail(entry: Entry, accountKey: string | null = null) {
     inspectedKey = entryKey(entry);
+    inspectedAccount = accountKey;
   }
   function goHome() {
     inspectedKey = null;
+    inspectedAccount = null;
     if (sections?.hubBar?.onhome) {
       sections.hubBar.onhome();
     } else if (!sections && view !== 'cards') {
@@ -512,6 +521,11 @@
   $effect(() => {
     void hubRoute;
     inspectedKey = null;
+    inspectedAccount = null;
+    exhaustedOpen = false;
+  });
+  $effect(() => {
+    if ((sections?.exhaustedAlerts?.length ?? 0) <= 1 || desk) exhaustedOpen = false;
   });
 
   // MARK: Cards
@@ -534,130 +548,11 @@
   const unlisted = $derived(cardList.length - listed.length);
   const folds = $derived(!!data.cards && !unlisted && cardList.length > SHOWN);
 
-  // MARK: Two columns without a gap
-  /** On a computer's screen the cards beside the charts stop where the charts do: as many as reach the charts' foot stay
-   *  in the right column, the trend growing the rest of the way down; the others go on in two columns under both (three
-   *  where a card is as wide there), each card to the shorter (用户：有时候还是有些空隙，滑动可以解决一定的问题但看起来还是
-   *  别扭). Decided again only when the cards,
-   *  the grouping, the range or the width change, so a reading never moves a card; the trend follows every reading. */
-  const GROW_MOST = 220;
-  const GROW_LIMIT = 360;
-  /** …or a little shorter, when the cards beside it end just above its foot (never under 190, STAGE-GRID-1). */
-  const SHRINK_MOST = 20;
-  let statsBox = $state<HTMLElement>();
-  let statsA = $state<HTMLElement>();
-  let statsB = $state<HTMLElement>();
-  let rightList = $state<HTMLElement>();
-  let statsWidth = $state(0);
-  /** Cards kept beside the charts (null: all of them), and which of the columns under both each of the others is in. */
-  let besideKeep = $state<number | null>(null);
-  let laneOf = $state(new Map<string, number>());
-  let laneCount = $state(2);
-  let grow = $state(0);
-  const balancing = $derived(desk && summary && !showingSessions && !showingHistory && !sections?.emptyUsageOnly && listed.length > 0);
-  const besideCount = $derived(balancing && besideKeep !== null ? Math.min(besideKeep, listed.length) : listed.length);
-  const beside = $derived(listed.slice(0, besideCount));
-  const under = $derived.by(() => {
-    const lanes: (typeof listed)[] = Array.from({ length: laneCount }, () => []);
-    listed.slice(besideCount).forEach((p, i) => lanes[Math.min(laneCount - 1, laneOf.get(p.id) ?? i % laneCount)].push(p));
-    return lanes;
-  });
-  const balanceKey = $derived(balancing ? [
-    listed.map((p) => `${p.id}:${p.available ? p.models.length : -1}:${p.status}:${!!p.subtitle}${!!p.serviceNote}${!!p.priceNote}:${p.clients?.length ?? 0}`).join(','),
-    data.rangeKey, data.grouping ?? 'tool', unlisted || folds, countedWithTokens,
-    tabs.length, language.current, sketch, Math.round(statsWidth / 24),
-  ].join('|') : '');
-  $effect(() => {
-    const key = balanceKey;
-    untrack(() => {
-      if (!key) {
-        besideKeep = null;
-        grow = 0;
-        return;
-      }
-      balance();
-      void tick().then(fit);
-    });
-  });
-  /** How many cards stay beside the charts, and where the others go: the choice that leaves the least gap, a few pixels
-   *  of trend growing being cheaper than a gap and a lone card under the charts dearer still. */
-  function balance() {
-    if (!statsA || !statsB || !rightList || !statsBox) return;
-    const heights = new Map<string, number>();
-    for (const card of statsBox.querySelectorAll<HTMLElement>('[data-card]')) heights.set(card.dataset.card ?? '', card.offsetHeight);
-    const left = statsA.offsetHeight - grow;
-    const head = rightList.getBoundingClientRect().top - statsB.getBoundingClientRect().top;
-    const sizes = listed.map((p) => heights.get(p.id) ?? 160);
-    const n = sizes.length;
-    const GAP = 10;
-    const more = unlisted || folds ? GAP + 34 : 0;
-    /** Three columns under the charts only where a card is as wide there as beside them. */
-    const most = (statsBox.clientWidth - 2 * 12) / 3 >= 340 ? 3 : 2;
-    let best = { cost: Infinity, k: n, lanes: new Map<string, number>(), count: 2 };
-    let top = head - GAP;
-    for (let k = 1; k <= n; k++) {
-      top += GAP + sizes[k - 1];
-      const d = top + (k === n ? more : 0) - left;
-      // The trend growing a little costs least; a gap beside the charts the most (what scrolling used to hide).
-      const side = d >= 0 ? (d <= GROW_MOST ? d : GROW_MOST + (d - GROW_MOST) * 4) : -d <= SHRINK_MOST ? -d * 1.5 : SHRINK_MOST * 1.5 + (-d - SHRINK_MOST) * 3;
-      if (k === n) {
-        if (side < best.cost) best = { cost: side, k, lanes: new Map(), count: 2 };
-        continue;
-      }
-      for (let count = 2; count <= most; count++) {
-        const { lanes, ragged } = spread(sizes.slice(k), count, GAP);
-        // The columns under both ending unevenly, as a wall of cards does, costs less than a gap beside the charts.
-        const cost = side + ragged * 0.6 + 8;
-        if (cost < best.cost) best = { cost, k, count, lanes: new Map(lanes.map((lane, i) => [listed[k + i].id, lane])) };
-      }
-    }
-    const next = best.k >= n ? null : best.k;
-    if (next !== besideKeep) besideKeep = next;
-    if (best.count !== laneCount) laneCount = best.count;
-    const same = best.lanes.size === laneOf.size && [...best.lanes].every(([id, lane]) => laneOf.get(id) === lane);
-    if (!same) laneOf = best.lanes;
-  }
-  /** Cards into columns: each in turn to the shortest, keeping their order across the rows; when a few cards would end
-   *  much more evenly another way, that way. How unevenly they end: the room left under each column but the longest. */
-  function spread(sizes: number[], count: number, gap: number): { lanes: number[]; ragged: number } {
-    const measure = (lanes: number[]) => {
-      const tall = new Array(count).fill(0);
-      lanes.forEach((lane, i) => (tall[lane] += (tall[lane] ? gap : 0) + sizes[i]));
-      const end = Math.max(...tall);
-      return tall.reduce((sum, t) => sum + end - t, 0);
-    };
-    const tall = new Array(count).fill(0);
-    const inTurn = sizes.map((size) => {
-      const lane = tall.indexOf(Math.min(...tall));
-      tall[lane] += (tall[lane] ? gap : 0) + size;
-      return lane;
-    });
-    const kept = { lanes: inTurn, ragged: measure(inTurn) };
-    if (sizes.length > 9) return kept;
-    let even = kept;
-    const lanes = new Array(sizes.length).fill(0);
-    for (let code = 0; code < count ** sizes.length; code++) {
-      let rest = code;
-      for (let i = 0; i < sizes.length; i++) { lanes[i] = rest % count; rest = Math.floor(rest / count); }
-      if (lanes[0] !== 0) continue;
-      const ragged = measure(lanes);
-      if (ragged < even.ragged) even = { lanes: [...lanes], ragged };
-    }
-    return even.ragged < kept.ragged - 40 ? even : kept;
-  }
-  /** The trend as tall as the right column beside it, within reason; only its height changes, so it settles at once. */
-  function fit() {
-    if (!balancing || !statsA || !statsB) return;
-    const want = Math.round(Math.max(-SHRINK_MOST, Math.min(GROW_LIMIT, statsB.offsetHeight - (statsA.offsetHeight - grow))));
-    if (Math.abs(want - grow) >= 1) grow = want;
-  }
-  $effect(() => {
-    if (!statsA || !statsB || typeof ResizeObserver === 'undefined') return;
-    const watch = new ResizeObserver(() => fit());
-    watch.observe(statsA);
-    watch.observe(statsB);
-    return () => watch.disconnect();
-  });
+  // MARK: One grid
+  /** On a computer's screen everything under the totals sits on one pair of equal columns with one gutter: the trend
+   *  and the tools' shares side by side, then the cards two to a row, each row as tall as its tallest card (用户：感觉
+   *  网页这样搞还是不好看。东一块西一块的). The trend fills its half: as tall as the shares beside it, never under 210. */
+  let trendRoom = $state(0);
   /** Each card's share: a tool's of what Summary counts (as the share picture says it), a model's or a project's of
    *  the list. */
   const parts = $derived.by(() => {
@@ -1100,10 +995,12 @@
       {#if sections?.top}
         <section class="hub-top">{@render sections.top()}</section>
       {/if}
-      {#if sections?.deviceHeader && sections?.headline}
+      {#if sections?.deviceHeader}
         <section class="hub-device-pair">
           <div class="device-head-col">{@render sections.deviceHeader()}</div>
-          <div class="device-now-col">{@render sections.headline()}</div>
+          {#if sections.headline}
+            <div class="device-now-col">{@render sections.headline()}</div>
+          {/if}
         </section>
       {/if}
       {#if !sections || (sections.headline && !sections.deviceHeader)}
@@ -1180,7 +1077,7 @@
                   </div>
                 {/if}
               </div>
-              {#if hubSplit}
+              {#if hubBreakdown}
                 {@render rangeBar()}
               {:else if rangeChoices.length > 1 || tabs.length > 1}
                 <div class="totals-controls">
@@ -1192,7 +1089,7 @@
               {@render statsHeader()}
               {@render heroWords()}
               {@render kpiFigures()}
-              {#if hubSplit}
+              {#if hubBreakdown}
                 {@render rangeBar()}
               {:else if rangeChoices.length > 1 || tabs.length > 1}
                 <div class="totals-controls">
@@ -1207,6 +1104,59 @@
               {@render kpiFigures()}
             {/if}
           </section>
+          {#if sections?.exhaustedAlerts?.length}
+            {@const alerts = sections.exhaustedAlerts}
+            {#if alerts.length === 1}
+              <div class="exhausted-bar single" role="status">
+                <button type="button" class="exhausted-single" title={alerts[0].text} onclick={() => openDetail(alerts[0].entry, alerts[0].accountKey ?? null)}>
+                  <span class="exhausted-dot" aria-hidden="true"></span>
+                  <span class="exhausted-text">{alerts[0].text}</span>
+                  <svg class="exhausted-arrow" width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                </button>
+              </div>
+            {:else if !desk}
+              <div class="exhausted-bar collapsible" class:open={exhaustedOpen} role="status">
+                <button
+                  type="button"
+                  class="exhausted-summary"
+                  aria-expanded={exhaustedOpen}
+                  onclick={() => (exhaustedOpen = !exhaustedOpen)}
+                >
+                  <span class="exhausted-dot" aria-hidden="true"></span>
+                  <span class="exhausted-text">{t('{n} 项订阅额度已用完', { n: alerts.length })}</span>
+                  <svg class="exhausted-chevron" class:open={exhaustedOpen} width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5L6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                </button>
+                {#if exhaustedOpen}
+                  <div class="exhausted-menu">
+                    {#each alerts as item (item.key)}
+                      <button
+                        type="button"
+                        class="exhausted-row"
+                        title={item.text}
+                        onclick={() => { exhaustedOpen = false; openDetail(item.entry, item.accountKey ?? null); }}
+                      >
+                        <span class="exhausted-text">{item.text}</span>
+                        <svg class="exhausted-arrow" width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {:else}
+              <div class="exhausted-bar" role="status">
+                <span class="exhausted-dot inline-dot" aria-hidden="true"></span>
+                <div class="exhausted-items">
+                  {#each alerts as item, idx (item.key)}
+                    {#if idx > 0}<span class="exhausted-sep" aria-hidden="true">·</span>{/if}
+                    <button type="button" class="exhausted-link" onclick={() => openDetail(item.entry, item.accountKey ?? null)}>
+                      <span>{item.text}</span>
+                      <svg class="exhausted-arrow" width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+          {/if}
         {/if}
 
         {#if sections?.fleet}
@@ -1214,7 +1164,7 @@
         {/if}
 
         {#if !sections || sections.statistics}
-        <div class="stats" bind:this={statsBox} bind:clientWidth={statsWidth} class:split={balancing && besideCount < listed.length} class:hub-breakdown={hubSplit} class:stale={!!sections?.stale} class:history-full={desk && showingHistory} class:empty-only={!!sections?.emptyUsageOnly}>
+        <div class="stats" class:hub-breakdown={hubBreakdown} class:stale={!!sections?.stale} class:history-full={desk && showingHistory} class:empty-only={!!sections?.emptyUsageOnly}>
           {#if desk && showingHistory}
             <div class="history-full-pane">
               <div class="history-full-bar">
@@ -1234,22 +1184,20 @@
               <p class="usage-empty-card">{sections.emptyUsage ?? t('此时段暂无调用')}</p>
             </div>
           {:else}
-            {#if hubSplit && desk && tabs.length > 1}
-              <div class="hub-tabs-row">
-                <StagePills options={tabs} chosen={wantedGrouping} label={t('卡片分组')} onpick={pickTab} small />
-              </div>
-            {/if}
-            <div class="stats-a" bind:this={statsA}>
+            {@const sharing = summary && (hubBreakdown ? countedWithTokens >= 1 : countedWithTokens >= 2)}
+            <div class="stats-a" class:paired={sharing}>
               {#if summary}
                 <div class="part figures-part">
                   <div class="trend" class:reading>
                     <div class="trend-head"><span>{t('{unit} Token', { unit: data.chartUnit })}</span><span class="span num">{data.chartSpan}</span></div>
-                    <div class="trend-chart">
-                      <StageChart {data} height={desk ? 210 + (balancing ? grow : 0) : 156} draw={intro} />
+                    <div class="trend-chart" bind:clientHeight={trendRoom}>
+                      <div class="trend-fill">
+                        <StageChart {data} height={desk ? Math.max(210, trendRoom) : 156} draw={intro} />
+                      </div>
                     </div>
                   </div>
                 </div>
-                {#if countedWithTokens >= 2}
+                {#if sharing}
                   <div class="panel shares" class:reading>
                     <div class="panel-head"><span>{t('工具占比')}</span><span class="quiet">{t('按 Token')}</span></div>
                     <div class="shares-ring"><StageRing {data} draw={intro} size={128} /></div>
@@ -1258,9 +1206,16 @@
               {/if}
             </div>
 
-            <div class="stats-b" bind:this={statsB}>
+            <div class="stats-b">
               <div class="part cards">
-                {#if !desk}
+                {#if hubBreakdown}
+                  <div class="details-head">
+                    <h3 class="details-title">{t('用量明细')}</h3>
+                    {#if tabs.length > 1}
+                      {@render groupTabs()}
+                    {/if}
+                  </div>
+                {:else if !desk}
                   {@render groupTabs()}
                 {/if}
 
@@ -1282,35 +1237,24 @@
                 {/if}
               </div>
             </div>
-            {#if balancing && besideCount < listed.length}
-              <div class="stats-c">
-                <div class="lanes" style:--lanes={laneCount}>
-                  {#each under as lane, n (n)}
-                    <div class="list lane" class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
-                      {#each lane as p (p.id)}
-                        <StageCard {p} part={parts.get(p.id) ?? 0} order={listed.indexOf(p)} enter={entering} glow={glowing.has(p.id)} />
-                      {/each}
-                    </div>
-                  {/each}
-                </div>
-                {@render moreCards()}
-              </div>
-            {/if}
           {/if}
         </div>
         {#if shownRows.length && !(desk && showingHistory)}
           <section class="services-band" class:stale={!!sections?.stale}>
-            <StagePlans {entries} enter={intro} devicePrefix={!!sections?.deviceHeader} onselect={openDetail} />
+            <StagePlans {entries} enter={intro} devicePrefix={!!sections?.deviceHeader} sectionTitle={sections?.latestTitle} onselect={openDetail} />
           </section>
         {/if}
         {/if}
+        {#if sections?.deviceActivity}
+          <section class="hub-device-activity" class:stale={!!sections?.stale}>{@render sections.deviceActivity()}</section>
+        {/if}
         {#snippet providerList()}
-          <div class="list" bind:this={rightList} class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
+          <div class="list cards-grid" class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
             {#if !cardList.length}<p class="note center">{sections?.emptyUsage ?? t('此时段暂无调用')}</p>{/if}
-            {#each beside as p, i (p.id)}
+            {#each listed as p, i (p.id)}
               <StageCard {p} part={parts.get(p.id) ?? 0} order={i} enter={entering} glow={glowing.has(p.id)} />
             {/each}
-            {#if besideCount >= listed.length}{@render moreCards()}{/if}
+            {@render moreCards()}
           </div>
         {/snippet}
         {#snippet moreCards()}
@@ -1332,7 +1276,7 @@
   </div>
   <!-- A tap's stars and ring, over everything and in the way of nothing (StageDrift draws them). -->
   <canvas class="taps" bind:this={tapLayer} aria-hidden="true"></canvas>
-  <StageDetailSheet entry={inspectedEntry} onclose={() => (inspectedKey = null)} />
+  <StageDetailSheet entry={inspectedEntry} focusAccount={inspectedAccount} onclose={() => { inspectedKey = null; inspectedAccount = null; }} />
 </div>
 
 <style>
@@ -1579,13 +1523,14 @@
   .desk .frame {
     /* One pair of columns down the whole page: the figures under the monitor keep its columns, one gutter from the top
        to the foot (用户：这都没对齐). */
-    --columns: minmax(0, 1.6fr) minmax(340px, 1fr);
+    --columns: minmax(0, 1fr) minmax(0, 1fr);
+    --gutter: 16px;
     max-width: 1320px;
     box-sizing: border-box;
     padding: 0 40px 40px;
     display: grid;
     grid-template-columns: var(--columns);
-    column-gap: 28px;
+    column-gap: var(--gutter);
     align-items: start;
   }
   /* Preserve top safe-area inset on desktop so Safari fullscreen menu-bar reveal never clips the header under .edge.top. */
@@ -1629,15 +1574,14 @@
   }
   .hub-stack.side .lead { overflow: visible; padding-bottom: 0; display: flex; flex-direction: column; }
   .hub-stack.side .rest { overflow: visible; padding: 0; margin-top: 18px; }
-  /* Fixed semantic breakdown band: left column ALWAYS holds charts (sticky when right column is tall),
-     right column ALWAYS holds expanded tool/model cards; cards keep natural heights with zero stretching. */
-  .desk .stats { position: relative; grid-column: 1 / -1; display: grid; grid-template-columns: var(--columns); column-gap: 28px; align-items: start; margin-top: 12px; }
-  .desk .stats-a { position: sticky; top: calc(72px + var(--safe-top) + 12px); align-self: start; }
-  /* The cards that didn't fit beside the charts: two or three columns under both, each card to the shorter. The charts end
-     where the cards beside them do and hold still: held on screen they would slide down over these. */
-  .desk .stats.split .stats-a { position: static; }
-  .stats-c { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-  .lanes { display: grid; grid-template-columns: repeat(var(--lanes, 2), minmax(0, 1fr)); column-gap: 12px; align-items: start; }
+  /* Under the totals, one band down the page on the page's own two columns: the trend and the shares in a row as tall
+     as each other, then the cards two to a row, every row as tall as its tallest card (用户：东一块西一块的). */
+  .desk .stats { grid-column: 1 / -1; display: flex; flex-direction: column; gap: var(--gutter); margin-top: 12px; min-width: 0; }
+  .desk .stats-a { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gutter); align-items: stretch; }
+  .desk .stats-a.paired { grid-template-columns: var(--columns); }
+  .desk .stats-a > * { min-width: 0; }
+  .desk .cards-grid { display: grid; grid-template-columns: var(--columns); gap: var(--gutter); align-items: stretch; }
+  .desk .cards-grid > :is(.more, .note) { grid-column: 1 / -1; justify-self: center; }
   .desk .stats.history-full, .desk .stats.empty-only { margin-top: 22px; }
   .services-band { display: flex; flex-direction: column; min-width: 0; margin-top: 22px; }
   .services-band.stale { opacity: 0.68; }
@@ -1723,14 +1667,139 @@
   .device-head-col, .device-now-col { display: flex; flex-direction: column; min-width: 0; }
   .desk .hub-device-pair {
     grid-column: 1 / -1;
-    display: grid;
-    grid-template-columns: var(--columns);
-    column-gap: 28px;
-    align-items: stretch;
+    gap: 16px;
     margin-top: 8px;
   }
-  .desk .device-head-col > :global(*),
-  .desk .device-now-col > :global(*) { flex: 1; display: flex; flex-direction: column; }
+  .hub-device-activity { display: flex; flex-direction: column; min-width: 0; margin-top: 18px; }
+  .hub-device-activity.stale { opacity: 0.68; }
+  .desk .hub-device-activity { grid-column: 1 / -1; margin-top: 22px; }
+  .exhausted-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 13px;
+    border-radius: 14px;
+    background: color-mix(in srgb, rgb(255, 92, 92) 11%, var(--glass));
+    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, rgb(255, 92, 92) 38%, var(--glass-edge));
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: var(--ink);
+    min-width: 0;
+  }
+  .exhausted-bar.single,
+  .exhausted-bar.collapsible {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+  .desk .exhausted-bar { grid-column: 1 / -1; margin-top: 10px; }
+  .exhausted-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: rgb(255, 102, 102);
+    flex: none;
+  }
+  .exhausted-dot.inline-dot { align-self: flex-start; margin-top: 6px; }
+  .light .exhausted-dot { background: rgb(217, 56, 56); }
+  .exhausted-single,
+  .exhausted-summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    padding: 9px 13px;
+    color: var(--ink);
+    font: inherit;
+    font-weight: 550;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.15s;
+  }
+  .exhausted-single:hover,
+  .exhausted-summary:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+  .exhausted-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .exhausted-chevron {
+    flex: none;
+    color: var(--ink-2);
+    transition: transform 0.18s ease;
+  }
+  .exhausted-chevron.open { transform: rotate(180deg); }
+  .exhausted-menu {
+    display: flex;
+    flex-direction: column;
+    border-top: 0.5px solid color-mix(in srgb, rgb(255, 92, 92) 24%, var(--line-faint));
+  }
+  .exhausted-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    padding: 9px 13px 9px 28px;
+    color: var(--ink);
+    font: inherit;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.15s;
+  }
+  .exhausted-row + .exhausted-row {
+    border-top: 0.5px solid color-mix(in srgb, rgb(255, 92, 92) 16%, var(--line-faint));
+  }
+  .exhausted-row:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+  .exhausted-items {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    min-width: 0;
+  }
+  .exhausted-sep { color: var(--ink-3); user-select: none; }
+  .exhausted-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 0;
+    color: var(--ink);
+    font: inherit;
+    font-weight: 550;
+    text-align: left;
+    cursor: pointer;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    transition: opacity 0.15s;
+  }
+  .exhausted-link:hover { opacity: 0.8; }
+  .exhausted-arrow { flex: none; color: var(--ink-2); }
+  .details-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    min-width: 0;
+    margin: 0 2px -4px;
+  }
+  .details-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+  .desk .details-title { font-size: 16px; font-weight: 650; }
+  .details-head :global(.tabs) { flex: none; margin-top: 0; height: auto; }
   .hub-totals { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
   .hub-totals.stale { opacity: 0.68; }
   .desk .hub-totals { grid-column: 1 / -1; margin-top: 22px; gap: 14px; }
@@ -1738,7 +1807,7 @@
   .hub-totals-top {
     display: grid;
     grid-template-columns: var(--columns);
-    column-gap: 28px;
+    column-gap: var(--gutter);
     align-items: end;
     min-width: 0;
   }
@@ -1758,7 +1827,6 @@
   .desk .hub-fleet { grid-column: 1 / -1; margin-top: 10px; }
   .desk .hub-fleet.after-totals { margin-top: 18px; }
   .desk .stats.hub-breakdown { margin-top: 18px; row-gap: 12px; }
-  .hub-tabs-row { grid-column: 1 / -1; display: flex; justify-content: flex-end; align-items: center; min-height: 32px; }
   .desk .stats.history-full, .desk .stats.empty-only { display: block; }
   .usage-empty-pane { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
   .usage-empty-card {
@@ -1775,10 +1843,12 @@
   .history-full-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
   .history-tabs { display: flex; align-items: center; }
   .part { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-  .desk .trend { display: flex; flex-direction: column; }
-  .desk .trend-chart { position: relative; min-height: 190px; }
+  .desk .figures-part { height: 100%; }
+  .desk .trend { flex: 1; display: flex; flex-direction: column; }
+  .desk .trend-chart { position: relative; flex: 1; min-height: 210px; }
+  .desk .trend-fill { position: absolute; inset: 0; }
   .desk .shares { display: flex; flex-direction: column; }
-  .desk .shares-ring { padding: 4px 0; }
+  .desk .shares-ring { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 4px 0; }
   .desk .foot { grid-column: 1 / -1; margin-top: 30px; }
 
   /* MARK: The bar */

@@ -98,6 +98,8 @@ export interface LiveChartSource {
   extraIds?: Iterable<string>;
   /** Optional predicate filtering which series IDs appear as sub-lines & legend items (e.g. hiding `__total__` or non-live devices). */
   legendFilter?: (id: string) => boolean;
+  /** When set (e.g. a 1-device Hub fleet), draw only the total line and label it with this single name (`HUB-UX-02`). */
+  singleSeriesLabel?: string;
   /** Optional custom colour resolver per series ID (defaults to `toolColour`). */
   colour?: (id: string, dark: boolean) => string;
   /** Recent landing events triggering drop/ripple/spark feedback on the curve tip. */

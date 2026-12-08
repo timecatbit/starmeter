@@ -57,12 +57,11 @@
     return reader.feed.rate(clock) ?? 0;
   });
 
-  function deviceRate(d: Device): number {
+  function deviceRate(d: Device): number | null {
     void reader.feedVersion;
     void clock;
-    if (!d.online || d.live !== 'on') return 0;
-    if (reader.feed.samples.length > 0) return reader.feed.rateAt(clock, d.id) ?? 0;
-    return 0;
+    if (!reader.hasDeviceLiveRate(d)) return null;
+    return reader.feed.rateAt(clock, d.id) ?? 0;
   }
 
   /** Fleet device ordering (`DESIGN.md` §3.4, `HUB-19`, `R13-17`): live-capable online -> non-live online -> offline,
@@ -111,7 +110,7 @@
 {#if part === 'plot'}
   {#if devices.length === 0}
     <section class="empty-card">
-      <b>{t('还没有设备连上这个 Hub')}</b>
+      <b>{t('暂无设备上报')}</b>
       <p>{t('在桌面端的“网络访问 → 多设备”填入地址与上报 Key，或在 Linux 服务器运行 starmeter agent init 接入。')}</p>
     </section>
   {:else}
@@ -179,7 +178,7 @@
             {#each orderedDevices as d (d.id)}
               {@const liveReady = d.online && d.live === 'on'}
               {@const devRate = deviceRate(d)}
-              {@const sharePct = liveReady && (totalRate ?? 0) > 0.5 ? Math.min(100, Math.round((devRate / (totalRate ?? 1)) * 100)) : 0}
+              {@const sharePct = liveReady && devRate !== null && (totalRate ?? 0) > 0.5 ? Math.min(100, Math.round((devRate / (totalRate ?? 1)) * 100)) : 0}
               <HubDeviceRow
                 device={d}
                 displayName={d.name}
@@ -206,7 +205,7 @@
             {#each orderedDevices as d (d.id)}
               {@const liveReady = d.online && d.live === 'on'}
               {@const devRate = deviceRate(d)}
-              {@const sharePct = liveReady && (totalRate ?? 0) > 0.5 ? Math.min(100, Math.round((devRate / (totalRate ?? 1)) * 100)) : 0}
+              {@const sharePct = liveReady && devRate !== null && (totalRate ?? 0) > 0.5 ? Math.min(100, Math.round((devRate / (totalRate ?? 1)) * 100)) : 0}
               <HubDeviceRow
                 device={d}
                 displayName={d.name}

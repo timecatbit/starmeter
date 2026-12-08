@@ -506,7 +506,8 @@ test('网页版 in a computer\'s window: the monitor large beside what is happen
     expect(Math.abs(monitor.y - activity.y)).toBeLessThanOrEqual(1);
     const a = await box(page, '.stage .stats-a'), b = await box(page, '.stage .stats-b');
     expect(Math.min(a.y, b.y)).toBeGreaterThan(Math.max(monitor.y + monitor.height, activity.y + activity.height));
-    expect(a.x + a.width).toBeLessThanOrEqual(b.x);
+    // The figures under both: the charts in a row of their own, the cards under them (用户：东一块西一块的).
+    expect(b.y).toBeGreaterThanOrEqual(a.y + a.height - 1);
     // Centred, at most 1320 wide, nothing wider than the window.
     const frame = await box(page, '.stage .frame');
     expect(frame.width).toBeLessThanOrEqual(1320);
@@ -1309,12 +1310,13 @@ test('网页版 on a computer\'s screen is laid on one fixed semantic grid, howe
     await page.waitForTimeout(800);
     await expect(page.locator('.stage .plan')).toHaveCount(shape.plans);
     const look = () => page.evaluate(() => {
-      const box = (selector: string) => { const b = document.querySelector(selector)?.getBoundingClientRect(); return b ? { top: b.top, bottom: b.bottom, left: b.left, right: b.right, height: b.height } : null; };
+      const box = (selector: string) => { const b = document.querySelector(selector)?.getBoundingClientRect(); return b ? { top: b.top, bottom: b.bottom, left: b.left, right: b.right, height: b.height, width: b.width } : null; };
       return {
         state: box('.stage .monitor .state')!, body: box('.stage .monitor .body')!, head: box('.stage .activity > .head')!, first: box('.stage .activity .session')!,
         lead: box('.stage .lead')!, activity: box('.stage .activity-box')!, a: box('.stage .stats-a')!, b: box('.stage .stats-b')!,
         words: box('.stage .hero-words')!, amount: box('.stage .hero .amount')!, ranges: box('.stage .ranges .pills')!, pills: box('.stage .tabs .pills')!, figures: box('.stage .figures')!, tile: box('.stage .figure')!, card: box('.stage .stats-b .card')!,
-        trend: box('.stage .trend')!,
+        trend: box('.stage .trend')!, shares: box('.stage .stats-a .shares'),
+        cards: [...document.querySelectorAll('.stage .stats-b .cards-grid > .card')].map((c) => { const b = c.getBoundingClientRect(); return { top: b.top, left: b.left, right: b.right, height: b.height }; }),
         stats: box('.stage .stats')!, services: box('.stage .services-band'),
         sharesInA: document.querySelectorAll('.stage .stats-a .shares').length,
         sharesInB: document.querySelectorAll('.stage .stats-b .shares').length,
@@ -1327,18 +1329,34 @@ test('网页版 on a computer\'s screen is laid on one fixed semantic grid, howe
     expect(Math.abs(seen.state.height - seen.head.height), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.body.top - seen.first.top), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.body.bottom - seen.activity.bottom), said).toBeLessThanOrEqual(1);
-    // One gutter from top to foot: breakdown columns align with monitor & activity.
+    // One gutter from top to foot (用户：东一块西一块的): the charts' row and the cards' rows on the monitor's and the
+    // activity's columns, which are equal.
+    expect(Math.abs(seen.lead.width - seen.activity.width), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.lead.left - seen.a.left), said).toBeLessThanOrEqual(1);
-    expect(Math.abs(seen.lead.right - seen.a.right), said).toBeLessThanOrEqual(1);
-    expect(Math.abs(seen.activity.left - seen.b.left), said).toBeLessThanOrEqual(1);
+    expect(Math.abs(seen.activity.right - seen.a.right), said).toBeLessThanOrEqual(1);
+    expect(Math.abs(seen.lead.left - seen.b.left), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.activity.right - seen.b.right), said).toBeLessThanOrEqual(1);
+    if (seen.shares) {
+      expect(Math.abs(seen.trend.right - seen.lead.right), said).toBeLessThanOrEqual(1);
+      expect(Math.abs(seen.shares.left - seen.activity.left), said).toBeLessThanOrEqual(1);
+      expect(Math.abs(seen.trend.top - seen.shares.top), said).toBeLessThanOrEqual(1);
+      expect(Math.abs(seen.trend.height - seen.shares.height), said).toBeLessThanOrEqual(1);
+    }
+    seen.cards.forEach((c, i) => {
+      if (i % 2 === 0) expect(Math.abs(c.left - seen.lead.left), `${said} card ${i}`).toBeLessThanOrEqual(1);
+      else {
+        expect(Math.abs(c.left - seen.activity.left), `${said} card ${i}`).toBeLessThanOrEqual(1);
+        expect(Math.abs(c.top - seen.cards[i - 1].top), `${said} row ${i >> 1}`).toBeLessThanOrEqual(1);
+        expect(Math.abs(c.height - seen.cards[i - 1].height), `${said} row ${i >> 1}`).toBeLessThanOrEqual(1);
+      }
+    });
     // STYLE-1 unified totals band & fixed semantic breakdown.
     expect(seen.words.bottom, said).toBeLessThanOrEqual(seen.ranges.top);
     expect(Math.abs(seen.amount.bottom - seen.figures.bottom), said).toBeLessThanOrEqual(1);
-    expect(Math.abs(seen.figures.left - seen.b.left), said).toBeLessThanOrEqual(1);
-    expect(Math.abs(seen.figures.right - seen.b.right), said).toBeLessThanOrEqual(1);
+    expect(Math.abs(seen.figures.left - seen.activity.left), said).toBeLessThanOrEqual(1);
+    expect(Math.abs(seen.figures.right - seen.activity.right), said).toBeLessThanOrEqual(1);
     expect(Math.abs((seen.ranges.top + seen.ranges.bottom) / 2 - (seen.pills.top + seen.pills.bottom) / 2), said).toBeLessThanOrEqual(1);
-    expect(Math.abs(seen.trend.top - seen.card.top), said).toBeLessThanOrEqual(1);
+    expect(seen.card.top, said).toBeGreaterThanOrEqual(seen.trend.top + seen.trend.height - 1);
     // Shares ring NEVER moves to right column and is omitted when only 1 tool has usage.
     expect(seen.sharesInB, said).toBe(0);
     expect(seen.sharesInA, said).toBe(shape.tools >= 2 ? 1 : 0);
@@ -1352,19 +1370,7 @@ test('网页版 on a computer\'s screen is laid on one fixed semantic grid, howe
     expect(seen.wide, said).toBe(false);
     // Tool cards are always expanded with no collapse toggle; clicking a plan opens the detail drawer.
     await expect(page.locator('.stage .stats .card.open')).toHaveCount(shape.tools);
-    // No gap beside the charts: cards that would run past them go on in two columns under both, the right column
-    // ending where the charts do (用户：有时候还是有些空隙，滑动可以解决一定的问题但看起来还是别扭).
-    const band = await page.evaluate(() => {
-      document.getAnimations().forEach((a) => { if (a.effect?.getTiming().iterations !== Infinity) a.finish(); });
-      const a = document.querySelector('.stage .stats-a')!.getBoundingClientRect();
-      const b = document.querySelector('.stage .stats-b')!.getBoundingClientRect();
-      const lanes = [...document.querySelectorAll('.stage .stats-c .lane')].map((l) => l.getBoundingClientRect().height);
-      return { under: document.querySelectorAll('.stage .stats-c .card').length, bottoms: Math.abs(a.bottom - b.bottom), lanes };
-    });
-    if (band.under) {
-      expect(band.bottoms, said).toBeLessThanOrEqual(2);
-      expect(Math.max(...band.lanes) - Math.min(...band.lanes), said).toBeLessThanOrEqual(180);
-    }
+    await expect(page.locator('.stage .stats-c')).toHaveCount(0);
     if (shape.plans > 0) {
       await page.locator('.stage .services-band .plan').first().click();
       await expect(page.locator('.sheet[role="dialog"]')).toBeVisible();
@@ -1375,7 +1381,7 @@ test('网页版 on a computer\'s screen is laid on one fixed semantic grid, howe
   }
 });
 
-test('网页版 on a computer\'s screen from SwiftBar\'s panel (one range, no row of ranges): STYLE-1 totals band, right-aligned tabs row, trend aligned with first card', async ({ page }) => {
+test('网页版 on a computer\'s screen from SwiftBar\'s panel (one range, no row of ranges): STYLE-1 totals band, right-aligned tabs row, cards under the charts', async ({ page }) => {
   for (const size of [{ width: 1440, height: 900 }, { width: 1100, height: 760 }]) {
     await phone(page, size, '', { swiftbar: true });
     await expect(page.locator('.stage.desk')).toBeVisible();
@@ -1389,7 +1395,8 @@ test('网页版 on a computer\'s screen from SwiftBar\'s panel (one range, no ro
     expect(seen.tiles.length, said).toBe(3);
     expect(Math.abs(seen.amount.bottom - seen.figures.bottom), said).toBeLessThanOrEqual(1);
     expect(Math.abs(seen.pills.right - seen.b.right), said).toBeLessThanOrEqual(1);
-    expect(Math.abs(seen.trend.top - seen.cards[0].top), said).toBeLessThanOrEqual(1);
+    // The cards under the charts' row, on the same columns (用户：东一块西一块的).
+    expect(seen.cards[0].top, said).toBeGreaterThanOrEqual(seen.trend.bottom - 1);
   }
 });
 
@@ -2080,20 +2087,21 @@ test('with reduced motion the one still frame is drawn, by day and on paper too 
   }
 });
 
-test('a request landed and the computer then quiet: the curve no longer drawn every frame once the drop is over (STAGE-19)', async ({ page }) => {
+test('an active live curve runs at native adaptive display frame rate (60/120Hz rAF) while resting stops redraws', async ({ page }) => {
   const work = scripted();
   await phone(page, PORTRAIT, '', { live: work.live });
   work.at(9);
   await page.waitForTimeout(2600);
   work.at(10);
   await expect.poll(() => page.locator('.stage .monitor .added').count(), { timeout: 5000 }).toBeGreaterThan(0);
-  // The computer gone quiet: its answers never come.
+  // While the curve is actively flowing (even after the landing drop settles), StageLiveChart renders via native rAF
+  // (60fps on 60Hz / 120fps on ProMotion) instead of a low-FPS setTimeout throttle.
   await page.route('**/api/live**', () => {});
-  await page.waitForTimeout(3200);
+  await page.waitForTimeout(2600);
   const canvas = page.locator('.stage .live-chart canvas');
   const before = Number(await canvas.getAttribute('data-draws'));
   await page.waitForTimeout(1000);
-  expect(Number(await canvas.getAttribute('data-draws')) - before).toBeLessThan(20);
+  expect(Number(await canvas.getAttribute('data-draws')) - before).toBeGreaterThanOrEqual(30);
 });
 
 test('a right-click on the sky is no tap: no sparks, nothing pushed (STAGE-19)', async ({ page }) => {
@@ -2586,19 +2594,14 @@ test('STYLE-1, STYLE-2, STYLE-3: unified totals band (1000/1240/1440), Hub-ident
         amountBottom: amount.bottom,
         figsWidthDiff: Math.abs(figs.width - total.width),
         controlsMidDiff: Math.abs((ranges.top + ranges.bottom) / 2 - (tabs.top + tabs.bottom) / 2),
-        trendCardTopDiff: Math.abs(trend.top - card.top),
+        cardsUnderCharts: card.top >= trend.bottom - 1,
       };
     });
-    if (width >= 1240) {
-      expect(m.stacked, `w=${width} side-by-side`).toBe(false);
-      expect(m.bottomDiff, `w=${width} KPI bottom aligns with amount`).toBeLessThanOrEqual(1);
-    } else {
-      expect(m.stacked, `w=${width} stacked KPIs`).toBe(true);
-      expect(m.figsTop, `w=${width} KPIs below amount`).toBeGreaterThanOrEqual(m.amountBottom - 1);
-      expect(m.figsWidthDiff, `w=${width} full-width KPIs`).toBeLessThanOrEqual(2);
-    }
+    // The page's two columns are equal: even at 1000 the right one holds the three figures beside the amount.
+    expect(m.stacked, `w=${width} side-by-side`).toBe(false);
+    expect(m.bottomDiff, `w=${width} KPI bottom aligns with amount`).toBeLessThanOrEqual(1);
     expect(m.controlsMidDiff, `w=${width} ranges & tabs same row`).toBeLessThanOrEqual(1);
-    expect(m.trendCardTopDiff, `w=${width} trend & card top`).toBeLessThanOrEqual(1);
+    expect(m.cardsUnderCharts, `w=${width} cards under the charts' row`).toBe(true);
     expect(await cutWords(page, '.hub-totals'), `w=${width} totals textFits`).toEqual([]);
   }
 

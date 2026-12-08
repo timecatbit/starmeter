@@ -139,12 +139,16 @@ export interface Device {
   id: string; name: string; os: string; arch: string; version: string; online: boolean; lastSeen: number; lastUsage: number;
   state: string; runningSessions: number; activeTools: string[]; outputRate: number; next: number;
   live: 'on' | 'starting' | 'standby' | 'off' | 'unsupported'; liveReason?: string;
+  onlineGen?: number; onlineSince?: number; offlineAt?: number; clockSkew?: number;
   today?: { day: string; start?: number; dayEnd?: number; tokens: number; outputTokens: number; requests: number; costUsd?: number };
 }
 export interface Point {
   t: number;
+  at?: number;
   sampleAt?: number;
   coarse?: boolean;
+  gen?: number;
+  preSession?: boolean;
   device: string;
   rate: number;
   tools: Record<string, number>;
@@ -154,7 +158,7 @@ export interface Point {
 export interface Activity { seq: number; t: number; device: string; name: string; kind: 'online' | 'offline' | 'working' | 'idle'; tools: string[] }
 export interface HubStatus {
   now: number; today?: string; usageVersion: number; heartbeat: number; liveInterval: number; devices: Device[];
-  hubCanDelete: boolean; hubAuthProtected: boolean; samples?: { seq: number; points: Point[] }; events?: Activity[];
+  hubCanDelete: boolean; hubAuthProtected: boolean; samples?: { epoch?: string; seq: number; points: Point[] }; events?: Activity[];
 }
 
 export class HubReader {
@@ -179,6 +183,7 @@ export class HubReader {
   readonly runningStarted = new Map<string, number>();
 
   private cursor = 0;
+  private sampleEpoch = '';
   private viewKey = '';
   private snapshotKey = '';
   private lastSnapshots = new Map<string, Snapshot>();
@@ -188,6 +193,10 @@ export class HubReader {
   private lastOutput = new Map<string, number>();
   private lastDeviceTools = new Map<string, Record<string, number>>();
   private lastSampleAt = new Map<string, number>();
+  private lastSampleKey = new Map<string, string>();
+  private deviceSampleCount = new Map<string, number>();
+  private appliedSessionKey = new Map<string, string>();
+  private prevOnline = new Map<string, boolean>();
   private prevWorking = new Map<string, boolean>();
   private prevTools = new Set<string>();
   private sawPerTool = false;
@@ -205,6 +214,10 @@ export class HubReader {
     this.lastOutput.clear();
     this.lastDeviceTools.clear();
     this.lastSampleAt.clear();
+    this.lastSampleKey.clear();
+    this.deviceSampleCount.clear();
+    this.appliedSessionKey.clear();
+    this.prevOnline.clear();
     this.prevWorking.clear();
     this.prevTools.clear();
     this.sawPerTool = false;
@@ -235,24 +248,127 @@ export class HubReader {
     }
 
     const byId = new Map(value.devices.map((d) => [d.id, d]));
+    const latestOnline = new Map<string, number>();
+    const latestOffline = new Map<string, number>();
+    for (const ev of this.events) {
+      if (ev.kind === 'online') {
+        const cur = latestOnline.get(ev.device);
+        if (cur === undefined || ev.t > cur) latestOnline.set(ev.device, ev.t);
+      } else if (ev.kind === 'offline') {
+        const cur = latestOffline.get(ev.device);
+        if (cur === undefined || ev.t > cur) latestOffline.set(ev.device, ev.t);
+      }
+    }
+    const pointServerSec = (pt: Point, dev: Device | undefined) => {
+      if (pt.at !== undefined && Number.isFinite(pt.at)) return pt.at;
+      const devSkew = dev?.clockSkew ?? 0;
+      return pt.sampleAt !== undefined ? pt.sampleAt - devSkew : pt.t;
+    };
+    const sampleIdentity = (
+      pt: Point,
+      sessionKey: string | undefined,
+      isPreSession: boolean,
+      toolEntries: [string, number][],
+    ): string => {
+      if (pt.sampleAt === undefined) return '';
+      const toolsSig = toolEntries.length
+        ? [...toolEntries].sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}:${v}`).join(',')
+        : '';
+      return `${sessionKey ?? ''}|${isPreSession ? 'pre' : 'cur'}|${pt.sampleAt}|${pt.output ?? ''}|${toolsSig}`;
+    };
+    const deviceSession = (id: string, dev: Device | undefined) => {
+      const onlineGen = dev?.onlineGen;
+      const onlineSince = dev?.onlineSince && dev.onlineSince > 0 ? dev.onlineSince : latestOnline.get(id);
+      const offlineAt = dev?.offlineAt ?? latestOffline.get(id);
+      const key = onlineGen !== undefined && onlineGen > 0
+        ? `gen:${onlineGen}`
+        : onlineSince !== undefined
+          ? `since:${onlineSince}`
+          : undefined;
+      const hasReconnected = (onlineGen !== undefined && onlineGen > 1)
+        || (offlineAt !== undefined && (onlineSince === undefined || offlineAt <= onlineSince));
+      return { key, onlineGen, onlineSince, offlineAt, hasReconnected };
+    };
+    const isPreSessionPoint = (pt: Point, dev: Device | undefined): boolean => {
+      if (pt.preSession) return true;
+      const session = deviceSession(pt.device, dev);
+      if (session.onlineGen !== undefined && session.onlineGen > 0 && pt.gen !== undefined && pt.gen > 0) {
+        if (pt.gen < session.onlineGen) return true;
+      } else if (session.onlineSince !== undefined && pt.t + 1e-3 < session.onlineSince) {
+        return true;
+      }
+      if (session.onlineSince !== undefined && pt.sampleAt !== undefined) {
+        const devSkew = dev?.clockSkew ?? 0;
+        if (pt.sampleAt - devSkew + 2.0 < session.onlineSince) return true;
+      }
+      return false;
+    };
     const incoming = [...(value.samples?.points ?? [])]
       .filter((p) => p.t >= value.now - 130 && (route === 'live' || p.device === device))
-      .sort((a, b) => (a.sampleAt ?? a.t) - (b.sampleAt ?? b.t) || a.t - b.t);
+      .sort((a, b) => pointServerSec(a, byId.get(a.device)) - pointServerSec(b, byId.get(b.device)) || a.t - b.t);
     const newLandings: { id: string; tokens: number; at: number }[] = [];
     const landedIds = new Set<string>();
 
     if (route === 'live') {
+      const lastPreSec = new Map<string, number>();
+      const applyFleetReconnect = (id: string, sessionKey: string, stopSec: number | undefined) => {
+        if (stopSec !== undefined && Number.isFinite(stopSec)) {
+          this.feed.markStopped(this.toBrowserMs(stopSec), id);
+        }
+        this.feed.resetSource(id);
+        this.lastOutput.delete(id);
+        this.lastDeviceTools.delete(id);
+        this.lastSampleAt.delete(id);
+        this.lastSampleKey.delete(id);
+        this.deviceSampleCount.delete(id);
+        this.appliedSessionKey.set(id, sessionKey);
+      };
+      // HUB-UX-R2: clear a device's live sampling baseline whenever it goes offline or reconnects so post-reconnect
+      // rate-only heartbeats cannot inherit stale pre-offline readiness.
+      for (const d of value.devices) {
+        const wasOnline = this.prevOnline.get(d.id);
+        if (!d.online || wasOnline === false) {
+          this.feed.resetSource(d.id);
+          this.deviceSampleCount.delete(d.id);
+          this.lastOutput.delete(d.id);
+          this.lastDeviceTools.delete(d.id);
+          this.lastSampleAt.delete(d.id);
+          this.lastSampleKey.delete(d.id);
+        }
+        this.prevOnline.set(d.id, d.online);
+      }
+      const hadPreSession = new Set<string>();
       for (const pt of incoming) {
         const dev = byId.get(pt.device);
-        if (dev && (dev.live === 'unsupported' || dev.live === 'off')) continue;
+        if (dev && (!dev.online || dev.live === 'unsupported' || dev.live === 'off')) continue;
         const toolEntries = pt.outputs ? Object.entries(pt.outputs) : [];
         if (pt.output == null && toolEntries.length === 0) continue;
-        // R13-3: skip duplicate normal-mode heartbeats that repeat the same 30-60s measurement timestamp.
+        const session = deviceSession(pt.device, dev);
+        const isPreSession = isPreSessionPoint(pt, dev);
+        if (!isPreSession && session.key !== undefined && this.appliedSessionKey.get(pt.device) !== session.key) {
+          const prevApplied = this.appliedSessionKey.get(pt.device);
+          if (hadPreSession.has(pt.device) || session.hasReconnected || prevApplied !== undefined) {
+            const preEnd = lastPreSec.get(pt.device);
+            const stopSec = session.offlineAt !== undefined && preEnd !== undefined
+              ? Math.max(session.offlineAt, preEnd)
+              : (session.offlineAt ?? preEnd);
+            applyFleetReconnect(pt.device, session.key, stopSec);
+          } else {
+            this.appliedSessionKey.set(pt.device, session.key);
+          }
+        }
+        // Deduplicate retransmitted identical measurements in both coarse AND confirmed live modes (`R13-3`, Hub R8-3).
+        const measKey = sampleIdentity(pt, session.key, isPreSession, toolEntries);
+        if (measKey && this.lastSampleKey.get(pt.device) === measKey) {
+          continue;
+        }
         if (pt.coarse && pt.sampleAt !== undefined && this.lastSampleAt.get(pt.device) === pt.sampleAt) {
           continue;
         }
+        if (measKey) this.lastSampleKey.set(pt.device, measKey);
         if (pt.sampleAt !== undefined) this.lastSampleAt.set(pt.device, pt.sampleAt);
-        const at = this.toBrowserMs(pt.sampleAt ?? pt.t);
+        const serverSec = pointServerSec(pt, dev);
+        const at = this.toBrowserMs(serverSec);
         const prev = this.lastOutput.get(pt.device);
         let effOutput = pt.output ?? 0;
         if (toolEntries.length > 0) {
@@ -278,13 +394,36 @@ export class HubReader {
         }
         if (prev !== undefined && effOutput > prev + 0.5) {
           landedIds.add(pt.device);
-          if (!replay) newLandings.push({ id: pt.device, tokens: effOutput - prev, at });
+          if (!replay && !isPreSession) newLandings.push({ id: pt.device, tokens: effOutput - prev, at });
         }
         this.lastOutput.set(pt.device, effOutput);
+        if (isPreSession) {
+          hadPreSession.add(pt.device);
+          const curPre = lastPreSec.get(pt.device);
+          if (curPre === undefined || serverSec > curPre) lastPreSec.set(pt.device, serverSec);
+        } else {
+          this.deviceSampleCount.set(pt.device, (this.deviceSampleCount.get(pt.device) ?? 0) + 1);
+        }
         this.feed.addParts(at, new Map<string, Part>([[pt.device, { tokens: effOutput, output: effOutput, cost: 0 }]]), {
           perSource: true,
           coarse: !!pt.coarse,
         });
+      }
+      // Replay/live boundary: check every known device (not only `events`, which cap at 30) so a reconnected device
+      // with only pre-session/cached samples closes its old curve and stays `—` until this session yields samples.
+      for (const d of value.devices) {
+        const session = deviceSession(d.id, d);
+        if (session.key === undefined || this.appliedSessionKey.get(d.id) === session.key) continue;
+        const prevApplied = this.appliedSessionKey.get(d.id);
+        if (hadPreSession.has(d.id) || session.hasReconnected || prevApplied !== undefined) {
+          const preEnd = lastPreSec.get(d.id);
+          const stopSec = session.offlineAt !== undefined && preEnd !== undefined
+            ? Math.max(session.offlineAt, preEnd)
+            : (session.offlineAt ?? preEnd);
+          applyFleetReconnect(d.id, session.key, stopSec);
+        } else {
+          this.appliedSessionKey.set(d.id, session.key);
+        }
       }
       // Track working transitions so stopped/offline devices drop cleanly to 0 (`LIVE-RATE-1` / `HUB-CURVE-1`).
       for (const d of value.devices) {
@@ -301,20 +440,72 @@ export class HubReader {
       }
     } else if (route === 'device' && device) {
       const dev = byId.get(device);
+      const session = deviceSession(device, dev);
+      let lastPreSec: number | undefined;
+      const applyDeviceReconnect = (sessionKey: string, stopSec: number | undefined) => {
+        if (stopSec !== undefined && Number.isFinite(stopSec)) {
+          const stopMs = this.toBrowserMs(stopSec);
+          this.feed.markStopped(stopMs, TOTAL_ONLY_ID);
+          for (const toolId of this.lastOutput.keys()) {
+            this.feed.markStopped(stopMs, toolId);
+          }
+        }
+        this.feed.resetSource(TOTAL_ONLY_ID);
+        for (const toolId of this.lastOutput.keys()) {
+          this.feed.resetSource(toolId);
+        }
+        this.lastOutput.clear();
+        this.lastSampleAt.delete(device);
+        this.lastSampleKey.delete(device);
+        this.deviceSampleCount.delete(device);
+        this.sawPerTool = false;
+        this.appliedSessionKey.set(device, sessionKey);
+      };
+      const wasOnline = this.prevOnline.get(device);
+      if (!dev || !dev.online) {
+        this.deviceSampleCount.delete(device);
+      } else if (wasOnline === false) {
+        this.resetFeed();
+        this.feed.intervalMs = Math.max(1_000, intervalSec * 1000);
+        this.skew = targetSkew;
+        this.hasSkew = true;
+      }
+      this.prevOnline.set(device, !!dev?.online);
+      let hadPreSession = false;
       for (const pt of incoming) {
+        if (!dev?.online) continue;
+        const toolEntries = pt.outputs ? Object.entries(pt.outputs) : [];
+        if (toolEntries.length === 0 && pt.output == null) continue;
+        const isPreSession = isPreSessionPoint(pt, dev);
+        if (!isPreSession && session.key !== undefined && this.appliedSessionKey.get(device) !== session.key) {
+          const prevApplied = this.appliedSessionKey.get(device);
+          if (hadPreSession || session.hasReconnected || prevApplied !== undefined) {
+            const stopSec = session.offlineAt !== undefined && lastPreSec !== undefined
+              ? Math.max(session.offlineAt, lastPreSec)
+              : (session.offlineAt ?? lastPreSec);
+            applyDeviceReconnect(session.key, stopSec);
+          } else {
+            this.appliedSessionKey.set(device, session.key);
+          }
+        }
+        const measKey = sampleIdentity(pt, session.key, isPreSession, toolEntries);
+        if (measKey && this.lastSampleKey.get(pt.device) === measKey) {
+          continue;
+        }
         if (pt.coarse && pt.sampleAt !== undefined && this.lastSampleAt.get(pt.device) === pt.sampleAt) {
           continue;
         }
+        if (measKey) this.lastSampleKey.set(pt.device, measKey);
         if (pt.sampleAt !== undefined) this.lastSampleAt.set(pt.device, pt.sampleAt);
-        const at = this.toBrowserMs(pt.sampleAt ?? pt.t);
-        const toolEntries = pt.outputs ? Object.entries(pt.outputs) : [];
+        const serverSec = pointServerSec(pt, dev);
+        const at = this.toBrowserMs(serverSec);
         if (toolEntries.length > 0) {
-          // If this device switched from legacy total-only to per-tool outputs, reset so we don't double-count.
+          // Format switch from total-only -> per-tool: close & reset the synthetic total series cleanly without double-counting.
           if (!this.sawPerTool && this.lastOutput.has(TOTAL_ONLY_ID)) {
-            this.resetFeed();
-            this.feed.intervalMs = Math.max(1_000, intervalSec * 1000);
-            this.skew = targetSkew;
-            this.hasSkew = true;
+            this.feed.markStopped(at, TOTAL_ONLY_ID);
+            this.feed.resetSource(TOTAL_ONLY_ID);
+            this.lastOutput.delete(TOTAL_ONLY_ID);
+            if (!isPreSession) this.deviceSampleCount.delete(device);
           }
           this.sawPerTool = true;
           const parts = new Map<string, Part>();
@@ -323,22 +514,57 @@ export class HubReader {
             const prev = this.lastOutput.get(toolId);
             if (prev !== undefined && val > prev + 0.5) {
               landedIds.add(toolId);
-              if (!replay) newLandings.push({ id: toolId, tokens: val - prev, at });
+              if (!replay && !isPreSession) newLandings.push({ id: toolId, tokens: val - prev, at });
             }
             this.lastOutput.set(toolId, val);
           }
+          if (isPreSession) {
+            hadPreSession = true;
+            if (lastPreSec === undefined || serverSec > lastPreSec) lastPreSec = serverSec;
+          } else {
+            this.deviceSampleCount.set(device, (this.deviceSampleCount.get(device) ?? 0) + 1);
+          }
           this.feed.addParts(at, parts, { perSource: true, coarse: !!pt.coarse });
-        } else if (pt.output != null && !this.sawPerTool) {
+        } else if (pt.output != null) {
+          // Format switch from per-tool -> total-only (e.g. after reconnect or client downgrade): close prior tool series
+          // cleanly and start a fresh total-only baseline so Device Detail matches Fleet Live without double-counting.
+          if (this.sawPerTool) {
+            for (const toolId of this.lastOutput.keys()) {
+              if (toolId === TOTAL_ONLY_ID) continue;
+              this.feed.markStopped(at, toolId);
+              this.feed.resetSource(toolId);
+            }
+            this.lastOutput.clear();
+            this.sawPerTool = false;
+            if (!isPreSession) this.deviceSampleCount.delete(device);
+          }
           const prev = this.lastOutput.get(TOTAL_ONLY_ID);
           if (prev !== undefined && pt.output > prev + 0.5) {
             landedIds.add(TOTAL_ONLY_ID);
-            if (!replay) newLandings.push({ id: TOTAL_ONLY_ID, tokens: pt.output - prev, at });
+            if (!replay && !isPreSession) newLandings.push({ id: TOTAL_ONLY_ID, tokens: pt.output - prev, at });
           }
           this.lastOutput.set(TOTAL_ONLY_ID, pt.output);
+          if (isPreSession) {
+            hadPreSession = true;
+            if (lastPreSec === undefined || serverSec > lastPreSec) lastPreSec = serverSec;
+          } else {
+            this.deviceSampleCount.set(device, (this.deviceSampleCount.get(device) ?? 0) + 1);
+          }
           this.feed.addParts(at, new Map<string, Part>([[TOTAL_ONLY_ID, { tokens: pt.output, output: pt.output, cost: 0 }]]), {
             perSource: true,
             coarse: !!pt.coarse,
           });
+        }
+      }
+      if (session.key !== undefined && this.appliedSessionKey.get(device) !== session.key) {
+        const prevApplied = this.appliedSessionKey.get(device);
+        if (hadPreSession || session.hasReconnected || prevApplied !== undefined) {
+          const stopSec = session.offlineAt !== undefined && lastPreSec !== undefined
+            ? Math.max(session.offlineAt, lastPreSec)
+            : (session.offlineAt ?? lastPreSec);
+          applyDeviceReconnect(session.key, stopSec);
+        } else {
+          this.appliedSessionKey.set(device, session.key);
         }
       }
       const isWorking = !!(dev && dev.online && dev.state === 'working');
@@ -366,27 +592,40 @@ export class HubReader {
     this.feedVersion++;
   }
 
+  /** Returns whether a specific device has an independently measured live rate on Fleet Live (`HUB-UX-R2`).
+   *  Requires >= 2 cumulative samples (or 1 baseline sample while idle); rate-only heartbeats without cumulative output
+   *  and sibling devices' samples never turn an unmeasured device from `—` into a fake `0`. */
+  hasDeviceLiveRate(device: Device): boolean {
+    if (!device.online || device.live !== 'on') return false;
+    const count = this.deviceSampleCount.get(device.id) ?? 0;
+    if (count >= 2) return true;
+    return count === 1 && device.state !== 'working';
+  }
+
   /** Builds the `LiveChartSource` passed into `StageLiveChart` for the Fleet Live page (`#view=live`). */
   fleetChartSource(status: HubStatus): LiveChartSource {
     const eligibleIds = new Set(
       status.devices.filter((d) => d.online && (d.live === 'on' || d.live === 'starting')).map((d) => d.id),
     );
-    const connected = status.devices.some((d) => d.online && d.live === 'on');
     const runningIds = new Set(
       status.devices.filter((d) => d.online && d.state === 'working' && eligibleIds.has(d.id)).map((d) => d.id),
     );
     const names = new Map(status.devices.map((d) => [d.id, d.name]));
+    const singleDevice = status.devices.length === 1 ? status.devices[0] : null;
     return {
       feed: this.feed,
       version: this.feedVersion,
       working: runningIds.size > 0,
-      ready: () => this.feed.samples.length >= 2 || (connected && this.feed.samples.length >= 1),
+      // HUB-UX-R2: Fleet Live headline, device rows, and Device Detail share the exact same per-device readiness check.
+      ready: () => status.devices.some((d) => this.hasDeviceLiveRate(d)),
       names,
       runningIds,
       runningStarted: this.runningStarted,
-      extraIds: eligibleIds,
-      // UX-28: only online live-capable devices appear in the fleet live curve legend.
-      legendFilter: (id) => eligibleIds.has(id),
+      extraIds: singleDevice ? [] : eligibleIds,
+      // HUB-UX-02: 1 registered device coincides with total -> draw one curve labeled with the device name;
+      // 2+ devices show total first plus each online live-capable device.
+      singleSeriesLabel: singleDevice ? singleDevice.name : undefined,
+      legendFilter: singleDevice ? () => false : (id) => eligibleIds.has(id),
       colour: deviceColour,
       landings: this.landings,
     };
@@ -406,7 +645,7 @@ export class HubReader {
       feed: this.feed,
       version: this.feedVersion,
       working: device.online && device.state === 'working',
-      ready: () => this.feed.samples.length >= 2 || (device.online && device.live === 'on' && this.feed.samples.length >= 1),
+      ready: () => this.hasDeviceLiveRate(device),
       names,
       runningIds,
       runningStarted: this.runningStarted,
@@ -424,23 +663,24 @@ export class HubReader {
     return watch && !this.livePaused;
   }
 
-  start(route: HubRoute, device: string, range: string, group: string, fresh: boolean) {
+  start(route: HubRoute, device: string, range: string, group: string, fresh: boolean, liveDevice = false) {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
     let loading = false;
     let first = true;
 
-    const watch = route === 'live' || route === 'device';
-    const watchDevice = route === 'device' ? device : '';
-    const statsDevice = route === 'device' ? device : '';
-    const wantStats = route === 'home' || route === 'device';
+    const watch = route === 'live' || (route === 'device' && liveDevice);
+    const watchDevice = route === 'device' && liveDevice ? device : '';
+    const statsDevice = route === 'device' && !liveDevice ? device : '';
+    const wantStats = route === 'home' || (route === 'device' && !liveDevice);
     // R13-12: clear previous snapshot error on route/range/device switch so Live or another page isn't stuck in error.
     this.statsTrouble = false;
 
-    const key = [route, watchDevice].join('/');
+    const key = [route, liveDevice ? 'live' : 'stats', watchDevice].join('/');
     if (this.viewKey !== key || fresh) {
       this.cursor = 0;
+      this.sampleEpoch = '';
       this.points = [];
       this.events = [];
       this.viewKey = key;
@@ -499,7 +739,7 @@ export class HubReader {
               (error) => ({ ok: false as const, error }),
             ).finally(() => { loading = false; }))
           : null;
-        const value = await readStatus(this.live(watch), justOpened, this.cursor, watchDevice, abort.signal);
+        const value = await readStatus(this.live(watch), justOpened, this.cursor, watchDevice, abort.signal, this.sampleEpoch);
         if (abort.signal.aborted) return;
         const initialSnap = parallelSnap ? await parallelSnap : null;
         if (abort.signal.aborted) return;
@@ -534,13 +774,26 @@ export class HubReader {
         let reset = false;
         if (value.samples) {
           const wasInitialReplay = this.cursor === 0;
-          if (value.samples.seq < this.cursor || initial > value.now) {
-            this.points = [];
-            this.events = [];
-            this.cursor = 0;
+          const incomingEpoch = value.samples.epoch ?? '';
+          const epochChanged = !!(incomingEpoch && this.sampleEpoch && incomingEpoch !== this.sampleEpoch);
+          if (epochChanged) {
+            // Hub restarted into a new process: we sent our previous `epoch`, so the Hub already replayed from seq=0.
+            this.sampleEpoch = incomingEpoch;
+            this.points = [...value.samples.points];
+            this.events = [...(value.events ?? [])].slice(-30);
+            this.cursor = value.samples.seq;
+            this.resetFeed();
+            reset = true;
+          } else if (value.samples.seq < this.cursor || initial > value.now) {
+            // Legacy/mock seq rollback without epoch header: reset cursor to 0 so the next poll replays all points.
+            this.sampleEpoch = incomingEpoch;
+            this.points = [...value.samples.points];
+            this.events = [...(value.events ?? [])].slice(-30);
+            this.cursor = value.samples.points.length > 0 ? value.samples.seq : 0;
             this.resetFeed();
             reset = true;
           } else {
+            if (incomingEpoch) this.sampleEpoch = incomingEpoch;
             this.cursor = value.samples.seq;
             this.points = [...this.points.filter((p) => p.t >= value.now - 300), ...value.samples.points];
             this.events = [...this.events, ...(value.events ?? [])].slice(-30);

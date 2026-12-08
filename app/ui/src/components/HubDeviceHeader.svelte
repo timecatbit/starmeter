@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { language, t } from '../lib/i18n.svelte';
-  import { formatOfflineTime, platformLabel, relativeTime, toolName, workingSentence, type Activity, type Device } from '../lib/hubStatus.svelte';
+  import { formatOfflineTime, platformLabel, relativeTime, workingSentence, type Device } from '../lib/hubStatus.svelte';
   import Icon from './Icon.svelte';
 
   let {
@@ -12,8 +12,6 @@
     admin,
     now,
     stale = false,
-    events = [],
-    showDesktopEvents = false,
     onback,
     onswitch,
     onremove,
@@ -27,8 +25,6 @@
     admin: boolean;
     now: number;
     stale?: boolean;
-    events?: Activity[];
-    showDesktopEvents?: boolean;
     onback: () => void;
     onswitch: (id: string) => void;
     onremove: () => void;
@@ -36,9 +32,6 @@
     onadmin: (key: string) => Promise<boolean>;
     focusVersion?: number;
   } = $props();
-
-  const deviceEvents = $derived(events.filter((e) => e.device === device.id));
-  const hasDesktopEvents = $derived(showDesktopEvents || deviceEvents.length > 0);
 
   let heading: HTMLHeadingElement | undefined = $state();
   let switcherOpen = $state(false);
@@ -149,7 +142,7 @@
   <div class="header-bar">
     <button type="button" class="back-btn" onclick={onback}>
       <Icon name="chevron.left" size={13} />
-      <span>{from === 'live' ? t('实时') : t('设备')}</span>
+      <span>{from === 'live' ? t('实时') : t('总览')}</span>
     </button>
 
     <div class="header-actions">
@@ -229,13 +222,15 @@
     </div>
   </div>
 
-  <div class="device-card" class:compact-card={hasDesktopEvents}>
+  <div class="device-card">
     <div class="identity">
-      <h1 bind:this={heading} tabindex="-1">
-        <i class:on={device.online && !stale} class:working={working && !stale} aria-hidden="true"></i>
-        <span>{displayName}</span>
-      </h1>
-      <p class="status-line" class:working={working && !stale}>{statusLine}</p>
+      <div class="identity-top">
+        <h1 bind:this={heading} tabindex="-1">
+          <i class:on={device.online && !stale} class:working={working && !stale} aria-hidden="true"></i>
+          <span>{displayName}</span>
+        </h1>
+        <p class="status-line" class:working={working && !stale}>{statusLine}</p>
+      </div>
       {#if metaLine || (admin && offlineLong)}
         <p class="meta-line">
           {metaLine}{#if admin && offlineLong}{#if metaLine} · {/if}<span class="warn-note">{t('已离线超过 30 天')}</span>{/if}
@@ -243,32 +238,6 @@
       {/if}
     </div>
   </div>
-
-  {#if hasDesktopEvents}
-    <div class="desktop-events">
-      <div class="events-head">{t('最近动态')}</div>
-      <div class="events-card">
-        <div class="events-list">
-          {#each deviceEvents.slice().reverse().slice(0, 6) as e (e.seq)}
-            <div class="event">
-              <span class="event-text">
-                <i class="ev-dot {e.kind}" aria-hidden="true"></i>
-                <span>
-                  {t(({ online: '上线', offline: '离线', working: '开始工作', idle: '空闲' })[e.kind])}
-                  {#if e.tools.length} · {e.tools.map(toolName).join(' · ')}{/if}
-                </span>
-              </span>
-              <time class="num" datetime={new Date(e.t * 1000).toISOString()}>
-                {new Date(e.t * 1000).toLocaleTimeString(language.current)}
-              </time>
-            </div>
-          {:else}
-            <p class="quiet-empty">{t('一有动静就会出现在这里')}</p>
-          {/each}
-        </div>
-      </div>
-    </div>
-  {/if}
 </section>
 
 <style>
@@ -289,60 +258,14 @@
     min-height: 30px;
     margin: 0 0 10px;
   }
+  /* The device's name is the page's title, as 统计 and 设备 are on the overview: on the page itself, not on a wide card
+     with little in it (用户：东一块西一块的). */
   .device-card {
     display: flex;
     flex-direction: column;
-    justify-content: center;
-    flex: 1;
-    padding: 18px 20px;
-    border-radius: 24px;
-    background: var(--glass);
-    box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
+    padding: 2px 2px 0;
     min-width: 0;
   }
-  :global(.desk) .device-card.compact-card { flex: 0 0 auto; }
-  .desktop-events {
-    display: none;
-    flex-direction: column;
-    flex: 1;
-    margin-top: 14px;
-    min-width: 0;
-  }
-  :global(.desk) .desktop-events { display: flex; }
-  .events-head {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--ink-2);
-    margin: 0 2px 8px;
-  }
-  .events-card {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    padding: 12px 18px;
-    border-radius: 22px;
-    background: var(--glass);
-    box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
-    min-width: 0;
-  }
-  .events-list { display: flex; flex-direction: column; }
-  .event {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 8px 14px;
-    padding: 8px 0;
-    font-size: 13px;
-    color: var(--ink);
-  }
-  .event + .event { border-top: 1px solid var(--line-faint); }
-  .event-text { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
-  .ev-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); flex: none; }
-  .ev-dot.online { background: var(--good); }
-  .ev-dot.working { background: var(--star); }
-  .ev-dot.offline { background: var(--warn); }
-  .event time { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
-  .quiet-empty { margin: auto 0; padding: 6px 0; font-size: 13px; color: var(--ink-3); }
   .back-btn {
     display: inline-flex;
     align-items: center;
@@ -463,13 +386,20 @@
   .item-check { width: 12px; flex: none; font-size: 11px; color: var(--star); text-align: center; }
   .item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-  .identity { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .identity { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .identity-top {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    min-width: 0;
+  }
   h1 {
     margin: 0;
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: 10px;
-    font-size: clamp(20px, 2.8vw, 26px);
+    font-size: clamp(19px, 2.4vw, 24px);
     font-weight: 700;
     letter-spacing: -0.02em;
     line-height: 1.2;

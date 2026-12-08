@@ -177,9 +177,10 @@ async function request<T>(
   }
 }
 
-export async function readStatus(watch: boolean, fresh: boolean, since: number, device: string, signal: AbortSignal): Promise<import('./hubStatus.svelte').HubStatus> {
+export async function readStatus(watch: boolean, fresh: boolean, since: number, device: string, signal: AbortSignal, epoch = ''): Promise<import('./hubStatus.svelte').HubStatus> {
   const q = new URLSearchParams({watch: watch ? '1':'0', fresh: fresh ? '1':'0'});
   if (watch && since) q.set('since',String(since));
+  if (watch && since && epoch) q.set('epoch', epoch);
   if (watch && device) q.set('device',device);
   return request('GET', '/api/v1/status?' + q, signal, response => response.json());
 }

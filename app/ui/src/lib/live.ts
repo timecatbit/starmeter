@@ -153,6 +153,8 @@ export class LiveFeed {
   /** Explicit session-stop timestamps per tool id ('' for total): once a tracked session stops, raw rate drops to 0
    *  so the curve glides cleanly to 0 in ~1.5s instead of decaying for 40–120s. */
   private stops = new Map<string, number[]>();
+  /** Anchor timestamp of the current coalescing bucket in `keep()` so staggered multi-device streams never slide-collapse. */
+  private lastBucketAt = -Infinity;
 
   markStopped(at: number, id?: string) {
     const key = id ?? '';
@@ -160,6 +162,11 @@ export class LiveFeed {
     if (list.length && at <= list[list.length - 1]) return;
     list.push(at);
     this.stops.set(key, list.filter((t) => at - t <= this.history));
+  }
+
+  /** Re-anchors a single source on its next reading (e.g., after a Hub device reconnects) without cutting sibling sources. */
+  resetSource(id: string) {
+    this.raw.delete(id);
   }
 
   /** `fresh`: a reading after a long gap (a phone's page out of sight, the computer out of reach): what was added while
@@ -267,14 +274,32 @@ export class LiveFeed {
   }
 
   private keep(sample: Sample, at: number) {
-    // Within half a second of the last, it takes the last's place; a cut there stays one (STAGE-18: the next rise
-    // otherwise spread back over the gap or the new range).
-    if (this.samples.length && Math.abs(at - this.samples.at(-1)!.at) < 500) {
-      if (this.samples.at(-1)!.cut) sample.cut = true;
+    // Merge into the tail sample only on identical/earlier timestamps (`<= prev.at + 0.5ms`) OR within a fixed 500ms
+    // bucket anchored at `lastBucketAt` (never sliding forward!) when non-`perSource` or updating an overlapping source.
+    // Disjoint `perSource` devices staggered by e.g. 350ms keep their own samples and exact timestamps.
+    const prev = this.samples.at(-1);
+    const overlappingSource = !prev?.updated || !sample.updated || prev.updated.some((id) => sample.updated!.includes(id));
+    const sameOrEarlier = !!prev && at <= prev.at + 0.5;
+    const inFixedBucket = !!prev && overlappingSource && Math.abs(at - this.lastBucketAt) < 500;
+    if (prev && (sameOrEarlier || inFixedBucket)) {
+      if (prev.cut) sample.cut = true;
+      if (prev.coarse && sample.coarse) sample.coarse = true;
+      else delete sample.coarse;
+      if (prev.updated && sample.updated) {
+        sample.updated = [...new Set([...prev.updated, ...sample.updated])];
+      } else {
+        delete sample.updated;
+      }
+      if (sample.at < prev.at) sample.at = prev.at;
       this.samples[this.samples.length - 1] = sample;
+    } else {
+      this.spreadOut(sample);
+      this.samples.push(sample);
+      this.lastBucketAt = sample.at;
     }
-    else { this.spreadOut(sample); this.samples.push(sample); }
-    this.samples = this.samples.filter((s) => at - s.at <= this.history);
+    const cutoffAt = Math.max(at, this.samples.at(-1)?.at ?? at);
+    this.samples = this.samples.filter((s) => cutoffAt - s.at <= this.history);
+    if (!this.samples.length) this.lastBucketAt = -Infinity;
   }
 
   /** The readings since the line last moved (within `spread`), raised evenly towards this one, which moved it; never

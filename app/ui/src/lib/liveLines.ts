@@ -65,10 +65,11 @@ export function drawLines(ctx: CanvasRenderingContext2D, o: {
   const active = o.tools.filter((tool) => tool.points.some(on));
   const alone = active.length === 1 ? active[0].id : null;
   const curve = (points: Point[]) => { ctx.beginPath(); tracePath(ctx, monotoneCurve(points)); };
+  const totalSegments = o.total.length > 1 ? monotoneCurve(o.total) : null;
   ctx.lineJoin = 'round'; ctx.lineCap = 'round';
   // The area under the total.
-  if (o.total.length > 1) {
-    curve(o.total);
+  if (totalSegments) {
+    ctx.beginPath(); tracePath(ctx, totalSegments);
     ctx.lineTo(end[0], o.base); ctx.lineTo(o.total[0][0], o.base); ctx.closePath();
     const fill = ctx.createLinearGradient(0, o.plotTop, 0, o.base);
     const peak = o.dark ? LINE.area.dark : LINE.area.light;
@@ -132,7 +133,7 @@ export function drawLines(ctx: CanvasRenderingContext2D, o: {
   }
   // The total's line over them. Use a fast translucent halo pass instead of ctx.shadowBlur (which forces expensive
   // Gaussian blur over the whole Bezier path on every frame in CoreGraphics/Skia, PERF-2).
-  if (o.total.length > 1) {
+  if (totalSegments) {
     if (o.glow) {
       // Two widening strokes, fainter outward: soft at its edge as the blur was, not a band.
       ctx.save();
@@ -140,12 +141,12 @@ export function drawLines(ctx: CanvasRenderingContext2D, o: {
       for (const [wider, strength] of [[8, 0.12], [4, 0.2]] as const) {
         ctx.lineWidth = LINE.total + wider;
         ctx.globalAlpha = strength;
-        curve(o.total); ctx.stroke();
+        ctx.beginPath(); tracePath(ctx, totalSegments); ctx.stroke();
       }
       ctx.restore();
     }
     ctx.lineWidth = LINE.total; ctx.strokeStyle = o.totalColour;
-    curve(o.total); ctx.stroke();
+    ctx.beginPath(); tracePath(ctx, totalSegments); ctx.stroke();
     o.again?.(o.total);
   }
   // A dot at the end of each tool still writing (or running) at the end, one a little off the total's; none on top of

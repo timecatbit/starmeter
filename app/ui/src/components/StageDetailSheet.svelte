@@ -9,15 +9,24 @@
   import type { Entry } from '../lib/types';
   import Glyph from './Glyph.svelte';
 
-  let { entry, onclose }: { entry: Entry | null; onclose: () => void } = $props();
+  let { entry, focusAccount = null, onclose }: { entry: Entry | null; focusAccount?: string | null; onclose: () => void } = $props();
 
   let closeBtn: HTMLButtonElement | undefined = $state();
+  let sheetBody: HTMLDivElement | undefined = $state();
   let returnFocus: HTMLElement | null = null;
 
+  const isOpen = $derived(!!entry);
+  const entryKey = $derived(entry ? `${entry.module ?? ''}\0${entry.source?.label ?? entry.label}` : '');
+  const focusKey = $derived(isOpen ? `${entryKey}\0${focusAccount ?? ''}` : '');
+
+  // Lifecycle effect tracks only primitive `isOpen`, so 5s background status polls refreshing `entry`
+  // keep the Escape listener and original `returnFocus` intact without stealing focus on each poll.
   $effect(() => {
-    if (!entry) return;
+    if (!isOpen) return;
     returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const frame = requestAnimationFrame(() => closeBtn?.focus({ preventScroll: true }));
+    const frame = requestAnimationFrame(() => {
+      closeBtn?.focus({ preventScroll: true });
+    });
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -32,6 +41,25 @@
       returnFocus = null;
       if (prev && prev.isConnected) prev.focus({ preventScroll: true });
     };
+  });
+
+  // Scroll-to-account effect tracks only primitive `focusKey` (`entryKey + focusAccount`), so target positioning
+  // runs once when opening the drawer or switching to a new target account and preserves manual scroll across polls.
+  $effect(() => {
+    if (!focusKey) return;
+    const targetAcc = focusAccount;
+    if (!targetAcc) return;
+    const frame = requestAnimationFrame(() => {
+      if (!sheetBody) return;
+      const cards = [...sheetBody.querySelectorAll<HTMLElement>('.account-card[data-account-key]')];
+      const hit = cards.find((el) => el.dataset.accountKey === targetAcc);
+      if (hit) {
+        const bodyRect = sheetBody.getBoundingClientRect();
+        const hitRect = hit.getBoundingClientRect();
+        sheetBody.scrollTop = Math.max(0, sheetBody.scrollTop + (hitRect.top - bodyRect.top) - 12);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
   });
 
   function isReadOnlyRow(row: Entry): boolean {
@@ -56,9 +84,8 @@
     });
   }
 
-  function gaugeLines(e: Entry) {
-    const bars = e.gauges ?? [];
-    if (!bars.length) return [];
+  function gaugeLines(bars: NonNullable<Entry['gauges']> | undefined) {
+    if (!bars?.length) return [];
     const count = Math.max(...bars.map((bar) => Math.floor(bar.place / 2))) + 1;
     return Array.from({ length: count }, (_, line) => {
       const meters = [0, 1].map((column) => bars.find((bar) => bar.place === line * 2 + column));
@@ -79,6 +106,7 @@
   }
 
   const rows = $derived(entry ? cleanRows(entry.children) : []);
+  const accounts = $derived(entry?.accounts && entry.accounts.length >= 2 ? entry.accounts : null);
   const tint = $derived(panel.dark ? 'rgb(230,230,240)' : 'rgb(30,40,80)');
   const shareVal = $derived(entry ? usageShare(entry) : null);
   const updatedExact = $derived(entry?.asOf ? formatExactTime(entry.asOf) : null);
@@ -114,9 +142,12 @@
         >×</button>
       </header>
 
-      <div class="sheet-body">
-        {#if entry.reportedBy?.length || updatedExact || entry.detail}
+      <div class="sheet-body" bind:this={sheetBody}>
+        {#if entry.reportedBy?.length || updatedExact || entry.detail || accounts}
           <div class="sheet-meta">
+            {#if accounts}
+              <span class="meta-chip">{t('{n} 个账号', { n: accounts.length })}</span>
+            {/if}
             {#if entry.detail}
               <span class="meta-chip">{entry.detail}</span>
             {/if}
@@ -129,70 +160,70 @@
           </div>
         {/if}
 
-        {#if entry.gauges?.length}
+        {#if accounts}
           <section class="sheet-section">
-            <h3>{t('额度窗口')}</h3>
-            <div class="sheet-gauges">
-              {#each gaugeLines(entry) as line, l (l)}
-                {#if line.group}
-                  <div class="gauge-group">
-                    <span>{line.group}</span>
-                    {#each line.marks as mark, m (m)}
-                      <Glyph image={mark.image} template={mark.template} size={11} {tint} />
-                    {/each}
-                  </div>
-                {/if}
-                <div class="gauge-grid">
-                  {#each line.meters as g, k (k)}
-                    {#if g}
-                      <div class="gauge-item">
-                        <div class="gauge-row">
-                          <span class="gauge-label">{g.label}</span>
-                          <span class="gauge-pct num" style:color={usageColor(g.level) === 'var(--label)' ? 'var(--ink)' : usageColor(g.level) ?? 'var(--ink)'}>{g.used}%</span>
-                        </div>
-                        <span class="gauge-bar">
-                          <span class="gauge-fill" style:width="{Math.max(2, g.used)}%" style:background={barColor(g.level, panel.dark)}></span>
-                        </span>
-                      </div>
-                    {/if}
-                  {/each}
-                </div>
-              {/each}
-            </div>
-          </section>
-        {:else if shareVal !== null}
-          <section class="sheet-section">
-            <h3>{t('当前进度')}</h3>
-            <div class="gauge-item">
-              <span class="gauge-bar">
-                <span class="gauge-fill" style:width="{Math.max(2, Math.round(shareVal * 100))}%" style:background={barColor(entry.shareLevel ?? entry.usageLevel, panel.dark)}></span>
-              </span>
-            </div>
-          </section>
-        {/if}
-
-        {#if rows.length}
-          <section class="sheet-section">
-            <h3>{entry.category === 'api' ? t('Key 明细') : t('详细信息')}</h3>
-            <div class="detail-list">
-              {#each rows as row, i (i)}
-                <div class="detail-group" class:nested={row.children.length > 0}>
-                  <div class="detail-row">
-                    <div class="detail-left">
-                      <span class="detail-label">{row.label}</span>
-                      {#if row.detail}
-                        <span class="detail-sub">{row.detail}</span>
-                      {/if}
-                    </div>
-                    {#if row.value}
-                      <span class="detail-val num" style:color={usageColor(row.usageLevel) === 'var(--label)' ? 'var(--ink)' : usageColor(row.usageLevel) ?? 'var(--ink)'}>
-                        {row.value}
+            <h3>{t('账号明细')}</h3>
+            <div class="account-cards">
+              {#each accounts as acc, ai (acc.fingerprint ?? acc.label + ai)}
+                {@const accRows = cleanRows(acc.children)}
+                {@const accUpdated = formatExactTime(acc.asOf)}
+                {@const accKey = acc.fingerprint || acc.label}
+                <div class="account-card" class:stale={acc.switched} class:focused={!!focusAccount && focusAccount === accKey} data-account-key={accKey}>
+                  <div class="account-head">
+                    <span class="account-name">
+                      {acc.label}
+                      {#if acc.switched}<span class="account-tag">{t('已切换')}</span>{/if}
+                    </span>
+                    {#if acc.value}
+                      <span class="account-val num" style:color={usageColor(acc.usageLevel) === 'var(--label)' ? 'var(--ink)' : usageColor(acc.usageLevel) ?? 'var(--ink)'}>
+                        {acc.value}
                       </span>
                     {/if}
                   </div>
-                  {#if row.children.length}
+                  {#if acc.reportedBy?.length || accUpdated}
+                    <div class="account-meta">
+                      {#if acc.reportedBy?.length}<span>{t('上报设备')} · {acc.reportedBy.join('、')}</span>{/if}
+                      {#if accUpdated}<span class="num">{t('更新于')} {accUpdated}</span>{/if}
+                    </div>
+                  {/if}
+                  {#if acc.gauges?.length}
+                    <div class="account-gauges">
+                      {#each gaugeLines(acc.gauges) as line, l (l)}
+                        {#if line.group}
+                          <div class="gauge-group">
+                            <span>{line.group}</span>
+                            {#each line.marks as mark, m (m)}
+                              <Glyph image={mark.image} template={mark.template} size={11} {tint} />
+                            {/each}
+                          </div>
+                        {/if}
+                        <div class="gauge-grid">
+                          {#each line.meters as g, k (k)}
+                            {#if g}
+                              <div class="gauge-item">
+                                <div class="gauge-row">
+                                  <span class="gauge-label">{g.label}</span>
+                                  <span class="gauge-pct num" style:color={usageColor(g.level) === 'var(--label)' ? 'var(--ink)' : usageColor(g.level) ?? 'var(--ink)'}>{g.used}%</span>
+                                </div>
+                                <span class="gauge-bar">
+                                  <span class="gauge-fill" style:width="{Math.max(2, g.used)}%" style:background={barColor(g.level, panel.dark)}></span>
+                                </span>
+                              </div>
+                            {/if}
+                          {/each}
+                        </div>
+                      {/each}
+                    </div>
+                  {:else if acc.percent !== undefined}
+                    <div class="gauge-item">
+                      <span class="gauge-bar">
+                        <span class="gauge-fill" style:width="{Math.max(2, Math.round(acc.percent))}%" style:background={barColor(acc.shareLevel ?? acc.usageLevel, panel.dark)}></span>
+                      </span>
+                    </div>
+                  {/if}
+                  {#if accRows.length}
                     <div class="sub-rows">
-                      {#each row.children as sub, j (j)}
+                      {#each accRows as sub, j (j)}
                         <div class="sub-row">
                           <div class="detail-left">
                             <span class="sub-label">{sub.label}</span>
@@ -214,7 +245,96 @@
             </div>
           </section>
         {:else}
-          <p class="sheet-empty">{t('暂无更多明细（升级客户端同步后将显示完整窗口与 Key 信息）')}</p>
+          {#if entry.gauges?.length}
+            <section class="sheet-section">
+              <h3>{t('额度窗口')}</h3>
+              <div class="sheet-gauges">
+                {#each gaugeLines(entry.gauges) as line, l (l)}
+                  {#if line.group}
+                    <div class="gauge-group">
+                      <span>{line.group}</span>
+                      {#each line.marks as mark, m (m)}
+                        <Glyph image={mark.image} template={mark.template} size={11} {tint} />
+                      {/each}
+                    </div>
+                  {/if}
+                  <div class="gauge-grid">
+                    {#each line.meters as g, k (k)}
+                      {#if g}
+                        <div class="gauge-item">
+                          <div class="gauge-row">
+                            <span class="gauge-label">{g.label}</span>
+                            <span class="gauge-pct num" style:color={usageColor(g.level) === 'var(--label)' ? 'var(--ink)' : usageColor(g.level) ?? 'var(--ink)'}>{g.used}%</span>
+                          </div>
+                          <span class="gauge-bar">
+                            <span class="gauge-fill" style:width="{Math.max(2, g.used)}%" style:background={barColor(g.level, panel.dark)}></span>
+                          </span>
+                        </div>
+                      {/if}
+                    {/each}
+                  </div>
+                {/each}
+              </div>
+            </section>
+          {:else if shareVal !== null}
+            <section class="sheet-section">
+              <h3>{t('当前进度')}</h3>
+              <div class="gauge-item">
+                <span class="gauge-bar">
+                  <span class="gauge-fill" style:width="{Math.max(2, Math.round(shareVal * 100))}%" style:background={barColor(entry.shareLevel ?? entry.usageLevel, panel.dark)}></span>
+                </span>
+              </div>
+            </section>
+          {/if}
+
+          {#if rows.length}
+            <section class="sheet-section">
+              <h3>{entry.category === 'api' ? t('Key 明细') : t('详细信息')}</h3>
+              <div class="detail-list">
+                {#each rows as row, i (i)}
+                  <div class="detail-group" class:nested={row.children.length > 0}>
+                    <div class="detail-row">
+                      <div class="detail-left">
+                        <span class="detail-label">{row.label}</span>
+                        {#if row.detail}
+                          <span class="detail-sub">{row.detail}</span>
+                        {/if}
+                        {#if row.reportedBy?.length}
+                          <span class="detail-origin">{t('上报设备')} · {row.reportedBy.join('、')}</span>
+                        {/if}
+                      </div>
+                      {#if row.value}
+                        <span class="detail-val num" style:color={usageColor(row.usageLevel) === 'var(--label)' ? 'var(--ink)' : usageColor(row.usageLevel) ?? 'var(--ink)'}>
+                          {row.value}
+                        </span>
+                      {/if}
+                    </div>
+                    {#if row.children.length}
+                      <div class="sub-rows">
+                        {#each row.children as sub, j (j)}
+                          <div class="sub-row">
+                            <div class="detail-left">
+                              <span class="sub-label">{sub.label}</span>
+                              {#if sub.detail}
+                                <span class="detail-sub">{sub.detail}</span>
+                              {/if}
+                            </div>
+                            {#if sub.value}
+                              <span class="sub-val num" style:color={usageColor(sub.usageLevel) === 'var(--label)' ? 'var(--ink-2)' : usageColor(sub.usageLevel) ?? 'var(--ink-2)'}>
+                                {sub.value}
+                              </span>
+                            {/if}
+                          </div>
+                        {/each}
+                      </div>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            </section>
+          {:else}
+            <p class="sheet-empty">{t('暂无更多明细（升级客户端同步后将显示完整窗口与 Key 信息）')}</p>
+          {/if}
         {/if}
       </div>
     </div>
@@ -355,7 +475,37 @@
   .detail-left { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
   .detail-label { font-size: 13px; font-weight: 550; color: var(--ink); overflow-wrap: anywhere; }
   .detail-sub { font-size: 11.5px; color: var(--ink-2); line-height: 1.4; white-space: pre-line; overflow-wrap: anywhere; }
+  .detail-origin { font-size: 11px; color: var(--ink-3); }
   .detail-val { flex: none; font-size: 13px; font-weight: 600; text-align: right; white-space: nowrap; }
+  .account-cards { display: flex; flex-direction: column; gap: 10px; }
+  .account-card {
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: var(--glass);
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .account-card.stale { opacity: 0.78; }
+  .account-card.focused {
+    box-shadow: inset 0 0 0 1.25px color-mix(in srgb, rgb(255, 102, 102) 65%, var(--glass-edge));
+    background: color-mix(in srgb, rgb(255, 102, 102) 7%, var(--glass));
+  }
+  .account-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .account-name { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 600; color: var(--ink); min-width: 0; }
+  .account-tag {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--ink-2);
+    background: var(--line-faint);
+  }
+  .account-val { flex: none; font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .account-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11px; color: var(--ink-3); }
+  .account-gauges { display: flex; flex-direction: column; gap: 8px; }
   .sub-rows {
     display: flex;
     flex-direction: column;

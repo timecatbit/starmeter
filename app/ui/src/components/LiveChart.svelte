@@ -102,7 +102,6 @@
     let ratePeakCeiling = 5;
     let lowStreakMs = 0;
     let idleBlend = 0;
-    let lastDrawNow = 0;
     let drawnMode = modeNow, drawnOffset = feed.offset;
     // progress runs from 0 (the trend) to 1 (live): up when pinning, back down when unpinning.
     let zoom: { from: number; to: number; start: number; trend: Trend } | null = null;
@@ -113,7 +112,8 @@
     }
     const draw = (time: number) => {
       frame = requestAnimationFrame(draw);
-      if (time - last < (panel.reduceMotion ? 1000 : 33)) return;
+      if (panel.reduceMotion && time - last < 1000) return;
+      const frameDt = last ? Math.max(0, Math.min(250, time - last)) : 16.7;
       last = time;
       if (canvas.width !== Math.round((W + PAD) * scale)) canvas.width = Math.round((W + PAD) * scale);
       const now = Date.now(), dark = panel.dark;
@@ -156,8 +156,6 @@
       setAttr(canvas.dataset, 'scale', 'linear');
       // Room over the highest the line reaches (LINE.headroom), held sticky while winding down so earlier peaks
       // scrolling off the left edge never abruptly stretch smaller bumps taller, with gentle recovery in long sessions.
-      const frameDt = lastDrawNow ? Math.min(250, Math.max(0, now - lastDrawNow)) : 33;
-      lastDrawNow = now;
       if (rating) {
         const peak = rateEval?.highest ?? 0;
         const activeNow = runningSet.size > 0 || (rateEval?.totals.at(-1) ?? 0) > 0.5;
@@ -167,9 +165,8 @@
       }
       const target = rating ? { lo: 0, height: ratePeakCeiling }
         : { lo: 0, height: nice(Math.max(2000, ...points.map((s) => (feed.value(s) - from) * LINE.headroom))) };
-      // While zooming the live scale stands still; afterwards it eases to each new window (gentler when recovering down
-      // so the curve expands calmly while the round Y-axis label changes cleanly once).
-      const easeK = shown && target.height < shown.height ? 1 - Math.exp(-frameDt / 600) : 0.12;
+      // While zooming the live scale stands still; afterwards it eases to each new window (frame-rate independent for 60/120Hz).
+      const easeK = shown && target.height < shown.height ? 1 - Math.exp(-frameDt / 600) : 1 - Math.exp(-frameDt / 250);
       const range: Scale = zoom || !shown ? target
         : { lo: shown.lo + (target.lo - shown.lo) * easeK, height: shown.height + (target.height - shown.height) * easeK };
       shown = range;

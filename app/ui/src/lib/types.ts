@@ -1,6 +1,31 @@
 // The panel's data, as the engine hands it over: the 5.x panel snapshot (PanelSnapshot.swift) and the dashboard
 // (DashboardPayload.swift), field for field. Optional fields are ones the engine leaves out when they don't apply.
 
+/** One device that independently confirmed an exhausted subscription window/account reading. */
+export interface ExhaustionConfirmation {
+  id?: string;
+  device: string;
+  asOf?: number;
+}
+
+/** One account under a multi-account subscription (Hub cross-device merge, extra local dir, MiniMax multi-key, or switched snapshot). */
+export interface ServiceAccount {
+  fingerprint?: string;
+  label: string;
+  value?: string;
+  percent?: number;
+  usageLevel?: 'normal' | 'warning' | 'critical';
+  shareLevel?: 'normal' | 'warning' | 'critical';
+  detail?: string;
+  stale?: boolean;
+  switched?: boolean;
+  asOf?: number;
+  reportedBy?: string[];
+  confirmedBy?: ExhaustionConfirmation[];
+  gauges?: { label: string; used: number; level: 'normal' | 'warning' | 'critical'; place: number; group?: string; marks?: { image: string; template: boolean }[]; confirmedBy?: ExhaustionConfirmation[] }[];
+  children?: Entry[];
+}
+
 /** One row: a homepage row, a page's row, a module in the grid or a setting. Rows nest through `children`. */
 export interface Entry {
   asOf?: number;
@@ -10,6 +35,10 @@ export interface Entry {
   category?: 'subscription' | 'api' | 'other';
   /** Device display name(s) that reported this service reading on Hub. */
   reportedBy?: string[];
+  /** Device(s) that independently confirmed exhaustion on this subscription reading. */
+  confirmedBy?: ExhaustionConfirmation[];
+  /** Present when a subscription has 2+ distinct accounts (across devices, local profile dirs, or switched snapshots). */
+  accounts?: ServiceAccount[];
   effort?: string;
   label: string;
   children: Entry[];
@@ -41,7 +70,7 @@ export interface Entry {
    *  and share (percent) under it. `place` 0 and 1 are the first line's left (five hours) and right (the week), 2 and 3
    *  the second line's; `group`, on a line's first bar, is the model group the line is for (Gemini 订阅's), and `marks`
    *  that group's logos, drawn at the end of the line's names. */
-  gauges?: { label: string; used: number; level: 'normal' | 'warning' | 'critical'; place: number; group?: string; marks?: { image: string; template: boolean }[] }[];
+  gauges?: { label: string; used: number; level: 'normal' | 'warning' | 'critical'; place: number; group?: string; marks?: { image: string; template: boolean }[]; confirmedBy?: ExhaustionConfirmation[] }[];
   statusLight?: 'new' | 'ok' | 'issue' | 'unknown';
   /** What tells a row from siblings of the same name (a session's ID). */
   key?: string;
