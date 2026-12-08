@@ -1018,8 +1018,8 @@
 
         {#snippet scopeChip()}
           {#if sections?.scopeLabel}<span class="devices">{sections.scopeLabel}</span>
-          {:else if remoteName}<span class="devices">{remoteName}</span>
-          {:else if data.devices}<span class="devices">{t('含 {n} 台设备', { n: data.devices + 1 })}</span>{/if}
+          {:else if remoteName && !sections?.deviceHeader}<span class="devices">{remoteName}</span>
+          {:else if data.devices && !sections?.deviceHeader}<span class="devices">{t('含 {n} 台设备', { n: data.devices + 1 })}</span>{/if}
         {/snippet}
         {#snippet statsHeader(withScope = false)}
           <div class="stats-head">
@@ -1183,7 +1183,7 @@
                 {#if sharing}
                   <div class="panel shares" class:reading>
                     <div class="panel-head"><span>{t('工具占比')}</span><span class="quiet">{t('按 Token')}</span></div>
-                    <div class="shares-ring"><StageRing {data} draw={intro} size={128} /></div>
+                    <div class="shares-ring"><StageRing {data} draw={intro} size={desk ? 148 : 128} /></div>
                   </div>
                 {/if}
               {/if}
@@ -1804,7 +1804,9 @@
     min-width: 0;
   }
   .stat-lead { background: var(--glass-strong); }
-  .stat-lead .hero-label { flex-wrap: nowrap; font-size: 12px; white-space: nowrap; overflow: hidden; }
+  /* The amount's tile named as the others are, one quiet line (its range plain, not bold). */
+  .stat-lead .hero-label { flex-wrap: nowrap; gap: 4px; font-size: 12px; white-space: nowrap; overflow: hidden; }
+  .stat-lead .hero-label .range { color: inherit; font-weight: inherit; }
   .stat-lead .amount { margin-top: 6px; font-size: 28px; }
   .desk .stat-row .figure-label { font-size: 12px; }
   .desk .stat-row .figure-value { margin-top: 6px; font-size: 28px; line-height: 1.1; letter-spacing: -0.02em; }
@@ -1834,6 +1836,9 @@
   .desk .trend-fill { position: absolute; inset: 0; }
   .desk .shares { display: flex; flex-direction: column; }
   .desk .shares-ring { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 4px 0; }
+  /* The ring and its legend one group in the middle of the card, the legend no wider than it reads (用户：问题很大). */
+  .desk .shares-ring :global(.ring-block) { justify-content: center; gap: 36px; }
+  .desk .shares-ring :global(.legend-room) { flex: 0 1 280px; }
   .desk .foot { grid-column: 1 / -1; margin-top: 30px; }
 
   /* MARK: The bar */
@@ -2283,7 +2288,7 @@
     --lift: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 14px 32px -20px rgba(40, 60, 140, 0.35);
   }
   .stage:is(.frosted, .glass) :is(.trend, .panel, .figure, .turn-done, .usage-empty-card),
-  .stage:is(.frosted, .glass) :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-card, .events-card, .now-card, .confirm-card, .plot-body, .details .rows)) {
+  .stage:is(.frosted, .glass) :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .events-card, .now-card, .confirm-card, .plot-body, .details .rows)) {
     backdrop-filter: var(--pane-blur);
     -webkit-backdrop-filter: var(--pane-blur);
   }
@@ -2323,7 +2328,7 @@
   }
   .stage.sketch .lights, .stage.sketch .sweep { display: none; }
   .stage.sketch :is(.trend, .panel, .figure, .turn-done, .look-menu, .usage-empty-card),
-  .stage.sketch :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-card, .events-card, .now-card, .confirm-card, .plot-body, .details .rows)) {
+  .stage.sketch :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .events-card, .now-card, .confirm-card, .plot-body, .details .rows)) {
     box-shadow: inset 0 0 0 1.3px var(--separator);
     border-radius: 18px 7px 17px 8px / 8px 17px 7px 18px;
   }
@@ -2343,12 +2348,12 @@
   .stage.sketch.frosted { --glass: var(--frost-pane); --pane-blur: blur(10px) saturate(1.15); }
   .stage.sketch.glass { --glass: var(--trace-pane); --pane-blur: blur(1.5px); }
   .stage.sketch.frosted :is(.trend, .panel, .figure, .turn-done, .usage-empty-card),
-  .stage.sketch.frosted :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-card, .events-card, .now-card, .confirm-card, .plot-body, .details .rows)) {
+  .stage.sketch.frosted :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .events-card, .now-card, .confirm-card, .plot-body, .details .rows)) {
     background-image: var(--tooth), var(--mottle);
     background-size: 160px 160px, 320px 320px;
   }
   .stage.sketch.glass :is(.trend, .panel, .figure, .turn-done, .usage-empty-card),
-  .stage.sketch.glass :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .device-card, .events-card, .now-card, .confirm-card, .plot-body, .details .rows)) {
+  .stage.sketch.glass :global(:is(.card, .session, .plan, .tile, .feed, .fleet-table, .device-row.compact, .fleet-empty, .events-card, .now-card, .confirm-card, .plot-body, .details .rows)) {
     background-image: var(--sheen), var(--fibres);
     background-size: 100% 100%, 360px 360px;
     box-shadow: inset 0 0 0 1.3px var(--separator), inset 0 1px 0 var(--sheen-edge), var(--sheet-shadow);

@@ -70,14 +70,22 @@
   @keyframes card-in { from { opacity: 0; transform: translateY(14px) scale(0.985); } }
   .card.glow { box-shadow: inset 0 0 0 1px var(--tint), 0 0 22px -4px var(--tint), var(--lift); transition: none; }
   .card.off { opacity: 0.62; }
+  /* Every card's name on one line across a row, whether a note sits under it or not (ChatGPT's 已由 Magpie 计入). */
   .head {
     width: 100%;
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 10px;
-    min-height: 46px;
+    min-height: 48px;
     text-align: left;
   }
+  .head > .mark { margin-top: 7px; }
+  .head > .who { padding-top: 13px; }
+  .head > .amount { margin-top: 11px; }
+  /* A note beside the name, quiet and cut short before it pushes anything, never a line of its own. */
+  .head > .who { flex-direction: row; align-items: baseline; gap: 8px; }
+  .head > .who .name { flex: none; max-width: 100%; }
+  .head > .who .notes { flex: 1; min-width: 0; }
   .mark {
     flex: none;
     width: 34px;
@@ -118,13 +126,13 @@
   @keyframes grow { from { transform: scaleX(0); } }
   .more { padding: 10px 0 0 44px; display: flex; flex-direction: column; gap: 6px; }
   .stats { font-size: 11.5px; color: var(--ink-2); line-height: 1.45; }
-  /* The amount's column as wide on every card, so the models' bars stand one under another from card to card
-     (用户：横条也没对齐，不好看). */
-  .model { display: grid; grid-template-columns: minmax(0, 1fr) 72px 6.4em 3.3em; align-items: center; gap: 8px; font-size: 12px; }
+  /* The models as a bar list: the name, its bar from the same place on every card to the amount's fixed column, so the
+     bars start and end one under another from card to card (用户：横条也没对齐，不好看). */
+  .model { display: grid; grid-template-columns: minmax(0, 14em) minmax(48px, 1fr) 6.4em 3.3em; align-items: center; gap: 10px; font-size: 12px; }
   .model-amount { white-space: nowrap; }
-  /* A narrow card (a phone on its side) gives the amount what it needs and the bar less, so nothing runs past it. */
+  /* A narrow card (a phone on its side) gives the name and the amount what they need and the bar less. */
   @container stage-card (max-width: 380px) {
-    .model { grid-template-columns: minmax(0, 1fr) 48px auto 3.3em; }
+    .model { grid-template-columns: minmax(0, 1fr) 48px auto 3.3em; gap: 8px; }
   }
   .model-name { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .unpriced { margin-left: 6px; font-size: 10.5px; color: var(--warn); }

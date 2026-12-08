@@ -542,7 +542,7 @@ export const phrases: Record<string, string> = {
   移除快照: 'Remove snapshot', 历史账号: 'Previous account',
   总览: 'Overview', 用量明细: 'Usage breakdown', 最新状态: 'Latest status', 这台设备的最新状态: 'Latest status on this device',
   查看全部动态: 'Show all activity', '查看全部动态 ({n})': 'Show all activity ({n})',
-  '{range}用量': '{range} usage', 暂无设备上报: 'No devices reporting yet',
+  '{range}用量': '{range} usage', '{range}费用': '{range} cost', 暂无设备上报: 'No devices reporting yet',
   '{name} 本周额度已用完': '{name} weekly limit reached', '{name} {window} 额度已用完': '{name} {window} limit reached',
   '{name} 额度已用完': '{name} limit reached', 额度已用完: 'Limit reached',
   '{n} 项订阅额度已用完': '{n} subscriptions reached limit', '{n} 项订阅额度已用完|1': '1 subscription reached limit',

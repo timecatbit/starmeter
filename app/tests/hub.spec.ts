@@ -1286,8 +1286,8 @@ test('HUB-ROW-1 & HUB-ROW-2: totals -> full-width table -> breakdown, first-scre
     await expect(page.locator('.fleet-table a.device-row')).toHaveCount(expectedShown);
     // One device or many, the same table with every column (用户：总览这里的设备也太丑了吧，还没原来好看，还没原来有信息量).
     await expect(page.locator('.fleet-head-row')).toHaveAttribute('aria-hidden', 'true');
-    await expect(page.locator('.fleet-group-row .grp-now')).toHaveText('此刻');
-    await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
+    await expect(page.locator('.fleet-head-row .col-rate')).toHaveText('此刻');
+    await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天费用');
     await expect(page.locator('.fleet-table a.device-row .col-cost')).toHaveCount(expectedShown);
 
     // HUB-ROW-2 order: .hub-totals -> .hub-fleet -> .stats.hub-breakdown, full width.
@@ -1643,13 +1643,11 @@ test('HUB-ROW-1 & HUB-ROW-2: all device row states, range-synced figures, exclud
 
   // HUB-ROW-2: Switching range to `近 7 天` updates cost column header + device figures from deviceList,
   // while keeping status pill, `此刻` rate, and `今天每小时` unchanged!
-  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
-  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('费用');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天费用');
   await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
   await page.locator('.hub-totals .ranges').getByRole('radio', { name: '近 7 天', exact: true }).click();
   await expect(page.locator('.hub-totals .ranges').getByRole('radio', { name: '近 7 天', exact: true })).toHaveAttribute('aria-checked', 'true');
-  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('近 7 天用量');
-  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('费用');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('近 7 天费用');
   await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
   await expect(workRow.locator('.col-cost')).toHaveText('$99.99');
   await expect(workRow.locator('.col-tokens')).toHaveText('10.00M');
@@ -1659,8 +1657,7 @@ test('HUB-ROW-1 & HUB-ROW-2: all device row states, range-synced figures, exclud
 
   // Switch back to `今天` -> restores today header & figures.
   await page.locator('.hub-totals .ranges').getByRole('radio', { name: '今天', exact: true }).click();
-  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
-  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('费用');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天费用');
   await expect(workRow.locator('.col-cost')).toHaveText('$4.56');
   await expect(workRow.locator('.col-tokens')).toHaveText('321.0K');
   await expect(workRow.locator('.col-req')).toHaveText('28');
@@ -1804,8 +1801,7 @@ test('HUB-ROW-2: totals as four even tiles under the heading and ranges, right-a
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/#l=zh');
   await expect(page.locator('.hub-totals .amount .number')).toHaveAttribute('data-value', '$4.00');
-  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
-  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('费用');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天费用');
   await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost')).toHaveText('$2.50');
   await expect(page.locator('a.device-row[href="#device=dev-b"] .col-cost')).toHaveText('$1.50');
   await expect(page.locator('a.device-row[href="#device=dev-c"] .col-cost')).toHaveText('—');
@@ -1816,7 +1812,7 @@ test('HUB-ROW-2: totals as four even tiles under the heading and ranges, right-a
     (window as unknown as { __desyncFrames: string[] }).__desyncFrames = [];
     const check = () => {
       const topRange = document.querySelector('.hub-totals .hero-label .range')?.textContent?.trim();
-      const headRange = document.querySelector('.fleet-group-row .grp-range')?.textContent?.trim().replace(/用量$/, '');
+      const headRange = document.querySelector('.fleet-head-row .col-cost')?.textContent?.trim().replace(/费用$/, '');
       const topAmount = document.querySelector<HTMLElement>('.hub-totals .amount .number')?.dataset.value?.trim();
       const devACost = document.querySelector('a.device-row[href="#device=dev-a"] .col-cost')?.textContent?.trim();
       if (topRange && headRange && topRange !== headRange) {
@@ -1847,16 +1843,14 @@ test('HUB-ROW-2: totals as four even tiles under the heading and ranges, right-a
   await expect.poll(() => intercepted7d).toBe(true);
   // While loading: BOTH totals and device rows dim with `.reading` and BOTH still show `今天`!
   await expect(page.locator('.hub-totals .hero-words.reading')).toBeVisible();
-  await expect(page.locator('.fleet-group-row .grp-range.reading')).toBeVisible();
+  await expect(page.locator('.fleet-head-row .col-cost.reading')).toBeVisible();
   await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost.reading')).toBeVisible();
   await expect(page.locator('.hub-totals .hero-label .range')).toHaveText('今天');
-  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
-  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('费用');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天费用');
   await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost')).toHaveText('$2.50');
 
   release7d();
-  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('近 7 天用量');
-  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('费用');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('近 7 天费用');
   await expect(page.locator('.hub-totals .amount .number')).toHaveAttribute('data-value', '$40.00');
   await expect(page.locator('.hub-totals .figures .figure-value .number').first()).toHaveAttribute('data-value', '3.00M');
   await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost')).toHaveText('$25.00');
@@ -1872,8 +1866,7 @@ test('HUB-ROW-2: totals as four even tiles under the heading and ranges, right-a
 
   // Switch back to `今天` and verify atomic switch back.
   await page.locator('.hub-totals .ranges').getByRole('radio', { name: '今天', exact: true }).click();
-  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
-  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('费用');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天费用');
   await expect(page.locator('.hub-totals .amount .number')).toHaveAttribute('data-value', '$4.00');
   await expect(page.locator('a.device-row[href="#device=dev-a"] .col-cost')).toHaveText('$2.50');
 
@@ -2935,7 +2928,7 @@ test('HUB-UX-01 & HUB-UX-02: 0/1/3(1-online)/12 devices, single-device deduplica
   await page.goto('/#l=zh');
   await page.reload();
   await expect(page.locator('.hub-totals')).toBeVisible();
-  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天费用');
   const soloRow = page.locator('.fleet-table a.device-row');
   await expect(soloRow).toHaveCount(1);
   await expect(soloRow.locator('.col-cost')).toHaveCount(1);
@@ -2964,8 +2957,8 @@ test('HUB-UX-01 & HUB-UX-02: 0/1/3(1-online)/12 devices, single-device deduplica
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/#l=zh');
   await page.reload();
-  await expect(page.locator('.fleet-group-row .grp-now')).toHaveText('此刻');
-  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
+  await expect(page.locator('.fleet-head-row .col-rate')).toHaveText('此刻');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('今天费用');
   await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
   const zeroRow = page.locator('a.device-row[href="#device=dev-zero"]');
   const neverRow = page.locator('a.device-row[href="#device=dev-never"]');
@@ -3155,10 +3148,10 @@ test('HUB-UX-01, HUB-UX-03, HUB-UX-04: range/grouping scope, Device Detail order
   await expect(page.locator('.stats-a .shares')).toHaveCount(1);
   await expect(page.locator('.stats-b .details-head .details-title')).toHaveText('用量明细');
   await page.locator('.hub-totals .ranges').getByRole('radio', { name: '近 7 天', exact: true }).click();
-  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('近 7 天用量');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('近 7 天费用');
   await expect(page.locator('.fleet-head-row .col-spark')).toHaveText('今天每小时');
   await page.locator('.hub-totals .ranges').getByRole('radio', { name: '昨天', exact: true }).click();
-  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('昨天用量');
+  await expect(page.locator('.fleet-head-row .col-cost')).toHaveText('昨天费用');
   await expect(page.locator('.services-band .latest-title')).toHaveText('最新状态');
   await expect(page.locator('.services-band .plan').first()).toContainText('本周已用');
 

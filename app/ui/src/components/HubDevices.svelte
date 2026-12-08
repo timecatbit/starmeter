@@ -59,15 +59,11 @@
     </div>
   {:else}
     <div class="fleet-table">
-      <div class="fleet-group-row" aria-hidden="true">
-        <span class="grp-now">{t('此刻')}</span>
-        <span class="grp-range" class:reading>{t('{range}用量', { range: rangeLabel })}</span>
-      </div>
       <div class="fleet-head-row" aria-hidden="true">
         <span class="col-device">{t('设备')}</span>
         <span class="col-status">{t('状态')}</span>
-        <span class="col-rate num">Token/s</span>
-        <span class="col-cost num">{t('费用')}</span>
+        <span class="col-rate num">{t('此刻')}</span>
+        <span class="col-cost num" class:reading>{t('{range}费用', { range: rangeLabel })}</span>
         <span class="col-tokens num">{t('Token')}</span>
         <span class="col-req num">{t('请求')}</span>
         <span class="col-spark num">{t('今天每小时')}</span>
@@ -134,28 +130,6 @@
     box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
   }
 
-  .fleet-group-row {
-    display: grid;
-    grid-template-columns: var(--fleet-cols);
-    align-items: center;
-    column-gap: var(--fleet-gap);
-    width: 100%;
-    box-sizing: border-box;
-    padding: 9px var(--fleet-px) 2px;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    color: var(--ink-2);
-    user-select: none;
-    pointer-events: none;
-  }
-  /* Each group's name over its own columns, a hairline under it to the columns' ends: 此刻 over the speed, the range
-     over its cost, tokens and requests. */
-  .fleet-group-row > span { padding-bottom: 4px; border-bottom: 0.5px solid var(--line); text-align: center; white-space: nowrap; }
-  .fleet-group-row .grp-now { grid-column: 3 / 4; }
-  .fleet-group-row .grp-range { grid-column: 4 / 7; transition: opacity 0.35s; }
-  .fleet-group-row .grp-range.reading { opacity: 0.45; }
-
   .fleet-head-row {
     display: grid;
     grid-template-columns: var(--fleet-cols);
@@ -163,7 +137,7 @@
     column-gap: var(--fleet-gap);
     width: 100%;
     box-sizing: border-box;
-    padding: 3px var(--fleet-px) 8px;
+    padding: 11px var(--fleet-px) 9px;
     font-size: 11px;
     font-weight: 500;
     line-height: 1.3;
@@ -174,6 +148,7 @@
   .fleet-head-row > span {
     white-space: nowrap;
   }
+  .fleet-head-row .reading { opacity: 0.45; transition: opacity 0.35s; }
   .fleet-head-row .col-rate,
   .fleet-head-row .col-cost,
   .fleet-head-row .col-tokens,
@@ -227,7 +202,6 @@
       --fleet-gap: 10px;
       --fleet-px: 14px;
     }
-    .fleet-group-row .grp-range { grid-column: 4 / 6; }
     .fleet-head-row .col-req,
     .fleet-head-row .col-spark {
       display: none;
