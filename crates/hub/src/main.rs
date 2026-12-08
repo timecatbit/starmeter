@@ -62,12 +62,55 @@ const MAX_CONCURRENT_CONNS: usize = 128;
 const TOTAL_HEADER_DEADLINE: Duration = Duration::from_secs(5);
 const TOTAL_READ_DEADLINE: Duration = Duration::from_secs(10);
 const TOTAL_WRITE_DEADLINE: Duration = Duration::from_secs(10);
+/// The longest a heartbeat asking to wait (`wait`) is held for someone to open 实时, and how many are held at once;
+/// past either it is answered at once, as before.
+const MAX_HOLD_SECS: u64 = 20;
+const MAX_HELD: usize = 48;
+static HELD: AtomicUsize = AtomicUsize::new(0);
 
 struct ServerState {
     store: HubStore,
     live: Mutex<LiveState>,
+    /// Woken when someone watches (实时 or a device's page): a held heartbeat goes live at once.
+    live_wake: std::sync::Condvar,
     agent_token: String,
     view_token: Option<String>,
+}
+
+/// Keeps a heartbeat's answer until someone watches the device or its usual interval is nearly up: a device then goes
+/// live the moment 实时 opens, not at its next heartbeat. Answered with the usual interval, which the device counts
+/// from when it sent, so its pace stays the same.
+fn hold_for_live(state: &ServerState, device_id: &str, reply: live::HeartbeatReply) -> live::HeartbeatReply {
+    let hold = Duration::from_secs(reply.next.min(MAX_HOLD_SECS).saturating_sub(1));
+    if hold.is_zero() {
+        return reply;
+    }
+    if HELD.fetch_add(1, Ordering::SeqCst) >= MAX_HELD {
+        HELD.fetch_sub(1, Ordering::SeqCst);
+        return reply;
+    }
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            HELD.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let _release = Release;
+    let until = Instant::now() + hold;
+    let mut guard = state.live.lock().expect("the live lock");
+    if !guard.can_hold(device_id) {
+        return reply;
+    }
+    loop {
+        if let Some(live) = guard.live_now(device_id, now()) {
+            return live;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return reply;
+        }
+        guard = state.live_wake.wait_timeout(guard, left).expect("the live lock").0;
+    }
 }
 
 fn constant_time_eq(a: &str, b: &str) -> bool {
@@ -654,6 +697,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 .map(|s| s.trim().chars().take(80).collect::<String>())
                 .filter(|s| !s.is_empty());
             let live_flag = obj.get("live").and_then(Json::as_bool);
+            let wants_wait = obj.get("wait").and_then(Json::as_bool).unwrap_or(false);
             let live_reason = obj
                 .get("liveReason")
                 .and_then(Json::as_str)
@@ -692,6 +736,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 let p = if r.persist_db { Some(guard.heartbeat_persist(&device_id)) } else { None };
                 (r, p)
             };
+            let held_id = device_id.clone();
             if reply.persist_db {
                 let input = HeartbeatInput {
                     device_id,
@@ -709,6 +754,11 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                     return;
                 }
             }
+            let reply = if wants_wait && reply.mode == "normal" && !reply.send_usage {
+                hold_for_live(state, &held_id, reply)
+            } else {
+                reply
+            };
             write_json(
                 &mut stream,
                 200,
@@ -956,6 +1006,10 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 if client_epoch.is_some_and(|e| !e.is_empty() && e != guard.epoch()) { None } else { since };
             let status =
                 guard.status(watch, fresh, effective_since, device, can_delete, state.view_token.is_some(), now());
+            drop(guard);
+            if watch {
+                state.live_wake.notify_all();
+            }
             write_json(&mut stream, 200, "OK", &Json::Object(status));
         }
         ("GET", "/api/v1/widget") => {
@@ -1068,7 +1122,13 @@ fn main() {
     }
     let seeds = store.seed_devices().unwrap_or_default();
     let live = Mutex::new(LiveState::new(cfg.heartbeat_secs, cfg.live_interval_secs, seeds));
-    let state = Arc::new(ServerState { store, live, agent_token: cfg.agent_token, view_token: cfg.view_token });
+    let state = Arc::new(ServerState {
+        store,
+        live,
+        live_wake: std::sync::Condvar::new(),
+        agent_token: cfg.agent_token,
+        view_token: cfg.view_token,
+    });
     let active = Arc::new(AtomicUsize::new(0));
     for mut incoming in listener.incoming().flatten() {
         if active.load(Ordering::Relaxed) >= MAX_CONCURRENT_CONNS {
@@ -1116,6 +1176,7 @@ mod tests {
         let state = Arc::new(ServerState {
             store,
             live: Mutex::new(LiveState::new(10, 2, Vec::new())),
+            live_wake: std::sync::Condvar::new(),
             agent_token: "secret-agent-tok".into(),
             view_token: Some("secret-view-tok".into()),
         });
@@ -1506,6 +1567,7 @@ mod tests {
         let state = Arc::new(ServerState {
             store,
             live: Mutex::new(LiveState::new(10, 2, Vec::new())),
+            live_wake: std::sync::Condvar::new(),
             agent_token: "secret-agent-only".into(),
             view_token: None,
         });
@@ -1558,6 +1620,102 @@ mod tests {
         )
         .unwrap();
         assert_eq!(auth_anon.status, 401);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn a_waiting_heartbeat_goes_live_the_moment_someone_watches_and_keeps_its_pace_otherwise() {
+        let data_dir = std::env::temp_dir().join(format!("starmeter-hub-hold-test-{}", runtime::random_hex(8)));
+        let store = HubStore::open(&data_dir).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // A 4 s heartbeat: a waiting one is held up to 3 s.
+        let state = Arc::new(ServerState {
+            store,
+            live: Mutex::new(LiveState::new(4, 2, Vec::new())),
+            live_wake: std::sync::Condvar::new(),
+            agent_token: "agent".into(),
+            view_token: None,
+        });
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let state_bg = state.clone();
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        let st = state_bg.clone();
+                        std::thread::spawn(move || handle(&st, stream));
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        });
+        let base = format!("http://127.0.0.1:{port}");
+        let beat = move |device: &str, live: bool, wait: bool| {
+            let body = object! {
+                "device" => device, "name" => device, "version" => "6.0.50", "os" => "macos", "arch" => "aarch64",
+                "state" => "idle", "runningSessions" => 0, "activeTools" => Json::Array(Vec::new()),
+                "outputRate" => 0.0, "sentAt" => now(), "live" => live, "wait" => wait,
+            };
+            let started = Instant::now();
+            let resp = http::send(
+                &format!("{base}/api/v1/heartbeat"),
+                Request {
+                    method: "POST",
+                    headers: vec![("Authorization", "Bearer agent".into())],
+                    body: Some(Json::Object(body).serialized().into_bytes()),
+                    timeout: 30.0,
+                    direct: true,
+                    ..Request::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(resp.status, 200);
+            (Json::parse(&resp.body).unwrap(), started.elapsed())
+        };
+        let base_watch = format!("http://127.0.0.1:{port}");
+        let watch = move |device: &str| {
+            let resp = http::send(
+                &format!("{base_watch}/api/v1/status?watch=1&device={device}"),
+                Request { method: "GET", timeout: 5.0, direct: true, ..Request::default() },
+            )
+            .unwrap();
+            assert_eq!(resp.status, 200);
+        };
+
+        // Nobody watching: held nearly its interval, answered with that interval, so the pace stays the same.
+        let (reply, took) = beat("dev-w", true, true);
+        assert_eq!(reply.get("mode").and_then(Json::as_str), Some("normal"));
+        assert_eq!(reply.get("next").and_then(Json::integer), Some(4));
+        assert!(took >= Duration::from_millis(2500) && took < Duration::from_secs(6), "held {took:?}");
+
+        // Someone opens its page while the heartbeat is held: it goes live at once, not at the next heartbeat.
+        let beat_bg = beat.clone();
+        let held = std::thread::spawn(move || beat_bg("dev-w", true, true));
+        std::thread::sleep(Duration::from_millis(400));
+        watch("dev-w");
+        let (reply, took) = held.join().unwrap();
+        assert_eq!(reply.get("mode").and_then(Json::as_str), Some("live"));
+        assert_eq!(reply.get("next").and_then(Json::integer), Some(1));
+        assert!(took < Duration::from_millis(1500), "went live after {took:?}");
+
+        // Not asking to wait, or not able to go live: answered at once as before.
+        let (reply, took) = beat("dev-x", true, false);
+        assert_eq!(reply.get("mode").and_then(Json::as_str), Some("normal"));
+        assert!(took < Duration::from_secs(1), "answered after {took:?}");
+        let (_, took) = beat("dev-y", false, true);
+        let (reply, took_again) = beat("dev-y", false, true);
+        assert_eq!(reply.get("mode").and_then(Json::as_str), Some("normal"));
+        assert!(
+            took < Duration::from_secs(1) && took_again < Duration::from_secs(1),
+            "refused live held {took_again:?}"
+        );
 
         stop.store(true, Ordering::Relaxed);
         let _ = server.join();
@@ -2937,6 +3095,7 @@ mod tests {
         let store = HubStore::open(&dir).unwrap();
         let state = Arc::new(ServerState {
             live: Mutex::new(LiveState::new(10, 2, Vec::new())),
+            live_wake: std::sync::Condvar::new(),
             store,
             agent_token: "agent-secret-token-123456".to_string(),
             view_token: Some("view-secret-password".to_string()),

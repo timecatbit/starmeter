@@ -468,6 +468,31 @@ impl LiveState {
         }
     }
 
+    /// Whether a device's heartbeat may be held until someone watches it (`wait`): it can go live and the Hub has
+    /// live on. A SwiftBar device, one that refused live or an older one is answered at once.
+    pub fn can_hold(&self, device_id: &str) -> bool {
+        self.live_interval_secs > 0
+            && self
+                .devices
+                .get(device_id)
+                .is_some_and(|d| d.live_capable && d.live_reason.as_deref() != Some("swiftbar"))
+    }
+
+    /// A held heartbeat's device that someone has since begun watching: told to go live now, not at its next
+    /// heartbeat up to 10 s later (用户：感觉10多秒钟才能连接上设备). None while nobody wants it live.
+    pub fn live_now(&mut self, device_id: &str, now: f64) -> Option<HeartbeatReply> {
+        if !self.wants_live_for(device_id, now) || !self.can_hold(device_id) {
+            return None;
+        }
+        let interval = self.live_interval_secs;
+        let dev = self.devices.get_mut(device_id)?;
+        dev.live_commanded = true;
+        dev.live_confirmed = false;
+        dev.last_next = interval;
+        // Its first live heartbeat a second on, not the full live interval: the speed shows that much sooner.
+        Some(HeartbeatReply { next: 1, mode: "live", send_usage: false, persist_db: false })
+    }
+
     fn wants_live_for(&self, device_id: &str, now: f64) -> bool {
         if self.live_interval_secs == 0 {
             return false;

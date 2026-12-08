@@ -92,8 +92,11 @@ def exercise(home, processes):
     wait_for(lambda: cli_device().get("lastUsage", 0) > 0, 20)
     assert cli_device()["today"]["outputTokens"] == 90 and cli_device()["next"] == 10
 
-    # The first watch renews a lease. A confirming heartbeat, not the watch itself, marks the device live.
-    wait_for(lambda: cli_device(watch=True).get("live") == "on", 14)
+    # The first watch renews a lease. A confirming heartbeat, not the watch itself, marks the device live. The agent's
+    # heartbeat waits at the Hub until someone watches, so this takes a few seconds, not up to its 10 s interval.
+    watched_at = time.monotonic()
+    wait_for(lambda: cli_device(watch=True).get("live") == "on", 6)
+    print(f"Live {time.monotonic()-watched_at:.1f}s after the first watch")
     assert desktop()["next"] == 2
     append_output(180)
     def measured():

@@ -21,6 +21,9 @@ const SYNC_INTERVAL_SECS: f64 = 60.0;
 const SYNC_SLACK_SECS: f64 = 10.0;
 const PRIMARY_LEASE_TTL_SECS: f64 = 90.0;
 const HTTP_TIMEOUT_SECS: f64 = 8.0;
+/// A heartbeat that asks the Hub to wait (`wait`) may be held up to 20 s for someone to open 实时: it is given that
+/// long on top of the usual time.
+const HELD_TIMEOUT_SECS: f64 = HTTP_TIMEOUT_SECS + 22.0;
 const MAX_RESPONSE_BYTES: usize = 8 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,7 +277,7 @@ fn save_sync_state(cache_root: &Path, state: &Object) {
 }
 
 fn send_hub(cfg: &HubConfig, method: &str, path: &str, body: Option<Vec<u8>>) -> Result<http::Response, String> {
-    send_hub_with(cfg, method, path, body, None)
+    send_hub_with(cfg, method, path, body, None, HTTP_TIMEOUT_SECS)
 }
 
 /// send_hub with the tag of what was read last, so an answer that hasn't changed comes back empty (304).
@@ -284,6 +287,7 @@ fn send_hub_with(
     path: &str,
     body: Option<Vec<u8>>,
     if_none_match: Option<&str>,
+    timeout: f64,
 ) -> Result<http::Response, String> {
     let url = format!("{}{path}", cfg.base_url());
     let direct = crate::host::local_address(&url);
@@ -299,15 +303,7 @@ fn send_hub_with(
     }
     http::send_explained(
         &url,
-        Request {
-            method,
-            headers,
-            body,
-            timeout: HTTP_TIMEOUT_SECS,
-            follow_redirects: false,
-            direct,
-            limit: MAX_RESPONSE_BYTES,
-        },
+        Request { method, headers, body, timeout, follow_redirects: false, direct, limit: MAX_RESPONSE_BYTES },
     )
     .map_err(|e| e.to_string())
 }
@@ -1180,7 +1176,7 @@ fn sync_with_readings(runtime: &Runtime, payload_obj: &Object, readings: Object,
                 // downloaded and rewritten each minute (UX-6).
                 let known = sync_state.get("pullTag").and_then(Json::as_str).map(str::to_string);
                 let path = format!("/api/v1/devices?exclude={my_id}");
-                let pull_resp = send_hub_with(&cfg, "GET", &path, None, known.as_deref())?;
+                let pull_resp = send_hub_with(&cfg, "GET", &path, None, known.as_deref(), HTTP_TIMEOUT_SECS)?;
                 if pull_resp.status == 304 && known.is_some() {
                     count = std::fs::read_dir(cache_dir(cache_root))
                         .map(|entries| {
@@ -1277,7 +1273,15 @@ fn usage_digest(payload: &Object, envelope: &Object) -> String {
 }
 
 pub(crate) fn heartbeat(cfg: &HubConfig, body: Object) -> Result<Object, String> {
-    let resp = send_hub(cfg, "POST", "/api/v1/heartbeat", Some(Json::Object(body).serialized().into_bytes()))?;
+    let timeout = if body.get("wait").is_some_and(Json::is_truthy) { HELD_TIMEOUT_SECS } else { HTTP_TIMEOUT_SECS };
+    let resp = send_hub_with(
+        cfg,
+        "POST",
+        "/api/v1/heartbeat",
+        Some(Json::Object(body).serialized().into_bytes()),
+        None,
+        timeout,
+    )?;
     if resp.status != 200 {
         return Err(format!("心跳上报失败（HTTP {}）", resp.status));
     }

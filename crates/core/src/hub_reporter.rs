@@ -185,6 +185,11 @@ impl Reporter {
             "today"=>self.today.as_ref().filter(|v| v.get("day").and_then(Json::as_str)==Some(day.as_str())).cloned(),
             "usageRev"=>sync.get("observedRev").or_else(|| sync.get("usageRev")).cloned(), "live"=>live,
         };
+        // Not yet live: the Hub may keep this heartbeat's answer until someone opens 实时, so the device goes live
+        // at once rather than at its next heartbeat (用户：感觉10多秒钟才能连接上设备). An older Hub answers at once.
+        if live && !self.live_mode {
+            packet.insert("wait", true);
+        }
         if swiftbar {
             packet.insert("liveReason", "swiftbar");
         }
