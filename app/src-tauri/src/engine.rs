@@ -77,6 +77,8 @@ fn live_sessions(runtime: &Runtime) -> (Value, serde_json::Map<String, Value>, V
 pub static PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 /// Whether the panel is currently pinned (live mode).
 pub static PANEL_PINNED: AtomicBool = AtomicBool::new(false);
+/// When the panel last opened or closed, in seconds: an automatic update waits until it has been closed a while.
+pub static PANEL_CHANGED: AtomicU64 = AtomicU64::new(0);
 /// When a phone last read the homepage (在手机上看), in seconds: for a minute after, the core keeps the open panel's
 /// pace, so a monitor's status or an account's figure is current on the phone too.
 pub static PHONE_READ: AtomicU64 = AtomicU64::new(0);
@@ -879,6 +881,15 @@ impl DesktopHost for AppHost {
 
     /// 应用内升级: downloaded and checked in the background (the row says 正在更新 meanwhile), then the helper takes
     /// over and the app quits, to be opened again new; a failure stays on the row, with a notice, and the app goes on.
+    /// Its panel closed (and not pinned) for three minutes, no phone looking: an update's restart takes nothing from
+    /// anyone, and isn't there the moment they reach for the star.
+    fn quiet(&self) -> bool {
+        !PANEL_OPEN.load(Ordering::SeqCst)
+            && !PANEL_PINNED.load(Ordering::SeqCst)
+            && !phone_active()
+            && (now() as u64).saturating_sub(PANEL_CHANGED.load(Ordering::SeqCst)) >= 180
+    }
+
     fn update_app(&self, version: &str) -> bool {
         let Some(engine) = self.engine.upgrade() else { return false };
         let (app, version) = (self.app.clone(), version.to_string());

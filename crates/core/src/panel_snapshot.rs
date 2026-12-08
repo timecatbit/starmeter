@@ -1157,6 +1157,15 @@ impl Runtime {
                     "children" => Json::Array(MENU_BAR_LABELS.iter().map(|(key, label)| radio(label, menu_bar == *key, &["set-menu-bar", key])).collect()),
                 },
             ),
+            with(
+                "自动更新 Starmeter",
+                object! {
+                    "symbol" => "arrow.triangle.2.circlepath",
+                    "detail" => "有新版本时，趁面板关着自动下载、校验并装好；设置、Key 和统计记录都保留",
+                    "checked" => option("autoUpdate").is_truthy(),
+                    "action" => action(&["set-auto-update", if option("autoUpdate").is_truthy() { "false" } else { "true" }]),
+                },
+            ),
             section("模块与配置"),
             with(
                 "自动检测",

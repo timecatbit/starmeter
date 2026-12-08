@@ -660,6 +660,79 @@ impl Runtime {
         }
     }
 
+    /// 自动更新 Starmeter (on unless turned off in 通用): a newer release the update check found is put in place on
+    /// its own, once per version, while nobody is using the panel: the standalone app with its own package (checked,
+    /// then opened again new), the SwiftBar plugin with its installer. A failure stays on its row, for a click to try
+    /// again; an update already under way, a copy that can't be updated in place, or the command line does nothing.
+    pub fn auto_update_self(&self) {
+        // The app opened again new after an update (its own or a click): said once, as the plugin's installer does.
+        if self.mac_app || self.is_desktop() {
+            let state = self.self_update_state();
+            if state.get("status") == Some(&Json::from("done"))
+                && state.get("version") == Some(&Json::from(VERSION))
+                && !state.get("told").is_some_and(Json::is_truthy)
+            {
+                self.write_self_update_state(object! { "status" => "done", "version" => VERSION, "told" => true });
+                self.notify(&format!("Starmeter 已更新到 {VERSION}"), "Starmeter 更新");
+            }
+        }
+        let Some((latest, release)) = self.auto_update_target() else { return };
+        if self.mac_app || self.is_desktop() {
+            let Some(desktop) = self.desktop() else { return };
+            let assets = release.get("assets").and_then(Json::as_array).cloned().unwrap_or_default();
+            if !desktop.quiet() || self.app_package(&latest, &assets).is_none() {
+                return;
+            }
+            self.write_self_update_state(
+                object! { "status" => "running", "version" => latest.as_str(), "auto" => true },
+            );
+            if !desktop.update_app(&latest) {
+                self.write_self_update_state(
+                    object! { "status" => "failed", "version" => latest.as_str(), "reason" => "这个版本不能在应用内更新" },
+                );
+            }
+        } else if self.plugin.ends_with(".sh") && Path::new(&self.plugin).is_file() && !self.swiftbar_panel_shown() {
+            self.write_self_update_state(
+                object! { "status" => "running", "version" => latest.as_str(), "auto" => true },
+            );
+            shell::detach(&["/bin/bash", "-p", &self.plugin, "--self-update", &latest], None);
+        }
+    }
+
+    /// The release an automatic update would put in place, with its version: none while it is turned off, nothing
+    /// is newer, or this version was tried already (or is being tried: a failed one waits for 更新到 X… rather than
+    /// going round again).
+    fn auto_update_target(&self) -> Option<(String, Object)> {
+        if !self.settings().get("autoUpdate").is_none_or(Json::is_truthy)
+            || self.environment.get("OCX_SELF_UPDATES").map(String::as_str) == Some("0")
+        {
+            return None;
+        }
+        let cached =
+            self.read_cache("self_update").get("payload").and_then(Json::as_object).cloned().unwrap_or_default();
+        let release = self.plugin_update(&object! { "self_update" => cached })?;
+        let latest = py::str(release.get("latest"));
+        let state = self.self_update_state();
+        if state.get("version") == Some(&Json::from(latest.as_str()))
+            && matches!(state.get("status").and_then(Json::as_str), Some("running" | "failed" | "done"))
+        {
+            return None;
+        }
+        Some((latest, release))
+    }
+
+    /// SwiftBar's panel on screen now (its panel-state.json, written by a running panel).
+    fn swiftbar_panel_shown(&self) -> bool {
+        let state = std::fs::read(Path::new(&self.cache_dir).join("panel-state.json"))
+            .ok()
+            .and_then(|data| Json::parse(&data).ok())
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default();
+        let pid = state.get("pid").filter(|pid| pid.as_bool().is_none()).and_then(Json::integer);
+        state.get("visible") == Some(&Json::Bool(true))
+            && pid.and_then(|pid| u32::try_from(pid).ok()).is_some_and(platform::alive)
+    }
+
     /// What the background worker does once its reads are in: OpenCodex's own update, new-version notices, alerts.
     pub fn after_reads(&self) {
         if self.automatic_opencodex()
@@ -672,9 +745,60 @@ impl Runtime {
         if self.module_enabled("updates") {
             self.notify_app_updates(&self.update_rows(&Object::new()));
         }
+        self.auto_update_self();
         self.check_usage_alerts();
         // 多台电脑合并: this computer's figures, at most every ten minutes.
         self.publish_device(false);
+    }
+}
+
+#[cfg(test)]
+mod auto_update_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn runtime(folder: &Path) -> Runtime {
+        let environment = HashMap::from([
+            ("OCX_STATE_DIR".to_string(), folder.join("state").to_string_lossy().into_owned()),
+            ("OCX_CACHE_DIR".to_string(), folder.join("cache").to_string_lossy().into_owned()),
+        ]);
+        let runtime = Runtime::new(environment, "starmeter-test");
+        let _ = std::fs::create_dir_all(&runtime.state_dir);
+        let _ = std::fs::create_dir_all(&runtime.cache_dir);
+        runtime
+    }
+
+    fn release(runtime: &Runtime, latest: &str) {
+        runtime.write_json_cache(
+            &runtime.cache_path("self_update"),
+            &Json::Object(object! { "schema" => 1, "fetchedAt" => now(), "payload" => object! { "latest" => latest, "assets" => Json::Array(vec![]) } }),
+        );
+    }
+
+    #[test]
+    fn a_newer_release_is_put_in_place_on_its_own_once_unless_turned_off() {
+        let folder = std::env::temp_dir().join(format!("starmeter-auto-update-{}", runtime::random_hex(8)));
+        let runtime = runtime(&folder);
+        // Nothing newer: nothing to do.
+        release(&runtime, VERSION);
+        assert!(runtime.auto_update_target().is_none());
+        // A newer one, on by default.
+        release(&runtime, "99.0.0");
+        assert_eq!(runtime.auto_update_target().map(|(latest, _)| latest).as_deref(), Some("99.0.0"));
+        // Tried once (failed, or under way): left for a click, not tried again.
+        for status in ["failed", "running"] {
+            runtime.write_self_update_state(object! { "status" => status, "version" => "99.0.0" });
+            assert!(runtime.auto_update_target().is_none(), "{status}");
+        }
+        // A newer one than the one that failed is tried.
+        release(&runtime, "99.0.1");
+        assert_eq!(runtime.auto_update_target().map(|(latest, _)| latest).as_deref(), Some("99.0.1"));
+        // Turned off in 通用.
+        std::fs::write(Path::new(&runtime.state_dir).join("preferences.json"), br#"{"schema":1,"autoUpdate":false}"#)
+            .unwrap();
+        assert!(runtime.auto_update_target().is_none());
+        assert_eq!(runtime.settings().get("autoUpdate"), Some(&Json::Bool(false)));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
 

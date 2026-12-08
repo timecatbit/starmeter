@@ -261,6 +261,8 @@ export const phrases: Record<string, string> = {
   最紧张的订阅额度: 'Tightest subscription limit', 钉住时刷新: 'Refresh when pinned', 用量提醒: 'Usage alerts',
   重置前提醒: 'Reset reminder', 服务状态: 'Service status', 数据: 'Data', 保留已清理记录的用量: 'Keep usage from cleaned-up logs', 导出用量: 'Export usage',
   'CSV（每天每个工具一行）…': 'CSV (a row per tool per day)…', 'JSON（每个工具的合计与每天）…': 'JSON (each tool\'s totals and days)…',
+  '自动更新 Starmeter': 'Update Starmeter automatically',
+  '有新版本时，趁面板关着自动下载、校验并装好；设置、Key 和统计记录都保留': 'When a new version is out, it is downloaded, checked and installed while the panel is closed; settings, keys and records stay',
   模块与配置: 'Modules & setup', 自动检测: 'Auto-detect', '开始检测…': 'Start detecting…', '高级配置文件…': 'Advanced config file…',
   恢复默认模块: 'Restore default modules', 关闭: 'Off',
   主页顺序: 'Homepage order', 自定义: 'Custom', 恢复默认顺序: 'Restore the default order',

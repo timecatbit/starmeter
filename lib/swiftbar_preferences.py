@@ -81,7 +81,7 @@ def balance_key(key):
 def read(directory):
     defaults = {'schema': 1, 'visible': list(DEFAULT_VISIBLE), 'appearance': 'solid', 'theme': 'system', 'paths': {}, 'allowCollapse': False, 'expandedProviders': [], 'revision': 0, 'configuredSubscriptions': [], 'claudeLiveUsage': False, 'claudeOAuthUsage': False, 'cursorUsage': False, 'cursorKeychain': False,
                 'usageAlert': 90, 'resetReminder': False, 'balanceAlerts': {}, 'keepCleanedUsage': True, 'subscriptionPrices': {}, 'groupBy': 'tool', 'menuBar': 'none', 'sessionAlerts': False, 'serviceStatus': False, 'currency': 'USD', 'cnyRate': None, 'pinInterval': 2,
-                'syncFolder': '', 'deviceName': '', 'deviceScope': 'all', 'homeOrder': []}
+                'syncFolder': '', 'deviceName': '', 'deviceScope': 'all', 'homeOrder': [], 'autoUpdate': True}
     try:
         value = json.loads((Path(directory) / 'preferences.json').read_text(encoding='utf-8'))
         if not isinstance(value, dict) or value.get('schema') != 1:
@@ -110,6 +110,7 @@ def read(directory):
         if value.get('usageAlert') in ALERT_LEVELS and not isinstance(value['usageAlert'],bool):defaults['usageAlert']=value['usageAlert']
         if isinstance(value.get('resetReminder'),bool):defaults['resetReminder']=value['resetReminder']
         if isinstance(value.get('keepCleanedUsage'),bool):defaults['keepCleanedUsage']=value['keepCleanedUsage']
+        if isinstance(value.get('autoUpdate'),bool):defaults['autoUpdate']=value['autoUpdate']
         if value.get('groupBy') in GROUPINGS:defaults['groupBy']=value['groupBy']
         if value.get('menuBar') in MENU_BAR:defaults['menuBar']=value['menuBar']
         if isinstance(value.get('sessionAlerts'),bool):defaults['sessionAlerts']=value['sessionAlerts']
@@ -212,6 +213,9 @@ def update_holding(directory, kind, key=None, value=None):
     elif kind == 'keep-usage':
         if key not in ('true','false'):raise ValueError('invalid keep usage setting')
         current['keepCleanedUsage']=key=='true'
+    elif kind == 'auto-update':
+        if key not in ('true','false'):raise ValueError('invalid auto update setting')
+        current['autoUpdate']=key=='true'
     elif kind == 'sync-folder':
         current['syncFolder']=(key or '')[:512]
     elif kind == 'device-name':

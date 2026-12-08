@@ -116,6 +116,7 @@ pub fn visible(app: &AppHandle) -> bool {
 /// The core relaxes its pace while the panel is closed; SwiftBar's plugin reads it from panel-state.json.
 fn publish_open(app: &AppHandle, open: bool) {
     crate::engine::PANEL_OPEN.store(open, Ordering::SeqCst);
+    crate::engine::PANEL_CHANGED.store(starmeter_core::runtime::now() as u64, Ordering::SeqCst);
     if open {
         crate::engine::wake_clock();
         crate::phone::wake_recorder();

@@ -738,6 +738,7 @@ function settingsPages(prefs) {
   const general = [
     entry('菜单栏显示', { symbol: 'menubar.rectangle', value: '只显示星星' }, [radio('只显示星星', ['set-menu-bar', 'none'], true),
       radio('今天的 API 估算', ['set-menu-bar', 'cost'], false), radio('最紧张的订阅额度', ['set-menu-bar', 'quota'], false)]),
+    entry('自动更新 Starmeter', { symbol: 'arrow.triangle.2.circlepath', detail: '有新版本时，趁面板关着自动下载、校验并装好；设置、Key 和统计记录都保留', checked: true, action: ['set-auto-update', 'false'] }),
     entry('模块与配置', { section: true }),
     entry('自动检测', { symbol: 'sparkle.magnifyingglass' }, [entry('把新找到的加到主页，已勾选的不变；不读取对话正文，不显示 Key'), separator(),
       entry('开始检测…', { symbol: 'sparkle.magnifyingglass', action: ['detect-modules'] })]),

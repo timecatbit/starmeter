@@ -3991,6 +3991,8 @@ def module_options(data=None):
                                         'detail':'API 等值估算按这个汇率换成人民币；订阅月费与 API 实际花费仍是美元','action':['set-cny-rate'],'children':[]}]})
     general=[{'label':'菜单栏显示','symbol':'menubar.rectangle','value':MENU_BAR_LABELS[settings['menuBar']],
                            'children':[{'label':label,'checked':settings['menuBar']==key,'radio':True,'action':['set-menu-bar',key],'children':[]} for key,label in MENU_BAR_LABELS.items()]},
+                          {'label':'自动更新 Starmeter','symbol':'arrow.triangle.2.circlepath','detail':'有新版本时，趁面板关着自动下载、校验并装好；设置、Key 和统计记录都保留',
+                           'checked':settings['autoUpdate'],'action':['set-auto-update','false' if settings['autoUpdate'] else 'true'],'children':[]},
                           {'label':'模块与配置','section':True,'children':[]},
                           {'label':'自动检测','symbol':'sparkle.magnifyingglass','children':detection_help_entries()},
                           home_order_row(settings),
@@ -4982,6 +4984,9 @@ def run_action(name, extra):
     elif name == 'set-collapse':
         if len(extra)!=1:raise ValueError('invalid display action')
         preferences.update(STATE_DIR,'collapse',extra[0])
+    elif name == 'set-auto-update':
+        if len(extra)!=1:raise ValueError('invalid auto update setting')
+        preferences.update(STATE_DIR,'auto-update',extra[0])
     elif name in ('set-usage-alert','set-reset-reminder'):
         if len(extra)!=1:raise ValueError('invalid alert setting')
         preferences.update(STATE_DIR,'usage-alert' if name=='set-usage-alert' else 'reset-reminder',extra[0])
@@ -5368,7 +5373,7 @@ def consume_panel_action():
                 allowed.append(node["action"])
                 # A persistent picker may queue another click before the previous refresh.
                 candidate=node['action']
-                if len(candidate)==2 and candidate[0] in ('set-collapse','set-reset-reminder','set-cursor-usage','set-cursor-keychain','set-keep-usage','set-session-alerts','set-service-status'):allowed.extend([[candidate[0],v] for v in ('true','false')])
+                if len(candidate)==2 and candidate[0] in ('set-collapse','set-auto-update','set-reset-reminder','set-cursor-usage','set-cursor-keychain','set-keep-usage','set-session-alerts','set-service-status'):allowed.extend([[candidate[0],v] for v in ('true','false')])
                 if len(candidate)==3 and candidate[0]=='set-module' and candidate[1] in preferences.KNOWN:
                     allowed.extend([['set-module',candidate[1],value] for value in ('true','false')])
             nodes.extend(node.get("children") or [])

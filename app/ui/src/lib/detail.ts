@@ -94,7 +94,7 @@ export function opening(page: Entry): Set<string> {
 
 // MARK: What the panel does with an action
 
-const quietSettings = new Set(['set-currency', 'set-service-status', 'set-pin-interval', 'set-menu-bar', 'set-usage-alert', 'set-reset-reminder', 'set-session-alerts']);
+const quietSettings = new Set(['set-currency', 'set-service-status', 'set-pin-interval', 'set-menu-bar', 'set-usage-alert', 'set-reset-reminder', 'set-session-alerts', 'set-auto-update']);
 /** A switch or a choice shows its new state the moment it is clicked; the saved state confirms it after. */
 export const choices = new Set([...quietSettings, 'set-cursor-usage', 'set-cursor-keychain', 'set-claude-oauth', 'set-claude-local', 'set-claude-live', 'set-keep-usage', 'set-subscription']);
 export const isPreference = (action: string[]) =>

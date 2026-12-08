@@ -92,6 +92,11 @@ pub trait DesktopHost: Host {
     fn update_app(&self, _version: &str) -> bool {
         false
     }
+    /// Nobody is using the app now (its panel closed a while, not pinned, no phone looking): an update may restart
+    /// it without taking anything from under anyone.
+    fn quiet(&self) -> bool {
+        false
+    }
 }
 
 /// Whether an address points at this machine.

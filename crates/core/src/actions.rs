@@ -73,8 +73,9 @@ const CONNECTION_ORDER: [&str; 13] = [
     "claude-api",
 ];
 
-const TOGGLES: [&str; 7] = [
+const TOGGLES: [&str; 8] = [
     "set-collapse",
+    "set-auto-update",
     "set-reset-reminder",
     "set-cursor-usage",
     "set-cursor-keychain",
@@ -1004,6 +1005,12 @@ impl Runtime {
                     return invalid("invalid display action");
                 }
                 self.update("collapse", arg(0), None)?;
+            }
+            "set-auto-update" => {
+                if extra.len() != 1 {
+                    return invalid("invalid auto update setting");
+                }
+                self.update("auto-update", arg(0), None)?;
             }
             "set-usage-alert" | "set-reset-reminder" => {
                 if extra.len() != 1 {

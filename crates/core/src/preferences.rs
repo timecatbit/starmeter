@@ -156,6 +156,7 @@ pub fn defaults() -> Object {
         "keepCleanedUsage" => true, "subscriptionPrices" => Object::new(), "groupBy" => "tool", "menuBar" => "none",
         "sessionAlerts" => false, "serviceStatus" => false, "currency" => "USD", "cnyRate" => Json::Null, "pinInterval" => 2,
         "syncFolder" => "", "deviceName" => "", "deviceScope" => "all", "homeOrder" => Json::Array(vec![]),
+        "autoUpdate" => true,
     }
 }
 
@@ -230,7 +231,7 @@ pub fn read(directory: &Path) -> Object {
     {
         settings.insert("usageAlert", level.clone());
     }
-    for flag in ["resetReminder", "keepCleanedUsage"] {
+    for flag in ["resetReminder", "keepCleanedUsage", "autoUpdate"] {
         if let Some(on) = get(flag).and_then(Json::as_bool) {
             settings.insert(flag, on);
         }
@@ -405,6 +406,7 @@ fn update_holding(directory: &Path, kind: &str, key: Option<&str>, value: Option
         }
         "reset-reminder" => flag(&mut current, "resetReminder", "invalid reset reminder")?,
         "keep-usage" => flag(&mut current, "keepCleanedUsage", "invalid keep usage setting")?,
+        "auto-update" => flag(&mut current, "autoUpdate", "invalid auto update setting")?,
         "sync-folder" => {
             current.insert("syncFolder", key.unwrap_or("").chars().take(512).collect::<String>());
         }
