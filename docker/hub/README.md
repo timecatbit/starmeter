@@ -77,6 +77,37 @@ docker exec starmeter-hub cat /data/agent-token   # 设备连接与上报 Key
 - **给网页看板加密码（可选）**：默认浏览器可直接打开看板；如需密码保护，在环境变量里设 `STARMETER_HUB_VIEW_TOKEN=<你的密码>`，打开看板时输入这个密码（不是上报 Key）。
 - **仓库内本地构建镜像**：`docker compose -f docker/hub/docker-compose.yml up -d --build`（同目录 `.env` 可设 `STARMETER_HUB_PORT`、`STARMETER_HUB_BIND=0.0.0.0`、`TZ=Asia/Shanghai`）。
 
+### 更新 Hub
+
+Hub 不会自己更新。有新版本时，桌面 App 的“网络访问 → 多设备 → 自建 Hub”会写“Hub 可更新到 …”，管理模式下的网页看板顶部也会提示。记录和 Key 都在 `starmeter-hub-data` 卷里，更新不会丢。
+
+用上面 `docker run` 启动的：
+
+```sh
+docker pull ghcr.io/timecatbit/starmeter-hub:latest
+docker rm -f starmeter-hub
+# 然后再运行一次“一条命令启动”里的 docker run
+```
+
+用 Docker Compose 的，在 `docker-compose.yml` 所在目录运行：
+
+```sh
+docker compose pull
+docker compose up -d
+```
+
+想让它自己更新，可以交给定期检查新镜像的工具：
+
+- 群晖 Container Manager、Unraid 等 NAS 系统自带的容器自动更新。
+- Watchtower 的维护分支 [nickfedor/watchtower](https://github.com/nicholas-fedor/watchtower)。原版 containrrr/watchtower 已在 2025 年 12 月停止维护。下面这条只管 Hub，每天凌晨 4 点检查一次，更新后删掉旧镜像：
+
+```sh
+docker run -d --name watchtower --restart unless-stopped \
+  -e TZ=Asia/Shanghai \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  nickfedor/watchtower --schedule "0 0 4 * * *" --cleanup starmeter-hub
+```
+
 ---
 
 ## 方式二：从源码直接构建运行
