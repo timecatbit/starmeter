@@ -142,10 +142,29 @@ pub fn chatgpt_account_fingerprint(codex_home: &str, device_id: &str) -> (String
                 })
             });
         if let Some(raw_id) = candidate {
+            let raw_id = match tokens.and_then(chatgpt_workspace_member) {
+                Some(user) => format!("{raw_id}:{user}"),
+                None => raw_id,
+            };
             return (hash_fingerprint("acct", "chatgpt", &raw_id), true);
         }
     }
     (hash_fingerprint("dev", "chatgpt", &format!("{device_id}\0{codex_home}")), false)
+}
+
+/// In a ChatGPT workspace (Team, Business, Enterprise, Edu) the account id is the workspace's, the same for every
+/// member, while each member has their own Codex limits: the member's user id then tells two people apart. A personal
+/// plan's account id is that person's alone, so it stays as it was (and so do the fingerprints already kept).
+fn chatgpt_workspace_member(tokens: &Object) -> Option<String> {
+    const PERSONAL: [&str; 4] = ["free", "plus", "pro", "go"];
+    ["id_token", "access_token"].iter().find_map(|name| {
+        let jwt = tokens.get(*name).and_then(Json::as_str)?;
+        let plan = jwt_claim(jwt, "chatgpt_plan_type")?.to_ascii_lowercase();
+        if PERSONAL.contains(&plan.as_str()) {
+            return Some(None);
+        }
+        Some(jwt_claim(jwt, "chatgpt_user_id").or_else(|| jwt_claim(jwt, "user_id")))
+    })?
 }
 
 /// Local Claude (`CLAUDE_CONFIG_DIR/.claude.json` or `~/.claude.json`) account fingerprint: `(fingerprint, authentic)`.
@@ -941,6 +960,37 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&state);
         let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    /// A ChatGPT workspace's account id is shared by its members; each member's own user id keeps two people apart,
+    /// one member on two computers stays one account, and a personal plan's fingerprint is what it always was.
+    #[test]
+    fn two_members_of_one_chatgpt_workspace_are_two_accounts() {
+        let dir = temp_dir("workspace");
+        let signed_in = |plan: &str, user: &str| {
+            let claims = crate::dashboard::base64_encode(
+                format!(
+                    r#"{{"email":"x@example.com","https://api.openai.com/auth":{{"chatgpt_account_id":"ws-1","chatgpt_plan_type":"{plan}","chatgpt_user_id":"{user}"}}}}"#
+                )
+                .as_bytes(),
+            )
+            .trim_end_matches('=')
+            .to_string();
+            std::fs::write(
+                dir.join("auth.json"),
+                format!(r#"{{"tokens":{{"account_id":"ws-1","id_token":"h.{claims}.s"}}}}"#),
+            )
+            .unwrap();
+            chatgpt_account_fingerprint(dir.to_str().unwrap(), "dev").0
+        };
+        let (alice, bob) = (signed_in("business", "user-alice"), signed_in("business", "user-bob"));
+        assert_ne!(alice, bob);
+        assert_eq!(signed_in("team", "user-alice"), hash_fingerprint("acct", "chatgpt", "ws-1:user-alice"));
+        assert_eq!(signed_in("enterprise", "user-alice"), alice);
+        // A personal plan: its account id alone, as before.
+        assert_eq!(signed_in("plus", "user-alice"), hash_fingerprint("acct", "chatgpt", "ws-1"));
+        assert_eq!(signed_in("pro", "user-bob"), hash_fingerprint("acct", "chatgpt", "ws-1"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
