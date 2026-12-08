@@ -1461,7 +1461,7 @@ impl Runtime {
                     match picked {
                         Some((idx, a)) => {
                             let raw_id = a.get("id").and_then(Json::as_str).unwrap_or("");
-                            crate::multi_account::opencodex_account_fingerprint(raw_id, idx, &self.device_id())
+                            crate::multi_account::opencodex_account_fingerprint(self, raw_id, idx)
                         }
                         None => crate::multi_account::subscription_fingerprint(self, service, None).0,
                     }

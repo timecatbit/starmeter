@@ -902,10 +902,12 @@ fn build_hub_subscription_accounts(
         for (idx, raw) in accounts.iter().enumerate() {
             let Some(fields) = raw.as_object() else { continue };
             let raw_id = fields.get("id").and_then(Json::as_str).unwrap_or("");
-            let fp = crate::multi_account::opencodex_account_fingerprint(raw_id, idx, &runtime.device_id());
+            let fp = crate::multi_account::opencodex_account_fingerprint(runtime, raw_id, idx);
             active_fps.insert(fp.clone());
             let fallback_label = format!("账号 {}", idx + 1);
+            let legacy = crate::multi_account::opencodex_legacy_fingerprint(raw_id, idx, &runtime.device_id());
             let alias = crate::multi_account::alias(state_dir, module, &fp)
+                .or_else(|| crate::multi_account::alias(state_dir, module, &legacy))
                 .and_then(|a| redact_email_tokens(&a))
                 .filter(|s| !s.trim().is_empty());
             let raw_name = fields

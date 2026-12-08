@@ -92,9 +92,58 @@ pub fn api_key_fingerprint(provider: &str, secret: &str, owner: Option<(&str, &s
 }
 
 /// Stable fingerprint for an OpenCodex proxy ChatGPT account (`R14-14`): shared across panel settings, actions, and Hub.
-pub fn opencodex_account_fingerprint(raw_id: &str, idx: usize, device_id: &str) -> String {
+/// An OpenCodex row as the ChatGPT account it is. OpenCodex's own ids are this install's: `__main__` is the Codex
+/// App's sign-in on every computer, whoever it is, and a pooled login is `chatgpt-<time it was added>` (or a name
+/// typed for it). The Codex App's own sign-in and the pooled login's ChatGPT account id (OpenCodex's
+/// codex-accounts.json, only that field and its token's claims read) tell accounts apart across computers, and as
+/// ChatGPT accounts, so one is the same account read directly elsewhere. Without them it is this computer's row.
+pub fn opencodex_account_fingerprint(runtime: &Runtime, raw_id: &str, idx: usize) -> String {
+    let device_id = runtime.device_id();
+    let raw_id = raw_id.trim();
+    if raw_id == "__main__" {
+        let (fp, known) = chatgpt_account_fingerprint(&runtime.codex_home_absolute(), &device_id);
+        if known {
+            return fp;
+        }
+    } else if !raw_id.is_empty()
+        && let Some(fp) = opencodex_pool_fingerprint(&runtime.ocx_home, raw_id)
+    {
+        return fp;
+    }
+    let row = if raw_id.is_empty() { idx.to_string() } else { raw_id.to_string() };
+    hash_fingerprint("dev", "opencodex", &format!("{device_id}\0{row}"))
+}
+
+/// The fingerprint OpenCodex rows had before they went by ChatGPT account, so a name given then still applies.
+pub fn opencodex_legacy_fingerprint(raw_id: &str, idx: usize, device_id: &str) -> String {
     let fallback_id = format!("{device_id}:{idx}");
     hash_fingerprint("acct", "opencodex", if raw_id.trim().is_empty() { &fallback_id } else { raw_id })
+}
+
+/// A pooled OpenCodex login's ChatGPT account, from OpenCodex's own ledger of them.
+fn opencodex_pool_fingerprint(ocx_home: &str, raw_id: &str) -> Option<String> {
+    let root = Json::parse(&std::fs::read(Path::new(ocx_home).join("codex-accounts.json")).ok()?).ok()?;
+    let entry = root.get(raw_id)?.as_object()?;
+    if entry.get("deletedAt").is_some_and(Json::is_truthy) {
+        return None;
+    }
+    let credential = entry.get("credential")?.as_object()?;
+    let account = credential.get("chatgptAccountId")?.as_str()?.trim();
+    if account.is_empty() {
+        return None;
+    }
+    let mut tokens = Object::new();
+    if let Some(token) = credential.get("accessToken") {
+        tokens.insert("access_token", token.clone());
+    }
+    Some(hash_fingerprint(
+        "acct",
+        "chatgpt",
+        &match chatgpt_workspace_member(&tokens) {
+            Some(user) => format!("{account}:{user}"),
+            None => account.to_string(),
+        },
+    ))
 }
 
 /// Extracts a string claim from a JWT payload without verifying signatures or keeping the token.
@@ -960,6 +1009,49 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&state);
         let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    /// OpenCodex's own row ids say nothing about the account: `__main__` on every computer, `chatgpt-<time>` per
+    /// install. Its rows go by ChatGPT account instead: the Codex App's sign-in for `__main__`, the pooled login's
+    /// ChatGPT account id for the rest, so one account on two computers is one and two people's App rows are two.
+    #[test]
+    fn opencodex_rows_go_by_the_chatgpt_account_not_opencodexs_ids() {
+        let computer = |tag: &str, app_account: &str, pooled: &[(&str, &str)]| {
+            let dir = temp_dir(tag);
+            let (codex, ocx) = (dir.join("codex"), dir.join("ocx"));
+            std::fs::create_dir_all(&codex).unwrap();
+            std::fs::create_dir_all(&ocx).unwrap();
+            std::fs::write(codex.join("auth.json"), format!(r#"{{"tokens":{{"account_id":"{app_account}"}}}}"#)).unwrap();
+            let ledger: Vec<String> = pooled
+                .iter()
+                .map(|(id, account)| format!(r#""{id}":{{"credential":{{"chatgptAccountId":"{account}"}},"generation":1}}"#))
+                .collect();
+            std::fs::write(ocx.join("codex-accounts.json"), format!("{{{}}}", ledger.join(","))).unwrap();
+            let runtime = Runtime::new(
+                HashMap::from([
+                    ("OCX_STATE_DIR".to_string(), dir.join("state").to_string_lossy().into_owned()),
+                    ("OCX_CACHE_DIR".to_string(), dir.join("cache").to_string_lossy().into_owned()),
+                    ("CODEX_HOME".to_string(), codex.to_string_lossy().into_owned()),
+                    ("OCX_HOME".to_string(), ocx.to_string_lossy().into_owned()),
+                ]),
+                "starmeter-test",
+            );
+            (dir, runtime)
+        };
+        let (dir_a, a) = computer("ocx-a", "acc-alice", &[("chatgpt-1789000000001", "acc-shared")]);
+        let (dir_b, b) = computer("ocx-b", "acc-bob", &[("chatgpt-1789000000999", "acc-shared")]);
+        let chatgpt = |account: &str| hash_fingerprint("acct", "chatgpt", account);
+        // Two people's Codex App rows: two accounts, each the one read directly elsewhere.
+        assert_eq!(opencodex_account_fingerprint(&a, "__main__", 0), chatgpt("acc-alice"));
+        assert_eq!(opencodex_account_fingerprint(&b, "__main__", 0), chatgpt("acc-bob"));
+        // One account pooled on both computers under each install's own id: one account.
+        assert_eq!(opencodex_account_fingerprint(&a, "chatgpt-1789000000001", 1), chatgpt("acc-shared"));
+        assert_eq!(opencodex_account_fingerprint(&b, "chatgpt-1789000000999", 1), chatgpt("acc-shared"));
+        // A row OpenCodex keeps no account for (the same name typed on both): this computer's, never merged.
+        let (x, y) = (opencodex_account_fingerprint(&a, "work", 2), opencodex_account_fingerprint(&b, "work", 2));
+        assert!(x.starts_with("dev:") && y.starts_with("dev:") && x != y);
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
     }
 
     /// A ChatGPT workspace's account id is shared by its members; each member's own user id keeps two people apart,
