@@ -139,7 +139,7 @@ fn opencodex_pool_fingerprint(ocx_home: &str, raw_id: &str) -> Option<String> {
     Some(hash_fingerprint(
         "acct",
         "chatgpt",
-        &match chatgpt_workspace_member(&tokens) {
+        &match chatgpt_workspace_member(&tokens, account) {
             Some(user) => format!("{account}:{user}"),
             None => account.to_string(),
         },
@@ -191,7 +191,7 @@ pub fn chatgpt_account_fingerprint(codex_home: &str, device_id: &str) -> (String
                 })
             });
         if let Some(raw_id) = candidate {
-            let raw_id = match tokens.and_then(chatgpt_workspace_member) {
+            let raw_id = match tokens.and_then(|tokens| chatgpt_workspace_member(tokens, &raw_id)) {
                 Some(user) => format!("{raw_id}:{user}"),
                 None => raw_id,
             };
@@ -204,16 +204,21 @@ pub fn chatgpt_account_fingerprint(codex_home: &str, device_id: &str) -> (String
 /// In a ChatGPT workspace (Team, Business, Enterprise, Edu) the account id is the workspace's, the same for every
 /// member, while each member has their own Codex limits: the member's user id then tells two people apart. A personal
 /// plan's account id is that person's alone, so it stays as it was (and so do the fingerprints already kept).
-fn chatgpt_workspace_member(tokens: &Object) -> Option<String> {
-    const PERSONAL: [&str; 4] = ["free", "plus", "pro", "go"];
-    ["id_token", "access_token"].iter().find_map(|name| {
-        let jwt = tokens.get(name).and_then(Json::as_str)?;
-        let plan = jwt_claim(jwt, "chatgpt_plan_type")?.to_ascii_lowercase();
-        if PERSONAL.contains(&plan.as_str()) {
-            return Some(None);
-        }
-        Some(jwt_claim(jwt, "chatgpt_user_id").or_else(|| jwt_claim(jwt, "user_id")))
-    })?
+/// The plan comes from the token that speaks for the workspace signed in now: switching workspace in the Codex App
+/// writes a new access token and account id but keeps the old id token until it is refreshed.
+fn chatgpt_workspace_member(tokens: &Object, account: &str) -> Option<String> {
+    // Codex's personal plans (PlanType in codex-rs/protocol); every other plan is a workspace's.
+    const PERSONAL: [&str; 6] = ["free", "go", "plus", "pro", "prolite", "promax"];
+    let claims: Vec<&str> = ["access_token", "id_token"].iter().filter_map(|name| tokens.get(name)?.as_str()).collect();
+    let current = claims
+        .iter()
+        .find(|jwt| jwt_claim(jwt, "chatgpt_account_id").is_some_and(|id| id == account))
+        .or_else(|| claims.iter().find(|jwt| jwt_claim(jwt, "chatgpt_plan_type").is_some()))?;
+    let plan = jwt_claim(current, "chatgpt_plan_type")?.to_ascii_lowercase();
+    if PERSONAL.contains(&plan.as_str()) {
+        return None;
+    }
+    claims.iter().find_map(|jwt| jwt_claim(jwt, "chatgpt_user_id").or_else(|| jwt_claim(jwt, "user_id")))
 }
 
 /// Local Claude (`CLAUDE_CONFIG_DIR/.claude.json` or `~/.claude.json`) account fingerprint: `(fingerprint, authentic)`.
@@ -1085,6 +1090,33 @@ mod tests {
         // A personal plan: its account id alone, as before.
         assert_eq!(signed_in("plus", "user-alice"), hash_fingerprint("acct", "chatgpt", "ws-1"));
         assert_eq!(signed_in("pro", "user-bob"), hash_fingerprint("acct", "chatgpt", "ws-1"));
+        assert_eq!(signed_in("prolite", "user-bob"), hash_fingerprint("acct", "chatgpt", "ws-1"));
+        assert_eq!(signed_in("promax", "user-bob"), hash_fingerprint("acct", "chatgpt", "ws-1"));
+        // Switched from a Plus account to a Team in the Codex App: the new access token and account id, the old id
+        // token still saying Plus. The workspace signed in now decides, so the member's id joins the Team's.
+        let claims = |account: &str, plan: &str| {
+            crate::dashboard::base64_encode(
+                format!(
+                    r#"{{"https://api.openai.com/auth":{{"chatgpt_account_id":"{account}","chatgpt_plan_type":"{plan}","chatgpt_user_id":"user-alice"}}}}"#
+                )
+                .as_bytes(),
+            )
+            .trim_end_matches('=')
+            .to_string()
+        };
+        std::fs::write(
+            dir.join("auth.json"),
+            format!(
+                r#"{{"tokens":{{"account_id":"team-9","id_token":"h.{}.s","access_token":"h.{}.s"}}}}"#,
+                claims("personal-1", "plus"),
+                claims("team-9", "team")
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            chatgpt_account_fingerprint(dir.to_str().unwrap(), "dev").0,
+            hash_fingerprint("acct", "chatgpt", "team-9:user-alice")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
