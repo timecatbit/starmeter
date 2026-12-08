@@ -492,6 +492,8 @@ export const phrases: Record<string, string> = {
   '找不到 Hub 鉴权接口，请确认 Hub 已更新到最新版本（HTTP 404）': 'Hub auth endpoint not found — update Starmeter Hub to the latest version (HTTP 404)',
   'Hub 可更新': 'Hub update available',
   当前账号: 'Current account',
+  '已重装，记录在「{name}」里': 'Reinstalled: records under “{name}”',
+  '这台电脑重装过，记录算在「{name}」里，这一行不再计入': 'This computer was reinstalled: its records count under “{name}”, not on this row',
   '切换账号后，之前账号的读数留在下面；点这里起别名': 'After switching accounts, the earlier account\'s figures stay below; click to give this one a name',
   'Hub 可更新到 {v}（现在 {hub}）': 'Hub can be updated to {v} (now {hub})',
   怎么更新: 'How to update',

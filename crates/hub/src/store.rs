@@ -22,6 +22,9 @@ pub type OnlineOverlay = HashMap<String, (bool, f64, i64, f64)>;
 pub struct HubStore {
     path: PathBuf,
     write_lock: Mutex<()>,
+    /// This Hub's own secret: the account fingerprints it shows are hashed with it, so the board (public unless a
+    /// password is set) never shows the plain hash of an address someone could guess and check (HUB-ACCT-7).
+    salt: String,
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +66,14 @@ fn range_is_fresh_in_payload(usage_obj: &Object, range_obj: &Object, range: &str
 fn pick_range(usage_obj: &Object, range: &str, written: f64, now: f64) -> (Option<Object>, bool) {
     let ranges = usage_obj.get("ranges").and_then(Json::as_object);
     let own = ranges.and_then(|r| r.get(range)).and_then(Json::as_object);
+    // A computer's whole history doesn't go out of date: one offline for days still counts in 全部, as it did, rather
+    // than leaving the total until it is back (HUB-ACCT-6). One dated ahead of the Hub still doesn't.
+    if range == "all"
+        && let Some(entry) = own
+        && written - now <= 600.0
+    {
+        return (Some(entry.clone()), true);
+    }
     if own.is_some_and(|ro| range_is_fresh_in_payload(usage_obj, ro, range, written, now)) {
         return (own.cloned(), true);
     }
@@ -264,7 +275,41 @@ impl HubStore {
             db.execute("ALTER TABLE devices ADD COLUMN live_json TEXT NOT NULL DEFAULT '{}';")
                 .map_err(|e| e.to_string())?;
         }
-        Ok(Self { path, write_lock: Mutex::new(()) })
+        let salt_path = data_dir.join("account-salt");
+        let salt = match std::fs::read_to_string(&salt_path).map(|s| s.trim().to_string()) {
+            Ok(saved) if saved.len() >= 32 => saved,
+            _ => {
+                let fresh = starmeter_core::runtime::random_hex(32);
+                files::replace_atomically(&salt_path, fresh.as_bytes(), ".salt-", || Ok(()))
+                    .map_err(|e| e.to_string())?;
+                fresh
+            }
+        };
+        Ok(Self { path, write_lock: Mutex::new(()), salt })
+    }
+
+    /// An account's fingerprint as this Hub shows it: the same account the same everywhere on this Hub, but not the
+    /// hash its computers made of the address. A device's own legacy key (its name) is shown as it is.
+    fn shown_fingerprints(&self, value: &mut Json) {
+        match value {
+            Json::Array(items) => items.iter_mut().for_each(|item| self.shown_fingerprints(item)),
+            Json::Object(map) => {
+                let keys: Vec<String> = map.keys().cloned().collect();
+                for key in keys {
+                    let Some(item) = map.get_mut(&key) else { continue };
+                    if key == "fingerprint"
+                        && let Some(fp) = item.as_str().filter(|fp| !fp.starts_with("legacy:")).map(String::from)
+                    {
+                        let kind = fp.split_once(':').map_or("acct", |(kind, _)| kind).to_string();
+                        let digest = starmeter_core::py::sha256_hex(format!("{}\0{fp}", self.salt).as_bytes());
+                        *item = Json::from(format!("{kind}:{}", &digest[..12]));
+                    } else {
+                        self.shown_fingerprints(item);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn db(&self) -> Result<Database, String> {
@@ -553,10 +598,21 @@ impl HubStore {
 
         let filter = device_filter.map(str::trim).filter(|s| !s.is_empty() && *s != "all");
         let filter_matches_id = filter.is_some_and(|f| rows.iter().any(|r| database::text(&r[0]) == Some(f)));
+        let replaced = replaced_devices(&rows, now, overlay);
+        // Two devices of one name are told apart by a short id, as the snapshot does (HUB-ACCT-8).
+        let mut name_counts: HashMap<String, usize> = HashMap::new();
+        for row in &rows {
+            *name_counts.entry(database::text(&row[1]).unwrap_or("").to_ascii_lowercase()).or_default() += 1;
+        }
 
         for row in rows {
             let device_id = database::text(&row[0]).unwrap_or("").to_string();
-            let name = database::text(&row[1]).unwrap_or(&device_id).to_string();
+            let raw_name = database::text(&row[1]).unwrap_or(&device_id).to_string();
+            let name = if name_counts.get(&raw_name.to_ascii_lowercase()).copied().unwrap_or(0) > 1 {
+                format!("{raw_name} ({})", device_id.chars().take(6).collect::<String>())
+            } else {
+                raw_name.clone()
+            };
             let os = database::text(&row[2]).unwrap_or("").to_string();
             let arch = database::text(&row[3]).unwrap_or("").to_string();
             let version = database::text(&row[4]).unwrap_or("").to_string();
@@ -573,8 +629,9 @@ impl HubStore {
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
 
-            let include_in_agg =
-                filter.is_none_or(|f| if filter_matches_id { f == device_id } else { f.eq_ignore_ascii_case(&name) });
+            let include_in_agg = filter
+                .is_none_or(|f| if filter_matches_id { f == device_id } else { f.eq_ignore_ascii_case(&raw_name) })
+                && (filter.is_some() || !replaced.contains_key(&device_id));
 
             if include_in_agg
                 && let Some(raw_b) = database::text(&row[11])
@@ -747,18 +804,23 @@ impl HubStore {
                     })
                     .collect(),
             ),
-            "apiBalances" => Json::Array(
-                finalize_api_services(merged_balances)
-                    .into_iter()
-                    .map(|(_, (_, obj, _))| Json::Object(obj))
-                    .collect(),
-            ),
-            "subscriptions" => Json::Array(
-                finalize_sub_services(merged_subs, false)
-                    .into_iter()
-                    .map(|(_, (_, obj, _))| Json::Object(obj))
-                    .collect(),
-            ),
+            "apiBalances" => {
+                let mut list = Json::Array(
+                    finalize_api_services(merged_balances).into_iter().map(|(_, (_, obj, _))| Json::Object(obj)).collect(),
+                );
+                self.shown_fingerprints(&mut list);
+                list
+            },
+            "subscriptions" => {
+                let mut list = Json::Array(
+                    finalize_sub_services(merged_subs, false)
+                        .into_iter()
+                        .map(|(_, (_, obj, _))| Json::Object(obj))
+                        .collect(),
+                );
+                self.shown_fingerprints(&mut list);
+                list
+            },
         })
     }
 
@@ -819,6 +881,20 @@ impl HubStore {
             let n = database::text(&row[1]).unwrap_or("").to_ascii_lowercase();
             *name_counts.entry(n).or_default() += 1;
         }
+        let replaced = replaced_devices(&rows, now, overlay);
+        let shown_names: HashMap<String, String> = rows
+            .iter()
+            .filter_map(|r| {
+                let id = database::text(&r[0])?.to_string();
+                let n = database::text(&r[1]).unwrap_or(&id).to_string();
+                let shown = if name_counts.get(&n.to_ascii_lowercase()).copied().unwrap_or(0) > 1 {
+                    format!("{n} ({})", id.chars().take(6).collect::<String>())
+                } else {
+                    n
+                };
+                Some((id, shown))
+            })
+            .collect();
 
         for row in rows {
             let device_id = database::text(&row[0]).unwrap_or("").to_string();
@@ -835,8 +911,11 @@ impl HubStore {
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
 
-            let include =
-                filter.is_none_or(|f| if filter_matches_id { f == device_id } else { f.eq_ignore_ascii_case(&name) });
+            // A device a reinstall replaced counts only when looked at on its own (HUB-ACCT-2).
+            let replaced_by = replaced.get(&device_id).map(|newer| shown_names.get(newer).cloned().unwrap_or_default());
+            let include = filter
+                .is_none_or(|f| if filter_matches_id { f == device_id } else { f.eq_ignore_ascii_case(&name) })
+                && (filter.is_some() || replaced_by.is_none());
             let (online, last_heartbeat, running_sessions, output_rate) =
                 if let Some(&(on, seen, run, rate)) = overlay.and_then(|m| m.get(&device_id)) {
                     (on, last_heartbeat.max(seen), run, rate)
@@ -939,7 +1018,8 @@ impl HubStore {
                     "arch" => arch,
                     "version" => version,
                     "online" => online,
-                    "fresh" => online || fresh_usage,
+                    "fresh" => (online || fresh_usage) && replaced_by.is_none(),
+                    "replacedBy" => replaced_by.clone().map_or(Json::Null, Json::from),
                     "updatedAt" => last_usage_at.max(last_heartbeat),
                     "lastUsage" => last_usage_at,
                     "runningSessions" => if online { running_sessions } else { 0 },
@@ -1187,7 +1267,9 @@ impl HubStore {
                 row.insert("reportedBy", Json::Array(reporters.into_iter().map(Json::from).collect()));
             }
             attach_service_icon(&mut row, &id, &logo_bytes);
-            entries.push(row.into());
+            let mut shown = Json::Object(row);
+            self.shown_fingerprints(&mut shown);
+            entries.push(shown);
         }
         for (id, (at, bal, reporters)) in finalize_api_services(merged_balances) {
             let label = bal.get("label").and_then(Json::as_str).unwrap_or(&id);
@@ -1290,6 +1372,93 @@ impl HubStore {
 }
 
 /// Builds a compact hourly token sparkline for a single device's `today` range (`DESIGN.md` §3.1).
+/// A YYYY-MM-DD date as a day count, to tell how far apart two are.
+fn day_number(date: &str) -> Option<i64> {
+    let day = jiff::civil::Date::strptime("%Y-%m-%d", date).ok()?;
+    Some(i64::from(day.since(jiff::civil::date(2000, 1, 1)).ok()?.get_days()))
+}
+
+/// A device's whole history by day (its 全部 range, every tool together): {date: tokens}.
+fn all_days(usage_obj: &Object) -> BTreeMap<String, f64> {
+    let mut days = BTreeMap::new();
+    let sources =
+        usage_obj.get("ranges").and_then(|r| r.get("all")).and_then(|a| a.get("sources")).and_then(Json::as_object);
+    for (source, usage) in sources.map(|s| s.iter().collect::<Vec<_>>()).unwrap_or_default() {
+        if !USAGE.contains(&source.as_str()) {
+            continue;
+        }
+        for day in usage.get("days").and_then(Json::as_array).into_iter().flatten() {
+            let (Some(date), Some(tokens)) =
+                (day.get("date").and_then(Json::as_str), day.get("totalTokens").and_then(Json::number))
+            else {
+                continue;
+            };
+            *days.entry(date.to_string()).or_default() += tokens;
+        }
+    }
+    days
+}
+
+/// Devices a reinstall replaced (HUB-ACCT-2): a new device id on the same computer (its settings folder reset, the
+/// system reinstalled) left the old row, which kept counting its history beside the new one's. An offline device is
+/// taken for replaced by a newer one of the same name, system and chip whose own history covers the old one's: every
+/// day the old one used in its last 30 days is there in the new one's, at least as much (the same computer's logs
+/// read again; older days may have been cleaned from disk since). Another computer of the same name has days of its
+/// own, and so has one still in use after its logs were copied to a new one: neither is taken. {old: its replacement}.
+fn replaced_devices(rows: &[Vec<Value>], now: f64, overlay: Option<&OnlineOverlay>) -> HashMap<String, String> {
+    struct Seen {
+        id: String,
+        online: bool,
+        last: f64,
+        days: BTreeMap<String, f64>,
+    }
+    let mut groups: HashMap<(String, String, String), Vec<Seen>> = HashMap::new();
+    for row in rows {
+        let id = database::text(&row[0]).unwrap_or("").to_string();
+        let name = database::text(&row[1]).unwrap_or("").trim().to_lowercase();
+        let os = database::text(&row[2]).unwrap_or("").to_string();
+        let arch = database::text(&row[3]).unwrap_or("").to_string();
+        if id.is_empty() || name.is_empty() || os.is_empty() {
+            continue;
+        }
+        let heartbeat = database::double(&row[5]).unwrap_or(0.0);
+        let usage_at = database::double(&row[6]).unwrap_or(0.0);
+        let online = overlay
+            .and_then(|m| m.get(&id))
+            .map_or(heartbeat > 0.0 && now - heartbeat <= ONLINE_TIMEOUT_SECS, |&(on, _, _, _)| on);
+        let usage_obj = database::text(&row[10])
+            .and_then(|s| Json::parse_str(s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        groups.entry((name, os, arch)).or_default().push(Seen {
+            id,
+            online,
+            last: heartbeat.max(usage_at),
+            days: all_days(&usage_obj),
+        });
+    }
+    let mut replaced = HashMap::new();
+    for seen in groups.values().filter(|group| group.len() > 1) {
+        for old in seen.iter().filter(|d| !d.online) {
+            let used: Vec<(&String, &f64)> = old.days.iter().filter(|(_, tokens)| **tokens > 0.0).collect();
+            let Some(last_day) = used.last().and_then(|(date, _)| day_number(date)) else { continue };
+            let recent: Vec<&(&String, &f64)> =
+                used.iter().filter(|(date, _)| day_number(date).is_some_and(|d| d + 30 >= last_day)).collect();
+            let newer = seen
+                .iter()
+                .filter(|d| d.id != old.id && d.last > old.last)
+                .filter(|d| {
+                    recent.iter().all(|(date, tokens)| d.days.get(*date).is_some_and(|t| *t >= **tokens * 0.95))
+                })
+                .max_by(|a, b| a.last.total_cmp(&b.last));
+            if let Some(newer) = newer {
+                replaced.insert(old.id.clone(), newer.id.clone());
+            }
+        }
+    }
+    replaced
+}
+
 fn device_today_hours(usage_obj: &Object, last_usage_at: f64, now: f64) -> Vec<i64> {
     let Some(today_obj) = usage_obj.get("ranges").and_then(|r| r.get("today")).and_then(Json::as_object) else {
         return Vec::new();
@@ -1583,6 +1752,36 @@ fn merge_api_items(target: &mut HashMap<String, ApiServiceMerge>, items: &[Json]
     }
 }
 
+/// How much newer a switched-away or stale reading must be to win over a live one (HUB-ACCT-4).
+const LIVE_MARGIN_SECS: f64 = 600.0;
+
+/// The keys of a service whose figure is the account's, not the key's, counted once per account (HUB-ACCT-1):
+/// DeepSeek's and Kimi's balances, Claude's spend this month (its organization's). Two keys of one account read
+/// the same figure, so keys reading the same amount in the same currency within half an hour are one account. Other
+/// services' keys each count.
+fn same_account_once<'a>(service: &str, keys: &[&'a MergedApiKey]) -> Vec<&'a MergedApiKey> {
+    if !matches!(service, "deepseek" | "kimi-api" | "claude-api") {
+        return keys.to_vec();
+    }
+    let mut newest_first: Vec<&MergedApiKey> = keys.to_vec();
+    newest_first.sort_by(|a, b| b.at.total_cmp(&a.at));
+    let mut counted: Vec<&MergedApiKey> = Vec::new();
+    for key in newest_first {
+        let amount = key.amount.unwrap_or(0.0);
+        let seen = counted.iter().any(|k| {
+            !key.failed
+                && !k.failed
+                && k.currency == key.currency
+                && (k.amount.unwrap_or(0.0) - amount).abs() < 0.005
+                && (k.at - key.at).abs() <= 1800.0
+        });
+        if !seen {
+            counted.push(key);
+        }
+    }
+    counted
+}
+
 fn finalize_api_services(mut map: HashMap<String, ApiServiceMerge>) -> Vec<(String, MergedService)> {
     let mut ordered = Vec::with_capacity(map.len());
     for service in catalog::SERVICES {
@@ -1641,7 +1840,7 @@ fn finalize_api_services(mut map: HashMap<String, ApiServiceMerge>) -> Vec<(Stri
                     continue;
                 }
                 let mut totals: BTreeMap<String, f64> = BTreeMap::new();
-                for k in &matched {
+                for k in same_account_once(&id, &matched) {
                     *totals.entry(k.currency.clone()).or_default() += k.amount.unwrap_or(0.0);
                 }
                 let count = if matched.len() > 1 { format!(" ({})", matched.len()) } else { String::new() };
@@ -1991,19 +2190,22 @@ fn merge_sub_items(
                     if existing.label.is_empty() && !incoming_label.is_empty() {
                         existing.label = incoming_label.clone();
                     }
-                    // Prefer live non-stale reading over stale/switched, then newer timestamp, then richer content.
-                    let rank_new = (if stale || switched { 0 } else { 1 }, acc_at, gauges.len() + details.len());
-                    let rank_old = (
-                        if existing.stale || existing.switched { 0 } else { 1 },
-                        existing.at,
-                        existing.gauges.len() + existing.details.len(),
-                    );
-                    if rank_new.0 > rank_old.0
-                        || (rank_new.0 == rank_old.0 && rank_new.1 > rank_old.1)
-                        || (rank_new.0 == rank_old.0
-                            && (rank_new.1 - rank_old.1).abs() < 1e-6
-                            && rank_new.2 > rank_old.2)
-                    {
+                    // A live reading over a stale or switched-away one, unless that one is more than ten minutes newer
+                    // (a computer offline for days with the account still signed in, another that used it an hour ago,
+                    // HUB-ACCT-4); else the newer, then the richer.
+                    let live_new = !(stale || switched);
+                    let live_old = !(existing.stale || existing.switched);
+                    let richer = gauges.len() + details.len() > existing.gauges.len() + existing.details.len();
+                    let better = if live_new != live_old {
+                        if live_new {
+                            acc_at + LIVE_MARGIN_SECS >= existing.at
+                        } else {
+                            acc_at > existing.at + LIVE_MARGIN_SECS
+                        }
+                    } else {
+                        acc_at > existing.at || ((acc_at - existing.at).abs() < 1e-6 && richer)
+                    };
+                    if better {
                         if !incoming_label.is_empty() {
                             existing.label = incoming_label;
                         }
@@ -2173,12 +2375,17 @@ fn finalize_sub_services(
                 return (id, (acc.at, obj, acc.reporters));
             }
 
-            // Multiple distinct accounts: active first, then highest usage percent, then newest timestamp, then fingerprint.
+            // Multiple distinct accounts: the current ones first (live, and read within an hour of the newest live
+            // reading: a computer offline since yesterday doesn't make the headline, HUB-ACCT-3), then highest usage
+            // percent, then newest timestamp, then fingerprint.
+            let newest_live =
+                accounts.iter().filter(|a| !(a.stale || a.switched)).map(|a| a.at).fold(0.0_f64, f64::max);
+            let current = |a: &MergedSubAccount| !(a.stale || a.switched) && a.at + 3600.0 >= newest_live;
             accounts.sort_by(|a, b| {
-                let a_live = if a.stale || a.switched { 0 } else { 1 };
-                let b_live = if b.stale || b.switched { 0 } else { 1 };
-                b_live
-                    .cmp(&a_live)
+                let a_live = if current(a) { 0 } else { 1 };
+                let b_live = if current(b) { 0 } else { 1 };
+                a_live
+                    .cmp(&b_live)
                     .then_with(|| b.percent.unwrap_or(-1.0).total_cmp(&a.percent.unwrap_or(-1.0)))
                     .then_with(|| b.at.total_cmp(&a.at))
                     .then_with(|| a.fingerprint.cmp(&b.fingerprint))
@@ -2250,7 +2457,8 @@ fn finalize_sub_services(
                 fallback_details.push(Json::Object(dr));
             }
 
-            let latest_at = accounts.iter().map(|a| a.at).fold(0.0_f64, f64::max);
+            // The headline's time is its own account's, so an old one says 截至.
+            let latest_at = primary.at;
             let primary_gauges = primary.confirmed.annotate_gauges(&primary.gauges);
             let mut obj = object! {
                 "id" => id.as_str(),

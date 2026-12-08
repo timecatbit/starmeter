@@ -44,7 +44,7 @@
     compact?: boolean;
     href: string;
     rangeLabel?: string;
-    rangeStats?: { fresh?: boolean; tokens?: number; requests?: number; costUsd?: number | null } | null;
+    rangeStats?: { fresh?: boolean; tokens?: number; requests?: number; costUsd?: number | null; replacedBy?: string | null } | null;
     todayHours?: number[];
     /** The tools this device used most in the range, with their logos, for the overview (most first). */
     tools?: { id: string; name: string; share: number; image?: string; template?: boolean; symbol?: string }[];
@@ -83,6 +83,7 @@
   const detailText = $derived.by(() => {
     if (!device.online) {
       if (stale) return '';
+      if (rangeStats?.replacedBy) return t('已重装，记录在「{name}」里', { name: rangeStats.replacedBy });
       const seen = formatRowOfflineTime(device.lastSeen, now, language.current);
       return seen ? t('上次在线 {time}', { time: seen }) : '';
     }
@@ -99,11 +100,13 @@
   const neverUploaded = $derived(device.lastUsage <= 0);
   const hasRangeData = $derived(!neverUploaded && rangeStats != null && rangeStats.fresh !== false);
   const excludedTitle = $derived(
-    neverUploaded
-      ? t('这台设备还没上传过用量')
-      : !hasRangeData
-        ? t('这台设备的数据过期，未计入')
-        : undefined,
+    rangeStats?.replacedBy
+      ? t('这台电脑重装过，记录算在「{name}」里，这一行不再计入', { name: rangeStats.replacedBy })
+      : neverUploaded
+        ? t('这台设备还没上传过用量')
+        : !hasRangeData
+          ? t('这台设备的数据过期，未计入')
+          : undefined,
   );
   const costText = $derived(
     hasRangeData
