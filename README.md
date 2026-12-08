@@ -73,7 +73,7 @@ Use `--device all|local|<name>` for multi-device views and `--lang en|zh|zh-Hant
 ## Privacy
 
 - **Local-only logs**: Reads local usage counters and folder names only; never saves conversation content.
-- **No cloud relay**: API keys stay in local mode-`600` files (`keys/`); multi-device sync goes only to your own folder, WebDAV server, or self-hosted Hub.
+- **No cloud relay**: API keys stay in local mode-`600` files (`keys/`); multi-device sync goes only to your own folder, WebDAV server, or self-hosted Hub, and a Hub gets accounts only as one-way fingerprints and aliases, never emails.
 - **Minimal network calls**: Queries only official endpoints for services you enable, plus daily pricing/update checks from GitHub (disable with `OCX_PRICING_UPDATES=0` / `OCX_SELF_UPDATES=0`).
 - **Estimates, not bills**: Cost figures are API-equivalent estimates from official model pricing, not your subscription invoice.
 
