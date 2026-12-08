@@ -338,7 +338,9 @@ mod qoder_account_tests {
     #[test]
     fn a_qoder_line_names_its_account_by_a_fingerprint_and_a_hidden_address_only() {
         let home = std::env::temp_dir().join(format!("starmeter-qoder-account-{}", crate::runtime::random_hex(6)));
-        let logs = home.join("Library/Application Support/com.qodercn.app.stable/logs/s1");
+        let home_text = home.to_string_lossy().into_owned();
+        // Where Qoder keeps its logs on this system (Application Support on a Mac, %APPDATA% on Windows).
+        let logs = std::path::Path::new(&qoder::log_roots(&home_text, &HashMap::new())[0]).join("s1");
         std::fs::create_dir_all(&logs).unwrap();
         let now = crate::runtime::now();
         let stamp =
@@ -349,7 +351,6 @@ mod qoder_account_tests {
                 "[{stamp}] [INFO] [main] [Auth] [AccountUsage] 用量响应摘要 {{\"operation\":\"account.getQuotaUsage\",{account}\"qoderUsage\":{{\"userQuota\":{{\"total\":2000,\"used\":1500}}}}}}\n"
             )
         };
-        let home_text = home.to_string_lossy().into_owned();
         std::fs::write(logs.join("main.log"), line("Private.Person@Example.com")).unwrap();
         let read = qoder::snapshot(&home_text, &HashMap::new(), now).unwrap();
         let fingerprint = read.get("accountFp").and_then(Json::as_str).unwrap().to_string();
