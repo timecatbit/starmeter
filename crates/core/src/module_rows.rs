@@ -79,6 +79,26 @@ impl Runtime {
                 }
             }
         }
+        if self.module_enabled("minimax") {
+            for entry in self.named_keys("minimax") {
+                if let Some(id) = entry.get("id").and_then(Json::as_str) {
+                    let name = format!("minimax@{id}");
+                    put(&mut data, &name, self.cache_result(&self.read_cache(&name), 300.0));
+                }
+            }
+        }
+        if self.module_enabled("chatgpt") {
+            for dir in crate::multi_account::directories(std::path::Path::new(&self.state_dir), "chatgpt") {
+                let name = format!("chatgpt@dir-{}", dir.id);
+                put(&mut data, &name, self.cache_result(&self.read_cache(&name), 300.0));
+            }
+        }
+        if self.module_enabled("claude-subscription") {
+            for dir in crate::multi_account::directories(std::path::Path::new(&self.state_dir), "claude-subscription") {
+                let name = format!("claude_subscription@dir-{}", dir.id);
+                put(&mut data, &name, self.cache_result(&self.read_cache(&name), 300.0));
+            }
+        }
         if !self.chatgpt_configured() {
             data.insert("chatgpt", object! { "state" => "未找到 ChatGPT 客户端登录" });
             data.insert("chatgpt_error", Json::Null);
@@ -293,6 +313,7 @@ impl Runtime {
                 ]),
             ));
         }
+        self.append_extra_and_switched_rows("claude-subscription", data, &mut rows);
         let app = updates::installed_app_path("Claude", &self.home);
         let href = app.map(|app| self.file_href(&app)).unwrap_or_else(|| "https://claude.ai/".into());
         rows.push(item("打开 Claude", 1, object! { "sfimage" => "macwindow", "href" => href }));
@@ -377,6 +398,7 @@ impl Runtime {
         } else {
             rows.push(item(hint, 1, muted(10)));
         }
+        self.append_extra_and_switched_rows("qoder-subscription", data, &mut rows);
         if let Some(app) = self.update_app_path("qoder") {
             rows.push(item("打开 Qoder", 1, object! { "sfimage" => "macwindow", "href" => self.file_href(&app) }));
         }
@@ -493,6 +515,7 @@ impl Runtime {
         } else {
             rows.push(self.refresh_row("gemini-subscription", &payload, error.as_deref(), 1));
         }
+        self.append_extra_and_switched_rows("gemini-subscription", data, &mut rows);
         if let Some(app) = antigravity_app(&self.home) {
             rows.push(item(
                 "打开 Antigravity",
@@ -630,6 +653,7 @@ impl Runtime {
                 ]),
             ));
         }
+        self.append_extra_and_switched_rows("cursor-subscription", data, &mut rows);
         if let Some(app) = self.update_app_path("cursor") {
             rows.push(item("打开 Grok Build", 1, object! { "sfimage" => "macwindow", "href" => self.file_href(&app) }));
         }
@@ -946,8 +970,321 @@ impl Runtime {
         if self.chatgpt_configured() {
             lines.push(self.refresh_row("chatgpt", &payload, error.as_deref(), 1));
         }
+        self.append_extra_and_switched_rows("chatgpt", data, &mut lines);
         lines.push(item("打开 ChatGPT", 1, object! { "href" => "https://chatgpt.com", "sfimage" => "arrow.up.right" }));
         lines
+    }
+
+    /// Builds a structured Hub account object for an extra configured local directory (`chatgpt` or `claude-subscription`).
+    pub fn extra_dir_hub_object(
+        &self,
+        service: &str,
+        dir_id: &str,
+        fp: &str,
+        label: &str,
+        data: &Object,
+        moment: f64,
+    ) -> Option<Object> {
+        let cache_name = match service {
+            "chatgpt" => format!("chatgpt@dir-{dir_id}"),
+            "claude-subscription" => format!("claude_subscription@dir-{dir_id}"),
+            _ => return None,
+        };
+        let payload = object(data, &cache_name);
+        let error = failure(data, &cache_name);
+        let failed = refresh_failed(error.as_deref());
+        let fetched = payload
+            .get("updatedAt")
+            .or_else(|| payload.get("_fetchedAt"))
+            .and_then(Json::number)
+            .filter(|v| v.is_finite() && *v > 0.0);
+        if service == "chatgpt" {
+            let windows: Vec<Object> = payload
+                .get("windows")
+                .and_then(Json::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Json::as_object)
+                .filter(|w| rows::known_share(w))
+                .filter(|w| {
+                    !w.get("resetsAt").is_some_and(Json::is_truthy)
+                        || w.get("resetsAt").and_then(Json::number).unwrap_or(0.0) > moment
+                })
+                .cloned()
+                .collect();
+            let most = windows
+                .iter()
+                .map(|w| 100.0 - py::num(w.get("remaining")))
+                .fold(None, |b: Option<f64>, u| Some(b.map_or(u, |x| x.max(u))));
+            let week =
+                windows.iter().find(|w| chatgpt_window_label(w) == "本周").map(|w| 100.0 - py::num(w.get("remaining")));
+            let headline = rows::headline_used(week, most);
+            let value = match &headline {
+                Some((_, text)) => with_failure(text, true, failed),
+                None => py::str(Some(&payload.get("state").cloned().unwrap_or_else(|| Json::from("待同步")))),
+            };
+            let level = headline
+                .as_ref()
+                .and_then(|(s, _)| usage_level(Some(*s), failed).as_str().map(String::from))
+                .unwrap_or_else(|| "normal".into());
+            let limits: Vec<(String, f64, bool)> = windows
+                .iter()
+                .map(|w| {
+                    let n = chatgpt_window_label(w);
+                    let f = n == "5 小时";
+                    (n, 100.0 - py::num(w.get("remaining")), f)
+                })
+                .collect();
+            let mut gauges = Vec::new();
+            for bar in rows::plan_bars(&limits) {
+                gauges.push(
+                    object! {
+                        "label" => bar.name,
+                        "used" => bar.used.clamp(0.0, 100.0),
+                        "level" => usage_level(Some(bar.used), failed).as_str().unwrap_or("normal"),
+                        "place" => bar.place as i64,
+                    }
+                    .into(),
+                );
+            }
+            let mut details = Vec::new();
+            for w in &windows {
+                let minutes = py::or(w.get("minutes"), Json::Int(0)).number().unwrap_or(0.0);
+                let used = (100.0 - py::num(w.get("remaining"))).clamp(0.0, 100.0);
+                let mut drow = object! {
+                    "label" => chatgpt_window_label(w),
+                    "value" => used_text(used),
+                    "usageLevel" => usage_level(Some(used), failed).as_str().unwrap_or("normal"),
+                };
+                if let Some(d) = self
+                    .window_detail(
+                        used,
+                        w.get("resetsAt").and_then(Json::number),
+                        Some(minutes * 60.0),
+                        fetched,
+                        failed,
+                    )
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                {
+                    drow.insert("detail", d);
+                }
+                details.push(Json::Object(drow));
+            }
+            let mut acc = object! {
+                "fingerprint" => fp,
+                "label" => label,
+                "value" => value,
+                "level" => level,
+                "stale" => failed,
+            };
+            if let Some(at) = fetched {
+                acc.insert("asOf", at);
+            }
+            if let Some((pct, _)) = headline {
+                acc.insert("percent", pct.clamp(0.0, 100.0));
+            }
+            if !gauges.is_empty() {
+                acc.insert("gauges", Json::Array(gauges));
+            }
+            if !details.is_empty() {
+                acc.insert("details", Json::Array(details));
+            }
+            return Some(acc);
+        }
+        // Claude extra directory
+        let windows: Vec<Object> = payload
+            .get("windows")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Json::as_object)
+            .cloned()
+            .collect();
+        let stale = claude_subscription::claude_usage_stale(&payload);
+        let most = windows
+            .iter()
+            .map(|w| py::num(w.get("used")))
+            .fold(None, |b: Option<f64>, u| Some(b.map_or(u, |x| x.max(u))));
+        let week = windows.iter().find(|w| py::str(w.get("label")) == "本周").map(|w| py::num(w.get("used")));
+        let headline = rows::headline_used(week, most);
+        let value = match &headline {
+            Some((_, text)) if !stale => with_failure(text, true, failed),
+            _ if !windows.is_empty() && stale => "用量待更新".into(),
+            _ => py::str(Some(&payload.get("state").cloned().unwrap_or_else(|| Json::from("待同步")))),
+        };
+        let level = headline
+            .as_ref()
+            .and_then(|(s, _)| usage_level(Some(*s), stale || failed).as_str().map(String::from))
+            .unwrap_or_else(|| "normal".into());
+        let limits: Vec<(String, f64, bool)> = windows
+            .iter()
+            .map(|w| (py::str(w.get("label")), py::num(w.get("used")), claude_span(w) == Some(5.0 * 3600.0)))
+            .collect();
+        let mut gauges = Vec::new();
+        for bar in rows::plan_bars(&limits) {
+            gauges.push(
+                object! {
+                    "label" => bar.name,
+                    "used" => bar.used.clamp(0.0, 100.0),
+                    "level" => usage_level(Some(bar.used), stale || failed).as_str().unwrap_or("normal"),
+                    "place" => bar.place as i64,
+                }
+                .into(),
+            );
+        }
+        let mut details = Vec::new();
+        for w in &windows {
+            let used = py::num(w.get("used")).clamp(0.0, 100.0);
+            let resets = w
+                .get("resetsAt")
+                .filter(|at| at.is_truthy())
+                .and_then(Json::as_str)
+                .and_then(|text| IsoTime::parse(text).ok())
+                .map(|time| time.timestamp(&TimeZone::system()));
+            let mut drow = object! {
+                "label" => py::str(w.get("label")),
+                "value" => used_text(used),
+                "usageLevel" => usage_level(Some(used), stale || failed).as_str().unwrap_or("normal"),
+            };
+            if let Some(d) = self
+                .window_detail(
+                    used,
+                    resets,
+                    claude_span(w),
+                    payload.get("updatedAt").and_then(Json::number),
+                    stale || failed,
+                )
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                drow.insert("detail", d);
+            }
+            details.push(Json::Object(drow));
+        }
+        let mut acc = object! {
+            "fingerprint" => fp,
+            "label" => label,
+            "value" => value,
+            "level" => level,
+            "stale" => stale || failed,
+        };
+        if let Some(at) =
+            payload.get("updatedAt").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0).or(fetched)
+        {
+            acc.insert("asOf", at);
+        }
+        if let Some((pct, _)) = headline {
+            acc.insert("percent", pct.clamp(0.0, 100.0));
+        }
+        if !gauges.is_empty() {
+            acc.insert("gauges", Json::Array(gauges));
+        }
+        if !details.is_empty() {
+            acc.insert("details", Json::Array(details));
+        }
+        Some(acc)
+    }
+
+    /// Appends extra local profile directory rows (ChatGPT/Claude) and switched-account historical snapshots
+    /// to a subscription's sidebar. Adds zero rows when neither is present, keeping default single-account parity intact.
+    fn append_extra_and_switched_rows(&self, service: &str, data: &Object, rows: &mut Vec<String>) {
+        let state = std::path::Path::new(&self.state_dir);
+        let moment = now();
+        let dirs = crate::multi_account::directories(state, service);
+        let (primary_fp, _) = crate::multi_account::subscription_fingerprint(self, service, None);
+        let mut active_fps: std::collections::HashSet<String> = [primary_fp].into_iter().collect();
+
+        for dir in &dirs {
+            let (dir_fp, _) = crate::multi_account::subscription_fingerprint(self, service, Some(&dir.path));
+            active_fps.insert(dir_fp.clone());
+            let label = crate::multi_account::alias(state, service, &dir_fp).unwrap_or_else(|| dir.label.clone());
+            if let Some(acc) = self.extra_dir_hub_object(service, &dir.id, &dir_fp, &label, data, moment) {
+                let badge = acc.get("value").and_then(Json::as_str).unwrap_or("待同步");
+                let level = acc.get("level").and_then(Json::as_str).unwrap_or("normal");
+                rows.push(item(
+                    &label,
+                    1,
+                    object! {
+                        "badge" => badge,
+                        "panelusagelevel" => if level == "normal" { Json::Null } else { Json::from(level) },
+                        "paneldetail" => dir.path.as_str(),
+                    },
+                ));
+                if let Some(details) = acc.get("details").and_then(Json::as_array) {
+                    for d in details {
+                        let Some(dobj) = d.as_object() else { continue };
+                        let dlabel = dobj.get("label").and_then(Json::as_str).unwrap_or("");
+                        if dlabel.is_empty() {
+                            continue;
+                        }
+                        rows.push(item(
+                            dlabel,
+                            2,
+                            object! {
+                                "badge" => dobj.get("value").cloned().unwrap_or(Json::Null),
+                                "paneldetail" => dobj.get("detail").cloned().unwrap_or(Json::Null),
+                                "panelusagelevel" => dobj.get("usageLevel").cloned().unwrap_or(Json::Null),
+                            },
+                        ));
+                    }
+                }
+                rows.push(item("重命名…", 2, self.act("rename-account-dir", &[service, &dir.id])));
+                rows.push(item(
+                    "删除…",
+                    2,
+                    merged(&[
+                        &object! { "color" => rows::BAD_COLOR },
+                        &self.act("remove-account-dir", &[service, &dir.id]),
+                    ]),
+                ));
+            }
+        }
+
+        let switched = crate::multi_account::other_snapshots(state, service, &active_fps, moment);
+        for snap in &switched {
+            let stamp = self.snapshot_time(snap.captured_at);
+            let badge = if snap.value.contains("截至") {
+                snap.value.clone()
+            } else {
+                format!("{} · 截至 {stamp}", snap.value)
+            };
+            rows.push(item(
+                &snap.label,
+                1,
+                object! {
+                    "badge" => badge,
+                    "paneldetail" => format!("已切换 · 截至 {stamp}"),
+                    "color" => MUTED_COLOR,
+                },
+            ));
+            for d in &snap.details {
+                let Some(dobj) = d.as_object() else { continue };
+                let dlabel = dobj.get("label").and_then(Json::as_str).unwrap_or("");
+                if dlabel.is_empty() {
+                    continue;
+                }
+                rows.push(item(
+                    dlabel,
+                    2,
+                    object! {
+                        "badge" => dobj.get("value").cloned().unwrap_or(Json::Null),
+                        "paneldetail" => dobj.get("detail").cloned().unwrap_or(Json::Null),
+                        "color" => MUTED_COLOR,
+                        "size" => 10,
+                    },
+                ));
+            }
+            rows.push(item("账号别名…", 2, self.act("set-account-alias", &[service, &snap.fingerprint])));
+            rows.push(item(
+                "移除快照",
+                2,
+                merged(&[
+                    &object! { "color" => rows::BAD_COLOR },
+                    &self.act("remove-account-snapshot", &[service, &snap.fingerprint]),
+                ]),
+            ));
+        }
     }
 
     /// The installed desktop app an update row or sidebar opens, when there is one.

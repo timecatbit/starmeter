@@ -678,7 +678,9 @@ impl Runtime {
     }
 
     fn add_api_key(&self, provider: &str) -> Result<(), ActionError> {
-        let Some(service) = catalog::by_key(provider).filter(|service| service.category == "API") else {
+        let Some(service) =
+            catalog::by_key(provider).filter(|service| service.category == "API" || service.key == "minimax")
+        else {
             return invalid("invalid API");
         };
         let Some(name) =
@@ -700,6 +702,7 @@ impl Runtime {
             "qoder-api" => {
                 "Qoder 组织 API Key（组织管理员在 设置 → 高级 → API 密钥 创建，仅团队版/企业版）".to_string()
             }
+            "minimax" => "MiniMax Token Plan Key".to_string(),
             _ => format!("{} Key", service.label()),
         };
         let Some(secret) = self.host.text_dialog(
@@ -717,7 +720,7 @@ impl Runtime {
         let Some(option) = self.ask_option(provider, "") else { return Ok(()) };
         let options = match provider {
             "grok" => object! { "team" => option.as_str() },
-            "kimi-api" => object! { "region" => option.as_str() },
+            "kimi-api" | "minimax" => object! { "region" => option.as_str() },
             "qoder-api" => object! { "org" => option.as_str() },
             _ => Object::new(),
         };
@@ -1415,6 +1418,153 @@ impl Runtime {
                     self.remove_api_key(&extra[0], &extra[1])?;
                 }
             }
+            "set-account-alias" => {
+                if !(1..=2).contains(&extra.len()) {
+                    return invalid("invalid alias action");
+                }
+                let service = &extra[0];
+                let fp = if extra.len() == 2 {
+                    extra[1].clone()
+                } else if service == "minimax" {
+                    let first_id = self
+                        .minimax_keys()
+                        .first()
+                        .and_then(|e| e.get("id"))
+                        .and_then(Json::as_str)
+                        .unwrap_or("default")
+                        .to_string();
+                    let secret = self.entry_secret("minimax", &first_id);
+                    crate::multi_account::api_key_fingerprint("minimax", &secret, None)
+                        .unwrap_or_else(|| crate::multi_account::hash_fingerprint("dev", "minimax", &self.device_id()))
+                } else if service == "chatgpt" && self.chatgpt_source() == "proxy" {
+                    let cached_accounts = crate::py::dict(self.read_cache("accounts").get("accounts"))
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    let active_id = self.read_cache("active").get("accountId").and_then(Json::as_str).map(String::from);
+                    let picked = active_id
+                        .as_deref()
+                        .and_then(|aid| {
+                            cached_accounts
+                                .iter()
+                                .enumerate()
+                                .find(|(_, a)| a.get("id").and_then(Json::as_str) == Some(aid))
+                        })
+                        .or_else(|| cached_accounts.iter().enumerate().next());
+                    match picked {
+                        Some((idx, a)) => {
+                            let raw_id = a.get("id").and_then(Json::as_str).unwrap_or("");
+                            crate::multi_account::opencodex_account_fingerprint(raw_id, idx, &self.device_id())
+                        }
+                        None => crate::multi_account::subscription_fingerprint(self, service, None).0,
+                    }
+                } else {
+                    crate::multi_account::subscription_fingerprint(self, service, None).0
+                };
+                let current = crate::multi_account::alias(Path::new(&self.state_dir), service, &fp).unwrap_or_default();
+                let Some(next_label) =
+                    self.text_dialog("为当前账号设置别名（如「个人」「公司」；留空清除）", &current, "账号别名")
+                else {
+                    return Ok(0);
+                };
+                if let Err(err) =
+                    crate::multi_account::set_alias(Path::new(&self.state_dir), service, &fp, Some(&next_label))
+                {
+                    self.dialog_error("别名无效", &err);
+                    return Ok(0);
+                }
+                self.schedule_background_refresh();
+            }
+            "add-account-dir" => {
+                let service = one();
+                if !crate::multi_account::MULTI_DIR_SERVICES.contains(&service.as_str()) {
+                    return invalid("unsupported multi-dir service");
+                }
+                let hint = if service == "chatgpt" {
+                    "选择另一个 Codex 配置目录（包含 auth.json，例如 ~/.codex-work）"
+                } else {
+                    "选择另一个 Claude Code 配置目录（CLAUDE_CONFIG_DIR，例如 ~/.claude-work）"
+                };
+                let Some(chosen) = self.host.choose_path(hint, true) else { return Ok(0) };
+                let existing = crate::multi_account::directories(Path::new(&self.state_dir), &service).len();
+                let Some(label) = self.text_dialog(
+                    "给这个账号起个名字（如「工作」「备号」）",
+                    &format!("账号 {}", existing + 2),
+                    "添加账号目录",
+                ) else {
+                    return Ok(0);
+                };
+                if let Err(err) =
+                    crate::multi_account::add_directory(Path::new(&self.state_dir), &service, &label, &chosen)
+                {
+                    self.dialog_error("无法添加账号目录", &err);
+                    return Ok(0);
+                }
+                self.update("module", Some(&service), Some("true"))?;
+                self.schedule_background_refresh();
+            }
+            "rename-account-dir" => {
+                if extra.len() != 2 {
+                    return invalid("invalid dir rename");
+                }
+                let (service, dir_id) = (&extra[0], &extra[1]);
+                let current = crate::multi_account::directories(Path::new(&self.state_dir), service)
+                    .into_iter()
+                    .find(|d| d.id == *dir_id)
+                    .map(|d| d.label)
+                    .unwrap_or_default();
+                let Some(label) = self.text_dialog("重命名账号目录", &current, "重命名") else {
+                    return Ok(0);
+                };
+                if let Err(err) =
+                    crate::multi_account::rename_directory(Path::new(&self.state_dir), service, dir_id, &label)
+                {
+                    self.dialog_error("名字无效", &err);
+                    return Ok(0);
+                }
+                self.schedule_background_refresh();
+            }
+            "remove-account-dir" => {
+                if extra.len() != 2 {
+                    return invalid("invalid dir remove");
+                }
+                let (service, dir_id) = (&extra[0], &extra[1]);
+                let label = crate::multi_account::directories(Path::new(&self.state_dir), service)
+                    .into_iter()
+                    .find(|d| d.id == *dir_id)
+                    .map(|d| d.label)
+                    .unwrap_or_else(|| "这个账号".into());
+                if !self.confirm(
+                    &format!("移除「{label}」？"),
+                    "只从 Starmeter 列表移除，不删除电脑里的配置目录和登录文件。",
+                    "移除",
+                ) {
+                    return Ok(0);
+                }
+                if let Err(err) = crate::multi_account::remove_directory(Path::new(&self.state_dir), service, dir_id) {
+                    self.dialog_error("移除失败", &err);
+                    return Ok(0);
+                }
+                let cache = if service == "chatgpt" {
+                    format!("chatgpt@dir-{dir_id}")
+                } else {
+                    format!("claude_subscription@dir-{dir_id}")
+                };
+                platform::remove(Path::new(&self.cache_path(&cache)));
+                self.schedule_background_refresh();
+            }
+            "remove-account-snapshot" => {
+                if extra.len() != 2 {
+                    return invalid("invalid snapshot remove");
+                }
+                if let Err(err) =
+                    crate::multi_account::remove_snapshot(Path::new(&self.state_dir), &extra[0], &extra[1])
+                {
+                    self.dialog_error("移除失败", &err);
+                    return Ok(0);
+                }
+                self.schedule_background_refresh();
+            }
             "test-api-key" => {
                 if !(1..=2).contains(&extra.len()) {
                     return invalid("invalid key check");
@@ -1577,7 +1727,12 @@ impl Runtime {
                     &self.cache_path("claude-retry"),
                     &object! { "schema" => 1, "requestedAt" => moment }.into(),
                 );
-                self.invalidate_caches(&["claude_subscription"]);
+                let claude_caches = self.resource_cache_names("claude-subscription", &self.loader_names());
+                if claude_caches.is_empty() {
+                    self.invalidate_caches(&["claude_subscription"]);
+                } else {
+                    self.invalidate(&claude_caches);
+                }
                 self.launch_background("--background-refresh-wait");
             }
             "set-claude-live" => {

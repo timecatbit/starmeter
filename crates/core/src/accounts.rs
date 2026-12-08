@@ -343,14 +343,16 @@ pub fn account(
             qoder_packages(&|url| http::get_json(url, &secret), &org)
         }
         "minimax" => {
-            let secret = credential("MINIMAX_API_KEY", environment);
+            let secret = key.map(String::from).unwrap_or_else(|| credential("MINIMAX_API_KEY", environment));
             if secret.is_empty() {
                 return Ok(object! { "state" => "未配置 MiniMax 套餐密钥", "windows" => Json::Array(vec![]) });
             }
-            // A cleared setting is kept as empty: the default, as no setting is.
-            let region = environment
-                .get("MINIMAX_REGION")
-                .map(|region| region.trim().to_string())
+            // Named keys carry their own region in options; default falls back to MINIMAX_REGION / international.
+            let region = options
+                .get("region")
+                .filter(|region| region.is_truthy())
+                .map(|region| py::str(Some(region)))
+                .or_else(|| environment.get("MINIMAX_REGION").map(|region| region.trim().to_string()))
                 .filter(|region| !region.is_empty())
                 .unwrap_or_else(|| "international".into());
             if !["international", "china"].contains(&region.as_str()) {

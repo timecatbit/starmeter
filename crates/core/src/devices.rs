@@ -468,13 +468,25 @@ impl Runtime {
     }
 
     /// This computer's lasting name in the folder: made once, kept in the settings folder.
+    /// Synchronized across threads and processes (`R14-11`) so simultaneous first launches agree on one ID.
     pub fn device_id(&self) -> String {
-        let path = Path::new(&self.state_dir).join("device-id");
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            let text = text.trim();
-            if text.len() == 16 && text.chars().all(|c| c.is_ascii_hexdigit()) {
-                return text.to_string();
-            }
+        let state = Path::new(&self.state_dir);
+        let path = state.join("device-id");
+        let read_existing = || {
+            std::fs::read_to_string(&path).ok().and_then(|text| {
+                let text = text.trim();
+                (text.len() == 16 && text.chars().all(|c| c.is_ascii_hexdigit())).then(|| text.to_string())
+            })
+        };
+        if let Some(existing) = read_existing() {
+            return existing;
+        }
+        static IN_PROCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _mem = IN_PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = files::make_directory(state, 0o700);
+        let _file_lock = crate::platform::lock(&state.join("device-id.lock"), true);
+        if let Some(existing) = read_existing() {
+            return existing;
         }
         let seed = format!(
             "{}|{}|{}|{:?}",
@@ -484,7 +496,6 @@ impl Runtime {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
         );
         let id = py::sha256_hex(seed.as_bytes())[..16].to_string();
-        let _ = files::make_directory(Path::new(&self.state_dir), 0o700);
         let _ = files::replace_atomically(&path, id.as_bytes(), ".device-", || Ok(()));
         id
     }
@@ -1524,6 +1535,31 @@ mod tests {
                 .and_then(Json::integer),
             Some(500)
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn concurrent_first_launch_device_id_converges_to_one_id() {
+        let base = std::env::temp_dir().join(format!("starmeter-devid-{}", crate::runtime::random_hex(8)));
+        let state = base.join("state");
+        let cache = base.join("cache");
+        let handles: Vec<_> = (0..12)
+            .map(|_| {
+                let s = state.to_string_lossy().into_owned();
+                let c = cache.to_string_lossy().into_owned();
+                std::thread::spawn(move || {
+                    let rt = Runtime::new(
+                        std::collections::HashMap::from([("OCX_STATE_DIR".into(), s), ("OCX_CACHE_DIR".into(), c)]),
+                        "starmeter",
+                    );
+                    rt.device_id()
+                })
+            })
+            .collect();
+        let ids: std::collections::HashSet<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(ids.len(), 1, "R14-11: concurrent first launches must agree on a single device_id");
+        let on_disk = std::fs::read_to_string(state.join("device-id")).unwrap();
+        assert_eq!(on_disk.trim(), ids.into_iter().next().unwrap());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

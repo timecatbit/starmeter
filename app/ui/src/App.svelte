@@ -421,7 +421,8 @@
   let leaving = $state<number | null>(null);
   let liveStamp = $state<string | null>(null);
   let liveTimer: ReturnType<typeof setInterval> | undefined;
-  const pinInterval = $derived(Math.max(1, snapshot?.pinInterval ?? 2));
+  /** Fixed 2s live refresh interval while pinned (replaces the removed "钉住时刷新" setting). */
+  const pinInterval = 2;
 
   function setPinned(value: boolean, animate = true) {
     if (value === pinned) {

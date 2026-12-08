@@ -35,6 +35,7 @@ pub mod live_rate;
 pub mod menu_icons;
 pub mod module_rows;
 pub mod more_rows;
+pub mod multi_account;
 pub mod opencodex;
 pub mod panel_snapshot;
 pub mod platform;

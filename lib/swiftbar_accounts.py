@@ -214,10 +214,10 @@ def account(source,key=None,options=None):
             if not key or not org:return {'state':'未配置 Qoder 组织 API Key 与组织 ID'}
             return qoder_packages(lambda url:get_json(url,key),org)
         if source=='minimax':
-            key=credential('MINIMAX_API_KEY')
+            key=key or credential('MINIMAX_API_KEY')
             if not key:return {'state':'未配置 MiniMax 套餐密钥','windows':[]}
-            # A cleared setting is kept as empty: the default, as no setting is.
-            region=(os.environ.get('MINIMAX_REGION') or '').strip() or 'international'
+            # Named keys carry their own region in options; default falls back to MINIMAX_REGION / international.
+            region=options.get('region') or (os.environ.get('MINIMAX_REGION') or '').strip() or 'international'
             if region not in ('international','china'):return {'state':'MiniMax 地区配置待检查','windows':[]}
             host='https://www.minimax.io' if region=='international' else 'https://api.minimaxi.com'
             return minimax_quota(get_json(host+'/v1/token_plan/remains',key))

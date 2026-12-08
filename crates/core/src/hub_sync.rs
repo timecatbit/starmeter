@@ -365,10 +365,123 @@ fn redact_email_tokens(text: &str) -> Option<String> {
     if !text.contains('@') {
         return Some(text.to_string());
     }
-    // Strip email-like segments while keeping surrounding labels/percentages when safe.
-    let kept: Vec<&str> =
-        text.split(" · ").map(str::trim).filter(|part| !part.is_empty() && !part.contains('@')).collect();
+    // Strip email-like segments/tokens while keeping surrounding labels/percentages when safe (`R14-04`).
+    let kept: Vec<String> = text
+        .split(" · ")
+        .filter_map(|part| {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if !trimmed.contains('@') {
+                return Some(trimmed.to_string());
+            }
+            let words: Vec<&str> = trimmed
+                .split_whitespace()
+                .filter(|w| !w.contains('@'))
+                .map(|w| w.trim_matches(['(', ')', '（', '）', '<', '>', ',', ';']))
+                .filter(|w| !w.is_empty())
+                .collect();
+            if words.is_empty() { None } else { Some(words.join(" ")) }
+        })
+        .collect();
     if kept.is_empty() { None } else { Some(kept.join(" · ")) }
+}
+
+fn sanitize_hub_label(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return fallback.to_string();
+    }
+    redact_email_tokens(trimmed).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| fallback.to_string())
+}
+
+fn scrub_outbound_json(value: Json) -> Json {
+    match value {
+        Json::Array(items) => Json::Array(items.into_iter().map(scrub_outbound_json).collect()),
+        Json::Object(map) => {
+            let mut out = Object::new();
+            for (k, v) in map.into_iter() {
+                if matches!(
+                    k.as_str(),
+                    "fingerprint"
+                        | "id"
+                        | "kind"
+                        | "currency"
+                        | "level"
+                        | "usageLevel"
+                        | "shareLevel"
+                        | "statusLight"
+                        | "group"
+                ) {
+                    out.insert(k, v);
+                    continue;
+                }
+                let cleaned = match v {
+                    Json::String(s) => {
+                        if k == "label" {
+                            if s.trim().is_empty() {
+                                Json::String(s)
+                            } else {
+                                Json::from(sanitize_hub_label(&s, "账号"))
+                            }
+                        } else if s.contains('@') || looks_like_secret(&s) {
+                            Json::from(redact_email_tokens(&s).unwrap_or_default())
+                        } else {
+                            Json::String(s)
+                        }
+                    }
+                    other => scrub_outbound_json(other),
+                };
+                out.insert(k, cleaned);
+            }
+            Json::Object(out)
+        }
+        other => other,
+    }
+}
+
+fn subscription_cache_name(module: &str) -> Option<&'static str> {
+    match module {
+        "chatgpt" => Some("chatgpt"),
+        "claude-subscription" => Some("claude_subscription"),
+        "cursor-subscription" => Some("cursor_subscription"),
+        "gemini-subscription" => Some("gemini_subscription"),
+        "qoder-subscription" => Some("qoder_subscription"),
+        "minimax" => Some("minimax"),
+        _ => None,
+    }
+}
+
+fn subscription_cache_sample(data: &Object, module: &str) -> (Option<String>, Option<f64>) {
+    let Some(cache_name) = subscription_cache_name(module) else { return (None, None) };
+    let payload = crate::module_rows::object(data, cache_name);
+    let cache_fp = payload.get("_accountFp").and_then(Json::as_str).map(String::from);
+    let sample_at = payload
+        .get("updatedAt")
+        .or_else(|| payload.get("capturedAt"))
+        .or_else(|| payload.get("_fetchedAt"))
+        .and_then(Json::number)
+        .filter(|v| v.is_finite() && *v > 0.0);
+    (cache_fp, sample_at)
+}
+
+fn is_mismatched_subscription_cache(
+    state_dir: &Path,
+    module: &str,
+    primary_fp: &str,
+    cache_fp: Option<&str>,
+    sample_at: Option<f64>,
+) -> bool {
+    if let Some(cfp) = cache_fp {
+        return cfp != primary_fp;
+    }
+    if let Some((prev_fp, prev_at)) = crate::multi_account::active_record(state_dir, module)
+        && prev_fp != primary_fp
+    {
+        return sample_at.is_none_or(|t| t <= prev_at + 0.001);
+    }
+    false
 }
 
 fn sanitize_gauges(raw: &[Json]) -> Vec<Json> {
@@ -585,8 +698,408 @@ fn extract_services(entries: &[Json], include_configured_apis: bool) -> (Vec<Jso
 
 /// Convenience wrapper for background Hub uploads outside `panel_snapshot`.
 pub fn collect_balances_and_subscriptions(runtime: &Runtime) -> (Vec<Json>, Vec<Json>) {
-    let entries = runtime.render(|| runtime.resource_panel_entries(&runtime.cached_data()));
-    extract_hub_balances_and_subscriptions(&entries)
+    let data = runtime.cached_data();
+    let entries = runtime.render(|| runtime.resource_panel_entries(&data));
+    extract_hub_balances_and_subscriptions_with_runtime(runtime, &data, &entries)
+}
+
+/// Persists valid active subscription snapshots during local panel renders (`R14-08`) even when Hub is not
+/// configured, honoring `R14-03` identity ownership so switched-away accounts retain their last valid reading.
+pub fn record_local_subscription_snapshots(runtime: &Runtime, data: &Object, entries: &[Json], moment: f64) {
+    let (_, subscriptions) = extract_services(entries, false);
+    let state_dir = Path::new(&runtime.state_dir);
+    for item in &subscriptions {
+        let Some(obj) = item.as_object() else { continue };
+        let Some(module) = obj.get("id").and_then(Json::as_str) else { continue };
+        if (module == "chatgpt" && runtime.chatgpt_source() == "proxy") || module == "minimax" {
+            continue;
+        }
+        let (primary_fp, primary_authentic) = crate::multi_account::subscription_fingerprint(runtime, module, None);
+        if !primary_authentic || !primary_fp.starts_with("acct:") {
+            continue;
+        }
+        let (cache_fp, sample_at) = subscription_cache_sample(data, module);
+        if is_mismatched_subscription_cache(state_dir, module, &primary_fp, cache_fp.as_deref(), sample_at) {
+            continue;
+        }
+        let value = obj.get("value").and_then(Json::as_str).unwrap_or("");
+        let is_stale_reading = value.contains("截至") || value.contains("刷新失败") || value.contains("待更新");
+        let percent = obj.get("percent").and_then(Json::number);
+        let gauges = obj.get("gauges").and_then(Json::as_array).cloned().unwrap_or_default();
+        if is_stale_reading || (percent.is_none() && gauges.is_empty()) {
+            continue;
+        }
+        let alias = crate::multi_account::alias(state_dir, module, &primary_fp).unwrap_or_default();
+        let details: Vec<Json> = obj
+            .get("details")
+            .and_then(Json::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| {
+                d.as_object()
+                    .and_then(|o| o.get("detail"))
+                    .and_then(Json::as_str)
+                    .is_none_or(|s| !s.starts_with("已切换 · "))
+            })
+            .collect();
+        crate::multi_account::record_snapshot(
+            state_dir,
+            module,
+            &crate::multi_account::AccountSnapshot {
+                fingerprint: primary_fp,
+                label: if alias.is_empty() { runtime.device_name() } else { alias },
+                captured_at: sample_at.unwrap_or(moment),
+                value: value.to_string(),
+                percent,
+                level: obj.get("level").and_then(Json::as_str).unwrap_or("normal").to_string(),
+                share_level: obj.get("shareLevel").and_then(Json::as_str).map(String::from),
+                detail: obj.get("detail").and_then(Json::as_str).map(String::from),
+                gauges,
+                details,
+            },
+        );
+    }
+}
+
+/// Extracts redacted API balances and subscriptions enriched with anonymized per-key / per-account fingerprints
+/// for cross-device union merging on Starmeter Hub.
+pub fn extract_hub_balances_and_subscriptions_with_runtime(
+    runtime: &Runtime,
+    data: &Object,
+    entries: &[Json],
+) -> (Vec<Json>, Vec<Json>) {
+    let (mut balances, mut subscriptions) = extract_services(entries, true);
+    let moment = now();
+    let state_dir = Path::new(&runtime.state_dir);
+
+    for item in &mut balances {
+        if let Some(obj) = item.as_object_mut()
+            && let Some(provider) = obj.get("id").and_then(Json::as_str).map(String::from)
+        {
+            let existing_details = obj.get("details").and_then(Json::as_array).cloned().unwrap_or_default();
+            let structured = build_hub_api_keys(runtime, &provider, data, &existing_details);
+            if !structured.is_empty() {
+                obj.insert("keys", Json::Array(structured));
+            }
+        }
+        let taken = std::mem::replace(item, Json::Null);
+        *item = scrub_outbound_json(taken);
+    }
+
+    for item in &mut subscriptions {
+        if let Some(obj) = item.as_object_mut()
+            && let Some(module) = obj.get("id").and_then(Json::as_str).map(String::from)
+        {
+            let accounts = build_hub_subscription_accounts(runtime, state_dir, &module, data, obj, moment);
+            if !accounts.is_empty() {
+                obj.insert("accounts", Json::Array(accounts));
+            }
+        }
+        let taken = std::mem::replace(item, Json::Null);
+        *item = scrub_outbound_json(taken);
+    }
+
+    (balances, subscriptions)
+}
+
+fn build_hub_api_keys(runtime: &Runtime, provider: &str, data: &Object, details: &[Json]) -> Vec<Json> {
+    let (key_entries, values) = runtime.api_values(provider, data);
+    let mut out = Vec::new();
+    for (entry, val) in key_entries.iter().zip(values.iter()) {
+        let id = crate::py::str(entry.get("id"));
+        let raw_label = entry.get("label").and_then(Json::as_str).unwrap_or("默认");
+        let label = redact_email_tokens(raw_label).unwrap_or_else(|| "默认".into());
+        let owner_vec = runtime.key_account(provider, entry);
+        let owner = if owner_vec.len() == 2 && matches!(owner_vec[0].as_str(), "team" | "org") {
+            Some((owner_vec[0].as_str(), owner_vec[1].as_str()))
+        } else {
+            None
+        };
+        let secret = runtime.entry_secret(provider, &id);
+        let fingerprint = crate::multi_account::api_key_fingerprint(provider, &secret, owner).unwrap_or_else(|| {
+            crate::multi_account::hash_fingerprint("key", provider, &format!("{}:{id}", runtime.device_id()))
+        });
+        let kind = val.get("kind").and_then(Json::as_str).unwrap_or("status");
+        let raw_text = val.get("text").and_then(Json::as_str).unwrap_or("");
+        let Some(value_text) = redact_email_tokens(raw_text) else { continue };
+        let failed = val.get("failed").is_some_and(Json::is_truthy);
+        let mut row = object! {
+            "fingerprint" => fingerprint,
+            "label" => label.as_str(),
+            "kind" => kind,
+            "value" => value_text,
+            "failed" => failed,
+        };
+        if let Some(amount) = val.get("amount").filter(|v| v.as_bool().is_none()).and_then(Json::number)
+            && amount.is_finite()
+        {
+            row.insert("amount", amount);
+        }
+        if let Some(currency) = val.get("currency").and_then(Json::as_str).filter(|s| !s.is_empty()) {
+            row.insert("currency", currency);
+        }
+        if let Some(at) = val.get("at").and_then(Json::number).filter(|v| v.is_finite() && *v > 0.0) {
+            row.insert("asOf", at);
+        }
+        if let Some(matched) = details.iter().find_map(|d| {
+            let d_obj = d.as_object()?;
+            (d_obj.get("label").and_then(Json::as_str) == Some(label.as_str())).then_some(d_obj)
+        }) {
+            if let Some(d_text) = matched.get("detail").and_then(Json::as_str).filter(|s| !s.is_empty()) {
+                row.insert("detail", d_text);
+            }
+            if let Some(sub) = matched.get("children").and_then(Json::as_array).filter(|a| !a.is_empty()) {
+                row.insert("details", Json::Array(sub.clone()));
+            }
+        }
+        out.push(Json::Object(row));
+    }
+    out
+}
+
+fn build_hub_subscription_accounts(
+    runtime: &Runtime,
+    state_dir: &Path,
+    module: &str,
+    data: &Object,
+    item: &Object,
+    moment: f64,
+) -> Vec<Json> {
+    let mut out: Vec<Json> = Vec::new();
+    let mut active_fps: HashSet<String> = HashSet::new();
+
+    // Case 1: ChatGPT via OpenCodex proxy (already multi-account)
+    if module == "chatgpt" && runtime.chatgpt_source() == "proxy" {
+        let accounts = crate::py::dict(crate::module_rows::object(data, "accounts").get("accounts"))
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let quotas = crate::py::dict(crate::module_rows::object(data, "quota").get("quotas"))
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let fetched = crate::module_rows::object(data, "quota")
+            .get("_fetchedAt")
+            .and_then(Json::number)
+            .filter(|v| v.is_finite() && *v > 0.0);
+        for (idx, raw) in accounts.iter().enumerate() {
+            let Some(fields) = raw.as_object() else { continue };
+            let raw_id = fields.get("id").and_then(Json::as_str).unwrap_or("");
+            let fp = crate::multi_account::opencodex_account_fingerprint(raw_id, idx, &runtime.device_id());
+            active_fps.insert(fp.clone());
+            let fallback_label = format!("账号 {}", idx + 1);
+            let alias = crate::multi_account::alias(state_dir, module, &fp)
+                .and_then(|a| redact_email_tokens(&a))
+                .filter(|s| !s.trim().is_empty());
+            let raw_name = fields
+                .get("logLabel")
+                .and_then(Json::as_str)
+                .and_then(redact_email_tokens)
+                .filter(|s| !s.trim().is_empty());
+            let label = alias.or(raw_name).unwrap_or(fallback_label);
+            let quota = quotas
+                .get(raw_id)
+                .or_else(|| fields.get("quota"))
+                .and_then(Json::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let used = quota.get("weeklyPercent").and_then(Json::python_float).map(|u| u.clamp(0.0, 100.0));
+            let state_suffix = if fields.get("paused").is_some_and(Json::is_truthy) {
+                " · 暂停"
+            } else if fields.get("needsReauth").is_some_and(Json::is_truthy) {
+                " · 需登录"
+            } else {
+                ""
+            };
+            let value = match used {
+                Some(u) => format!("{}{state_suffix}", crate::rows::used_text(u)),
+                None => format!("额度待同步{state_suffix}"),
+            };
+            let level = used
+                .and_then(|u| crate::rows::usage_level(Some(u), false).as_str().map(String::from))
+                .unwrap_or_else(|| "normal".into());
+            let mut acc = object! {
+                "fingerprint" => fp,
+                "label" => label,
+                "value" => value,
+                "level" => level,
+                "stale" => false,
+            };
+            if let Some(at) = fetched {
+                acc.insert("asOf", at);
+            }
+            if let Some(u) = used {
+                acc.insert("percent", u);
+                acc.insert(
+                    "gauges",
+                    Json::Array(vec![
+                        object! { "label" => "本周", "used" => u, "level" => acc.get("level").cloned().unwrap_or_else(|| Json::from("normal")), "place" => 0 }.into(),
+                    ]),
+                );
+            }
+            out.push(Json::Object(acc));
+        }
+        return out;
+    }
+
+    // Case 2: MiniMax subscription with any configured key(s) (default and/or named keys, `R14-01`)
+    if module == "minimax" {
+        let keys = runtime.minimax_keys();
+        if !keys.is_empty() {
+            for entry in &keys {
+                let id = crate::py::str(entry.get("id"));
+                let cache = crate::py::str(entry.get("cache"));
+                let secret = runtime.entry_secret("minimax", &id);
+                let fp = crate::multi_account::api_key_fingerprint("minimax", &secret, None).unwrap_or_else(|| {
+                    crate::multi_account::hash_fingerprint("key", "minimax", &format!("{}:{id}", runtime.device_id()))
+                });
+                active_fps.insert(fp.clone());
+                let raw_label = entry.get("label").and_then(Json::as_str).unwrap_or("默认");
+                let label = crate::multi_account::alias(state_dir, "minimax", &fp)
+                    .and_then(|a| redact_email_tokens(&a))
+                    .or_else(|| redact_email_tokens(raw_label))
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "默认".into());
+                if let Some(acc) = runtime.minimax_account_hub_object(&fp, &label, &cache, data, moment) {
+                    out.push(Json::Object(acc));
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+
+    // Case 3: Standard single-client subscription (+ extra configured directories + switched-account snapshots)
+    let (primary_fp, primary_authentic) = crate::multi_account::subscription_fingerprint(runtime, module, None);
+    active_fps.insert(primary_fp.clone());
+
+    let primary_label = crate::multi_account::alias(state_dir, module, &primary_fp)
+        .map(|a| sanitize_hub_label(&a, ""))
+        .unwrap_or_default();
+    let (cache_fp, sample_at) = subscription_cache_sample(data, module);
+    let mismatched = is_mismatched_subscription_cache(state_dir, module, &primary_fp, cache_fp.as_deref(), sample_at);
+
+    if mismatched {
+        // The cached reading belongs to a previously signed-in account (`R14-03`): do NOT attribute it to the new
+        // account or write a snapshot for the new account until its own fresh reading succeeds.
+        let primary = object! {
+            "fingerprint" => primary_fp,
+            "label" => primary_label,
+            "value" => "待同步",
+            "level" => "normal",
+            "stale" => false,
+        };
+        out.push(Json::Object(primary));
+    } else {
+        let value = item.get("value").and_then(Json::as_str).unwrap_or("").to_string();
+        let level = item.get("level").and_then(Json::as_str).unwrap_or("normal").to_string();
+        let percent = item.get("percent").and_then(Json::number);
+        let share_level = item.get("shareLevel").and_then(Json::as_str).map(String::from);
+        let detail = item.get("detail").and_then(Json::as_str).map(String::from);
+        let gauges = item.get("gauges").and_then(Json::as_array).cloned().unwrap_or_default();
+        let details = item.get("details").and_then(Json::as_array).cloned().unwrap_or_default();
+
+        // Strip any already-appended switched-snapshot section rows from primary details if present.
+        let primary_details: Vec<Json> = details
+            .into_iter()
+            .filter(|d| {
+                d.as_object()
+                    .and_then(|o| o.get("detail"))
+                    .and_then(Json::as_str)
+                    .is_none_or(|s| !s.starts_with("已切换 · "))
+            })
+            .collect();
+
+        let is_stale_reading = value.contains("截至") || value.contains("刷新失败") || value.contains("待更新");
+        if primary_authentic && !is_stale_reading && (percent.is_some() || !gauges.is_empty()) {
+            let snap_label = if primary_label.is_empty() { runtime.device_name() } else { primary_label.clone() };
+            crate::multi_account::record_snapshot(
+                state_dir,
+                module,
+                &crate::multi_account::AccountSnapshot {
+                    fingerprint: primary_fp.clone(),
+                    label: snap_label,
+                    captured_at: sample_at.unwrap_or(moment),
+                    value: value.clone(),
+                    percent,
+                    level: level.clone(),
+                    share_level: share_level.clone(),
+                    detail: detail.clone(),
+                    gauges: gauges.clone(),
+                    details: primary_details.clone(),
+                },
+            );
+        }
+
+        let mut primary = object! {
+            "fingerprint" => primary_fp,
+            "label" => primary_label,
+            "value" => value,
+            "level" => level,
+            "stale" => is_stale_reading,
+        };
+        if let Some(at) = sample_at {
+            primary.insert("asOf", at);
+        }
+        if let Some(p) = percent {
+            primary.insert("percent", p);
+        }
+        if let Some(sl) = share_level {
+            primary.insert("shareLevel", sl);
+        }
+        if let Some(d) = detail {
+            primary.insert("detail", d);
+        }
+        if !gauges.is_empty() {
+            primary.insert("gauges", Json::Array(gauges));
+        }
+        if !primary_details.is_empty() {
+            primary.insert("details", Json::Array(primary_details));
+        }
+        out.push(Json::Object(primary));
+    }
+
+    // Append extra configured local directories (ChatGPT CODEX_HOME / Claude CLAUDE_CONFIG_DIR)
+    for (idx, dir) in crate::multi_account::directories(state_dir, module).into_iter().enumerate() {
+        let (dir_fp, _) = crate::multi_account::subscription_fingerprint(runtime, module, Some(&dir.path));
+        if !active_fps.insert(dir_fp.clone()) {
+            continue;
+        }
+        let fallback = format!("账号 {}", idx + 2);
+        let raw_label = crate::multi_account::alias(state_dir, module, &dir_fp).unwrap_or(dir.label);
+        let label = sanitize_hub_label(&raw_label, &fallback);
+        if let Some(acc) = runtime.extra_dir_hub_object(module, &dir.id, &dir_fp, &label, data, moment) {
+            out.push(Json::Object(acc));
+        }
+    }
+
+    // Append non-active historical switched-account snapshots
+    for snap in crate::multi_account::other_snapshots(state_dir, module, &active_fps, moment) {
+        let label = sanitize_hub_label(&snap.label, "历史账号");
+        let mut acc = object! {
+            "fingerprint" => snap.fingerprint,
+            "label" => label,
+            "value" => snap.value,
+            "level" => "normal",
+            "stale" => false,
+            "switched" => true,
+            "asOf" => snap.captured_at,
+        };
+        if let Some(p) = snap.percent {
+            acc.insert("percent", p);
+        }
+        if !snap.gauges.is_empty() {
+            acc.insert("gauges", Json::Array(snap.gauges));
+        }
+        if !snap.details.is_empty() {
+            acc.insert("details", Json::Array(snap.details));
+        }
+        out.push(Json::Object(acc));
+    }
+
+    out
 }
 
 fn parse_percent(text: &str) -> Option<f64> {
@@ -1065,5 +1578,165 @@ mod tests {
             .expect("chatgpt key sub-rows");
         assert_eq!(gpt_children[0].get("label").and_then(Json::as_str), Some("Key 状态"));
         assert_eq!(gpt_children[0].get("value").and_then(Json::as_str), Some("有效 · 12:00"));
+    }
+
+    #[test]
+    fn r14_identity_binding_redaction_stable_digest_and_local_snapshots() {
+        let root = std::env::temp_dir().join(format!("starmeter-r14-{}", crate::runtime::random_hex(8)));
+        let home = root.join("home");
+        let state = root.join("state");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+
+        let make_rt = || {
+            Runtime::new(
+                [
+                    ("HOME".into(), home.to_string_lossy().into_owned()),
+                    ("CLAUDE_CONFIG_DIR".into(), home.to_string_lossy().into_owned()),
+                    ("OCX_STATE_DIR".into(), state.to_string_lossy().into_owned()),
+                    ("OCX_CACHE_DIR".into(), cache.to_string_lossy().into_owned()),
+                ]
+                .into(),
+                "starmeter",
+            )
+        };
+
+        // 1. Account A active with 83% at T1 = 1_796_570_000.0
+        std::fs::write(
+            home.join(".claude.json"),
+            r#"{"oauthAccount":{"organizationUuid":"org-A","accountUuid":"usr-A"}}"#,
+        )
+        .unwrap();
+        let rt = make_rt();
+        let (fp_a, auth_a) = crate::multi_account::subscription_fingerprint(&rt, "claude-subscription", None);
+        assert!(auth_a);
+        // R14-04: set an email as alias on A — must NEVER leak into serialized Hub payload!
+        crate::multi_account::set_alias(&state, "claude-subscription", &fp_a, Some("office@example.invalid")).unwrap();
+
+        let t1 = 1_796_570_000.0;
+        let data_a = object! {
+            "claude_subscription" => object! {
+                "updatedAt" => t1,
+                "_fetchedAt" => t1,
+                "_accountFp" => fp_a.as_str(),
+                "windows" => Json::Array(vec![object! { "label" => "本周", "used" => 83.0 }.into()]),
+            },
+        };
+        let entries_a = vec![
+            object! {
+                "module" => "claude-subscription",
+                "label" => "Claude 订阅",
+                "value" => "本周已用 83%",
+                "usageLevel" => "warning",
+                "share" => 0.83,
+                "gauges" => Json::Array(vec![object! { "label" => "本周", "used" => 83.0, "level" => "warning", "place" => 0 }.into()]),
+            }
+            .into(),
+        ];
+
+        // R14-06: two exports separated by 25ms produce identical subscriptions JSON (no `now()` churn in `asOf`)
+        let (_, subs_1) = extract_hub_balances_and_subscriptions_with_runtime(&rt, &data_a, &entries_a);
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let (_, subs_2) = extract_hub_balances_and_subscriptions_with_runtime(&rt, &data_a, &entries_a);
+        assert_eq!(Json::Array(subs_1.clone()).serialized(), Json::Array(subs_2).serialized());
+        assert!(!Json::Array(subs_1).serialized().contains("office@example.invalid"), "R14-04: email must be redacted");
+
+        // R14-03: Switch local login from A to B while cache STILL holds A's 83% at T1
+        std::fs::write(
+            home.join(".claude.json"),
+            r#"{"oauthAccount":{"organizationUuid":"org-B","accountUuid":"usr-B"}}"#,
+        )
+        .unwrap();
+        let rt_b = make_rt();
+        let (fp_b, auth_b) = crate::multi_account::subscription_fingerprint(&rt_b, "claude-subscription", None);
+        assert!(auth_b && fp_b != fp_a);
+        crate::multi_account::set_alias(&state, "claude-subscription", &fp_b, Some("公司")).unwrap();
+        let (_, subs_b_stale_cache) = extract_hub_balances_and_subscriptions_with_runtime(&rt_b, &data_a, &entries_a);
+        let accts = subs_b_stale_cache[0].get("accounts").and_then(Json::as_array).unwrap();
+        let b_row = accts.iter().find(|a| a.get("fingerprint").and_then(Json::as_str) == Some(fp_b.as_str())).unwrap();
+        let a_row = accts.iter().find(|a| a.get("fingerprint").and_then(Json::as_str) == Some(fp_a.as_str())).unwrap();
+        assert_eq!(b_row.get("value").and_then(Json::as_str), Some("待同步"), "R14-03: B must not inherit A's 83%");
+        assert!(b_row.get("percent").is_none());
+        assert_eq!(b_row.get("label").and_then(Json::as_str), Some("公司"), "normal alias preserved");
+        assert_eq!(a_row.get("value").and_then(Json::as_str), Some("本周已用 83%"));
+        assert_eq!(a_row.get("switched").and_then(Json::as_bool), Some(true));
+
+        // R14-08: Local snapshot recording without Hub persists B's fresh reading at T2 > T1
+        let t2 = t1 + 120.0;
+        let data_b = object! {
+            "claude_subscription" => object! {
+                "updatedAt" => t2,
+                "_fetchedAt" => t2,
+                "_accountFp" => fp_b.as_str(),
+                "windows" => Json::Array(vec![object! { "label" => "本周", "used" => 18.0 }.into()]),
+            },
+        };
+        let entries_b = vec![
+            object! {
+                "module" => "claude-subscription",
+                "label" => "Claude 订阅",
+                "value" => "本周已用 18%",
+                "usageLevel" => "normal",
+                "share" => 0.18,
+            }
+            .into(),
+        ];
+        record_local_subscription_snapshots(&rt_b, &data_b, &entries_b, t2);
+        let others_for_a = crate::multi_account::other_snapshots(
+            &state,
+            "claude-subscription",
+            &[fp_a.clone()].into_iter().collect(),
+            t2 + 10.0,
+        );
+        assert_eq!(others_for_a.len(), 1);
+        assert_eq!(others_for_a[0].value, "本周已用 18%");
+        assert!((others_for_a[0].captured_at - t2).abs() < 1e-6);
+
+        // R14-02: Claude extra dir in default local mode must NOT return primary desktop App's 83%
+        let dir_b = root.join("claude-b");
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let (extra_payload, _) = rt_b.claude_extra_dir_load("aabbccdd", dir_b.to_str().unwrap());
+        assert_eq!(extra_payload.unwrap().get("state").and_then(Json::as_str), Some("待同步"));
+
+        // R14-09: resource_cache_names matches claude_subscription@dir-*
+        let loaders = vec![
+            "claude_subscription".to_string(),
+            "claude_subscription@dir-aabbccdd".to_string(),
+            "deepseek".to_string(),
+        ];
+        let matched = rt_b.resource_cache_names("claude-subscription", &loaders);
+        assert_eq!(matched, vec!["claude_subscription", "claude_subscription@dir-aabbccdd"]);
+
+        // R14-01: MiniMax single named key uses `key:` fingerprint (identical across devices), never `dev:`
+        let named_id =
+            crate::keys::add(&state, "minimax", "中国站", "mm-secret-key-001", object! { "region" => "china" })
+                .unwrap();
+        let mm_data = object! {
+            format!("minimax@{named_id}") => object! {
+                "_fetchedAt" => t2,
+                "windows" => Json::Array(vec![object! { "name" => "5 小时", "remaining" => 40.0 }.into()]),
+            },
+        };
+        let mm_entries = vec![
+            object! {
+                "module" => "minimax",
+                "label" => "MiniMax 订阅",
+                "value" => "已用 60%",
+                "usageLevel" => "normal",
+                "share" => 0.60,
+            }
+            .into(),
+        ];
+        let (_, mm_subs) = extract_hub_balances_and_subscriptions_with_runtime(&rt_b, &mm_data, &mm_entries);
+        let mm_fp = mm_subs[0].get("accounts").and_then(Json::as_array).unwrap()[0]
+            .get("fingerprint")
+            .and_then(Json::as_str)
+            .unwrap();
+        assert!(mm_fp.starts_with("key:"), "R14-01: named MiniMax key must produce key: fingerprint, got {mm_fp}");
+        assert_eq!(mm_fp, crate::multi_account::api_key_fingerprint("minimax", "mm-secret-key-001", None).unwrap());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

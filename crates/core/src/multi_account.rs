@@ -1,0 +1,817 @@
+//! Multi-account metadata, anonymized fingerprints, extra local profile directories, and switched-account snapshots.
+//!
+//! Stored in `<state_dir>/accounts.json` (`schema: 1`, `0700/0600`) instead of `preferences.json` so 5.x preference
+//! parity stays untouched. Never persists raw emails, OAuth tokens, or API keys: every cross-device account identity
+//! is a local one-way SHA-256 prefix (`acct:<12hex>`, `key:<12hex>`, `team:<12hex>`, `org:<12hex>`, or `dev:<12hex>`).
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use crate::database::{Database, Mode, Value};
+use crate::files::{self, paths};
+use crate::json::{Json, Object};
+use crate::runtime::Runtime;
+use crate::{cursor, object, platform, py};
+
+pub const MULTI_DIR_SERVICES: [&str; 2] = ["chatgpt", "claude-subscription"];
+pub const SNAPSHOT_TTL_SECS: f64 = 14.0 * 86400.0;
+const SNAPSHOT_THROTTLE_SECS: f64 = 60.0;
+const MAX_SNAPSHOTS_PER_SERVICE: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryEntry {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct AccountSnapshot {
+    pub fingerprint: String,
+    pub label: String,
+    pub captured_at: f64,
+    pub value: String,
+    pub percent: Option<f64>,
+    pub level: String,
+    pub share_level: Option<String>,
+    pub detail: Option<String>,
+    pub gauges: Vec<Json>,
+    pub details: Vec<Json>,
+}
+
+fn file_path(state: &Path) -> PathBuf {
+    state.join("accounts.json")
+}
+
+pub fn valid_label(value: &str) -> bool {
+    let trimmed = value.trim();
+    let count = trimmed.chars().count();
+    (1..=24).contains(&count) && trimmed.chars().all(|c| !((c as u32) < 0x20 || c as u32 == 0x7F || c == '|'))
+}
+
+pub fn is_valid_id(value: &str) -> bool {
+    value.len() == 8 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub fn is_valid_fingerprint(value: &str) -> bool {
+    let Some((prefix, rest)) = value.split_once(':') else { return false };
+    matches!(prefix, "acct" | "key" | "team" | "org" | "dir" | "dev")
+        && (6..=24).contains(&rest.len())
+        && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Deterministic, irreversible 12-hex-char fingerprint for cross-device account/team/org deduplication.
+pub fn hash_fingerprint(prefix: &str, scope: &str, raw: &str) -> String {
+    let normalized = raw.trim().to_ascii_lowercase();
+    let digest = py::sha256_hex(format!("{scope}\0{normalized}").as_bytes());
+    format!("{prefix}:{}", &digest[..12])
+}
+
+/// Case-sensitive deterministic fingerprint for raw API secrets (`R14-12`): keys differing only in case stay distinct.
+pub fn hash_fingerprint_exact(prefix: &str, scope: &str, raw: &str) -> String {
+    let trimmed = raw.trim();
+    let digest = py::sha256_hex(format!("{scope}\0{trimmed}").as_bytes());
+    format!("{prefix}:{}", &digest[..12])
+}
+
+/// Stable fingerprint for an API key (or MiniMax subscription key): respects Grok Team ID & Qoder Org ID dedup,
+/// while keeping raw API secrets case-sensitive (`R14-12`).
+pub fn api_key_fingerprint(provider: &str, secret: &str, owner: Option<(&str, &str)>) -> Option<String> {
+    if let Some((kind, id)) = owner {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && matches!(kind, "team" | "org") {
+            return Some(hash_fingerprint(kind, provider, trimmed));
+        }
+    }
+    let trimmed = secret.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(hash_fingerprint_exact("key", provider, trimmed))
+}
+
+/// Stable fingerprint for an OpenCodex proxy ChatGPT account (`R14-14`): shared across panel settings, actions, and Hub.
+pub fn opencodex_account_fingerprint(raw_id: &str, idx: usize, device_id: &str) -> String {
+    let fallback_id = format!("{device_id}:{idx}");
+    hash_fingerprint("acct", "opencodex", if raw_id.trim().is_empty() { &fallback_id } else { raw_id })
+}
+
+/// Extracts a string claim from a JWT payload without verifying signatures or keeping the token.
+pub fn jwt_claim(token: &str, claim: &str) -> Option<String> {
+    let payload_b64 = token.split('.').nth(1)?;
+    let bytes = cursor::base64_decode(payload_b64)?;
+    let obj = Json::parse(&bytes).ok()?.as_object()?.clone();
+    if let Some(val) = obj.get(claim).and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(val.to_string());
+    }
+    // OpenAI ID/access tokens nest chatgpt_account_id / chatgpt_user_id inside https://api.openai.com/auth.
+    obj.get("https://api.openai.com/auth")
+        .and_then(Json::as_object)
+        .and_then(|auth| auth.get(claim))
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+/// Local ChatGPT (`CODEX_HOME/auth.json`) account fingerprint: `(fingerprint, authentic)`.
+pub fn chatgpt_account_fingerprint(codex_home: &str, device_id: &str) -> (String, bool) {
+    let path = Path::new(codex_home).join("auth.json");
+    if let Ok(bytes) = std::fs::read(&path)
+        && let Ok(Json::Object(root)) = Json::parse(&bytes)
+    {
+        let tokens = root.get("tokens").and_then(Json::as_object);
+        let candidate = tokens
+            .and_then(|t| t.get("account_id").and_then(Json::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| {
+                tokens.and_then(|t| t.get("id_token").and_then(Json::as_str)).and_then(|jwt| {
+                    jwt_claim(jwt, "chatgpt_account_id")
+                        .or_else(|| jwt_claim(jwt, "chatgpt_user_id"))
+                        .or_else(|| jwt_claim(jwt, "sub"))
+                })
+            })
+            .or_else(|| {
+                tokens.and_then(|t| t.get("access_token").and_then(Json::as_str)).and_then(|jwt| {
+                    jwt_claim(jwt, "chatgpt_account_id")
+                        .or_else(|| jwt_claim(jwt, "chatgpt_user_id"))
+                        .or_else(|| jwt_claim(jwt, "sub"))
+                })
+            });
+        if let Some(raw_id) = candidate {
+            return (hash_fingerprint("acct", "chatgpt", &raw_id), true);
+        }
+    }
+    (hash_fingerprint("dev", "chatgpt", &format!("{device_id}\0{codex_home}")), false)
+}
+
+/// Local Claude (`CLAUDE_CONFIG_DIR/.claude.json` or `~/.claude.json`) account fingerprint: `(fingerprint, authentic)`.
+pub fn claude_account_fingerprint(home: &str, config_dir: Option<&str>, device_id: &str) -> (String, bool) {
+    let mut candidates = Vec::new();
+    if let Some(dir) = config_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let base = paths::expand_user(dir);
+        candidates.push(base.join(".claude.json"));
+        candidates.push(base.join("claude.json"));
+    } else {
+        candidates.push(Path::new(home).join(".claude.json"));
+        candidates.push(Path::new(home).join(".claude").join(".claude.json"));
+    }
+    for path in &candidates {
+        let Ok(bytes) = std::fs::read(path) else { continue };
+        let Ok(Json::Object(root)) = Json::parse(&bytes) else { continue };
+        let oauth = root.get("oauthAccount").and_then(Json::as_object);
+        let raw_id = oauth
+            .and_then(|acc| {
+                let org = acc.get("organizationUuid").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty());
+                let user = acc.get("accountUuid").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty());
+                match (org, user) {
+                    (Some(o), Some(u)) => Some(format!("{o}:{u}")),
+                    (Some(o), None) => Some(o.to_string()),
+                    (None, Some(u)) => Some(u.to_string()),
+                    (None, None) => None,
+                }
+            })
+            .or_else(|| {
+                root.get("userID").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+            });
+        if let Some(id) = raw_id {
+            return (hash_fingerprint("acct", "claude-subscription", &id), true);
+        }
+    }
+    let scope_tail = config_dir.unwrap_or("default");
+    (hash_fingerprint("dev", "claude-subscription", &format!("{device_id}\0{scope_tail}")), false)
+}
+
+/// Local Cursor (`state.vscdb` / `~/.config/cursor/auth.json`) account fingerprint without prompting Keychain.
+pub fn cursor_account_fingerprint(
+    home: &str,
+    environment: &HashMap<String, String>,
+    device_id: &str,
+) -> (String, bool) {
+    let app_db = Path::new(&cursor::app_root(home, environment)).join("state.vscdb");
+    if app_db.is_file() {
+        let resolved = paths::resolve(&app_db).unwrap_or(app_db.clone());
+        let resolved_s = resolved.to_string_lossy().into_owned();
+        let read_key = |key: &str| -> Option<String> {
+            let try_open = |immutable: bool| -> Option<Option<Value>> {
+                let uri = crate::database::file_uri(&resolved_s, if immutable { "immutable=1" } else { "mode=ro" });
+                let db = Database::open(Path::new(&uri), 1.0, Mode::ReadOnlyUri).ok()?;
+                let row = db.first(&format!("SELECT value FROM ItemTable WHERE key='{key}' LIMIT 1"), &[]).ok()?;
+                Some(row.and_then(|r| r.into_iter().next()))
+            };
+            let val = match try_open(false) {
+                Some(v) => v,
+                None => {
+                    if ["-wal", "-shm"].iter().any(|s| Path::new(&format!("{resolved_s}{s}")).exists()) {
+                        return None;
+                    }
+                    try_open(true)?
+                }
+            };
+            match val? {
+                Value::Text(t) => Some(t.trim().to_string()).filter(|s| !s.is_empty()),
+                Value::Blob(b) => Some(String::from_utf8_lossy(&b).trim().to_string()).filter(|s| !s.is_empty()),
+                _ => None,
+            }
+        };
+        if let Some(email) = read_key("cursorAuth/cachedEmail") {
+            return (hash_fingerprint("acct", "cursor-subscription", &email), true);
+        }
+        if let Some(token) = read_key("cursorAuth/accessToken")
+            && !token.starts_with("cursor-safe-storage:")
+            && let Some(sub) = jwt_claim(&token, "sub")
+        {
+            return (hash_fingerprint("acct", "cursor-subscription", &sub), true);
+        }
+    }
+    let cli_path = cursor::cli_auth(home, environment);
+    if let Ok(bytes) = std::fs::read(&cli_path)
+        && let Ok(Json::Object(obj)) = Json::parse(&bytes)
+        && let Some(token) = obj.get("accessToken").and_then(Json::as_str)
+        && let Some(sub) = jwt_claim(token, "sub")
+    {
+        return (hash_fingerprint("acct", "cursor-subscription", &sub), true);
+    }
+    (hash_fingerprint("dev", "cursor-subscription", device_id), false)
+}
+
+/// Resolves the anonymized fingerprint for a subscription service on this machine.
+pub fn subscription_fingerprint(runtime: &Runtime, service: &str, dir_override: Option<&str>) -> (String, bool) {
+    let device_id = runtime.device_id();
+    match service {
+        "chatgpt" => {
+            let home = dir_override.map(String::from).unwrap_or_else(|| runtime.codex_home_absolute());
+            chatgpt_account_fingerprint(&home, &device_id)
+        }
+        "claude-subscription" => {
+            let env_dir = runtime.environment.get("CLAUDE_CONFIG_DIR").map(String::as_str);
+            claude_account_fingerprint(&runtime.home, dir_override.or(env_dir), &device_id)
+        }
+        "cursor-subscription" => cursor_account_fingerprint(&runtime.home, &runtime.environment, &device_id),
+        _ => (hash_fingerprint("dev", service, &device_id), false),
+    }
+}
+
+pub fn load(state: &Path) -> Object {
+    let empty = object! {
+        "schema" => 1,
+        "aliases" => Object::new(),
+        "directories" => Object::new(),
+        "snapshots" => Object::new(),
+        "active" => Object::new(),
+    };
+    let Some(raw) = std::fs::read(file_path(state))
+        .ok()
+        .and_then(|bytes| Json::parse(&bytes).ok())
+        .and_then(|v| v.as_object().cloned())
+        .filter(|obj| obj.get("schema") == Some(&Json::Int(1)))
+    else {
+        return empty;
+    };
+    let mut aliases = Object::new();
+    if let Some(map) = raw.get("aliases").and_then(Json::as_object) {
+        for (service, inner) in map.iter() {
+            let Some(inner_map) = inner.as_object() else { continue };
+            let mut clean = Object::new();
+            for (fp, label) in inner_map.iter() {
+                if is_valid_fingerprint(fp)
+                    && let Some(s) = label.as_str().map(str::trim)
+                    && valid_label(s)
+                {
+                    clean.insert(fp.clone(), s);
+                }
+            }
+            if !clean.is_empty() {
+                aliases.insert(service.clone(), Json::Object(clean));
+            }
+        }
+    }
+    let mut directories = Object::new();
+    if let Some(map) = raw.get("directories").and_then(Json::as_object) {
+        for (service, rows) in map.iter() {
+            if !MULTI_DIR_SERVICES.contains(&service.as_str()) {
+                continue;
+            }
+            let kept: Vec<Json> = rows
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Json::as_object)
+                .filter_map(|row| {
+                    let id = row.get("id")?.as_str()?;
+                    let label = row.get("label")?.as_str()?.trim();
+                    let path = row.get("path")?.as_str()?.trim();
+                    if !is_valid_id(id) || !valid_label(label) || path.is_empty() {
+                        return None;
+                    }
+                    Some(object! { "id" => id, "label" => label, "path" => path }.into())
+                })
+                .collect();
+            if !kept.is_empty() {
+                directories.insert(service.clone(), Json::Array(kept));
+            }
+        }
+    }
+    let mut snapshots = Object::new();
+    if let Some(map) = raw.get("snapshots").and_then(Json::as_object) {
+        for (service, inner) in map.iter() {
+            let Some(inner_map) = inner.as_object() else { continue };
+            let mut clean = Object::new();
+            for (fp, snap) in inner_map.iter() {
+                if is_valid_fingerprint(fp) && snap.as_object().is_some() {
+                    clean.insert(fp.clone(), snap.clone());
+                }
+            }
+            if !clean.is_empty() {
+                snapshots.insert(service.clone(), Json::Object(clean));
+            }
+        }
+    }
+    let mut active = Object::new();
+    if let Some(map) = raw.get("active").and_then(Json::as_object) {
+        for (service, row) in map.iter() {
+            let Some(obj) = row.as_object() else { continue };
+            let Some(fp) = obj.get("fingerprint").and_then(Json::as_str).filter(|s| is_valid_fingerprint(s)) else {
+                continue;
+            };
+            let sample_at = obj.get("sampleAt").and_then(Json::number).filter(|v| v.is_finite()).unwrap_or(0.0);
+            active.insert(service.clone(), Json::Object(object! { "fingerprint" => fp, "sampleAt" => sample_at }));
+        }
+    }
+    object! {
+        "schema" => 1,
+        "aliases" => aliases,
+        "directories" => directories,
+        "snapshots" => snapshots,
+        "active" => active,
+    }
+}
+
+/// Last authentic active account observed for `service` and the sample timestamp it owned (`R14-03`).
+/// Falls back to the newest recorded snapshot if `active` was not yet populated.
+pub fn active_record(state: &Path, service: &str) -> Option<(String, f64)> {
+    let data = load(state);
+    if let Some(obj) =
+        data.get("active").and_then(Json::as_object).and_then(|m| m.get(service)).and_then(Json::as_object)
+        && let Some(fp) = obj.get("fingerprint").and_then(Json::as_str)
+    {
+        let at = obj.get("sampleAt").and_then(Json::number).unwrap_or(0.0);
+        return Some((fp.to_string(), at));
+    }
+    let per_service =
+        data.get("snapshots").and_then(Json::as_object).and_then(|m| m.get(service)).and_then(Json::as_object)?;
+    per_service
+        .iter()
+        .filter_map(|(fp, v)| {
+            let at = v.as_object()?.get("capturedAt").and_then(Json::number).unwrap_or(0.0);
+            Some((fp.clone(), at))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+fn locked<T>(state: &Path, body: impl FnOnce() -> T) -> T {
+    static IN_PROCESS: Mutex<()> = Mutex::new(());
+    let _mem = IN_PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = files::make_directory(state, 0o700);
+    platform::set_mode(state, 0o700);
+    let _file_lock = platform::lock(&state.join("accounts.lock"), true);
+    body()
+}
+
+fn save(state: &Path, data: Object) -> Result<(), String> {
+    files::make_directory(state, 0o700).map_err(|e| e.to_string())?;
+    platform::set_mode(state, 0o700);
+    let path = file_path(state);
+    files::keep_unreadable(&path, files::schema_one).map_err(|e| e.to_string())?;
+    files::replace_atomically(&path, Json::Object(data).serialized().as_bytes(), ".accounts-", || Ok(()))
+        .map_err(|e| e.to_string())
+}
+
+pub fn alias(state: &Path, service: &str, fingerprint: &str) -> Option<String> {
+    load(state)
+        .get("aliases")
+        .and_then(Json::as_object)
+        .and_then(|m| m.get(service))
+        .and_then(Json::as_object)
+        .and_then(|m| m.get(fingerprint))
+        .and_then(Json::as_str)
+        .map(String::from)
+}
+
+pub fn set_alias(state: &Path, service: &str, fingerprint: &str, label: Option<&str>) -> Result<(), String> {
+    if !is_valid_fingerprint(fingerprint) {
+        return Err("无效的账号标识".into());
+    }
+    let cleaned = match label.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(text) => {
+            if !valid_label(text) {
+                return Err("别名长度需为 1 到 24 个字符，不能包含控制字符或 |".into());
+            }
+            Some(text.to_string())
+        }
+        None => None,
+    };
+    locked(state, || {
+        let mut data = load(state);
+        let mut aliases = data.get("aliases").and_then(Json::as_object).cloned().unwrap_or_default();
+        let mut inner = aliases.get(service).and_then(Json::as_object).cloned().unwrap_or_default();
+        match cleaned {
+            Some(text) => {
+                inner.insert(fingerprint.to_string(), text);
+            }
+            None => {
+                inner.remove(fingerprint);
+            }
+        }
+        if inner.is_empty() {
+            aliases.remove(service);
+        } else {
+            aliases.insert(service.to_string(), Json::Object(inner));
+        }
+        data.insert("aliases", Json::Object(aliases));
+        save(state, data)
+    })
+}
+
+pub fn directories(state: &Path, service: &str) -> Vec<DirectoryEntry> {
+    load(state)
+        .get("directories")
+        .and_then(Json::as_object)
+        .and_then(|m| m.get(service))
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_object)
+        .filter_map(|row| {
+            Some(DirectoryEntry {
+                id: row.get("id")?.as_str()?.to_string(),
+                label: row.get("label")?.as_str()?.to_string(),
+                path: row.get("path")?.as_str()?.to_string(),
+            })
+        })
+        .collect()
+}
+
+pub fn add_directory(state: &Path, service: &str, label: &str, raw_path: &str) -> Result<DirectoryEntry, String> {
+    if !MULTI_DIR_SERVICES.contains(&service) {
+        return Err("该订阅暂不支持添加额外配置目录".into());
+    }
+    let trimmed_label = label.trim();
+    if !valid_label(trimmed_label) {
+        return Err("账号名称需为 1 到 24 个字符，不能包含控制字符或 |".into());
+    }
+    let expanded = paths::expand_user(raw_path.trim());
+    if !expanded.is_dir() {
+        return Err("所选路径不是有效目录".into());
+    }
+    let canonical = paths::resolve(&expanded).unwrap_or(expanded).to_string_lossy().into_owned();
+    locked(state, || {
+        let mut data = load(state);
+        let mut dirs = data.get("directories").and_then(Json::as_object).cloned().unwrap_or_default();
+        let mut rows = dirs.get(service).and_then(Json::as_array).cloned().unwrap_or_default();
+        for existing in rows.iter().filter_map(Json::as_object) {
+            if existing.get("path").and_then(Json::as_str) == Some(canonical.as_str()) {
+                return Err("这个账号目录已经添加过".into());
+            }
+        }
+        let id = crate::runtime::random_hex(8);
+        let entry = DirectoryEntry { id: id.clone(), label: trimmed_label.to_string(), path: canonical.clone() };
+        rows.push(object! { "id" => id, "label" => trimmed_label, "path" => canonical }.into());
+        dirs.insert(service.to_string(), Json::Array(rows));
+        data.insert("directories", Json::Object(dirs));
+        save(state, data)?;
+        Ok(entry)
+    })
+}
+
+pub fn rename_directory(state: &Path, service: &str, id: &str, label: &str) -> Result<(), String> {
+    let trimmed = label.trim();
+    if !valid_label(trimmed) {
+        return Err("账号名称需为 1 到 24 个字符，不能包含控制字符或 |".into());
+    }
+    locked(state, || {
+        let mut data = load(state);
+        let mut dirs = data.get("directories").and_then(Json::as_object).cloned().unwrap_or_default();
+        let mut rows = dirs.get(service).and_then(Json::as_array).cloned().unwrap_or_default();
+        let mut found = false;
+        for row in &mut rows {
+            if let Some(obj) = row.as_object_mut()
+                && obj.get("id").and_then(Json::as_str) == Some(id)
+            {
+                obj.insert("label", trimmed);
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err("未找到该账号目录".into());
+        }
+        dirs.insert(service.to_string(), Json::Array(rows));
+        data.insert("directories", Json::Object(dirs));
+        save(state, data)
+    })
+}
+
+pub fn remove_directory(state: &Path, service: &str, id: &str) -> Result<(), String> {
+    locked(state, || {
+        let mut data = load(state);
+        let mut dirs = data.get("directories").and_then(Json::as_object).cloned().unwrap_or_default();
+        let rows: Vec<Json> = dirs
+            .get(service)
+            .and_then(Json::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| row.as_object().and_then(|o| o.get("id")).and_then(Json::as_str) != Some(id))
+            .collect();
+        if rows.is_empty() {
+            dirs.remove(service);
+        } else {
+            dirs.insert(service.to_string(), Json::Array(rows));
+        }
+        data.insert("directories", Json::Object(dirs));
+        save(state, data)
+    })
+}
+
+/// Records an authentic active account's redacted summary so switching accounts in a single-login client preserves
+/// the previous account's latest known reading as a timestamped snapshot instead of silently discarding it.
+pub fn record_snapshot(state: &Path, service: &str, snap: &AccountSnapshot) {
+    if !snap.fingerprint.starts_with("acct:") || snap.value.trim().is_empty() {
+        return;
+    }
+    locked(state, || {
+        let mut data = load(state);
+        let mut all = data.get("snapshots").and_then(Json::as_object).cloned().unwrap_or_default();
+        let mut per_service = all.get(service).and_then(Json::as_object).cloned().unwrap_or_default();
+        if let Some(prev) = per_service.get(&snap.fingerprint).and_then(Json::as_object) {
+            let prev_at = prev.get("capturedAt").and_then(Json::number).unwrap_or(0.0);
+            let same_val = prev.get("value").and_then(Json::as_str) == Some(snap.value.as_str());
+            let same_active = data
+                .get("active")
+                .and_then(Json::as_object)
+                .and_then(|m| m.get(service))
+                .and_then(Json::as_object)
+                .and_then(|o| o.get("fingerprint"))
+                .and_then(Json::as_str)
+                == Some(snap.fingerprint.as_str());
+            if same_val && same_active && (snap.captured_at - prev_at).abs() < SNAPSHOT_THROTTLE_SECS {
+                return;
+            }
+        }
+        let mut obj = object! {
+            "fingerprint" => snap.fingerprint.as_str(),
+            "label" => snap.label.as_str(),
+            "capturedAt" => snap.captured_at,
+            "value" => snap.value.as_str(),
+            "level" => snap.level.as_str(),
+        };
+        if let Some(pct) = snap.percent {
+            obj.insert("percent", pct);
+        }
+        if let Some(sl) = snap.share_level.as_deref() {
+            obj.insert("shareLevel", sl);
+        }
+        if let Some(d) = snap.detail.as_deref() {
+            obj.insert("detail", d);
+        }
+        if !snap.gauges.is_empty() {
+            obj.insert("gauges", Json::Array(snap.gauges.clone()));
+        }
+        if !snap.details.is_empty() {
+            obj.insert("details", Json::Array(snap.details.clone()));
+        }
+        per_service.insert(snap.fingerprint.clone(), Json::Object(obj));
+
+        // Bound stored snapshots per service (keep newest N).
+        if per_service.len() > MAX_SNAPSHOTS_PER_SERVICE {
+            let mut by_age: Vec<(String, f64)> = per_service
+                .iter()
+                .map(|(k, v)| {
+                    (k.clone(), v.as_object().and_then(|o| o.get("capturedAt")).and_then(Json::number).unwrap_or(0.0))
+                })
+                .collect();
+            by_age.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for (old_k, _) in by_age.into_iter().skip(MAX_SNAPSHOTS_PER_SERVICE) {
+                per_service.remove(&old_k);
+            }
+        }
+        all.insert(service.to_string(), Json::Object(per_service));
+        data.insert("snapshots", Json::Object(all));
+        let mut active = data.get("active").and_then(Json::as_object).cloned().unwrap_or_default();
+        active.insert(
+            service.to_string(),
+            Json::Object(object! { "fingerprint" => snap.fingerprint.as_str(), "sampleAt" => snap.captured_at }),
+        );
+        data.insert("active", Json::Object(active));
+        let _ = save(state, data);
+    });
+}
+
+/// Returns non-active, non-expired historical account snapshots for `service` (empty when only 1 account has been seen).
+pub fn other_snapshots(
+    state: &Path,
+    service: &str,
+    active_fingerprints: &HashSet<String>,
+    moment: f64,
+) -> Vec<AccountSnapshot> {
+    let data = load(state);
+    let aliases = data.get("aliases").and_then(Json::as_object).and_then(|m| m.get(service)).and_then(Json::as_object);
+    let Some(per_service) =
+        data.get("snapshots").and_then(Json::as_object).and_then(|m| m.get(service)).and_then(Json::as_object)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (fp, raw) in per_service.iter() {
+        if active_fingerprints.contains(fp) {
+            continue;
+        }
+        let Some(obj) = raw.as_object() else { continue };
+        let captured_at = obj.get("capturedAt").and_then(Json::number).unwrap_or(0.0);
+        if captured_at <= 0.0 || moment - captured_at > SNAPSHOT_TTL_SECS {
+            continue;
+        }
+        let label = aliases
+            .and_then(|m| m.get(fp))
+            .and_then(Json::as_str)
+            .or_else(|| obj.get("label").and_then(Json::as_str).filter(|s| !s.is_empty()))
+            .unwrap_or("历史账号")
+            .to_string();
+        out.push(AccountSnapshot {
+            fingerprint: fp.clone(),
+            label,
+            captured_at,
+            value: obj.get("value").and_then(Json::as_str).unwrap_or("").to_string(),
+            percent: obj.get("percent").and_then(Json::number),
+            level: obj.get("level").and_then(Json::as_str).unwrap_or("normal").to_string(),
+            share_level: obj.get("shareLevel").and_then(Json::as_str).map(String::from),
+            detail: obj.get("detail").and_then(Json::as_str).map(String::from),
+            gauges: obj.get("gauges").and_then(Json::as_array).cloned().unwrap_or_default(),
+            details: obj.get("details").and_then(Json::as_array).cloned().unwrap_or_default(),
+        });
+    }
+    out.sort_by(|a, b| b.captured_at.total_cmp(&a.captured_at));
+    out
+}
+
+pub fn remove_snapshot(state: &Path, service: &str, fingerprint: &str) -> Result<(), String> {
+    let mut data = load(state);
+    let mut all = data.get("snapshots").and_then(Json::as_object).cloned().unwrap_or_default();
+    if let Some(mut per) = all.get(service).and_then(Json::as_object).cloned() {
+        per.remove(fingerprint);
+        if per.is_empty() {
+            all.remove(service);
+        } else {
+            all.insert(service.to_string(), Json::Object(per));
+        }
+        data.insert("snapshots", Json::Object(all));
+        save(state, data)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("starmeter-multi-acct-{tag}-{}", crate::runtime::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn api_key_fingerprint_uses_team_or_org_when_present() {
+        let a = api_key_fingerprint("grok", "xai-key-1", Some(("team", "team-42"))).unwrap();
+        let b = api_key_fingerprint("grok", "xai-key-2", Some(("team", "TEAM-42"))).unwrap();
+        assert_eq!(a, b);
+        assert!(a.starts_with("team:"));
+        assert!(!a.contains("team-42"));
+
+        let k1 = api_key_fingerprint("deepseek", "sk-secret-1", None).unwrap();
+        let k2 = api_key_fingerprint("deepseek", "sk-secret-2", None).unwrap();
+        assert_ne!(k1, k2);
+        assert!(k1.starts_with("key:"));
+        assert!(!k1.contains("sk-secret"));
+    }
+
+    #[test]
+    fn alias_directory_and_snapshot_round_trip() {
+        let state = temp_dir("roundtrip");
+        let work_dir = temp_dir("codex-work");
+
+        // Alias CRUD
+        set_alias(&state, "claude-subscription", "acct:112233445566", Some("公司")).unwrap();
+        assert_eq!(alias(&state, "claude-subscription", "acct:112233445566").as_deref(), Some("公司"));
+        set_alias(&state, "claude-subscription", "acct:112233445566", Some("")).unwrap();
+        assert_eq!(alias(&state, "claude-subscription", "acct:112233445566"), None);
+
+        // Extra directory CRUD + duplicate rejection
+        let added = add_directory(&state, "chatgpt", "工作号", work_dir.to_str().unwrap()).unwrap();
+        assert_eq!(directories(&state, "chatgpt").len(), 1);
+        assert!(add_directory(&state, "chatgpt", "重复", work_dir.to_str().unwrap()).is_err());
+        rename_directory(&state, "chatgpt", &added.id, "公司号").unwrap();
+        assert_eq!(directories(&state, "chatgpt")[0].label, "公司号");
+        remove_directory(&state, "chatgpt", &added.id).unwrap();
+        assert!(directories(&state, "chatgpt").is_empty());
+
+        // Switched-account snapshots
+        let now = 1_796_570_000.0;
+        record_snapshot(
+            &state,
+            "claude-subscription",
+            &AccountSnapshot {
+                fingerprint: "acct:aaaaaaaaaaaa".into(),
+                label: "个人".into(),
+                captured_at: now - 300.0,
+                value: "本周已用 64%".into(),
+                percent: Some(64.0),
+                level: "normal".into(),
+                share_level: None,
+                detail: None,
+                gauges: vec![],
+                details: vec![],
+            },
+        );
+        let active_same: HashSet<String> = ["acct:aaaaaaaaaaaa".into()].into_iter().collect();
+        assert!(other_snapshots(&state, "claude-subscription", &active_same, now).is_empty());
+
+        let active_switched: HashSet<String> = ["acct:bbbbbbbbbbbb".into()].into_iter().collect();
+        let kept = other_snapshots(&state, "claude-subscription", &active_switched, now);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].label, "个人");
+        assert_eq!(kept[0].value, "本周已用 64%");
+
+        remove_snapshot(&state, "claude-subscription", "acct:aaaaaaaaaaaa").unwrap();
+        assert!(other_snapshots(&state, "claude-subscription", &active_switched, now).is_empty());
+
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    #[test]
+    fn chatgpt_and_claude_fingerprints_extract_and_hash_account_ids() {
+        let dir = temp_dir("ids");
+        std::fs::write(dir.join("auth.json"), r#"{"tokens":{"account_id":"org_secret_99"}}"#).unwrap();
+        let (fp1, auth1) = chatgpt_account_fingerprint(dir.to_str().unwrap(), "dev1");
+        let (fp2, auth2) = chatgpt_account_fingerprint(dir.to_str().unwrap(), "dev2");
+        assert!(auth1 && auth2);
+        assert_eq!(fp1, fp2);
+        assert!(fp1.starts_with("acct:"));
+        assert!(!fp1.contains("org_secret_99"));
+
+        std::fs::write(
+            dir.join(".claude.json"),
+            r#"{"oauthAccount":{"organizationUuid":"org-uuid-1","accountUuid":"usr-uuid-2","emailAddress":"alice@example.com"}}"#,
+        )
+        .unwrap();
+        let (cfp1, cauth1) = claude_account_fingerprint(dir.to_str().unwrap(), None, "dev1");
+        let (cfp2, cauth2) = claude_account_fingerprint(dir.to_str().unwrap(), Some(dir.to_str().unwrap()), "dev2");
+        assert!(cauth1 && cauth2);
+        assert_eq!(cfp1, cfp2);
+        assert!(cfp1.starts_with("acct:"));
+        assert!(!cfp1.contains("alice"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn api_key_fingerprint_is_case_sensitive_while_team_org_deduplicate() {
+        let a = api_key_fingerprint("deepseek", "Example-Aa", None).unwrap();
+        let b = api_key_fingerprint("deepseek", "Example-aA", None).unwrap();
+        assert_ne!(a, b, "R14-12: keys differing only in case must stay distinct");
+        assert_eq!(a, api_key_fingerprint("deepseek", "Example-Aa", None).unwrap());
+        let t1 = api_key_fingerprint("grok", "key-1", Some(("team", "Team-Alpha"))).unwrap();
+        let t2 = api_key_fingerprint("grok", "key-2", Some(("team", "team-alpha"))).unwrap();
+        assert_eq!(t1, t2);
+        let o1 = api_key_fingerprint("qoder-api", "key-1", Some(("org", "Org-99"))).unwrap();
+        let o2 = api_key_fingerprint("qoder-api", "key-2", Some(("org", "org-99"))).unwrap();
+        assert_eq!(o1, o2);
+    }
+
+    #[test]
+    fn concurrent_alias_and_snapshot_writes_never_drop_updates() {
+        let state = temp_dir("concurrent");
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let s = state.clone();
+                std::thread::spawn(move || {
+                    let fp = format!("acct:{i:012x}");
+                    set_alias(&s, "claude-subscription", &fp, Some(&format!("账号{i}"))).unwrap();
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        for i in 0..16 {
+            let fp = format!("acct:{i:012x}");
+            assert_eq!(alias(&state, "claude-subscription", &fp).as_deref(), Some(format!("账号{i}").as_str()));
+        }
+        let _ = std::fs::remove_dir_all(&state);
+    }
+}

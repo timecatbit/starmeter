@@ -3599,6 +3599,10 @@ def client_connection_entry(key):
         {'label':'修改管理地址…','action':['set-proxy-address'],'children':[]},
         {'label':'选择管理令牌文件…','action':['choose-admin-token'],'children':[]}])
     children.append({'label':'恢复自动读取','action':['reset-client-connection',key],'children':[]})
+    if not proxy:
+        children.append({'label':'账号别名…','symbol':'tag','action':['set-account-alias','chatgpt'],'children':[]})
+        if chatgpt_source() != 'proxy':
+            children.append({'label':'添加账号目录…','symbol':'plus','action':['add-account-dir','chatgpt'],'children':[]})
     if os.path.isdir(root):children.append({'label':'在资源管理器中打开' if DESKTOP is not None else '在 Finder 中打开','symbol':'folder','action':['reveal-client-home',key],'children':[]})
     return {'label':'OpenCodex' if proxy else 'ChatGPT 订阅','value':'已配置' if configured else '未配置','symbol':'network' if proxy else 'person.crop.circle','children':children}
 
@@ -3663,7 +3667,9 @@ def module_connections(data=None):
                 children.append({'label':'打开 Claude','symbol':'macwindow','action':['open-claude'],'children':[]})
     for service in catalog.SERVICES:
         if service.key=='chatgpt':row=client_connection_entry('chatgpt')
-        elif service.key=='cursor-subscription':row=dict(cursor_connection_entry(True),label=service.label)
+        elif service.key=='cursor-subscription':
+            base=cursor_connection_entry(True)
+            row=dict(base,label=service.label,children=list(base['children'])+[{'label':'账号别名…','symbol':'tag','action':['set-account-alias','cursor-subscription'],'children':[]}])
         else:row=service_connection_entry(service.key,data)
         connections[service.key]=row
     connections['opencodex']=client_connection_entry('opencodex')
@@ -3720,6 +3726,8 @@ def service_connection_entry(key,data=None):
             location_entry('本机快照',[os.path.join(STATE_DIR,claude_local.SNAPSHOT)]) if claude_local.enabled(STATE_DIR) else location_entry('App 快照文件',[os.path.join(source_path('claude'),'plan-usage-history.json')]),
             *([{'label':'清除在线查询授权','action':['set-claude-live','false'],'children':[]}] if view_settings()['claudeLiveUsage'] else []),
             {'label':'选择 Claude 数据目录…','action':['choose-source','claude'],'children':[]},
+            {'label':'账号别名…','symbol':'tag','action':['set-account-alias','claude-subscription'],'children':[]},
+            {'label':'添加账号目录…','symbol':'plus','action':['add-account-dir','claude-subscription'],'children':[]},
             {'label':'打开 Claude','action':['open-claude'],'children':[]},
             {'label':'打开订阅用量','href':service.url,'children':[]}]}
     if key in catalog.MANUAL_SUBSCRIPTIONS:
@@ -3731,11 +3739,13 @@ def service_connection_entry(key,data=None):
         children=[location_entry('密钥文件',[os.path.abspath(os.path.expanduser(os.environ['MINIMAX_API_KEY_FILE']))])] if configured and os.environ.get('MINIMAX_API_KEY_FILE') else []
         if not configured and key in catalog.SETUP_NOTES:children.append({'label':catalog.SETUP_NOTES[key],'children':[]})
         children.append({'label':'选择密钥文件…','action':['configure-connection',key],'children':[]})
+        children.append({'label':'添加 Key…','symbol':'plus','action':['add-api-key','minimax'],'children':[]})
         if configured:children.append({'label':'清除连接设置…','action':['clear-connection',key],'children':[]})
         children.append({'label':'打开用量与账单','symbol':'arrow.up.right','href':service.url,'children':[]})
     elif key=='gemini-subscription':
         # Asked of Antigravity's app on this computer, nothing to set up: where it comes from and when it updates.
-        children=[{'label':'来源 · Antigravity 本机额度','children':[]},{'label':'Antigravity 开着时每分钟更新；关着时保留最近一次读到的额度','children':[]}]
+        children=[{'label':'来源 · Antigravity 本机额度','children':[]},{'label':'Antigravity 开着时每分钟更新；关着时保留最近一次读到的额度','children':[]},
+                  {'label':'账号别名…','symbol':'tag','action':['set-account-alias','gemini-subscription'],'children':[]}]
         app=antigravity_app()
         if app:children.append({'label':'打开 Antigravity','symbol':'macwindow','href':'file://'+urllib.parse.quote(app),'children':[]})
         children.append({'label':'打开订阅管理','symbol':'arrow.up.right','href':service.url,'children':[]})
@@ -3744,7 +3754,8 @@ def service_connection_entry(key,data=None):
         roots=[str(root) for root in qoder.log_roots(HOME)];found=[root for root in roots if os.path.isdir(root)]
         children=[{'label':'来源 · Qoder 桌面 App 的本机日志','children':[]},
                   {'label':'在 Qoder 窗口右下角打开 Credits 用量后更新','children':[]},
-                  location_entry('日志目录',found or roots[:1])]
+                  location_entry('日志目录',found or roots[:1]),
+                  {'label':'账号别名…','symbol':'tag','action':['set-account-alias','qoder-subscription'],'children':[]}]
         app=update_app_path('qoder')
         if app:children.append({'label':'打开 Qoder','symbol':'macwindow','href':'file://'+urllib.parse.quote(app),'children':[]})
         children.append({'label':'打开订阅用量','symbol':'arrow.up.right','href':service.url,'children':[]})
@@ -3980,8 +3991,6 @@ def module_options(data=None):
                                         'detail':'API 等值估算按这个汇率换成人民币；订阅月费与 API 实际花费仍是美元','action':['set-cny-rate'],'children':[]}]})
     general=[{'label':'菜单栏显示','symbol':'menubar.rectangle','value':MENU_BAR_LABELS[settings['menuBar']],
                            'children':[{'label':label,'checked':settings['menuBar']==key,'radio':True,'action':['set-menu-bar',key],'children':[]} for key,label in MENU_BAR_LABELS.items()]},
-                          {'label':'钉住时刷新','symbol':'pin','value':'每 %d 秒'%settings['pinInterval'],
-                           'children':[{'label':'每 %d 秒'%s,'checked':settings['pinInterval']==s,'radio':True,'action':['set-pin-interval',str(s)],'children':[]} for s in preferences.PIN_INTERVALS]},
                           {'label':'模块与配置','section':True,'children':[]},
                           {'label':'自动检测','symbol':'sparkle.magnifyingglass','children':detection_help_entries()},
                           home_order_row(settings),
@@ -4789,7 +4798,7 @@ def panel_snapshot(data,dashboard=None,options=None):
             return [dict(entry,children=without_new_bridge(entry.get('children',[]))) for entry in entries
                     if entry.get('action')!=['set-claude-local','true']]
         options=without_new_bridge(options if options is not None else module_options(data))
-    return {"schema":1,"project":{"name":PRODUCT,"url":REPOSITORY},"dashboard":dashboard,"menuBarText":menu_bar_value(data),"pinInterval":view_settings()["pinInterval"],
+    return {"schema":1,"project":{"name":PRODUCT,"url":REPOSITORY},"dashboard":dashboard,"menuBarText":menu_bar_value(data),"pinInterval":2,
             "entries":resource_panel_entries(data),"rangeOptions":range_options(dashboard['rangeKey']),
             "moduleOptions":options if options is not None else module_options(data),
             "appearance":view_settings()['appearance'],"theme":view_settings()['theme'],"preferences":presentation_settings(),

@@ -907,6 +907,79 @@ impl Runtime {
         if requested > handled { requested } else { 0.0 }
     }
 
+    /// Isolated loader for an extra configured Claude directory (`R14-02`): never falls back to the primary desktop
+    /// App snapshot or shared statusLine snapshot, and keeps OAuth auth/backoff state isolated per directory.
+    pub fn claude_extra_dir_load(&self, dir_id: &str, dir_path: &str) -> Loaded {
+        let settings = self.settings();
+        let cache_key = format!("claude_subscription@dir-{dir_id}");
+        if settings.get("claudeOAuthUsage").is_some_and(Json::is_truthy) {
+            let isolated_state = format!("{}/claude-dirs/{dir_id}", self.cache_dir);
+            let mut env = self.environment.clone();
+            env.insert("CLAUDE_CONFIG_DIR".into(), dir_path.to_string());
+            let requested = self
+                .read_cache("resource-checks")
+                .get("claude-subscription")
+                .and_then(Json::python_float)
+                .unwrap_or(0.0);
+            let retry_req =
+                self.read_cache("claude-retry").get("requestedAt").and_then(Json::python_float).unwrap_or(0.0);
+            let prev_handled = self
+                .read_cache(&cache_key)
+                .get("payload")
+                .and_then(|payload| payload.get("handledRetryAt"))
+                .and_then(Json::python_float)
+                .unwrap_or(0.0);
+            let retry = if retry_req > prev_handled { retry_req } else { 0.0 };
+            let (mut payload, error) = oauth_fetch(&isolated_state, true, retry != 0.0, requested.max(retry), &env);
+            let handled = if retry != 0.0 {
+                Json::Double(retry)
+            } else if prev_handled > 0.0 {
+                Json::Double(prev_handled)
+            } else {
+                Json::Int(0)
+            };
+            if handled.is_truthy() {
+                payload.insert("handledRetryAt", handled);
+            }
+            if let Some(error) = error {
+                payload.insert("fetchError", error);
+            }
+            return (Some(payload), None);
+        }
+        // Default local mode: only accept snapshots explicitly scoped inside this extra directory.
+        let moment = now();
+        let mut candidates: Vec<Object> = Vec::new();
+        let mut dir_app = desktop(dir_path, moment);
+        if dir_app.get("windows").is_some_and(Json::is_truthy) {
+            dir_app.insert("source", "dir-app-snapshot");
+            let stale = claude_usage_stale(&dir_app);
+            dir_app.insert("stale", stale);
+            candidates.push(dir_app);
+        }
+        if let Some(local) = local_snapshot(dir_path, moment)
+            && local.get("windows").is_some_and(Json::is_truthy)
+        {
+            candidates.push(local);
+        }
+        let best = candidates.into_iter().max_by(|a, b| {
+            let ta = a.get("updatedAt").and_then(Json::python_float).unwrap_or(0.0);
+            let tb = b.get("updatedAt").and_then(Json::python_float).unwrap_or(0.0);
+            ta.total_cmp(&tb)
+        });
+        match best {
+            Some(payload) => (Some(payload), None),
+            None => (
+                Some(object! {
+                    "source" => "claude-dir",
+                    "windows" => Json::Array(vec![]),
+                    "state" => "待同步",
+                    "stale" => true,
+                }),
+                None,
+            ),
+        }
+    }
+
     pub fn claude_subscription_load(&self) -> Loaded {
         let settings = self.settings();
         // Code OAuth is independent of browser cookies and does not invoke a model.

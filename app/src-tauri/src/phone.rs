@@ -2239,7 +2239,7 @@ fn live_from(data: &Data, history: bool) -> Value {
         Data::Engine(engine) => engine.live(),
         Data::SwiftBar(files) => {
             let snapshot = files.snapshot_readonly();
-            let interval = snapshot.get("pinInterval").and_then(Value::as_u64).unwrap_or(2).clamp(1, 5);
+            let interval: u64 = 2;
             files.request_live_if_stale(interval as f64);
             let sessions = sessions_of(&snapshot);
             let (turns, pending) =
@@ -2257,7 +2257,7 @@ fn live_from(data: &Data, history: bool) -> Value {
             let mut fixtures = fixtures.lock().expect("the fixtures");
             let _ = fixtures.act(&["refresh-live".to_string()]);
             let snapshot = fixtures.snapshot();
-            let interval = snapshot.get("pinInterval").and_then(Value::as_u64).unwrap_or(2).clamp(1, 5);
+            let interval: u64 = 2;
             json!({
                 "at": starmeter_core::runtime::now(),
                 "interval": interval,

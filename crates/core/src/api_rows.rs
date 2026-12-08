@@ -507,9 +507,112 @@ impl Runtime {
         ]
     }
 
+    /// All configured MiniMax subscription keys: the classic connection first (when configured), then panel-added keys.
+    pub fn minimax_keys(&self) -> Vec<Object> {
+        self.api_keys("minimax")
+    }
+
+    /// Structured Hub account entry for one MiniMax subscription key.
+    pub fn minimax_account_hub_object(
+        &self,
+        fp: &str,
+        label: &str,
+        cache: &str,
+        data: &Object,
+        moment: f64,
+    ) -> Option<Object> {
+        let payload = object(data, cache);
+        let error = failure(data, cache);
+        let failed = refresh_failed(error.as_deref());
+        let windows: Vec<Object> = payload
+            .get("windows")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Json::as_object)
+            .filter(|window| crate::rows::known_share(window))
+            .filter(|window| {
+                !window.get("resetsAt").is_some_and(Json::is_truthy)
+                    || window.get("resetsAt").and_then(Json::number).unwrap_or(0.0) > moment
+            })
+            .cloned()
+            .collect();
+        let most = windows
+            .iter()
+            .map(|window| 100.0 - py::num(window.get("remaining")))
+            .fold(None, |best: Option<f64>, used| {
+                Some(best.map_or(used, |best| if used > best { used } else { best }))
+            });
+        let badge = match most {
+            Some(m) => with_failure(&used_text(m), true, failed),
+            None if payload.get("windows").is_some_and(Json::is_truthy) => "待刷新".into(),
+            None => py::str(Some(&payload.get("state").cloned().unwrap_or_else(|| Json::from("待同步")))),
+        };
+        let level = if windows.is_empty() {
+            "normal".to_string()
+        } else {
+            usage_level(most, failed).as_str().unwrap_or("normal").to_string()
+        };
+        let fetched = payload
+            .get("updatedAt")
+            .or_else(|| payload.get("_fetchedAt"))
+            .and_then(Json::number)
+            .filter(|v| v.is_finite() && *v > 0.0);
+        let mut gauges = Vec::new();
+        let mut details = Vec::new();
+        for (idx, window) in windows.iter().enumerate() {
+            let wname = py::str(window.get("name"));
+            let used = (100.0 - py::num(window.get("remaining"))).clamp(0.0, 100.0);
+            let wlevel = usage_level(Some(used), failed).as_str().unwrap_or("normal").to_string();
+            if idx < 2 {
+                gauges.push(
+                    object! { "label" => wname.as_str(), "used" => used, "level" => wlevel.as_str(), "place" => idx as i64 }
+                        .into(),
+                );
+            }
+            let detail = self.window_detail(
+                used,
+                window.get("resetsAt").and_then(Json::number),
+                minimax_span(window),
+                fetched,
+                failed,
+            );
+            let mut drow = object! { "label" => wname, "value" => used_text(used), "usageLevel" => wlevel };
+            if let Some(d) = detail.as_str().filter(|s| !s.is_empty()) {
+                drow.insert("detail", d);
+            }
+            details.push(Json::Object(drow));
+        }
+        let mut out = object! {
+            "fingerprint" => fp,
+            "label" => label,
+            "value" => badge,
+            "level" => level,
+            "stale" => failed,
+        };
+        if let Some(at) = fetched {
+            out.insert("asOf", at);
+        }
+        if let Some(m) = most {
+            out.insert("percent", m.clamp(0.0, 100.0));
+        }
+        if !gauges.is_empty() {
+            out.insert("gauges", Json::Array(gauges));
+        }
+        if !details.is_empty() {
+            out.insert("details", Json::Array(details));
+        }
+        Some(out)
+    }
+
     /// MiniMax plan quota: the share already used per window, like every other subscription.
+    /// Supports both the classic single key and multiple panel-added named keys.
     pub fn provider_account_lines(&self, key: &str, data: &Object) -> Vec<String> {
         let service = catalog::by_key(key).expect("service");
+        let named = if key == "minimax" { self.named_keys("minimax") } else { Vec::new() };
+        if key == "minimax" && !named.is_empty() {
+            return self.minimax_multi_account_lines(service, data);
+        }
         let payload = object(data, key);
         let error = failure(data, key);
         let failed = refresh_failed(error.as_deref());
@@ -567,6 +670,124 @@ impl Runtime {
         } else {
             item("选择密钥文件…", 1, self.act("configure-connection", &[key]))
         });
+        rows.push(item("打开用量与账单", 1, object! { "href" => service.url, "sfimage" => "arrow.up.right" }));
+        rows
+    }
+
+    fn minimax_multi_account_lines(&self, service: &catalog::Service, data: &Object) -> Vec<String> {
+        struct MiniMaxSummary {
+            label: String,
+            most: Option<f64>,
+            failed: bool,
+            windows: Vec<Object>,
+            payload: Object,
+            error: Option<String>,
+        }
+        let keys = self.minimax_keys();
+        let moment = now();
+        let mut summaries: Vec<MiniMaxSummary> = Vec::new();
+        for entry in &keys {
+            let cache = py::str(entry.get("cache"));
+            let label = py::str(entry.get("label"));
+            let payload = object(data, &cache);
+            let error = failure(data, &cache);
+            let failed = refresh_failed(error.as_deref());
+            let windows: Vec<Object> = payload
+                .get("windows")
+                .and_then(Json::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Json::as_object)
+                .filter(|w| crate::rows::known_share(w))
+                .filter(|w| {
+                    !w.get("resetsAt").is_some_and(Json::is_truthy)
+                        || w.get("resetsAt").and_then(Json::number).unwrap_or(0.0) > moment
+                })
+                .cloned()
+                .collect();
+            let most = windows
+                .iter()
+                .map(|w| 100.0 - py::num(w.get("remaining")))
+                .fold(None, |best: Option<f64>, u| Some(best.map_or(u, |b| b.max(u))));
+            summaries.push(MiniMaxSummary { label, most, failed, windows, payload, error });
+        }
+        let known: Vec<f64> = summaries.iter().filter_map(|s| s.most).collect();
+        let tightest = known.iter().copied().fold(None, |best: Option<f64>, u| Some(best.map_or(u, |b| b.max(u))));
+        let any_failed = summaries.iter().any(|s| s.failed);
+        let mut badge = if summaries.len() == 1 {
+            summaries[0].most.map(used_text).unwrap_or_else(|| "待同步".into())
+        } else {
+            let parts: Vec<String> = summaries
+                .iter()
+                .map(|s| {
+                    let pct = s
+                        .most
+                        .map(|u| format!("{}%", crate::rows::g(crate::rows::round(u, 1))))
+                        .unwrap_or_else(|| "—".into());
+                    format!("{} {pct}", s.label)
+                })
+                .collect();
+            format!("已用 {}", parts.join(" · "))
+        };
+        let compact = format!("{} 个账户", summaries.len());
+        if summaries.len() > 2 || badge.chars().count() > 32 {
+            badge = compact.clone();
+        }
+        let fallback = if summaries.len() > 1 && badge != compact {
+            Json::from(with_failure(&compact, true, any_failed))
+        } else {
+            Json::Null
+        };
+        let mut rows = vec![item(
+            &service.label(),
+            0,
+            merged(&[
+                &object! { "badge" => with_failure(&badge, !known.is_empty(), any_failed), "panelfallback" => fallback },
+                &self.brand_icon("minimax"),
+                &object! { "panelusagelevel" => if known.is_empty() { Json::Null } else { usage_level(tightest, any_failed) } },
+            ]),
+        )];
+        for (entry, s) in keys.iter().zip(summaries.iter()) {
+            let id = py::str(entry.get("id"));
+            let row_badge = match s.most {
+                Some(m) => with_failure(&used_text(m), true, s.failed),
+                None => py::str(Some(&s.payload.get("state").cloned().unwrap_or_else(|| Json::from("待同步")))),
+            };
+            rows.push(item(
+                &s.label,
+                1,
+                object! {
+                    "badge" => row_badge,
+                    "panelusagelevel" => if s.windows.is_empty() { Json::Null } else { usage_level(s.most, s.failed) },
+                },
+            ));
+            for window in &s.windows {
+                let used = 100.0 - py::num(window.get("remaining"));
+                rows.push(item(
+                    &py::str(window.get("name")),
+                    2,
+                    object! {
+                        "badge" => used_text(used), "panelusagelevel" => usage_level(Some(used), s.failed),
+                        "paneldetail" => self.window_detail(used, window.get("resetsAt").and_then(Json::number), minimax_span(window),
+                                                            s.payload.get("_fetchedAt").and_then(Json::number), s.failed),
+                    },
+                ));
+            }
+            if s.failed {
+                rows.push(item("刷新失败", 2, object! { "color" => WARN_COLOR, "size" => 10, "paneldetail" => s.error.clone().unwrap_or_default() }));
+            }
+            rows.push(item("重命名…", 2, self.act("rename-api-key", &["minimax", &id])));
+            rows.push(item(
+                "删除…",
+                2,
+                merged(&[&object! { "color" => BAD_COLOR }, &self.act("remove-api-key", &["minimax", &id])]),
+            ));
+        }
+        rows.push(item(
+            "添加 Key…",
+            1,
+            merged(&[&object! { "sfimage" => "plus" }, &self.act("add-api-key", &["minimax"])]),
+        ));
         rows.push(item("打开用量与账单", 1, object! { "href" => service.url, "sfimage" => "arrow.up.right" }));
         rows
     }

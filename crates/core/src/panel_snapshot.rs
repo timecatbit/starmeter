@@ -403,7 +403,13 @@ impl Runtime {
             return ["app_updates", "badge"].iter().filter(|name| has(name)).map(|name| name.to_string()).collect();
         }
         let Some(name) = RESOURCE_CACHES.iter().find(|pair| pair.0 == source).map(|pair| pair.1) else { return vec![] };
-        loaders.iter().filter(|loader| *loader == name || loader.starts_with(&format!("{source}@"))).cloned().collect()
+        loaders
+            .iter()
+            .filter(|loader| {
+                *loader == name || loader.starts_with(&format!("{source}@")) || loader.starts_with(&format!("{name}@"))
+            })
+            .cloned()
+            .collect()
     }
 
     // Module options and their connection pages
@@ -488,6 +494,93 @@ impl Runtime {
             children.push(with("选择管理令牌文件…", object! { "action" => action(&["choose-admin-token"]) }));
         }
         children.push(with("恢复自动读取", object! { "action" => action(&["reset-client-connection", key]) }));
+        if !proxy {
+            let state = Path::new(&self.state_dir);
+            let using_proxy = self.chatgpt_source() == "proxy";
+            if using_proxy {
+                let cached_accounts = crate::py::dict(self.read_cache("accounts").get("accounts"))
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                if cached_accounts.is_empty() {
+                    children.push(with(
+                        "账号别名…",
+                        object! { "symbol" => "tag", "action" => action(&["set-account-alias", "chatgpt"]) },
+                    ));
+                } else {
+                    for (idx, raw) in cached_accounts.iter().enumerate() {
+                        let Some(fields) = raw.as_object() else { continue };
+                        let raw_id = fields.get("id").and_then(Json::as_str).unwrap_or("");
+                        let fp = crate::multi_account::opencodex_account_fingerprint(raw_id, idx, &self.device_id());
+                        let alias = crate::multi_account::alias(state, "chatgpt", &fp);
+                        let fallback_name = fields
+                            .get("logLabel")
+                            .and_then(Json::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .map(String::from)
+                            .unwrap_or_else(|| format!("账号 {}", idx + 1));
+                        let row_label = if cached_accounts.len() == 1 {
+                            "账号别名…".to_string()
+                        } else {
+                            format!("{fallback_name} · 别名…")
+                        };
+                        let mut alias_fields = object! {
+                            "symbol" => "tag",
+                            "action" => action(&["set-account-alias", "chatgpt", &fp]),
+                        };
+                        if let Some(a) = alias {
+                            alias_fields.insert("value", a);
+                        }
+                        children.push(with(&row_label, alias_fields));
+                    }
+                }
+                let saved_dirs = crate::multi_account::directories(state, "chatgpt");
+                if !saved_dirs.is_empty() {
+                    children.push(leaf("已保存的本机账号目录仅在关闭 OpenCodex 时生效"));
+                    for dir in saved_dirs {
+                        children.push(with(
+                            &dir.label,
+                            object! {
+                                "detail" => format!("未启用（OpenCodex 接管中） · {}", dir.path),
+                                "verbatim" => true,
+                                "children" => Json::Array(vec![
+                                    with("重命名…", object! { "action" => action(&["rename-account-dir", "chatgpt", &dir.id]) }),
+                                    with("删除…", object! { "action" => action(&["remove-account-dir", "chatgpt", &dir.id]) }),
+                                ]),
+                            },
+                        ));
+                    }
+                }
+            } else {
+                let (fp, _) = crate::multi_account::subscription_fingerprint(self, "chatgpt", None);
+                let alias = crate::multi_account::alias(state, "chatgpt", &fp);
+                let mut alias_fields = object! {
+                    "symbol" => "tag",
+                    "action" => action(&["set-account-alias", "chatgpt"]),
+                };
+                if let Some(a) = alias {
+                    alias_fields.insert("value", a);
+                }
+                children.push(with("账号别名…", alias_fields));
+                for dir in crate::multi_account::directories(state, "chatgpt") {
+                    children.push(with(
+                        &dir.label,
+                        object! {
+                            "detail" => dir.path.as_str(),
+                            "verbatim" => true,
+                            "children" => Json::Array(vec![
+                                with("重命名…", object! { "action" => action(&["rename-account-dir", "chatgpt", &dir.id]) }),
+                                with("删除…", object! { "action" => action(&["remove-account-dir", "chatgpt", &dir.id]) }),
+                            ]),
+                        },
+                    ));
+                }
+                children.push(with(
+                    "添加账号目录…",
+                    object! { "symbol" => "plus", "action" => action(&["add-account-dir", "chatgpt"]) },
+                ));
+            }
+        }
         if Path::new(&root).is_dir() {
             children.push(with(
                 REVEAL_LABEL,
@@ -610,13 +703,41 @@ impl Runtime {
             let app_snapshot =
                 location_entry("App 快照文件", &[format!("{}/plan-usage-history.json", self.source_path("claude"))]);
             let children = if cfg!(windows) {
-                vec![
+                let state = Path::new(&self.state_dir);
+                let (fp, _) = crate::multi_account::subscription_fingerprint(self, "claude-subscription", None);
+                let mut alias_fields = object! {
+                    "symbol" => "tag",
+                    "action" => action(&["set-account-alias", "claude-subscription"]),
+                };
+                if let Some(a) = crate::multi_account::alias(state, "claude-subscription", &fp) {
+                    alias_fields.insert("value", a);
+                }
+                let mut rows = vec![
                     oauth_row,
                     location_entry("Code 登录目录", &[self.claude_config_root()]),
                     app_snapshot,
                     with("选择 Claude 数据目录…", object! { "action" => action(&["choose-source", "claude"]) }),
-                    with("打开订阅用量", object! { "href" => service.url }),
-                ]
+                    with("账号别名…", alias_fields),
+                ];
+                for dir in crate::multi_account::directories(state, "claude-subscription") {
+                    rows.push(with(
+                        &dir.label,
+                        object! {
+                            "detail" => dir.path.as_str(),
+                            "verbatim" => true,
+                            "children" => Json::Array(vec![
+                                with("重命名…", object! { "action" => action(&["rename-account-dir", "claude-subscription", &dir.id]) }),
+                                with("删除…", object! { "action" => action(&["remove-account-dir", "claude-subscription", &dir.id]) }),
+                            ]),
+                        },
+                    ));
+                }
+                rows.push(with(
+                    "添加账号目录…",
+                    object! { "symbol" => "plus", "action" => action(&["add-account-dir", "claude-subscription"]) },
+                ));
+                rows.push(with("打开订阅用量", object! { "href" => service.url }));
+                rows
             } else {
                 let mut children = vec![
                     oauth_row,
@@ -637,6 +758,33 @@ impl Runtime {
                 }
                 children
                     .push(with("选择 Claude 数据目录…", object! { "action" => action(&["choose-source", "claude"]) }));
+                let state = Path::new(&self.state_dir);
+                let (fp, _) = crate::multi_account::subscription_fingerprint(self, "claude-subscription", None);
+                let mut alias_fields = object! {
+                    "symbol" => "tag",
+                    "action" => action(&["set-account-alias", "claude-subscription"]),
+                };
+                if let Some(a) = crate::multi_account::alias(state, "claude-subscription", &fp) {
+                    alias_fields.insert("value", a);
+                }
+                children.push(with("账号别名…", alias_fields));
+                for dir in crate::multi_account::directories(state, "claude-subscription") {
+                    children.push(with(
+                        &dir.label,
+                        object! {
+                            "detail" => dir.path.as_str(),
+                            "verbatim" => true,
+                            "children" => Json::Array(vec![
+                                with("重命名…", object! { "action" => action(&["rename-account-dir", "claude-subscription", &dir.id]) }),
+                                with("删除…", object! { "action" => action(&["remove-account-dir", "claude-subscription", &dir.id]) }),
+                            ]),
+                        },
+                    ));
+                }
+                children.push(with(
+                    "添加账号目录…",
+                    object! { "symbol" => "plus", "action" => action(&["add-account-dir", "claude-subscription"]) },
+                ));
                 children.push(with("打开 Claude", object! { "action" => action(&["open-claude"]) }));
                 children.push(with("打开订阅用量", object! { "href" => service.url }));
                 children
@@ -669,15 +817,42 @@ impl Runtime {
                 children.push(leaf(note));
             }
             children.push(with("选择密钥文件…", object! { "action" => action(&["configure-connection", key]) }));
+            for entry in self.named_keys("minimax") {
+                let id = py::str(entry.get("id"));
+                let label = py::str(entry.get("label"));
+                children.push(with(
+                    &label,
+                    object! {
+                        "children" => Json::Array(vec![
+                            with("重命名…", object! { "action" => action(&["rename-api-key", "minimax", &id]) }),
+                            with("删除…", object! { "action" => action(&["remove-api-key", "minimax", &id]) }),
+                        ]),
+                    },
+                ));
+            }
+            children.push(with(
+                "添加 Key…",
+                object! { "symbol" => "plus", "action" => action(&["add-api-key", "minimax"]) },
+            ));
             if configured {
                 children.push(with("清除连接设置…", object! { "action" => action(&["clear-connection", key]) }));
             }
             children.push(with("打开用量与账单", object! { "symbol" => "arrow.up.right", "href" => url }));
         } else if key == "gemini-subscription" {
             // Asked of Antigravity's app on this computer, nothing to set up: where it comes from and when it updates.
+            let state = Path::new(&self.state_dir);
+            let (fp, _) = crate::multi_account::subscription_fingerprint(self, "gemini-subscription", None);
+            let mut alias_fields = object! {
+                "symbol" => "tag",
+                "action" => action(&["set-account-alias", "gemini-subscription"]),
+            };
+            if let Some(a) = crate::multi_account::alias(state, "gemini-subscription", &fp) {
+                alias_fields.insert("value", a);
+            }
             children = vec![
                 leaf("来源 · Antigravity 本机额度"),
                 leaf("Antigravity 开着时每分钟更新；关着时保留最近一次读到的额度"),
+                with("账号别名…", alias_fields),
             ];
             if let Some(app) = crate::module_rows::antigravity_app(&self.home) {
                 children.push(with(
@@ -690,10 +865,20 @@ impl Runtime {
             // Read from the Qoder CN app's own log, nothing to set up: where it reads, and how to bring it up to date.
             let roots = qoder::log_roots(&self.home, &self.environment);
             let found: Vec<String> = roots.iter().filter(|root| Path::new(root).is_dir()).cloned().collect();
+            let state = Path::new(&self.state_dir);
+            let (fp, _) = crate::multi_account::subscription_fingerprint(self, "qoder-subscription", None);
+            let mut alias_fields = object! {
+                "symbol" => "tag",
+                "action" => action(&["set-account-alias", "qoder-subscription"]),
+            };
+            if let Some(a) = crate::multi_account::alias(state, "qoder-subscription", &fp) {
+                alias_fields.insert("value", a);
+            }
             children = vec![
                 leaf("来源 · Qoder 桌面 App 的本机日志"),
                 leaf("在 Qoder 窗口右下角打开 Credits 用量后更新"),
                 location_entry("日志目录", if found.is_empty() { &roots[..1] } else { &found }),
+                with("账号别名…", alias_fields),
             ];
             if let Some(app) = self.update_app_path("qoder") {
                 children.push(with("打开 Qoder", object! { "symbol" => "macwindow", "href" => self.file_href(&app) }));
@@ -866,6 +1051,18 @@ impl Runtime {
                 "cursor-subscription" => {
                     let mut entry = self.cursor_connection_entry().as_object().cloned().unwrap_or_default();
                     entry.insert("label", service.label());
+                    let state = Path::new(&self.state_dir);
+                    let (fp, _) = crate::multi_account::subscription_fingerprint(self, "cursor-subscription", None);
+                    let mut alias_fields = object! {
+                        "symbol" => "tag",
+                        "action" => action(&["set-account-alias", "cursor-subscription"]),
+                    };
+                    if let Some(a) = crate::multi_account::alias(state, "cursor-subscription", &fp) {
+                        alias_fields.insert("value", a);
+                    }
+                    let mut rows = entry.get("children").and_then(Json::as_array).cloned().unwrap_or_default();
+                    rows.push(with("账号别名…", alias_fields));
+                    entry.insert("children", Json::Array(rows));
                     entry.into()
                 }
                 key => self.service_connection_entry(key, data),
@@ -922,7 +1119,6 @@ impl Runtime {
         ));
         let cny = option("currency") == Json::from("CNY");
         let rate = option("cnyRate");
-        let pin = option("pinInterval").number().unwrap_or(2.0) as i64;
         let menu_bar = option("menuBar").as_str().unwrap_or("none").to_string();
         let alert = option("usageAlert").number().unwrap_or(0.0);
         let service = option("serviceStatus").is_truthy();
@@ -959,15 +1155,6 @@ impl Runtime {
                     "symbol" => "menubar.rectangle",
                     "value" => MENU_BAR_LABELS.iter().find(|(key, _)| *key == menu_bar).map_or("", |(_, label)| *label),
                     "children" => Json::Array(MENU_BAR_LABELS.iter().map(|(key, label)| radio(label, menu_bar == *key, &["set-menu-bar", key])).collect()),
-                },
-            ),
-            with(
-                "钉住时刷新",
-                object! {
-                    "symbol" => "pin", "value" => format!("每 {pin} 秒"),
-                    "children" => Json::Array(preferences::PIN_INTERVALS.iter().map(|seconds| {
-                        radio(&format!("每 {seconds} 秒"), option("pinInterval") == Json::Int(*seconds), &["set-pin-interval", &seconds.to_string()])
-                    }).collect()),
                 },
             ),
             section("模块与配置"),
@@ -1502,12 +1689,13 @@ impl Runtime {
         let settings = self.settings();
         let range_key = dashboard.get("rangeKey").and_then(Json::as_str).map(String::from);
         let entries = self.resource_panel_entries(data);
+        crate::hub_sync::record_local_subscription_snapshots(self, data, &entries, now);
         #[cfg(target_os = "macos")]
         crate::widget::write_snapshot(self, &dashboard, &entries);
         object! {
             "schema" => 1, "project" => object! { "name" => PRODUCT, "url" => "https://github.com/timecatbit/starmeter" },
             "dashboard" => dashboard.clone(), "menuBarText" => self.menu_bar_value(Some(data)),
-            "pinInterval" => settings.get("pinInterval").cloned().unwrap_or(Json::Int(2)),
+            "pinInterval" => Json::Int(2),
             "entries" => Json::Array(entries),
             "rangeOptions" => Json::Array(self.range_options(range_key.as_deref())), "moduleOptions" => Json::Array(options),
             "appearance" => settings.get("appearance").cloned().unwrap_or_else(|| Json::from("solid")),

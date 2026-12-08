@@ -435,7 +435,7 @@ impl Engine {
     pub fn live(&self) -> Value {
         static LAST: AtomicU64 = AtomicU64::new(0);
         let runtime = self.runtime();
-        let interval = runtime.settings().get("pinInterval").and_then(Json::integer).unwrap_or(2).clamp(1, 5) as u64;
+        let interval: u64 = 2;
         let gate_ms = (interval * 1000).saturating_sub(250).max(750);
         let reuse = (interval as f64 * 0.5).clamp(0.5, 2.5);
         let moment = now();

@@ -34,15 +34,14 @@ class PinTests(unittest.TestCase):
                 self.assertFalse(self.m.refresh_live())
             figures.assert_not_called()
 
-    def test_the_interval_is_a_setting_and_reaches_the_panel(self):
+    def test_the_interval_defaults_to_two_seconds_without_ui_setting(self):
         self.assertEqual(preferences.read(self.m.STATE_DIR)['pinInterval'], 2)
         self.m.run_action('set-pin-interval', ['1'])
         self.assertEqual(preferences.read(self.m.STATE_DIR)['pinInterval'], 1)
         with self.assertRaises(ValueError):self.m.run_action('set-pin-interval', ['0.1'])
         rows = next(o for o in self.m.module_options() if o['label'] == '通用')['children']
-        row = next(r for r in rows if r['label'] == '钉住时刷新')
-        self.assertEqual(row['value'], '每 1 秒'); self.assertEqual([c['action'][1] for c in row['children']], ['1', '2', '5'])
-        self.assertEqual(self.m.panel_snapshot({}, {'rangeKey': 'today'}, [])['pinInterval'], 1)
+        self.assertFalse(any(r['label'] == '钉住时刷新' for r in rows))
+        self.assertEqual(self.m.panel_snapshot({}, {'rangeKey': 'today'}, [])['pinInterval'], 2)
 
 
 if __name__ == '__main__':

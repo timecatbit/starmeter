@@ -210,6 +210,28 @@ impl Runtime {
                 let used = window.get("used").and_then(Json::python_float).unwrap_or(0.0);
                 add("claude-subscription", "Claude 订阅", &py::str(window.get("label")), used, resets, span, current);
             }
+            for dir in crate::multi_account::directories(Path::new(&self.state_dir), "claude-subscription") {
+                let cache = format!("claude_subscription@dir-{}", dir.id);
+                let payload = object(data, &cache);
+                let current = !payload.get("fetchError").is_some_and(Json::is_truthy)
+                    && !refresh_failed(failure(data, &cache).as_deref())
+                    && !claude_usage_stale(&payload);
+                let label = format!("Claude 订阅（{}）", dir.label);
+                for window in rows_of(&payload) {
+                    let resets = window
+                        .get("resetsAt")
+                        .filter(|raw| raw.is_truthy())
+                        .and_then(Json::as_str)
+                        .and_then(|text| IsoTime::parse(text).ok())
+                        .map_or(Json::Null, |time| Json::Double(time.timestamp(&self.local_zone())));
+                    let span = match window.get("span").filter(|value| value.is_truthy()) {
+                        Some(value) => value.clone(),
+                        None => claude_span(&window).map_or(Json::Null, |seconds| Json::Int(seconds as i64)),
+                    };
+                    let used = window.get("used").and_then(Json::python_float).unwrap_or(0.0);
+                    add(&cache, &label, &py::str(window.get("label")), used, resets, span, current);
+                }
+            }
         }
         if self.module_enabled("chatgpt") && self.chatgpt_source() == "proxy" {
             let quota = data.get("quota").and_then(Json::as_object);
@@ -240,6 +262,29 @@ impl Runtime {
                 let resets = window.get("resetsAt").cloned().unwrap_or(Json::Null);
                 add("chatgpt", "ChatGPT 订阅", &name, used, resets, span, current);
             }
+            for dir in crate::multi_account::directories(Path::new(&self.state_dir), "chatgpt") {
+                let cache = format!("chatgpt@dir-{}", dir.id);
+                let payload = object(data, &cache);
+                let current = self.reading_current(Some(&payload), failure(data, &cache).as_deref(), now);
+                let acc_name = format!("ChatGPT 订阅（{}）", dir.label);
+                for window in rows_of(&payload) {
+                    let label = chatgpt_window_label(&window);
+                    let span = match py::or(window.get("minutes"), Json::Int(0)) {
+                        Json::Int(minutes) if minutes != 0 => Json::Int(minutes * 60),
+                        Json::Double(minutes) if minutes != 0.0 => Json::Double(minutes * 60.0),
+                        _ => Json::Null,
+                    };
+                    let wname = label.strip_prefix("ChatGPT · ").map(String::from).unwrap_or(label);
+                    let Some(left) =
+                        window.get("remaining").filter(|value| value.as_bool().is_none()).and_then(Json::number)
+                    else {
+                        continue;
+                    };
+                    let used = 100.0 - left;
+                    let resets = window.get("resetsAt").cloned().unwrap_or(Json::Null);
+                    add(&cache, &acc_name, &wname, used, resets, span, current);
+                }
+            }
         }
         if self.module_enabled("minimax") {
             let payload = object(data, "minimax");
@@ -266,6 +311,35 @@ impl Runtime {
                 let used = 100.0 - left;
                 let resets = window.get("resetsAt").cloned().unwrap_or(Json::Null);
                 add("minimax", "MiniMax 订阅", &py::str(window.get("name")), used, resets, span, current);
+            }
+            for entry in self.named_keys("minimax") {
+                let Some(id) = entry.get("id").and_then(Json::as_str) else { continue };
+                let cache = format!("minimax@{id}");
+                let payload = object(data, &cache);
+                let current = self.reading_current(Some(&payload), failure(data, &cache).as_deref(), now);
+                let acc_name = format!("MiniMax 订阅（{}）", py::str(entry.get("label")));
+                for window in rows_of(&payload) {
+                    let span = match (
+                        window.get("startsAt").filter(|v| v.is_truthy()),
+                        window.get("resetsAt").filter(|v| v.is_truthy()),
+                    ) {
+                        (Some(starts), Some(ends)) => difference(Some(ends), Some(starts)),
+                        _ if py::str(Some(&window.get("name").cloned().unwrap_or_else(|| Json::from(""))))
+                            .ends_with("本周额度") =>
+                        {
+                            Json::Int(7 * 86400)
+                        }
+                        _ => Json::Null,
+                    };
+                    let Some(left) =
+                        window.get("remaining").filter(|value| value.as_bool().is_none()).and_then(Json::number)
+                    else {
+                        continue;
+                    };
+                    let used = 100.0 - left;
+                    let resets = window.get("resetsAt").cloned().unwrap_or(Json::Null);
+                    add(&cache, &acc_name, &py::str(window.get("name")), used, resets, span, current);
+                }
             }
         }
         if self.module_enabled("gemini-subscription") {

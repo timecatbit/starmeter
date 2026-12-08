@@ -368,9 +368,16 @@ impl Runtime {
         !self.environment.get(name).map(|value| value.trim()).unwrap_or("").is_empty()
     }
 
-    /// Configured at all: the classic connection or, for an API, any key added in the panel.
+    /// Configured at all: the classic connection, any panel-added keys (API or MiniMax), or extra account directories.
     pub fn connection_ready(&self, key: &str) -> bool {
-        if catalog::by_key(key).is_some_and(|service| service.category == "API") && !self.named_keys(key).is_empty() {
+        if (key == "minimax" || catalog::by_key(key).is_some_and(|service| service.category == "API"))
+            && !self.named_keys(key).is_empty()
+        {
+            return true;
+        }
+        if crate::multi_account::MULTI_DIR_SERVICES.contains(&key)
+            && !crate::multi_account::directories(Path::new(&self.state_dir), key).is_empty()
+        {
             return true;
         }
         self.default_ready(key)
@@ -664,12 +671,59 @@ impl Runtime {
                 });
             }
         }
+        if self.module_enabled("minimax") {
+            for entry in self.named_keys("minimax") {
+                let Some(id) = entry.get("id").and_then(Json::as_str).map(String::from) else { continue };
+                let name = format!("minimax@{id}");
+                let options = entry.get("options").and_then(Json::as_object).cloned().unwrap_or_default();
+                let cache = name.clone();
+                add(&mut loaders, &name, move || {
+                    self.cached_fetch(&cache, 300.0, 60.0, || {
+                        let secret = keys::secret(Path::new(&self.state_dir), "minimax", &id);
+                        Ok((
+                            Some(accounts::account("minimax", Some(&secret), &options, &self.environment, now())),
+                            None,
+                        ))
+                    });
+                });
+            }
+        }
+        if self.module_enabled("chatgpt") && self.chatgpt_source() == "client" {
+            for dir in crate::multi_account::directories(Path::new(&self.state_dir), "chatgpt") {
+                let name = format!("chatgpt@dir-{}", dir.id);
+                let cache = name.clone();
+                let path = dir.path;
+                add(&mut loaders, &name, move || {
+                    self.cached_fetch(&cache, 300.0, 300.0, || {
+                        let binary = chatgpt::binary(&self.app_roots(), &self.environment);
+                        Ok((Some(chatgpt::account(binary.as_deref(), Some(&path), &self.environment)), None))
+                    });
+                });
+            }
+        }
+        if self.module_enabled("claude-subscription") {
+            for dir in crate::multi_account::directories(Path::new(&self.state_dir), "claude-subscription") {
+                let name = format!("claude_subscription@dir-{}", dir.id);
+                let cache = name.clone();
+                let dir_id = dir.id;
+                let path = dir.path;
+                add(&mut loaders, &name, move || {
+                    self.cached_fetch(&cache, 300.0, 60.0, || Ok(self.claude_extra_dir_load(&dir_id, &path)));
+                });
+            }
+        }
         loaders
     }
 
     fn ttl_for(&self, name: &str) -> f64 {
         if name.starts_with(crate::range_usage::PAYBACK_MONTH) {
             return 600.0;
+        }
+        if name.starts_with("minimax@")
+            || name.starts_with("chatgpt@dir-")
+            || name.starts_with("claude_subscription@dir-")
+        {
+            return 300.0;
         }
         external_ttl(name).or_else(|| key_ttl(name.split('@').next().unwrap_or(""))).unwrap_or(300.0)
     }

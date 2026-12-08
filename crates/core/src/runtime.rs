@@ -341,7 +341,32 @@ impl Runtime {
             failure = Some(py::str(Some(message)));
         }
         match (failure, payload) {
-            (None, Some(payload)) => {
+            (None, Some(mut payload)) => {
+                // Bind primary subscription readings to the sampled account identity (`R14-03`) so switching accounts
+                // before the next fetch never attributes the previous account's cached quota to the new account.
+                let sub_service = match name {
+                    "chatgpt" => Some("chatgpt"),
+                    "claude_subscription" => Some("claude-subscription"),
+                    "cursor_subscription" => Some("cursor-subscription"),
+                    "gemini_subscription" => Some("gemini-subscription"),
+                    "qoder_subscription" => Some("qoder-subscription"),
+                    "minimax" => Some("minimax"),
+                    _ => None,
+                };
+                if let Some(svc) = sub_service {
+                    let (acct_fp, authentic) = if svc == "minimax" {
+                        let secret = self.entry_secret("minimax", "default");
+                        match crate::multi_account::api_key_fingerprint("minimax", &secret, None) {
+                            Some(fp) => (fp, true),
+                            None => (String::new(), false),
+                        }
+                    } else {
+                        crate::multi_account::subscription_fingerprint(self, svc, None)
+                    };
+                    if authentic && !acct_fp.is_empty() {
+                        payload.insert("_accountFp", acct_fp);
+                    }
+                }
                 record = object! { "schema" => 1, "payload" => payload, "fetchedAt" => now(), "day" => today() };
             }
             (failure, _) => {
