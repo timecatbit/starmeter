@@ -364,6 +364,21 @@ impl Runtime {
                             Some(fp) => (fp.to_string(), true),
                             None => (String::new(), false),
                         }
+                    } else if svc == "claude-subscription" {
+                        // The account the reading came from: the App's own sign-in for its figures, otherwise
+                        // Claude Code's (.claude.json), never the account an earlier reading named.
+                        match payload
+                            .get("accountFp")
+                            .and_then(Json::as_str)
+                            .filter(|fp| crate::multi_account::is_valid_fingerprint(fp))
+                        {
+                            Some(fp) => (fp.to_string(), true),
+                            None => crate::multi_account::claude_account_fingerprint(
+                                &self.home,
+                                self.environment.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+                                &self.device_id(),
+                            ),
+                        }
                     } else if svc == "minimax" {
                         let secret = self.entry_secret("minimax", "default");
                         match crate::multi_account::api_key_fingerprint("minimax", &secret, None) {

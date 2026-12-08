@@ -299,11 +299,13 @@ pub fn desktop(root: &str, now: f64) -> Object {
         .collect();
     let mut orgs: HashSet<String> =
         rows.iter().filter_map(|row| row.get("org").and_then(Json::as_str).map(String::from)).collect();
+    let app_account = claude_app::read_object(&format!("{root}/config.json"))
+        .get("lastKnownAccountUuid")
+        .and_then(Json::as_str)
+        .filter(|account| claude_app::is_uuid(account))
+        .map(String::from);
     // A registry may prove an account boundary, but not which of several orgs is active.
-    if let Some(account) =
-        claude_app::read_object(&format!("{root}/config.json")).get("lastKnownAccountUuid").and_then(Json::as_str)
-        && claude_app::is_uuid(account)
-    {
+    if let Some(account) = app_account.as_deref() {
         let base = format!("{root}/claude-code-sessions/{account}");
         let owned: HashSet<String> = std::fs::read_dir(&base)
             .map(|entries| {
@@ -348,6 +350,16 @@ pub fn desktop(root: &str, now: f64) -> Object {
     }
     let stamp = moment(row).unwrap_or(0.0) / 1000.0;
     let stale = now - stamp > 1800.0;
+    // The App signs in on its own, apart from Claude Code: its sample names its organization and its config the
+    // account, so the reading says whose it is the way Claude Code's .claude.json would ("org:account").
+    if let (Some(org), Some(account)) = (row.get("org").and_then(Json::as_str), app_account.as_deref())
+        && claude_app::is_uuid(org)
+    {
+        result.insert(
+            "accountFp",
+            crate::multi_account::hash_fingerprint("acct", "claude-subscription", &format!("{org}:{account}")),
+        );
+    }
     result.insert("windows", Json::Array(windows));
     result.insert("updatedAt", stamp);
     result.insert("stale", stale);
@@ -1015,20 +1027,38 @@ impl Runtime {
         app.insert("source", "app-snapshot");
         let stale = claude_usage_stale(&app);
         app.insert("stale", stale);
-        let code = if local_enabled(&self.state_dir) { local_snapshot(&self.state_dir, now()) } else { None };
-        let mut candidates: Vec<Object> = [Some(app.clone()), code.clone()]
+        let mut code = if local_enabled(&self.state_dir) { local_snapshot(&self.state_dir, now()) } else { None };
+        // Claude Code's own figures are its sign-in's (.claude.json). The App may be signed in to another account:
+        // then its figures stay out while Claude Code has any of its own, and otherwise go as that other account's.
+        let (code_fp, code_known) = crate::multi_account::claude_account_fingerprint(
+            &self.home,
+            self.environment.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            &self.device_id(),
+        );
+        if code_known && let Some(code) = code.as_mut() {
+            code.insert("accountFp", code_fp.as_str());
+        }
+        let app_elsewhere = code_known
+            && app.get("accountFp").and_then(Json::as_str).is_some_and(|app_fp| app_fp != code_fp)
+            && code.as_ref().is_some_and(|code| code.get("windows").is_some_and(Json::is_truthy));
+        let mut candidates: Vec<Object> = [(!app_elsewhere).then(|| app.clone()), code.clone()]
             .into_iter()
             .flatten()
             .filter(|item| item.get("windows").is_some_and(Json::is_truthy))
             .collect();
         let manual = self.read_cache("claude_subscription_manual");
-        if settings.get("claudeLiveUsage").is_some_and(Json::is_truthy)
+        // The one-off online query goes with the App's sign-in (its Keychain and cookie), so it is the App's account.
+        if !app_elsewhere
+            && settings.get("claudeLiveUsage").is_some_and(Json::is_truthy)
             && manual.get("root") == Some(&Json::from(self.source_path("claude")))
             && let Some(mut payload) = manual.get("payload").and_then(Json::as_object).cloned()
             && payload.get("windows").is_some_and(Json::is_truthy)
         {
             let stale = claude_usage_stale(&payload);
             payload.insert("stale", stale);
+            if let Some(app_fp) = app.get("accountFp") {
+                payload.insert("accountFp", app_fp.clone());
+            }
             candidates.push(payload);
         }
         let newest = |items: Vec<&Object>| -> Option<Object> {
@@ -1150,6 +1180,99 @@ mod tests {
         let (token, _, after) = credentials(&environment).unwrap();
         assert_eq!(token, "sk-ant-oat01-newnewnewnewnewnewnew");
         assert_ne!(after, before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The App signs in apart from Claude Code. Its figures go as its own account (its sample's organization and its
+    /// config's account), the same fingerprint as Claude Code's when both are signed in to one account; when they
+    /// are not, Claude Code's own figures (the status line) are the ones shown, and the App's only when there are none.
+    #[test]
+    fn the_apps_figures_go_as_the_account_the_app_is_signed_in_to() {
+        let root = std::env::temp_dir().join(format!("starmeter-claude-accounts-{}", crate::runtime::random_hex(8)));
+        let (home, app, state) = (root.join("home"), root.join("app"), root.join("state"));
+        for dir in [&home, &app, &state.join("integrations")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mut runtime = crate::runtime::Runtime::new(
+            HashMap::from([
+                ("OCX_STATE_DIR".to_string(), state.to_string_lossy().into_owned()),
+                ("OCX_CACHE_DIR".to_string(), root.join("cache").to_string_lossy().into_owned()),
+                ("CLAUDE_APP_DATA_DIR".to_string(), app.to_string_lossy().into_owned()),
+            ]),
+            "starmeter-test",
+        );
+        runtime.home = home.to_string_lossy().into_owned();
+        let (org_a, user_a) = ("aaaaaaaa-0000-4000-8000-000000000001", "aaaaaaaa-0000-4000-8000-000000000002");
+        let (org_b, user_b) = ("bbbbbbbb-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000002");
+        std::fs::write(
+            home.join(".claude.json"),
+            format!(
+                r#"{{"oauthAccount":{{"organizationUuid":"{org_a}","accountUuid":"{user_a}","emailAddress":"coder@example.com"}}}}"#
+            ),
+        )
+        .unwrap();
+        let app_signed_in = |org: &str, user: &str| {
+            std::fs::write(app.join("config.json"), format!(r#"{{"lastKnownAccountUuid":"{user}"}}"#)).unwrap();
+            let t = (now() * 1000.0) as i64;
+            std::fs::write(
+                app.join("plan-usage-history.json"),
+                format!(r#"{{"version":2,"samples":[{{"org":"{org}","t":{t},"u":{{"fh":30,"sd":40}}}}]}}"#),
+            )
+            .unwrap();
+        };
+        let fp = |org: &str, user: &str| {
+            crate::multi_account::hash_fingerprint("acct", "claude-subscription", &format!("{org}:{user}"))
+        };
+        let used = |payload: &Object| {
+            payload.get("windows").and_then(Json::as_array).and_then(|w| w.last()).and_then(|w| w.get("used")).cloned()
+        };
+        // What the row then says: the account the cached reading came from, named by Claude Code's address only
+        // when that reading is Claude Code's account.
+        let cached = |payload: &Object| {
+            let _ = std::fs::create_dir_all(&runtime.cache_dir);
+            runtime.write_json_cache(
+                &runtime.cache_path("claude_subscription"),
+                &Json::Object(object! { "schema" => 1, "fetchedAt" => now(), "payload" => payload.clone() }),
+            );
+            (
+                crate::multi_account::subscription_fingerprint(&runtime, "claude-subscription", None).0,
+                crate::multi_account::account_hint(&runtime, "claude-subscription"),
+            )
+        };
+        // One account in both: the App's figures, as that account, the fingerprint Claude Code's sign-in gives.
+        app_signed_in(org_a, user_a);
+        let payload = runtime.claude_subscription_load().0.unwrap();
+        assert_eq!(cached(&payload), (fp(org_a, user_a), Some("cod…@example.com".to_string())));
+        assert_eq!(payload.get("source"), Some(&Json::from("app-snapshot")));
+        assert_eq!(payload.get("accountFp").and_then(Json::as_str), Some(fp(org_a, user_a).as_str()));
+        let (code_fp, _) = crate::multi_account::claude_account_fingerprint(&runtime.home, None, "any");
+        assert_eq!(code_fp, fp(org_a, user_a));
+        // The App signed in to another account and Claude Code has no figures of its own: the App's, as the other.
+        app_signed_in(org_b, user_b);
+        let payload = runtime.claude_subscription_load().0.unwrap();
+        assert_eq!(payload.get("accountFp").and_then(Json::as_str), Some(fp(org_b, user_b).as_str()));
+        assert_eq!(used(&payload), Some(Json::Int(40)));
+        assert_eq!(cached(&payload), (fp(org_b, user_b), None));
+        // Claude Code's status line gives figures too: those, as Claude Code's account; the App's stay out.
+        let settings = root.join("settings.json");
+        std::fs::write(&settings, r#"{"statusLine":{"type":"command","command":"starmeter-bridge"}}"#).unwrap();
+        write_state(
+            &format!("{}/{BACKUP_FILE}", state.to_string_lossy()),
+            &object! { "settings" => settings.to_string_lossy().into_owned(), "managedCommand" => "starmeter-bridge" },
+        );
+        let resets = "2099-01-05T00:00:00+00:00";
+        write_state(
+            &format!("{}/{SNAPSHOT_FILE}", state.to_string_lossy()),
+            &object! {
+                "schema" => 1, "source" => "claude-code", "updatedAt" => now() - 1.0,
+                "windows" => Json::Array(vec![object! { "label" => "本周", "used" => 25, "resetsAt" => resets }.into()]),
+            },
+        );
+        let payload = runtime.claude_subscription_load().0.unwrap();
+        assert_eq!(payload.get("source"), Some(&Json::from("claude-code")));
+        assert_eq!(payload.get("accountFp").and_then(Json::as_str), Some(fp(org_a, user_a).as_str()));
+        assert_eq!(used(&payload), Some(Json::Int(25)));
+        assert_eq!(cached(&payload), (fp(org_a, user_a), Some("cod…@example.com".to_string())));
         let _ = std::fs::remove_dir_all(&root);
     }
 

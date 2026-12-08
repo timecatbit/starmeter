@@ -254,6 +254,12 @@ pub fn subscription_fingerprint(runtime: &Runtime, service: &str, dir_override: 
             chatgpt_account_fingerprint(&home, &device_id)
         }
         "claude-subscription" => {
+            // The account the last reading came from when it said (the App's own sign-in), else Claude Code's.
+            if dir_override.is_none()
+                && let Some(fp) = named_account(runtime, "claude_subscription")
+            {
+                return (fp, true);
+            }
             let env_dir = runtime.environment.get("CLAUDE_CONFIG_DIR").map(String::as_str);
             claude_account_fingerprint(&runtime.home, dir_override.or(env_dir), &device_id)
         }
@@ -301,8 +307,16 @@ pub fn account_hint(runtime: &Runtime, service: &str) -> Option<String> {
                 .filter(|s| valid_label(s))
                 .map(String::from);
         }
-        // Claude Code's sign-in (its folder's .claude.json), as its fingerprint reads it.
+        // Claude Code's sign-in (its folder's .claude.json), as its fingerprint reads it; not when the figures are
+        // the App's and it is signed in to another account, whose address nothing on this computer says.
         "claude-subscription" => {
+            if let Some(named) = named_account(runtime, "claude_subscription") {
+                let env_dir = runtime.environment.get("CLAUDE_CONFIG_DIR").map(String::as_str);
+                let (code_fp, _) = claude_account_fingerprint(&runtime.home, env_dir, &runtime.device_id());
+                if named != code_fp {
+                    return None;
+                }
+            }
             let base = runtime
                 .environment
                 .get("CLAUDE_CONFIG_DIR")
