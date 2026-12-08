@@ -788,9 +788,19 @@ pub fn other_snapshots(
     else {
         return Vec::new();
     };
+    // A reading that only knows this computer (`dev:`) and one that knows the account are not two accounts: before a
+    // service named its account (an older Starmeter, an Antigravity or Qoder that didn't say), its figures went by the
+    // computer. So with the account known, the computer's old snapshot is no switched-away account, and with it unknown
+    // now, a known account's snapshot can't be said to be switched away from either.
+    let device_kind = |fp: &str| fp.starts_with("dev:");
+    let known_now = active_fingerprints.iter().any(|fp| !device_kind(fp));
+    let unknown_now = active_fingerprints.iter().any(|fp| device_kind(fp));
     let mut out = Vec::new();
     for (fp, raw) in per_service.iter() {
-        if active_fingerprints.contains(fp) {
+        if active_fingerprints.contains(fp)
+            || (device_kind(fp) && known_now)
+            || (!device_kind(fp) && !known_now && unknown_now)
+        {
             continue;
         }
         let Some(obj) = raw.as_object() else { continue };
@@ -1014,6 +1024,39 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&state);
         let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    /// A computer's own reading (`dev:`, from before the service named its account) and the account's are the same
+    /// account seen two ways, never a switch either way; two known accounts are.
+    #[test]
+    fn a_reading_by_the_computer_and_one_by_the_account_are_no_switch() {
+        let state = temp_dir("ghost");
+        let now = crate::runtime::now();
+        let snap = |fp: &str| AccountSnapshot {
+            fingerprint: fp.into(),
+            label: String::new(),
+            captured_at: now - 60.0,
+            value: "本周已用 53%".into(),
+            percent: Some(53.0),
+            level: "normal".into(),
+            share_level: None,
+            detail: None,
+            gauges: vec![],
+            details: vec![],
+        };
+        let shown = |active: &[&str]| -> Vec<String> {
+            let active: HashSet<String> = active.iter().map(|fp| fp.to_string()).collect();
+            other_snapshots(&state, "gemini-subscription", &active, now).into_iter().map(|s| s.fingerprint).collect()
+        };
+        record_snapshot(&state, "gemini-subscription", &snap("dev:aaaaaaaaaaaa"));
+        record_snapshot(&state, "gemini-subscription", &snap("acct:bbbbbbbbbbbb"));
+        // The account known now: the computer's old reading is no other account.
+        assert!(shown(&["acct:bbbbbbbbbbbb"]).is_empty());
+        // Known only by the computer now (an older Starmeter beside a newer one): the account's reading isn't another.
+        assert!(shown(&["dev:aaaaaaaaaaaa"]).is_empty());
+        // Another known account now: the first one was switched away from.
+        assert_eq!(shown(&["acct:cccccccccccc"]), vec!["acct:bbbbbbbbbbbb".to_string()]);
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     /// OpenCodex's own row ids say nothing about the account: `__main__` on every computer, `chatgpt-<time>` per
