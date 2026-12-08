@@ -1054,7 +1054,7 @@
   .fleet-head { justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; min-height: 30px; margin: 0 2px; }
   .fleet-title { gap: 10px; flex-wrap: wrap; }
   .fleet-head h2 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
-  :global(.desk) .fleet-head h2 { font-size: 20px; font-weight: 700; letter-spacing: -0.015em; }
+  :global(.desk) .fleet-head h2 { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
   .fleet-pill {
     gap: 6px;
     padding: 3px 10px;
@@ -1093,7 +1093,7 @@
   .device-events { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
   .device-events-head { display: flex; align-items: center; justify-content: space-between; margin: 0 2px; }
   .device-events-head h2 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
-  :global(.desk) .device-events-head h2 { font-size: 20px; font-weight: 700; letter-spacing: -0.015em; }
+  :global(.desk) .device-events-head h2 { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
   .device-events-card {
     display: flex;
     flex-direction: column;

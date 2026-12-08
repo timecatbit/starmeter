@@ -139,9 +139,6 @@
   const hubSplit = $derived(!!sections?.fleet && !sections?.deviceHeader);
   /** Hub Overview & Device Detail share the same breakdown structure: range pills in totals, `用量明细` + `工具 / 模型` beside it, and share ring even for 1 tool (`HUB-UX-01`, `HUB-UX-03`). */
   const hubBreakdown = $derived(!!sections && (!!sections.fleet || !!sections.deviceHeader));
-  let hubTotalsW = $state(typeof window === 'undefined' ? 1240 : Math.min(1240, window.innerWidth - 80));
-  /** Right column holds 3 KPI figures side-by-side only when each box gets at least 110px (`3*110 + 2*10 = 350`). */
-  const totalsStacked = $derived(!desk || (hubTotalsW - 16) / 2 < 350);
   /** Summary on the homepage (主页模块): the estimate, its figures, the trend and the shares; without it, as on the
    *  panel, the figures for a range are the cards and the plans. */
   const summary = $derived(data.showSummary !== false);
@@ -703,6 +700,9 @@
           </button>
           <div class="hub-bar-right">
             {@render hb.nav()}
+            <!-- Where 实时 has no share button, its room goes beside the tabs, in the space before the Hub's state, so the
+                 tabs stay where they are from page to page and no hole opens between the buttons (用户：按钮缺). -->
+            {#if !hb.canShare}<span class="share-slot" aria-hidden="true"></span>{/if}
             {#if barTier === 'wide'}
               <span class="hub-health" class:bad={hb.statusTone === 'bad'} role="status">
                 <i class="health-dot {hb.statusTone}" aria-hidden="true"></i>
@@ -823,8 +823,6 @@
               <button class="share hub-icon-btn share-btn" type="button" onclick={onshare} aria-label={t('分享用量图')}>
                 <Icon name="square.and.arrow.up" size={18} />
               </button>
-            {:else}
-              <span class="share-slot" aria-hidden="true"></span>
             {/if}
             {@render githubBarLink()}
           </div>
@@ -1018,13 +1016,19 @@
           <div class="activity-box">{#if sections?.activity}{@render sections.activity()}{:else}<StageActivity {live} {now} carded={desk} />{/if}</div>
         {/if}
 
-        {#snippet statsHeader()}
+        {#snippet scopeChip()}
+          {#if sections?.scopeLabel}<span class="devices">{sections.scopeLabel}</span>
+          {:else if remoteName}<span class="devices">{remoteName}</span>
+          {:else if data.devices}<span class="devices">{t('含 {n} 台设备', { n: data.devices + 1 })}</span>{/if}
+        {/snippet}
+        {#snippet statsHeader(withScope = false)}
           <div class="stats-head">
             <span class="stats-title">{sections?.statsTitle ?? t('统计')}</span>
             {#if sections?.statsHead}{@render sections.statsHead()}{/if}
+            {#if withScope && summary}{@render scopeChip()}{/if}
           </div>
         {/snippet}
-        {#snippet heroWords()}
+        {#snippet heroWords(inTile = false)}
           {#if summary}
             <div class="hero hero-words" class:reading>
               <div class="hero-label">
@@ -1032,9 +1036,7 @@
                 <span class="range">{data.rangeLabel}</span>
                 <span class="sep">·</span>
                 <span>{partial ? t('已知 API 估算') : t('API 估算')}</span>
-                {#if sections?.scopeLabel}<span class="devices">{sections.scopeLabel}</span>
-                {:else if remoteName}<span class="devices">{remoteName}</span>
-                {:else if data.devices}<span class="devices">{t('含 {n} 台设备', { n: data.devices + 1 })}</span>{/if}
+                {#if !inTile}{@render scopeChip()}{/if}
               </div>
               <div class="amount" data-tap="hop"><StageNumber value={amount} count={intro} /></div>
             </div>
@@ -1064,37 +1066,18 @@
         {/snippet}
 
         {#if showTotals}
-          <section class="hub-totals" class:hub-home-totals={hubSplit} class:stacked={totalsStacked} class:stale={!!sections?.stale} bind:clientWidth={hubTotalsW}>
-            {#if desk && !totalsStacked}
-              <div class="hub-totals-top">
-                <div class="hub-totals-left">
-                  {@render statsHeader()}
-                  {@render heroWords()}
-                </div>
-                {#if summary}
-                  <div class="hub-totals-right">
-                    {@render kpiFigures()}
-                  </div>
-                {/if}
+          <section class="hub-totals" class:hub-home-totals={hubSplit} class:stale={!!sections?.stale}>
+            {#if desk}
+              <!-- The heading and the ranges on one line; under them the amount and the three figures as four even tiles,
+                   two over each of the page's columns (用户：整体的排版布局也不高级). -->
+              <div class="totals-head">
+                {@render statsHeader(true)}
+                {@render rangeBar()}
               </div>
-              {#if hubBreakdown}
-                {@render rangeBar()}
-              {:else if rangeChoices.length > 1 || tabs.length > 1}
-                <div class="totals-controls">
-                  {#if rangeChoices.length > 1}{@render rangeBar()}{:else}<div class="ranges-spacer"></div>{/if}
-                  {@render groupTabs()}
-                </div>
-              {/if}
-            {:else if desk}
-              {@render statsHeader()}
-              {@render heroWords()}
-              {@render kpiFigures()}
-              {#if hubBreakdown}
-                {@render rangeBar()}
-              {:else if rangeChoices.length > 1 || tabs.length > 1}
-                <div class="totals-controls">
-                  {#if rangeChoices.length > 1}{@render rangeBar()}{:else}<div class="ranges-spacer"></div>{/if}
-                  {@render groupTabs()}
+              {#if summary}
+                <div class="stat-row">
+                  <div class="stat-lead">{@render heroWords(true)}</div>
+                  {@render kpiFigures()}
                 </div>
               {/if}
             {:else}
@@ -1208,14 +1191,14 @@
 
             <div class="stats-b">
               <div class="part cards">
-                {#if hubBreakdown}
+                {#if hubBreakdown || desk}
                   <div class="details-head">
                     <h3 class="details-title">{t('用量明细')}</h3>
                     {#if tabs.length > 1}
                       {@render groupTabs()}
                     {/if}
                   </div>
-                {:else if !desk}
+                {:else}
                   {@render groupTabs()}
                 {/if}
 
@@ -1798,31 +1781,33 @@
     letter-spacing: -0.01em;
     color: var(--ink);
   }
-  .desk .details-title { font-size: 16px; font-weight: 650; }
+  /* On a computer's screen every section's heading alike (统计, 设备, 用量明细, 最新状态). */
+  .desk .details-title { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
   .details-head :global(.tabs) { flex: none; margin-top: 0; height: auto; }
   .hub-totals { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
   .hub-totals.stale { opacity: 0.68; }
   .desk .hub-totals { grid-column: 1 / -1; margin-top: 22px; gap: 14px; }
   .desk .hub-totals.hub-home-totals { margin-top: 8px; }
-  .hub-totals-top {
-    display: grid;
-    grid-template-columns: var(--columns);
-    column-gap: var(--gutter);
-    align-items: end;
+  .totals-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; }
+  .totals-head .stats-head { flex: none; gap: 10px; }
+  .desk .totals-head .ranges { flex: 0 1 auto; min-width: 0; }
+  .desk .totals-head .ranges > :global(*) { flex: none; }
+  /* Four even tiles, the amount the first: two over each of the page's columns, edges on its gutter. */
+  .stat-row { display: grid; grid-template-columns: calc((100% - 3 * var(--gutter)) / 4) minmax(0, 1fr); gap: var(--gutter); align-items: stretch; }
+  .stat-row .figures { gap: var(--gutter); }
+  .stat-lead, .desk .stat-row .figure {
+    box-sizing: border-box;
+    padding: 16px 18px;
+    border-radius: 18px;
+    background: var(--glass);
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
     min-width: 0;
   }
-  .hub-totals-left, .hub-totals-right { display: flex; flex-direction: column; min-width: 0; }
-  .hub-totals-left { gap: 10px; }
-  .totals-controls {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    min-width: 0;
-  }
-  .totals-controls .ranges { flex: 1 1 auto; min-width: 0; }
-  .totals-controls .ranges-spacer { flex: 1 1 auto; min-width: 0; }
-  .totals-controls .tabs { flex: none; margin-top: 0; height: auto; justify-content: flex-end; }
+  .stat-lead { background: var(--glass-strong); }
+  .stat-lead .hero-label { flex-wrap: nowrap; font-size: 12px; white-space: nowrap; overflow: hidden; }
+  .stat-lead .amount { margin-top: 6px; font-size: 28px; }
+  .desk .stat-row .figure-label { font-size: 12px; }
+  .desk .stat-row .figure-value { margin-top: 6px; font-size: 28px; line-height: 1.1; letter-spacing: -0.02em; }
   .hub-fleet { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
   .desk .hub-fleet { grid-column: 1 / -1; margin-top: 10px; }
   .desk .hub-fleet.after-totals { margin-top: 18px; }
@@ -2252,7 +2237,7 @@
   }
   /* A computer's screen: 统计's heading in a row of its own, the ranges under it and the cards' tabs beside them in rows
      as tall as each other, so what follows starts on one line in both columns. */
-  .desk .stats-head { display: flex; align-items: center; height: 30px; margin: 0 2px; font-size: 20px; font-weight: 700; letter-spacing: -0.015em; color: var(--ink); }
+  .desk .stats-head { display: flex; align-items: center; height: 30px; margin: 0 2px; font-size: 18px; font-weight: 650; letter-spacing: -0.01em; color: var(--ink); }
   .desk .ranges, .desk .tabs { display: flex; align-items: center; }
   .desk .ranges { height: 38px; }
   .desk .ranges > :global(*) { flex: 1; min-width: 0; }

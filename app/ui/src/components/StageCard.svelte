@@ -58,6 +58,7 @@
 
 <style>
   .card {
+    container: stage-card / inline-size;
     position: relative;
     border-radius: 20px;
     background: var(--glass);
@@ -117,7 +118,14 @@
   @keyframes grow { from { transform: scaleX(0); } }
   .more { padding: 10px 0 0 44px; display: flex; flex-direction: column; gap: 6px; }
   .stats { font-size: 11.5px; color: var(--ink-2); line-height: 1.45; }
-  .model { display: grid; grid-template-columns: minmax(0, 1fr) 64px auto 3.3em; align-items: center; gap: 8px; font-size: 12px; }
+  /* The amount's column as wide on every card, so the models' bars stand one under another from card to card
+     (用户：横条也没对齐，不好看). */
+  .model { display: grid; grid-template-columns: minmax(0, 1fr) 72px 6.4em 3.3em; align-items: center; gap: 8px; font-size: 12px; }
+  .model-amount { white-space: nowrap; }
+  /* A narrow card (a phone on its side) gives the amount what it needs and the bar less, so nothing runs past it. */
+  @container stage-card (max-width: 380px) {
+    .model { grid-template-columns: minmax(0, 1fr) 48px auto 3.3em; }
+  }
   .model-name { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .unpriced { margin-left: 6px; font-size: 10.5px; color: var(--warn); }
   .model-bar { height: 4px; border-radius: 2px; background: var(--line-faint); overflow: hidden; }

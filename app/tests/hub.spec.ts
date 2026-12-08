@@ -902,6 +902,38 @@ test('authentication gate, hash token stripping, and Hub unreachable dimming (UX
 });
 
 
+/** The totals on a computer's screen (用户：整体的排版布局也不高级): the heading and the ranges on one line, the ranges at
+ *  its right end; under them the amount and the three figures as four tiles as wide and as tall as each other, the
+ *  second's right edge on the page's gutter (the trend's right edge below). Returns what is off, empty when in place. */
+async function totalsOff(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const off: string[] = [];
+    const near = (a: number, b: number) => Math.abs(a - b) <= 1.5;
+    const box = (s: string) => document.querySelector(s)?.getBoundingClientRect() ?? null;
+    const head = box('.hub-totals .totals-head .stats-head');
+    const ranges = box('.hub-totals .totals-head .ranges .pills');
+    const row = box('.hub-totals .stat-row');
+    const tiles = [document.querySelector('.hub-totals .stat-lead'), ...document.querySelectorAll('.hub-totals .stat-row .figure')]
+      .filter(Boolean).map((e) => e!.getBoundingClientRect());
+    if (!head || !row) return ['no totals head or tiles'];
+    if (ranges) {
+      if (!near((head.top + head.bottom) / 2, (ranges.top + ranges.bottom) / 2)) off.push('ranges not on the heading line');
+      if (!near(ranges.right, row.right)) off.push('ranges not at the right end');
+    }
+    if (tiles.length !== 4) off.push(`${tiles.length} tiles`);
+    tiles.forEach((t, i) => {
+      if (!near(t.top, tiles[0].top) || !near(t.height, tiles[0].height)) off.push(`tile ${i} not on the row`);
+      if (!near(t.width, tiles[0].width)) off.push(`tile ${i} not as wide`);
+    });
+    if (tiles.length === 4) {
+      if (!near(tiles[0].left, row.left) || !near(tiles[3].right, row.right)) off.push('tiles not across the row');
+      const trend = box('.stats-a.paired .trend');
+      if (trend && !near(tiles[1].right, trend.right)) off.push('second tile off the gutter');
+    }
+    return off;
+  });
+}
+
 /** The breakdown on a computer's screen, on the page's one pair of equal columns: the trend and the shares side by side
  *  and as tall as each other, `用量明细` under them, then the cards two to a row, each row as tall as its tallest card,
  *  every edge meeting the columns above (用户：东一块西一块的). Returns what is off, empty when all is in place. */
@@ -1252,15 +1284,11 @@ test('HUB-ROW-1 & HUB-ROW-2: totals -> full-width table -> breakdown, first-scre
     await page.reload();
     const expectedShown = Math.min(count, 10);
     await expect(page.locator('.fleet-table a.device-row')).toHaveCount(expectedShown);
-    if (count === 1) {
-      // Single registered Hub device (`HUB-UX-02`): sleek bar without repeated period table header/columns.
-      await expect(page.locator('.fleet-head-row')).toHaveCount(0);
-      await expect(page.locator('.fleet-table a.device-row .col-cost')).toHaveCount(0);
-    } else {
-      await expect(page.locator('.fleet-head-row')).toHaveAttribute('aria-hidden', 'true');
-      await expect(page.locator('.fleet-group-row .grp-now')).toHaveText('此刻');
-      await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
-    }
+    // One device or many, the same table with every column (用户：总览这里的设备也太丑了吧，还没原来好看，还没原来有信息量).
+    await expect(page.locator('.fleet-head-row')).toHaveAttribute('aria-hidden', 'true');
+    await expect(page.locator('.fleet-group-row .grp-now')).toHaveText('此刻');
+    await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
+    await expect(page.locator('.fleet-table a.device-row .col-cost')).toHaveCount(expectedShown);
 
     // HUB-ROW-2 order: .hub-totals -> .hub-fleet -> .stats.hub-breakdown, full width.
     const layoutInfo = await page.evaluate(() => {
@@ -1672,7 +1700,7 @@ test('HUB-ROW-1 & HUB-ROW-2: all device row states, range-synced figures, exclud
   await expect(liveLegacy.locator('.status-reason')).toContainText('版本较旧，不支持实时');
 });
 
-test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tabs, trend/card top alignment, and atomic range switching', async ({ page }) => {
+test('HUB-ROW-2: totals as four even tiles under the heading and ranges, right-aligned tabs, one grid, and atomic range switching', async ({ page }) => {
   const baseProvider = demo.dashboards.today.providers[0];
   await hub(page, {
     devices: (now, todayDay) => [
@@ -1755,40 +1783,18 @@ test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tab
     },
   });
 
-  // 1. Totals alignment at 1440, 1240, and 1000 (stacked KPIs when right col < 350px).
+  // 1. Totals at 1440, 1240, and 1000: the heading and ranges on one line, four even tiles under them.
   for (const width of [1440, 1240, 1000]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto('/#l=zh');
     await expect(page.locator('.fleet-table a.device-row')).toHaveCount(3);
     const m = await page.evaluate(() => {
-      const amount = document.querySelector('.hub-totals .amount')!.getBoundingClientRect();
-      const figs = document.querySelector('.hub-totals .figures')!.getBoundingClientRect();
-      const statsA = document.querySelector('.stats-a')!.getBoundingClientRect();
       const statsB = document.querySelector('.stats-b')!.getBoundingClientRect();
       const tabs = document.querySelector('.stats-b .details-head .pills')!.getBoundingClientRect();
-      const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
-      const detailsHead = document.querySelector('.stats-b .details-head')!.getBoundingClientRect();
-      const stacked = document.querySelector('.hub-totals')!.classList.contains('stacked');
-      return {
-        stacked,
-        bottomDiff: Math.abs(amount.bottom - figs.bottom),
-        figsTop: figs.top,
-        amountBottom: amount.bottom,
-        figsWidth: figs.width,
-        totalWidth: document.querySelector('.hub-totals')!.getBoundingClientRect().width,
-        tabsRightDiff: Math.abs(tabs.right - statsB.right),
-        tabsAboveRightCol: tabs.left >= statsB.left - 1,
-        trendHeadTopDiff: Math.abs(trend.top - detailsHead.top),
-        rightColMatch: Math.abs(figs.right - statsB.right),
-        leftColMatch: Math.abs(amount.left - statsA.left),
-      };
+      return { tabsRightDiff: Math.abs(tabs.right - statsB.right) };
     });
-    // The page's two columns are equal now: even at 1000 the right one holds the three figures beside the amount.
-    expect(m.stacked, `w=${width} side-by-side`).toBe(false);
-    expect(m.bottomDiff, `w=${width} KPI bottom aligns with amount bottom <= 1px`).toBeLessThanOrEqual(1);
-    expect(m.rightColMatch, `w=${width} KPI aligns with right column`).toBeLessThanOrEqual(2);
-    expect(m.tabsRightDiff, `w=${width} tabs right-aligned with right column`).toBeLessThanOrEqual(4);
-    expect(m.tabsAboveRightCol, `w=${width} tabs sit over right column`).toBe(true);
+    await expect.poll(() => totalsOff(page), { message: `w=${width} totals` }).toEqual([]);
+    expect(m.tabsRightDiff, `w=${width} tabs right-aligned`).toBeLessThanOrEqual(4);
     await expect.poll(() => gridOff(page), { message: `w=${width} one grid` }).toEqual([]);
     const clippedTotals = await cutWords(page, '.hub-totals');
     expect(clippedTotals, `w=${width} no clipped words in totals`).toEqual([]);
@@ -1874,13 +1880,12 @@ test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tab
   const desyncFrames = await page.evaluate(() => (window as unknown as { __desyncFrames: string[] }).__desyncFrames);
   expect(desyncFrames).toEqual([]);
 
-  // 3. STYLE-1: Hub Device page uses the exact same totals band as Hub Home (aligned at 1440/1240, stacked at 1000, ranges + tabs on one row).
+  // 3. STYLE-1: Hub Device page uses the exact same totals band as Hub Home.
   const measureTotals = () => page.evaluate(() => {
     const title = document.querySelector('.hub-totals .stats-head')!;
     const amount = document.querySelector('.hub-totals .amount')!;
     const figs = document.querySelector('.hub-totals .figures')!;
     const fig = document.querySelector('.hub-totals .figure')!;
-    const ar = amount.getBoundingClientRect();
     const fr = figs.getBoundingClientRect();
     const gr = fig.getBoundingClientRect();
     return {
@@ -1891,7 +1896,6 @@ test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tab
       figsWidth: Math.round(fr.width),
       figWidth: Math.round(gr.width),
       figHeight: Math.round(gr.height),
-      bottomDiff: Math.abs(ar.bottom - fr.bottom),
     };
   });
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -1907,7 +1911,7 @@ test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tab
   expect(Math.abs(devTotals.figsWidth - homeTotals.figsWidth)).toBeLessThanOrEqual(1);
   expect(Math.abs(devTotals.figWidth - homeTotals.figWidth)).toBeLessThanOrEqual(1);
   expect(Math.abs(devTotals.figHeight - homeTotals.figHeight)).toBeLessThanOrEqual(1);
-  expect(devTotals.bottomDiff).toBeLessThanOrEqual(1);
+  await expect.poll(() => totalsOff(page), { message: 'device page totals' }).toEqual([]);
 
   for (const width of [1440, 1240, 1000]) {
     await page.setViewportSize({ width, height: 900 });
@@ -1918,7 +1922,7 @@ test('HUB-ROW-2: totals bottom alignment, 1000px stacked KPIs, right-aligned tab
       const t = document.querySelector('.stats-b .details-head .tabs')!.getBoundingClientRect();
       return Math.abs((title.top + title.bottom) / 2 - (t.top + t.bottom) / 2);
     }), { message: `device page details-head title/tabs alignment w=${width}` }).toBeLessThanOrEqual(2);
-    await expect(page.locator('.hub-totals')).not.toHaveClass(/\bstacked\b/);
+    await expect.poll(() => totalsOff(page), { message: `device page totals w=${width}` }).toEqual([]);
     await expect.poll(() => gridOff(page), { message: `device page one grid w=${width}` }).toEqual([]);
   }
 });
@@ -2925,17 +2929,17 @@ test('HUB-UX-01 & HUB-UX-02: 0/1/3(1-online)/12 devices, single-device deduplica
   await expect(page.locator('.empty-card')).toContainText('暂无设备上报');
   await expect(page.locator('section.plot canvas')).toHaveCount(0);
 
-  // 2. 1 device: Overview omits repeated cost/tokens/requests on device row (desktop + mobile);
+  // 2. 1 device: the Overview's table as for many, every column there (用户：还没原来有信息量);
   //    Live legend shows single curve labeled with device name (not `总量` + device).
   scenario.mode = 'one';
   await page.goto('/#l=zh');
   await page.reload();
   await expect(page.locator('.hub-totals')).toBeVisible();
-  await expect(page.locator('.fleet-head-row')).toHaveCount(0);
-  const soloRow = page.locator('.fleet-table.single-table a.device-row');
+  await expect(page.locator('.fleet-group-row .grp-range')).toHaveText('今天用量');
+  const soloRow = page.locator('.fleet-table a.device-row');
   await expect(soloRow).toHaveCount(1);
-  await expect(soloRow.locator('.col-cost')).toHaveCount(0);
-  await expect(soloRow.locator('.col-tokens')).toHaveCount(0);
+  await expect(soloRow.locator('.col-cost')).toHaveCount(1);
+  await expect(soloRow.locator('.col-tokens')).toHaveCount(1);
   await expect(soloRow).toContainText('36.4 Token/s');
 
   // Live page with 1 device: legend has 1 entry with device name, no `总量` duplicate.
@@ -2951,7 +2955,7 @@ test('HUB-UX-01 & HUB-UX-02: 0/1/3(1-online)/12 devices, single-device deduplica
   await expect(page.locator('.hub-nav button').first()).toHaveText('Overview');
   await expect(page.locator('.details-title')).toHaveText('Usage breakdown');
   await expect(page.locator('.latest-title')).toHaveText('Latest status');
-  await expect(page.locator('.fleet-cards a.device-row .mob-cost')).toHaveCount(0);
+  await expect(page.locator('.fleet-cards a.device-row .mob-cost')).toHaveCount(1);
   const soloOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(soloOverflow).toBeLessThanOrEqual(1);
 

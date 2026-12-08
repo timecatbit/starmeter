@@ -304,7 +304,7 @@
     letter-spacing: -0.01em;
     color: var(--ink);
   }
-  :global(.desk) .latest-title { font-size: 20px; font-weight: 700; letter-spacing: -0.015em; margin-bottom: 14px; }
+  :global(.desk) .latest-title { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; margin-bottom: 14px; }
   .service-group { container-type: inline-size; display: flex; flex-direction: column; gap: 10px; }
   .service-group + .service-group { margin-top: 18px; }
   .group-head {

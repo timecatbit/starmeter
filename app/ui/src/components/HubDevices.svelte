@@ -28,8 +28,6 @@
 
   const byId = $derived(new Map(data?.deviceList?.map((row) => [row.id, row])));
   const rangeLabel = $derived(data?.rangeLabel || t('今天'));
-  /** HUB-UX-02: layout follows total registered Hub devices so online/offline changes never shift columns. */
-  const singleDevice = $derived(devices.length === 1);
 </script>
 
 <div class="fleet-wrap" class:stale bind:clientWidth={boxWidth}>
@@ -46,7 +44,7 @@
           device={d}
           displayName={stats?.name || d.name}
           mode="home"
-          single={singleDevice}
+          single={false}
           {now}
           {stale}
           {reading}
@@ -58,26 +56,6 @@
           onselect={choose}
         />
       {/each}
-    </div>
-  {:else if singleDevice}
-    {@const d = visibleDevices[0]}
-    {@const stats = byId.get(d.id)}
-    <div class="fleet-table single-table">
-      <HubDeviceRow
-        device={d}
-        displayName={stats?.name || d.name}
-        mode="home"
-        single={true}
-        {now}
-        {stale}
-        {reading}
-        compact={false}
-        href={deviceHref(d.id)}
-        {rangeLabel}
-        rangeStats={stats ?? null}
-        todayHours={stats?.todayHours ?? []}
-        onselect={choose}
-      />
     </div>
   {:else}
     <div class="fleet-table">
@@ -154,10 +132,6 @@
     overflow: hidden;
     background: var(--glass);
     box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
-  }
-
-  .fleet-table.single-table {
-    --fleet-cols: minmax(0, 1.15fr) minmax(0, 1.55fr) 124px 14px;
   }
 
   .fleet-group-row {
@@ -248,7 +222,7 @@
   }
 
   @container hub-fleet (max-width: 879px) {
-    .fleet-table:not(.single-table) {
+    .fleet-table {
       --fleet-cols: minmax(0, 1fr) minmax(0, 1.15fr) 100px 88px 70px 14px;
       --fleet-gap: 10px;
       --fleet-px: 14px;

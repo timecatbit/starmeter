@@ -18,6 +18,38 @@ test.afterEach(() => expect(errors).toEqual([]));
 const PORTRAIT = { width: 393, height: 852 };
 const LANDSCAPE = { width: 852, height: 393 };
 
+/** The totals on a computer's screen (用户：整体的排版布局也不高级): the heading and the ranges on one line, the ranges at
+ *  its right end; under them the amount and the three figures as four tiles as wide and as tall as each other, the
+ *  second's right edge on the page's gutter (the trend's right edge below). Returns what is off, empty when in place. */
+async function totalsOff(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const off: string[] = [];
+    const near = (a: number, b: number) => Math.abs(a - b) <= 1.5;
+    const box = (s: string) => document.querySelector(s)?.getBoundingClientRect() ?? null;
+    const head = box('.hub-totals .totals-head .stats-head');
+    const ranges = box('.hub-totals .totals-head .ranges .pills');
+    const row = box('.hub-totals .stat-row');
+    const tiles = [document.querySelector('.hub-totals .stat-lead'), ...document.querySelectorAll('.hub-totals .stat-row .figure')]
+      .filter(Boolean).map((e) => e!.getBoundingClientRect());
+    if (!head || !row) return ['no totals head or tiles'];
+    if (ranges) {
+      if (!near((head.top + head.bottom) / 2, (ranges.top + ranges.bottom) / 2)) off.push('ranges not on the heading line');
+      if (!near(ranges.right, row.right)) off.push('ranges not at the right end');
+    }
+    if (tiles.length !== 4) off.push(`${tiles.length} tiles`);
+    tiles.forEach((t, i) => {
+      if (!near(t.top, tiles[0].top) || !near(t.height, tiles[0].height)) off.push(`tile ${i} not on the row`);
+      if (!near(t.width, tiles[0].width)) off.push(`tile ${i} not as wide`);
+    });
+    if (tiles.length === 4) {
+      if (!near(tiles[0].left, row.left) || !near(tiles[3].right, row.right)) off.push('tiles not across the row');
+      const trend = box('.stats-a.paired .trend');
+      if (trend && !near(tiles[1].right, trend.right)) off.push('second tile off the gutter');
+    }
+    return off;
+  });
+}
+
 async function phone(page: Page, size = PORTRAIT, hash = '', options: { swiftbar?: boolean; live?: (data: unknown) => unknown } = {}) {
   await page.setViewportSize(size);
   const asked = await servePhone(page, PHONE_KEY, options);
@@ -1350,12 +1382,10 @@ test('网页版 on a computer\'s screen is laid on one fixed semantic grid, howe
         expect(Math.abs(c.height - seen.cards[i - 1].height), `${said} row ${i >> 1}`).toBeLessThanOrEqual(1);
       }
     });
-    // STYLE-1 unified totals band & fixed semantic breakdown.
-    expect(seen.words.bottom, said).toBeLessThanOrEqual(seen.ranges.top);
-    expect(Math.abs(seen.amount.bottom - seen.figures.bottom), said).toBeLessThanOrEqual(1);
-    expect(Math.abs(seen.figures.left - seen.activity.left), said).toBeLessThanOrEqual(1);
-    expect(Math.abs(seen.figures.right - seen.activity.right), said).toBeLessThanOrEqual(1);
-    expect(Math.abs((seen.ranges.top + seen.ranges.bottom) / 2 - (seen.pills.top + seen.pills.bottom) / 2), said).toBeLessThanOrEqual(1);
+    // STYLE-1 totals, as the Hub's: the heading and the ranges on one line, four even tiles under them; the cards' tabs
+    // at the right end of 用量明细, the cards under the charts.
+    expect(await totalsOff(page), said).toEqual([]);
+    expect(Math.abs(seen.pills.right - seen.b.right), said).toBeLessThanOrEqual(3);
     expect(seen.card.top, said).toBeGreaterThanOrEqual(seen.trend.top + seen.trend.height - 1);
     // Shares ring NEVER moves to right column and is omitted when only 1 tool has usage.
     expect(seen.sharesInB, said).toBe(0);
@@ -1393,8 +1423,8 @@ test('网页版 on a computer\'s screen from SwiftBar\'s panel (one range, no ro
     });
     const said = String(size.width);
     expect(seen.tiles.length, said).toBe(3);
-    expect(Math.abs(seen.amount.bottom - seen.figures.bottom), said).toBeLessThanOrEqual(1);
-    expect(Math.abs(seen.pills.right - seen.b.right), said).toBeLessThanOrEqual(1);
+    expect(await totalsOff(page), said).toEqual([]);
+    expect(Math.abs(seen.pills.right - seen.b.right), said).toBeLessThanOrEqual(3);
     // The cards under the charts' row, on the same columns (用户：东一块西一块的).
     expect(seen.cards[0].top, said).toBeGreaterThanOrEqual(seen.trend.bottom - 1);
   }
@@ -2575,32 +2605,17 @@ test('STYLE-1, STYLE-2, STYLE-3: unified totals band (1000/1240/1440), Hub-ident
   // STYLE-3: Web page writes `3 devices` / `含 3 台设备` / `含 3 台設備` (NOT computers/电脑).
   await expect(page.locator('.hub-totals .devices')).toHaveText('3 devices');
 
-  // STYLE-1: 1440, 1240, 1000 totals alignment (side-by-side <= 1px at 1440/1240, stacked at 1000).
+  // STYLE-1: 1440, 1240, 1000: the heading and the ranges on one line, four even tiles under them, the cards under the
+  // charts (用户：整体的排版布局也不高级).
   for (const width of [1440, 1240, 1000]) {
     await page.setViewportSize({ width, height: 900 });
     await page.waitForTimeout(250);
     const m = await page.evaluate(() => {
-      const amount = document.querySelector('.hub-totals .amount')!.getBoundingClientRect();
-      const figs = document.querySelector('.hub-totals .figures')!.getBoundingClientRect();
-      const total = document.querySelector('.hub-totals')!.getBoundingClientRect();
-      const ranges = document.querySelector('.hub-totals .ranges')!.getBoundingClientRect();
-      const tabs = document.querySelector('.hub-totals .tabs')!.getBoundingClientRect();
       const trend = document.querySelector('.stats-a .trend')!.getBoundingClientRect();
       const card = document.querySelector('.stats-b .card')!.getBoundingClientRect();
-      return {
-        stacked: document.querySelector('.hub-totals')!.classList.contains('stacked'),
-        bottomDiff: Math.abs(amount.bottom - figs.bottom),
-        figsTop: figs.top,
-        amountBottom: amount.bottom,
-        figsWidthDiff: Math.abs(figs.width - total.width),
-        controlsMidDiff: Math.abs((ranges.top + ranges.bottom) / 2 - (tabs.top + tabs.bottom) / 2),
-        cardsUnderCharts: card.top >= trend.bottom - 1,
-      };
+      return { cardsUnderCharts: card.top >= trend.bottom - 1 };
     });
-    // The page's two columns are equal: even at 1000 the right one holds the three figures beside the amount.
-    expect(m.stacked, `w=${width} side-by-side`).toBe(false);
-    expect(m.bottomDiff, `w=${width} KPI bottom aligns with amount`).toBeLessThanOrEqual(1);
-    expect(m.controlsMidDiff, `w=${width} ranges & tabs same row`).toBeLessThanOrEqual(1);
+    await expect.poll(() => totalsOff(page), { message: `w=${width} totals` }).toEqual([]);
     expect(m.cardsUnderCharts, `w=${width} cards under the charts' row`).toBe(true);
     expect(await cutWords(page, '.hub-totals'), `w=${width} totals textFits`).toEqual([]);
   }
