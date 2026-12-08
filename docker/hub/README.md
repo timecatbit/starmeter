@@ -171,6 +171,8 @@ server {
 
 也可以用 **Cloudflare Tunnel**（指向 `http://127.0.0.1:9870`），或在局域网 / **Tailscale / WireGuard** 里把容器端口绑到 `9870:9870` 后直连 `http://<服务器IP>:9870`。
 
+电脑等待有人打开实时页时，Hub 会把一次心跳的回复留到最多 20 秒再发，所以反代等后端回复的时间要在 30 秒以上。常见反代的默认值都够：Nginx、群晖反向代理、Traefik 是 60 秒，Nginx Proxy Manager 是 90 秒，Cloudflare 和 Cloudflare Tunnel 是 125 秒，Caddy 不设上限。如果你把 `proxy_read_timeout`、Traefik 的 `readTimeout` 或 Caddy 的 `response_header_timeout` 改小了，别低于 30 秒。
+
 ---
 
 ## 接入设备与打开看板
