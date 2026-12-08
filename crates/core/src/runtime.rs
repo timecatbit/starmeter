@@ -354,8 +354,8 @@ impl Runtime {
                     _ => None,
                 };
                 if let Some(svc) = sub_service {
-                    let (acct_fp, authentic) = if svc == "gemini-subscription" {
-                        // The account Antigravity said it was signed in with, asked with this very reading.
+                    let (acct_fp, authentic) = if svc == "gemini-subscription" || svc == "qoder-subscription" {
+                        // The account the reading itself named: Antigravity's answer, Qoder's log line.
                         match payload
                             .get("accountFp")
                             .and_then(Json::as_str)

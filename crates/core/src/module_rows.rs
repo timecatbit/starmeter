@@ -398,6 +398,7 @@ impl Runtime {
         } else {
             rows.push(item(hint, 1, muted(10)));
         }
+        rows.extend(self.current_account_row("qoder-subscription"));
         self.append_extra_and_switched_rows("qoder-subscription", data, &mut rows);
         if let Some(app) = self.update_app_path("qoder") {
             rows.push(item("打开 Qoder", 1, object! { "sfimage" => "macwindow", "href" => self.file_href(&app) }));
@@ -515,23 +516,7 @@ impl Runtime {
         } else {
             rows.push(self.refresh_row("gemini-subscription", &payload, error.as_deref(), 1));
         }
-        // The Google account Antigravity is signed in with (its alias, or its address with most of it hidden): a
-        // switch to another keeps this one's last figures below, marked 已切换.
-        let (fingerprint, known) = crate::multi_account::subscription_fingerprint(self, "gemini-subscription", None);
-        if known {
-            let state = std::path::Path::new(&self.state_dir);
-            let shown = crate::multi_account::alias(state, "gemini-subscription", &fingerprint)
-                .or_else(|| crate::multi_account::account_hint(self, "gemini-subscription"))
-                .unwrap_or_else(|| "已识别".into());
-            rows.push(item(
-                "当前账号",
-                1,
-                merged(&[
-                    &object! { "badge" => shown, "paneldetail" => "切换 Google 账号后，之前账号的读数留在下面；点这里起别名" },
-                    &self.act("set-account-alias", &["gemini-subscription"]),
-                ]),
-            ));
-        }
+        rows.extend(self.current_account_row("gemini-subscription"));
         self.append_extra_and_switched_rows("gemini-subscription", data, &mut rows);
         if let Some(app) = antigravity_app(&self.home) {
             rows.push(item(
@@ -1205,6 +1190,26 @@ impl Runtime {
 
     /// Appends extra local profile directory rows (ChatGPT/Claude) and switched-account historical snapshots
     /// to a subscription's sidebar. Adds zero rows when neither is present, keeping default single-account parity intact.
+    /// The account a reading named itself (Gemini's Google account, Qoder's), by its alias or its address with most
+    /// of it hidden: a switch to another keeps this one's last figures below, marked 已切换. None until one is named.
+    fn current_account_row(&self, service: &str) -> Option<String> {
+        let hint = crate::multi_account::account_hint(self, service)?;
+        let (fingerprint, known) = crate::multi_account::subscription_fingerprint(self, service, None);
+        if !known {
+            return None;
+        }
+        let state = std::path::Path::new(&self.state_dir);
+        let shown = crate::multi_account::alias(state, service, &fingerprint).unwrap_or(hint);
+        Some(item(
+            "当前账号",
+            1,
+            merged(&[
+                &object! { "badge" => shown, "paneldetail" => "切换账号后，之前账号的读数留在下面；点这里起别名" },
+                &self.act("set-account-alias", &[service]),
+            ]),
+        ))
+    }
+
     fn append_extra_and_switched_rows(&self, service: &str, data: &Object, rows: &mut Vec<String>) {
         let state = std::path::Path::new(&self.state_dir);
         let moment = now();

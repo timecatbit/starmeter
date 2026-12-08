@@ -251,16 +251,32 @@ pub fn subscription_fingerprint(runtime: &Runtime, service: &str, dir_override: 
             claude_account_fingerprint(&runtime.home, dir_override.or(env_dir), &device_id)
         }
         "cursor-subscription" => cursor_account_fingerprint(&runtime.home, &runtime.environment, &device_id),
-        // The account Antigravity said it was signed in with at the last reading: there is no file to read it from.
-        "gemini-subscription" => runtime
-            .read_cache("gemini_subscription")
-            .get("payload")
-            .and_then(|p| p.get("accountFp"))
-            .and_then(Json::as_str)
-            .filter(|fp| is_valid_fingerprint(fp) && fp.starts_with("acct:"))
-            .map_or_else(|| (hash_fingerprint("dev", service, &device_id), false), |fp| (fp.to_string(), true)),
+        // The account the last reading named: Antigravity says it when asked, Qoder writes it beside its usage.
+        "gemini-subscription" | "qoder-subscription" => named_account(
+            runtime,
+            if service == "qoder-subscription" { "qoder_subscription" } else { "gemini_subscription" },
+        )
+        .map_or_else(|| (hash_fingerprint("dev", service, &device_id), false), |fp| (fp, true)),
         _ => (hash_fingerprint("dev", service, &device_id), false),
     }
+}
+
+/// An address with most of it hidden (go7…@gmail.com): enough to tell two of someone's accounts apart on screen.
+pub fn hidden_address(email: &str) -> String {
+    let (name, domain) = email.split_once('@').unwrap_or((email, ""));
+    let shown: String = name.chars().take(if name.chars().count() > 4 { 3 } else { 1 }).collect();
+    format!("{shown}…@{domain}")
+}
+
+/// The account a reading named itself (Gemini's from Antigravity, Qoder's from its log), as its cache keeps it.
+fn named_account(runtime: &Runtime, cache: &str) -> Option<String> {
+    runtime
+        .read_cache(cache)
+        .get("payload")
+        .and_then(|p| p.get("accountFp"))
+        .and_then(Json::as_str)
+        .filter(|fp| is_valid_fingerprint(fp) && fp.starts_with("acct:"))
+        .map(String::from)
 }
 
 /// How the signed-in account reads on this computer when it has no alias, if the service says (Gemini's address with
@@ -268,6 +284,7 @@ pub fn subscription_fingerprint(runtime: &Runtime, service: &str, dir_override: 
 pub fn account_hint(runtime: &Runtime, service: &str) -> Option<String> {
     let cache = match service {
         "gemini-subscription" => "gemini_subscription",
+        "qoder-subscription" => "qoder_subscription",
         _ => return None,
     };
     runtime

@@ -123,14 +123,10 @@ fn account(port: i64, token: &str) -> Option<(String, String)> {
     if !email.contains('@') {
         return None;
     }
-    Some((crate::multi_account::hash_fingerprint("acct", "gemini-subscription", &email), hidden_address(&email)))
-}
-
-/// An address with most of it hidden (go7…@gmail.com): enough to tell two of someone's accounts apart.
-pub fn hidden_address(email: &str) -> String {
-    let (name, domain) = email.split_once('@').unwrap_or((email, ""));
-    let shown: String = name.chars().take(if name.chars().count() > 4 { 3 } else { 1 }).collect();
-    format!("{shown}…@{domain}")
+    Some((
+        crate::multi_account::hash_fingerprint("acct", "gemini-subscription", &email),
+        crate::multi_account::hidden_address(&email),
+    ))
 }
 
 /// The summary's buckets as windows: each group's five-hour and weekly limit, in the order the app lists them, a
@@ -168,8 +164,9 @@ fn windows(summary: &Json) -> Vec<Json> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NOT_RUNNING, hidden_address, quota, windows};
+    use super::{NOT_RUNNING, quota, windows};
     use crate::json::Json;
+    use crate::multi_account::hidden_address;
     use std::io::{Read, Write};
     use std::net::TcpListener;
 

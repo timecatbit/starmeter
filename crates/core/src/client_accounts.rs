@@ -97,10 +97,17 @@ pub mod qoder {
             return None;
         }
         let resets = epoch(usage.get("expiresAt")).filter(|resets| *resets < NO_RESET);
-        Some(object! {
+        let mut row = object! {
             "observedAt" => observed, "plan" => plan, "addOn" => extra, "resetsAt" => resets,
             "exceeded" => usage.get("isQuotaExceeded").and_then(Json::as_bool) == Some(true),
-        })
+        };
+        // The account the line is for, which the app writes beside it: kept only as a one-way fingerprint and the
+        // address with most of it hidden, so a switch keeps each account's figures apart.
+        if let Some(email) = data.get("email").and_then(Json::as_str).map(str::trim).filter(|e| e.contains('@')) {
+            row.insert("accountFp", crate::multi_account::hash_fingerprint("acct", "qoder-subscription", email));
+            row.insert("accountLabel", crate::multi_account::hidden_address(email));
+        }
+        Some(row)
     }
 
     /// The newest summary across recent logs, or None. Lines are read from the end of each file.
@@ -319,5 +326,45 @@ pub mod chatgpt {
             out.insert("blocked", true);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod qoder_account_tests {
+    use super::qoder;
+    use crate::json::Json;
+    use std::collections::HashMap;
+
+    #[test]
+    fn a_qoder_line_names_its_account_by_a_fingerprint_and_a_hidden_address_only() {
+        let home = std::env::temp_dir().join(format!("starmeter-qoder-account-{}", crate::runtime::random_hex(6)));
+        let logs = home.join("Library/Application Support/com.qodercn.app.stable/logs/s1");
+        std::fs::create_dir_all(&logs).unwrap();
+        let now = crate::runtime::now();
+        let stamp =
+            jiff::Timestamp::from_second(now as i64 - 60).unwrap().strftime("%Y-%m-%dT%H:%M:%S.000Z").to_string();
+        let line = |email: &str| {
+            let account = if email.is_empty() { String::new() } else { format!(r#""email":"{email}","#) };
+            format!(
+                "[{stamp}] [INFO] [main] [Auth] [AccountUsage] 用量响应摘要 {{\"operation\":\"account.getQuotaUsage\",{account}\"qoderUsage\":{{\"userQuota\":{{\"total\":2000,\"used\":1500}}}}}}\n"
+            )
+        };
+        let home_text = home.to_string_lossy().into_owned();
+        std::fs::write(logs.join("main.log"), line("Private.Person@Example.com")).unwrap();
+        let read = qoder::snapshot(&home_text, &HashMap::new(), now).unwrap();
+        let fingerprint = read.get("accountFp").and_then(Json::as_str).unwrap().to_string();
+        assert!(fingerprint.starts_with("acct:"));
+        assert_eq!(read.get("accountLabel").and_then(Json::as_str), Some("Pri…@Example.com"));
+        assert!(!Json::Object(read.clone()).serialized().contains("Private.Person"));
+        std::fs::write(logs.join("main.log"), line("other@example.com")).unwrap();
+        assert_ne!(
+            qoder::snapshot(&home_text, &HashMap::new(), now).unwrap().get("accountFp").and_then(Json::as_str),
+            Some(fingerprint.as_str())
+        );
+        // A line without one (an older Qoder): the figures alone.
+        std::fs::write(logs.join("main.log"), line("")).unwrap();
+        let older = qoder::snapshot(&home_text, &HashMap::new(), now).unwrap();
+        assert!(older.get("plan").is_some() && older.get("accountFp").is_none());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
