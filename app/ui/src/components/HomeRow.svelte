@@ -87,8 +87,10 @@
       return { group: named?.group, marks: named?.marks, last, meters };
     });
   });
-  /** Folded, a plan's bars read as one line of words: each window and its share. */
+  /** Folded, a plan's windows are one line of bars like a one-limit plan's bar, a bar each, a little more room where a
+   *  model group starts (Gemini 订阅); their names and shares in the row's label and on unfolding (用户：订阅这里也很丑). */
   const summary = $derived(folded && lines ? (entry.gauges ?? []).slice().sort((a, b) => a.place - b.place) : null);
+  const summaryWords = $derived(summary ? summary.map((bar) => `${bar.group ? bar.group + ' ' : ''}${bar.label} ${bar.used}%`).join(' · ') : '');
   const configuredState = $derived(configured(value));
   const labelColor = $derived(entry.action?.[0] === 'stop' ? 'var(--red)' : full || entry.usageLevel !== undefined || entry.checked === true ? 'var(--label)' : 'var(--secondary)');
   const valueColor = $derived(usageColor(entry.usageLevel) ?? (full ? 'var(--label)' : 'var(--secondary)'));
@@ -129,8 +131,11 @@
         {/if}
       </span>
       {#if summary}
-        <span class="summary">
-          {#each summary as bar, b (b)}{#if b > 0}<span class="dot">·</span>{/if}{#if bar.group}<span class="group">{bar.group}</span>{/if}<span class="gauge-label">{bar.label}</span><span class="num" style:color={usageColor(bar.level)}>{bar.used}%</span>{/each}
+        <span class="summary" role="img" aria-label={summaryWords} title={summaryWords}>
+          {#each summary as bar, b (b)}
+            <span class="gauge" class:apart={b > 0 && !!bar.group && bar.group !== summary[b - 1].group}><span class="gauge-fill"
+              style:width="max(3px, {bar.used}%)" style:background={barColor(bar.level, panel.dark)} style:--pen={barColor(bar.level, panel.dark)}></span></span>
+          {/each}
         </span>
       {:else if gauge && usage !== null && lines}
         <span class="pair" style:--across={across}>
@@ -360,19 +365,9 @@
     white-space: pre-line;
   }
   .wrap { position: relative; }
-  .summary {
-    display: block;
-    margin-top: 4px;
-    font-size: 10px;
-    line-height: 1.2;
-    color: var(--secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .summary .num { margin-left: 3px; font-weight: 500; }
-  .summary .dot { margin: 0 4px; opacity: 0.5; }
-  .summary .group { margin-right: 3px; color: var(--label); }
+  .summary { display: flex; gap: 5px; margin-top: 6px; margin-bottom: 1px; }
+  .summary .gauge { flex: 1; min-width: 0; margin: 0; }
+  .summary .gauge.apart { margin-left: 5px; }
   .detail.one { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .facts {
     display: flex;

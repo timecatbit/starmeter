@@ -2593,10 +2593,12 @@ test('folded, a plan or API row opens where it is as a tool card does, and its a
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await page.locator('.rows-fold[data-section="home-plans"]').click();
-  // Folded: the title and one line of every window's share, no bars and none of the page's facts.
+  // Folded: the title and one line of bars, a bar a window like a one-limit plan's (用户：订阅这里也很丑), their names
+  // and shares in its label; none of the page's facts.
   const row = page.getByRole('button', { name: '展开 Claude 订阅 明细' });
   await expect(row).toHaveAttribute('aria-expanded', 'false');
-  await expect(claude.locator('.summary')).toContainText('Fable');
+  await expect(claude.locator('.summary .gauge')).toHaveCount(3);
+  await expect(claude.locator('.summary')).toHaveAttribute('aria-label', /Fable/);
   await expect(claude.locator('.pair')).toHaveCount(0);
   await expect(claude.locator('.facts')).toHaveCount(0);
   // A click unfolds it in place, the same click folds it again: the page isn't opened.

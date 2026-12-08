@@ -7,7 +7,7 @@
   import { usageColor } from '../lib/colors';
   import { entryKey, usageShare } from '../lib/detail';
   import { foldAllRows, migrateFolded, rowOpen, sectionFolded, toggleRow, toggleSection } from '../lib/expanded.svelte';
-  import { english, t } from '../lib/i18n.svelte';
+  import { t } from '../lib/i18n.svelte';
   import type { Entry } from '../lib/types';
   import { panel } from '../lib/ui.svelte';
   import HomeRow from './HomeRow.svelte';
@@ -252,9 +252,6 @@
                 </span>
                 {#if section.attention > 0}<span class="fold-ping" aria-hidden="true"></span>{/if}
               </span>
-            {:else}
-              <!-- 收起 on a group's title folds the group: English says Collapse here, not the lists' Show fewer. -->
-              <span class="fold-hint">{english() ? 'Collapse' : t('收起')}</span>
             {/if}
           </button>
         {/if}
@@ -370,10 +367,5 @@
     height: 6px;
     border-radius: 50%;
     background: var(--accent);
-  }
-  .fold-hint {
-    margin-left: auto;
-    font-size: 10.5px;
-    color: var(--secondary);
   }
 </style>
