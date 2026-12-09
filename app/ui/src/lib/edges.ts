@@ -26,7 +26,7 @@ let base: { top: string; bottom: string; mid?: string } | null = null;
 /** Overlays open over the page (a sheet, a dialog), the last on top: the bars take the page's colours as seen through
  *  them, so the status bar dims with the page instead of standing out above the veil (用户：这个最上方可以一起模糊或者保持
  *  一致吗？现在有点割裂). */
-type Veil = { colour: string; cover?: string };
+type Veil = { colour: string; cover?: string; resample: () => void };
 const veils: Veil[] = [];
 
 /** The page's ground under everything, three screens tall and centred: the top's colour all the way up beyond the
@@ -46,6 +46,9 @@ export function paintEdges(top: string, bottom: string, mid?: string) {
   const key = `${top}|${mid ?? ''}|${bottom}`;
   // Kept undimmed: a reload's first frame is the page, not the page under a sheet.
   if (key !== keptKey) { keptKey = key; keep({ top, mid, bottom }); }
+  // New colours for the page come with a new theme, which gives an overlay (a sheet's own background) new colours too:
+  // read again, else the bottom bar keeps the sheet's colour of the theme before (R15-21).
+  for (const v of [...veils]) v.resample();
   draw();
 }
 
@@ -130,17 +133,21 @@ export function veil(node: HTMLElement, cover?: string) {
     frame = 0;
     if (show()) frame = requestAnimationFrame(follow);
   };
-  const place = () => {
-    if (entry) veils.splice(veils.indexOf(entry), 1);
+  /** The overlay's colours as they are now: its background, and the covering element's where it reaches the bottom. */
+  const resample = () => {
     colour = getComputedStyle(node).backgroundColor;
     const covering = cover ? node.querySelector<HTMLElement>(cover) : null;
     const box = covering?.getBoundingClientRect();
     const reaches = !!box && box.left <= 1 && box.right >= innerWidth - 1 && box.bottom >= innerHeight - 1;
     covered = reaches && covering ? getComputedStyle(covering).backgroundColor : undefined;
-    entry = { colour, cover: covered };
-    veils.push(entry);
     cancelAnimationFrame(frame);
     follow();
+  };
+  const place = () => {
+    if (entry) veils.splice(veils.indexOf(entry), 1);
+    entry = { colour: '', resample };
+    veils.push(entry);
+    resample();
   };
   place();
   let timer: ReturnType<typeof setTimeout> | undefined;

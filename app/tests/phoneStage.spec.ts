@@ -793,6 +793,27 @@ test('in the bands Safari 26 keeps for its bars, the page\'s ground is the sky\'
   }
 });
 
+test('a sheet open while the computer turns light: the bottom bar takes the sheet\'s new colour, not the dark one it had (R15-21)', async ({ page }) => {
+  await phone(page);
+  await computerChose(page, { theme: 'dark' });
+  await expect(page.locator('.stage:not(.light)')).toBeVisible();
+  await page.locator('.stage .services-band .plan').first().click();
+  const sheet = page.locator('.sheet[role="dialog"]');
+  await expect(sheet).toBeVisible();
+  const colour = () => sheet.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const bottom = () => page.evaluate(() => document.documentElement.style.getPropertyValue('--bar-bottom'));
+  // On a phone the sheet reaches the bottom edge across the screen: the bottom bar is the sheet's own colour.
+  const dark = await colour();
+  await expect.poll(bottom).toBe(dark);
+  await computerChose(page, { theme: 'light' });
+  await expect(page.locator('.stage.light')).toBeVisible();
+  await expect(sheet).toBeVisible();
+  const light = await colour();
+  expect(light).not.toBe(dark);
+  await expect.poll(bottom).toBe(light);
+  expect((await barSamples(page)).bottom.colour).toBe(light);
+});
+
 test('Safari 26\'s bar samplers paint nothing: the page shows through them, whatever their colour', async ({ page, browser }) => {
   await phone(page);
   // Red samplers: not one red pixel in the strips they cover.
