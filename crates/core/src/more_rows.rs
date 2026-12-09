@@ -10,7 +10,7 @@ use crate::rows::{
 };
 use crate::runtime::{PRODUCT, RANGES, Runtime, VERSION, now, quote};
 use crate::update_products::{self, Kind};
-use crate::{claude_subscription, dashboard, object, py, updates};
+use crate::{claude_subscription, dashboard, object, platform, py, updates};
 
 /// An MCP tool by its own name: mcp__ccd_turn__update_plan is update_plan.
 pub fn tool_name(name: &str) -> String {
@@ -736,8 +736,13 @@ impl Runtime {
         let Some(moment) = state.get("at").filter(|at| at.as_bool().is_none()).and_then(Json::number) else {
             return Object::new();
         };
-        // A run that never reported back within 15 minutes is treated as over.
-        if state.get("status") == Some(&Json::from("running")) && now() - moment > 900.0 {
+        // A run that never reported back within 15 minutes is treated as over, and so is one whose process (the app
+        // that ran it, when it says) is gone: it quit or crashed with the update under way.
+        let gone = state
+            .get("pid")
+            .and_then(Json::integer)
+            .is_some_and(|pid| u32::try_from(pid).map_or(true, |pid| !platform::alive(pid)));
+        if state.get("status") == Some(&Json::from("running")) && (now() - moment > 900.0 || gone) {
             return Object::new();
         }
         state

@@ -227,11 +227,20 @@ impl Runtime {
         let _ = files::make_directory(Path::new(&self.state_dir), 0o700);
         // Held until this process quits: two updates at once would start two helpers moving the same app about.
         let Some(lock) = platform::lock(&Path::new(&self.state_dir).join("self-update.lock"), false) else {
+            self.let_go_of(version);
             return Ok(false);
         };
-        let target = this_app().ok_or_else(|| "这份 Starmeter 不能在原处更新，请从发布页下载".to_string())?;
-        self.write_self_update_state(object! { "status" => "running", "version" => version });
-        let outcome = self.prepare_app_update(version, &target).and_then(|prepared| finish(&prepared, pid, None, WAIT));
+        // Under way from here, by this process: a run it never finishes (the app quit or crashed meanwhile) is over
+        // as soon as the process is gone, not a quarter of an hour later (self_update_state).
+        self.write_self_update_state(object! { "status" => "running", "version" => version, "pid" => i64::from(pid) });
+        let target = this_app();
+        let outcome = match &target {
+            None => Err("这份 Starmeter 不能在原处更新，请从发布页下载".to_string()),
+            Some(target) => self.prepare_app_update(version, target).and_then(|prepared| {
+                // The helper never started: the checked copy (up to a few hundred MB) isn't left behind.
+                finish(&prepared, pid, None, WAIT).inspect_err(|_| discard(&prepared))
+            }),
+        };
         let log = format!("{}/logs/self-update.log", self.state_dir);
         if let Some(parent) = Path::new(&log).parent() {
             let _ = files::make_directory(parent, 0o700);
@@ -239,7 +248,7 @@ impl Runtime {
         let told = match &outcome {
             Ok(()) => format!(
                 "Starmeter {VERSION} → {version}\n已校验并交给更新程序，App 退出后替换并重新打开 {}\n",
-                target.display()
+                target.as_deref().map_or_else(String::new, |path| path.display().to_string())
             ),
             Err(reason) => format!("Starmeter {VERSION} → {version}\n失败：{reason}\n"),
         };
@@ -264,6 +273,33 @@ impl Runtime {
 
 /// How long the helper waits for the app to quit, in seconds.
 const WAIT: u32 = 60;
+
+/// A readied update not handed over: its checked copy removed.
+fn discard(prepared: &Prepared) {
+    match prepared {
+        Prepared::Mac { staged, .. } => {
+            let _ = std::fs::remove_dir_all(staged);
+        }
+        Prepared::Windows { setup, .. } => platform::remove(setup),
+        Prepared::Linux { staged, .. } => platform::remove(staged),
+    }
+}
+
+impl Runtime {
+    /// Another update holds the lock (on a Mac, the SwiftBar plugin's own, sharing the settings folder): the 正在更新
+    /// a click left for this version before asking, taken back, so the row isn't stuck on it for a quarter of an
+    /// hour with its button gone; the update can be asked again once the other is over. A mark an update under way
+    /// wrote itself (with its process) stays.
+    fn let_go_of(&self, version: &str) {
+        let state = self.self_update_state();
+        if state.get("status") == Some(&Json::from("running"))
+            && state.get("version") == Some(&Json::from(version))
+            && state.get("pid").is_none()
+        {
+            self.write_self_update_state(object! { "status" => "waiting", "version" => version });
+        }
+    }
+}
 
 /// The helper's script: wait for the app to quit (at most STARMETER_WAIT seconds), put the new copy in place (the old
 /// one back if that fails), open it. An app still running when the wait is over is left as it is and the new copy
@@ -686,8 +722,57 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         assert_eq!(outcome, Err("这份 Starmeter 不能在原处更新，请从发布页下载".to_string()));
+        // Said on the row as a failure, not left 正在更新.
+        let said = runtime.self_update_state();
+        assert_eq!(said.get("status"), Some(&Json::from("failed")));
+        assert_eq!(said.get("reason"), Some(&Json::from("这份 Starmeter 不能在原处更新，请从发布页下载")));
         assert!(free());
         let _ = std::fs::remove_dir_all(&state);
+    }
+
+    /// R15-17: 正在更新 doesn't outlive the update that said it. A click's mark is taken back when another update
+    /// holds the lock; a run whose process is gone is over at once; a run under way in a live process stays.
+    #[cfg(unix)]
+    #[test]
+    fn an_update_that_cant_go_on_leaves_no_running_mark() {
+        let state = folder("marks");
+        let environment: std::collections::HashMap<String, String> =
+            [("HOME", state.clone()), ("OCX_STATE_DIR", state.join("state")), ("OCX_CACHE_DIR", state.join("cache"))]
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value.to_string_lossy().into_owned()))
+                .collect();
+        let runtime = Runtime::new(environment, "starmeter");
+        std::fs::create_dir_all(state.join("state")).unwrap();
+        // A click marked 9.0.0 under way, and the plugin's update holds the lock.
+        runtime.write_self_update_state(object! { "status" => "running", "version" => "9.0.0" });
+        let held = platform::lock(&state.join("state/self-update.lock"), false).expect("free");
+        assert_eq!(runtime.update_app_in_place("9.0.0", std::process::id()), Ok(false));
+        assert_eq!(runtime.self_update_state().get("status"), Some(&Json::from("waiting")));
+        // A run that holds the lock itself (its process noted) isn't another's to take back.
+        let own = i64::from(std::process::id());
+        runtime.write_self_update_state(object! { "status" => "running", "version" => "9.0.0", "pid" => own });
+        assert_eq!(runtime.update_app_in_place("9.0.0", std::process::id()), Ok(false));
+        assert_eq!(runtime.self_update_state().get("status"), Some(&Json::from("running")));
+        drop(held);
+        // Its process gone (the app quit or crashed with it under way): over, not 正在更新 for a quarter of an hour.
+        let mut gone = Command::new("/bin/sleep").arg("0").spawn().unwrap();
+        let pid = i64::from(gone.id());
+        let _ = gone.wait();
+        runtime.write_self_update_state(object! { "status" => "running", "version" => "9.0.0", "pid" => pid });
+        assert!(runtime.self_update_state().is_empty());
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    /// A readied update not handed over leaves no copy behind.
+    #[cfg(unix)]
+    #[test]
+    fn a_readied_update_not_handed_over_is_thrown_away() {
+        let root = folder("discard");
+        let (target, staged, prepared) = two_copies(&root);
+        discard(&prepared);
+        assert!(!staged.exists());
+        assert_eq!(version(&target), "old");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

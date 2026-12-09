@@ -687,18 +687,15 @@ impl Runtime {
             if !desktop.quiet() || self.app_package(&latest, &assets).is_none() {
                 return;
             }
-            self.write_self_update_state(
-                object! { "status" => "running", "version" => latest.as_str(), "auto" => true },
-            );
+            // Marked under way by the update itself, once it holds the lock (update_app_in_place): a mark written
+            // here first stayed a quarter of an hour when another update held the lock.
             if !desktop.update_app(&latest) {
                 self.write_self_update_state(
                     object! { "status" => "failed", "version" => latest.as_str(), "reason" => "这个版本不能在应用内更新" },
                 );
             }
         } else if self.plugin.ends_with(".sh") && Path::new(&self.plugin).is_file() && !self.swiftbar_panel_shown() {
-            self.write_self_update_state(
-                object! { "status" => "running", "version" => latest.as_str(), "auto" => true },
-            );
+            // The installer's run marks itself under way once it holds the lock (self_update_worker).
             shell::detach(&["/bin/bash", "-p", &self.plugin, "--self-update", &latest], None);
         }
     }
