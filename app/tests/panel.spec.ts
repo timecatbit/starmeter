@@ -2599,6 +2599,13 @@ test('folded, a plan or API row opens where it is as a tool card does, and its a
   await expect(row).toHaveAttribute('aria-expanded', 'false');
   await expect(claude.locator('.summary .gauge')).toHaveCount(3);
   await expect(claude.locator('.summary')).toHaveAttribute('aria-label', /Fable/);
+  // The row's name says what a click does; the bars a screen reader can't reach inside the button are its description
+  // (R15-25): its figure and each window's name and share.
+  const said = await row.evaluate((el) => document.getElementById(el.getAttribute('aria-describedby') ?? '')?.textContent ?? '');
+  const figure = (await claude.locator('.title-line .value').textContent())!.trim();
+  expect(said.startsWith(figure.replace(/\s+/g, ' '))).toBe(true);
+  for (const window of ['5 小时', '本周', 'Fable']) expect(said).toMatch(new RegExp(`${window} \\d+(\\.\\d+)?%`));
+  await expect(row).toHaveAccessibleDescription(said);
   await expect(claude.locator('.pair')).toHaveCount(0);
   await expect(claude.locator('.facts')).toHaveCount(0);
   // A click unfolds it in place, the same click folds it again: the page isn't opened.
@@ -2606,6 +2613,8 @@ test('folded, a plan or API row opens where it is as a tool card does, and its a
   await expect(page.getByRole('button', { name: '收起 Claude 订阅 明细' })).toHaveAttribute('aria-expanded', 'true');
   await expect(claude.locator('.pair .gauge-label')).toHaveText(['5 小时', '本周', 'Fable']);
   await expect(claude.locator('.fact-label')).toContainText(['本周', 'Fable', '5 小时', '额外用量']);
+  // Unfolded, the facts are said after its name too.
+  await expect(page.getByRole('button', { name: '收起 Claude 订阅 明细' })).toHaveAccessibleDescription(/Fable \d+(\.\d+)?%.*额外用量/);
   await expect(page.locator('.dashboard')).toBeVisible();
   await page.getByRole('button', { name: '收起 Claude 订阅 明细' }).click();
   await expect(claude.locator('.facts')).toHaveCount(0);

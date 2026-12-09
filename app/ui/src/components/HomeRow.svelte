@@ -90,7 +90,25 @@
   /** Folded, a plan's windows are one line of bars like a one-limit plan's bar, a bar each, a little more room where a
    *  model group starts (Gemini 订阅); their names and shares in the row's label and on unfolding (用户：订阅这里也很丑). */
   const summary = $derived(folded && lines ? (entry.gauges ?? []).slice().sort((a, b) => a.place - b.place) : null);
-  const summaryWords = $derived(summary ? summary.map((bar) => `${bar.group ? bar.group + ' ' : ''}${bar.label} ${bar.used}%`).join(' · ') : '');
+  /** The windows' names and shares, as the bars show them, folded or not. */
+  const barWords = $derived(
+    lines ? (entry.gauges ?? []).slice().sort((a, b) => a.place - b.place).map((bar) => `${bar.group ? bar.group + ' ' : ''}${bar.label} ${bar.used}%`).join(' · ') : '',
+  );
+  const summaryWords = $derived(summary ? barWords : '');
+  /** A row that unfolds is named for what a click does (展开 … 明细), and that name is all a screen reader says of a
+   *  button: what the row shows besides its title (its figure, its windows' bars, the line under it, the facts unfolded)
+   *  is said after it, as its description. */
+  const describedId = $props.id();
+  const described = $derived.by(() => {
+    if (!foldable) return '';
+    const said: (string | undefined)[] = [value, summary || (gauge && usage !== null && lines) ? barWords : ''];
+    if (folded) {
+      if (!lines && !gauge && entry.detail) said.push(entry.detail.split('\n')[0]);
+    } else if (named) said.push(named.first ? `${named.share} ${named.label}` : `${named.label} ${named.share}`);
+    else if (entry.detail) said.push(entry.detail.split('\n').join(' · '));
+    for (const fact of facts) said.push([fact.label, fact.value, fact.detail].filter(Boolean).join(' '));
+    return said.filter(Boolean).join(' · ');
+  });
   const configuredState = $derived(configured(value));
   const labelColor = $derived(entry.action?.[0] === 'stop' ? 'var(--red)' : full || entry.usageLevel !== undefined || entry.checked === true ? 'var(--label)' : 'var(--secondary)');
   const valueColor = $derived(usageColor(entry.usageLevel) ?? (full ? 'var(--label)' : 'var(--secondary)'));
@@ -104,6 +122,7 @@
     style:padding-left="{left}px" style:padding-right="{trailing}px" style:--title-size={full ? '12px' : '10.5px'}
     aria-expanded={foldable ? open : undefined}
     aria-label={foldable ? t(open ? '收起 {name} 明细' : '展开 {name} 明细', { name: entry.label }) : undefined}
+    aria-describedby={described ? describedId : undefined}
     onclick={() => (foldable ? ontoggle?.() : onactivate(entry))}>
     {#if entry.checked !== undefined}
       <span class="box" class:radio={entry.radio} class:on={entry.checked}>
@@ -188,6 +207,7 @@
       <svg class="arrow" width="8" height="10" viewBox="0 0 8 10" aria-hidden="true"><path d="M2 1 6 5 2 9" fill="none" stroke="var(--label)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" /></svg>
     {/if}
   </button>
+  {#if described}<span id={describedId} hidden>{described}</span>{/if}
   {#if foldable}
     <!-- The page's own door, apart from the row's unfolding: drawn as a button where the arrow was. -->
     <button class="enter pressable" class:low={entry.detail !== undefined || gauge || summary !== null || facts.length > 0} aria-label={t('{name} 详情', { name: entry.label })} onclick={() => onactivate(entry)}>
