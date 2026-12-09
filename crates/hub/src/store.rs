@@ -246,6 +246,40 @@ fn merge_usage_into_live_json(existing: &str, win: Option<&crate::live::UsageTod
     Json::Object(obj).serialized()
 }
 
+/// This Hub's secret for the account fingerprints it shows (HUB-ACCT-7), made once and kept: a new one changes every
+/// account's id on the board. A file that can't be read is not written over, the Hub doesn't start; one cut short or
+/// emptied by hand is replaced; two first starts at once keep one between them (R15-27).
+fn account_salt(data_dir: &Path) -> Result<String, String> {
+    let path = data_dir.join("account-salt");
+    let usable = |text: String| Some(text.trim().to_string()).filter(|salt| salt.len() >= 32);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            if let Some(salt) = usable(text) {
+                return Ok(salt);
+            }
+            let fresh = starmeter_core::runtime::random_hex(32);
+            files::replace_atomically(&path, fresh.as_bytes(), ".salt-", || Ok(())).map_err(|e| e.to_string())?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Written aside, then linked in only where no other start of the Hub has put one first.
+            let aside = data_dir.join(format!(".salt-{}", starmeter_core::runtime::random_hex(8)));
+            files::replace_atomically(&aside, starmeter_core::runtime::random_hex(32).as_bytes(), ".salt-", || Ok(()))
+                .map_err(|e| e.to_string())?;
+            let linked = std::fs::hard_link(&aside, &path);
+            if let Err(error) = &linked
+                && error.kind() != std::io::ErrorKind::AlreadyExists
+                && !path.exists()
+            {
+                // A file system without links: moved in instead.
+                std::fs::rename(&aside, &path).map_err(|e| format!("cannot keep {}: {e}", path.display()))?;
+            }
+            let _ = std::fs::remove_file(&aside);
+        }
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    }
+    std::fs::read_to_string(&path).ok().and_then(usable).ok_or_else(|| format!("cannot keep {}", path.display()))
+}
+
 #[derive(Clone, Debug)]
 pub struct UsageInput {
     pub device_id: String,
@@ -298,16 +332,7 @@ impl HubStore {
             db.execute("ALTER TABLE devices ADD COLUMN first_seen REAL NOT NULL DEFAULT 0;")
                 .map_err(|e| e.to_string())?;
         }
-        let salt_path = data_dir.join("account-salt");
-        let salt = match std::fs::read_to_string(&salt_path).map(|s| s.trim().to_string()) {
-            Ok(saved) if saved.len() >= 32 => saved,
-            _ => {
-                let fresh = starmeter_core::runtime::random_hex(32);
-                files::replace_atomically(&salt_path, fresh.as_bytes(), ".salt-", || Ok(()))
-                    .map_err(|e| e.to_string())?;
-                fresh
-            }
-        };
+        let salt = account_salt(data_dir)?;
         Ok(Self { path, write_lock: Mutex::new(()), salt })
     }
 
@@ -655,14 +680,14 @@ impl HubStore {
         // Two devices of one name are told apart by a short id, as the snapshot does (HUB-ACCT-8).
         let mut name_counts: HashMap<String, usize> = HashMap::new();
         for row in &rows {
-            *name_counts.entry(database::text(&row[1]).unwrap_or("").to_ascii_lowercase()).or_default() += 1;
+            *name_counts.entry(name_key(database::text(&row[1]).unwrap_or(""))).or_default() += 1;
         }
         let shown_names: HashMap<String, String> = rows
             .iter()
             .filter_map(|r| {
                 let id = database::text(&r[0])?.to_string();
                 let n = database::text(&r[1]).unwrap_or(&id).to_string();
-                let shown = if name_counts.get(&n.to_ascii_lowercase()).copied().unwrap_or(0) > 1 {
+                let shown = if name_counts.get(&name_key(&n)).copied().unwrap_or(0) > 1 {
                     format!("{n} ({})", id.chars().take(6).collect::<String>())
                 } else {
                     n
@@ -675,7 +700,7 @@ impl HubStore {
         for row in rows {
             let device_id = database::text(&row[0]).unwrap_or("").to_string();
             let raw_name = database::text(&row[1]).unwrap_or(&device_id).to_string();
-            let name = if name_counts.get(&raw_name.to_ascii_lowercase()).copied().unwrap_or(0) > 1 {
+            let name = if name_counts.get(&name_key(&raw_name)).copied().unwrap_or(0) > 1 {
                 format!("{raw_name} ({})", device_id.chars().take(6).collect::<String>())
             } else {
                 raw_name.clone()
@@ -702,7 +727,7 @@ impl HubStore {
             let include_in_agg = match filter {
                 None => replaced_by.is_none(),
                 Some(f) if filter_matches_id => f == device_id,
-                Some(f) => f.eq_ignore_ascii_case(&raw_name) && replaced_by.is_none(),
+                Some(f) => name_key(f) == name_key(&raw_name) && replaced_by.is_none(),
             };
 
             if include_in_agg
@@ -944,7 +969,7 @@ impl HubStore {
         let filter_matches_id = filter.is_some_and(|f| rows.iter().any(|r| database::text(&r[0]) == Some(f)));
         let mut name_counts: HashMap<String, usize> = HashMap::new();
         for row in &rows {
-            let n = database::text(&row[1]).unwrap_or("").to_ascii_lowercase();
+            let n = name_key(database::text(&row[1]).unwrap_or(""));
             *name_counts.entry(n).or_default() += 1;
         }
         let replaced = replaced_devices(&rows, now, overlay);
@@ -953,7 +978,7 @@ impl HubStore {
             .filter_map(|r| {
                 let id = database::text(&r[0])?.to_string();
                 let n = database::text(&r[1]).unwrap_or(&id).to_string();
-                let shown = if name_counts.get(&n.to_ascii_lowercase()).copied().unwrap_or(0) > 1 {
+                let shown = if name_counts.get(&name_key(&n)).copied().unwrap_or(0) > 1 {
                     format!("{n} ({})", id.chars().take(6).collect::<String>())
                 } else {
                     n
@@ -982,7 +1007,7 @@ impl HubStore {
             let include = match filter {
                 None => replaced_by.is_none(),
                 Some(f) if filter_matches_id => f == device_id,
-                Some(f) => f.eq_ignore_ascii_case(&name) && replaced_by.is_none(),
+                Some(f) => name_key(f) == name_key(&name) && replaced_by.is_none(),
             };
             let (online, last_heartbeat, running_sessions, output_rate) =
                 if let Some(&(on, seen, run, rate)) = overlay.and_then(|m| m.get(&device_id)) {
@@ -1002,7 +1027,7 @@ impl HubStore {
             // Use Hub's own receipt timestamp (`last_usage_at`) so fast client clocks are never dropped (`HUB-13`).
             let (picked, fresh_usage) = pick_range(&usage_obj, range, last_usage_at, now);
             let range_obj = picked.as_ref();
-            let dup_name = name_counts.get(&name.to_ascii_lowercase()).copied().unwrap_or(0) > 1;
+            let dup_name = name_counts.get(&name_key(&name)).copied().unwrap_or(0) > 1;
             let display_name = if dup_name {
                 let short_id: String = device_id.chars().take(6).collect();
                 format!("{name} ({short_id})")
@@ -1441,7 +1466,6 @@ impl HubStore {
     }
 }
 
-/// Builds a compact hourly token sparkline for a single device's `today` range (`DESIGN.md` §3.1).
 /// A YYYY-MM-DD date as a day count, to tell how far apart two are.
 fn day_number(date: &str) -> Option<i64> {
     let day = jiff::civil::Date::strptime("%Y-%m-%d", date).ok()?;
@@ -1471,6 +1495,12 @@ fn all_days(usage_obj: &Object) -> BTreeMap<String, BTreeMap<String, f64>> {
     days
 }
 
+/// A device name as the board compares names: two devices of one name told apart, one filtered by name, a reinstall
+/// grouped with its old row all go by the same spelling, spaces around it and case aside (R15-27).
+fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
 /// How long before a new device's first report the old one may still have been heard from, in a reinstall.
 const REINSTALL_OVERLAP_SECS: f64 = 300.0;
 
@@ -1492,7 +1522,7 @@ fn replaced_devices(rows: &[Vec<Value>], now: f64, overlay: Option<&OnlineOverla
     let mut groups: HashMap<(String, String, String), Vec<Seen>> = HashMap::new();
     for row in rows {
         let id = database::text(&row[0]).unwrap_or("").to_string();
-        let name = database::text(&row[1]).unwrap_or("").trim().to_lowercase();
+        let name = name_key(database::text(&row[1]).unwrap_or(""));
         let os = database::text(&row[2]).unwrap_or("").to_string();
         let arch = database::text(&row[3]).unwrap_or("").to_string();
         if id.is_empty() || name.is_empty() || os.is_empty() {
@@ -1580,11 +1610,14 @@ fn same_logs(
     compared >= 2
 }
 
+/// Builds a compact hourly token sparkline for a single device's `today` range (`DESIGN.md` §3.1). Its today is
+/// judged as the totals judge it, in the zone its upload names for the whole payload when today names none: on a
+/// day the clocks change it lasts 23 or 25 hours, not 24 (R15-27).
 fn device_today_hours(usage_obj: &Object, last_usage_at: f64, now: f64) -> Vec<i64> {
     let Some(today_obj) = usage_obj.get("ranges").and_then(|r| r.get("today")).and_then(Json::as_object) else {
         return Vec::new();
     };
-    if !range_is_fresh(today_obj, "today", last_usage_at, now) {
+    if !range_is_fresh_in_payload(usage_obj, today_obj, "today", last_usage_at, now) {
         return Vec::new();
     }
     let Some(sources) = today_obj.get("sources").and_then(Json::as_object) else {
@@ -3975,5 +4008,94 @@ mod device_tests {
         assert!(confirmers(obj.get("confirmedBy")).is_empty());
         let gauge = obj.get("gauges").and_then(Json::as_array).unwrap()[0].clone();
         assert!(confirmers(gauge.get("confirmedBy")).is_empty());
+    }
+
+    /// One spelling of a name everywhere: " mac" and "Mac" are told apart on the board as the reinstall check
+    /// groups them, and a filter by name finds both (R15-27).
+    #[test]
+    fn a_device_name_is_compared_one_way_everywhere() {
+        let (store, dir) = open("names");
+        let now = 1_800_700_000.0;
+        upload(&store, "mac-aaaa", "Mac", "macos", now - 60.0, &[("claude", "2026-11-01", 10.0)]);
+        upload(&store, "mac-bbbb", " mac", "macos", now - 60.0, &[("claude", "2026-11-02", 20.0)]);
+        let board = store.snapshot("all", "tool", None, now, None, |_| None).unwrap();
+        for id in ["mac-aaaa", "mac-bbbb"] {
+            let name = row(&board, id).get("name").and_then(Json::as_str).unwrap().to_string();
+            assert!(name.ends_with(&format!("({})", &id[..6])), "{name}");
+        }
+        let overview = store.overview("all", None, now, None).unwrap();
+        let names: Vec<&str> = overview
+            .get("devices")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(|d| d.get("name").and_then(Json::as_str))
+            .collect();
+        assert!(names.iter().all(|n| n.contains("(mac-")), "{names:?}");
+        let by_name = store.overview("all", Some("MAC"), now, None).unwrap();
+        assert_eq!(by_name.get("summary").and_then(|s| s.get("tokens")).and_then(Json::integer), Some(30));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A device's hours today in the zone its upload names for the whole payload: Lord Howe's 5 April 2026 lasts
+    /// 24.5 hours, and 24 hours and 10 minutes in it is still that day (R15-27).
+    #[test]
+    fn a_devices_hours_today_follow_its_zone_on_a_day_the_clocks_change() {
+        let start = jiff::civil::date(2026, 4, 5).in_tz("Australia/Lord_Howe").unwrap().timestamp().as_second();
+        let now = (start + 24 * 3600 + 600) as f64;
+        let usage = object! {
+            "schema" => 1,
+            "tz" => "Australia/Lord_Howe",
+            "ranges" => object! {
+                "today" => object! {
+                    "start" => start, "end" => now, "day" => "2026-04-05",
+                    "sources" => object! {
+                        "claude" => object! { "hours" => Json::Array(vec![object! { "timestamp" => start + 3600, "totalTokens" => 50 }.into()]) },
+                    },
+                },
+            },
+        };
+        let hours = device_today_hours(&usage, now - 60.0, now);
+        assert_eq!(hours.get(1), Some(&50));
+    }
+
+    /// The fingerprints' secret is made once: two first starts at once agree on it, and one that can't be read is
+    /// not written over (R15-27).
+    #[test]
+    fn the_hubs_secret_is_made_once_and_never_written_over() {
+        for round in 0..10 {
+            let dir = std::env::temp_dir()
+                .join(format!("starmeter-hub-salt-{round}-{}", starmeter_core::runtime::random_hex(6)));
+            std::fs::create_dir_all(&dir).unwrap();
+            let salts: Vec<String> = std::thread::scope(|scope| {
+                let starts: Vec<_> = (0..6).map(|_| scope.spawn(|| account_salt(&dir).unwrap())).collect();
+                starts.into_iter().map(|start| start.join().unwrap()).collect()
+            });
+            assert!(salts.windows(2).all(|pair| pair[0] == pair[1]), "{salts:?}");
+            assert_eq!(std::fs::read_to_string(dir.join("account-salt")).unwrap().trim(), salts[0]);
+            assert!(std::fs::read_dir(&dir).unwrap().count() == 1, "nothing left aside");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::env::temp_dir()
+                .join(format!("starmeter-hub-salt-locked-{}", starmeter_core::runtime::random_hex(6)));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("account-salt");
+            let kept = "k".repeat(40);
+            std::fs::write(&path, &kept).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            // Root reads it anyway; there is nothing to check then.
+            if std::fs::read_to_string(&path).is_err() {
+                assert!(account_salt(&dir).is_err());
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), kept);
+            }
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(account_salt(&dir).unwrap(), kept);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
