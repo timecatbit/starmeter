@@ -300,7 +300,7 @@ Hub 网页分两层、三个页面。参照 Komari：首页是机器列表；点
 
 ### 5.4 统计（Hub → 网页）
 
-接口仍是 `GET /api/v1/snapshot?range=&group=&device=`，回复加 `ETag`，由 `usageVersion`、请求参数和当前整点组成（“近 24 小时”这类滚动范围每小时都会变）。网页带上 `If-None-Match`，没变就回 304、不带正文。
+接口仍是 `GET /api/v1/snapshot?range=&group=&device=`，回复加 `ETag`，由 `usageVersion`、请求参数、当前整点（“近 24 小时”这类滚动范围每小时都会变）和哪些设备在线组成（设备掉线不上传用量，但会改变哪些行计入，比如重装后的旧行）。网页带上 `If-None-Match`，没变就回 304、不带正文。
 
 另外建议把卡片里内嵌的 base64 工具图标，改为按工具名去取静态文件（`/assets/…`，浏览器长期缓存）。这一步可以放到最后做。
 

@@ -19,6 +19,21 @@ pub const ONLINE_TIMEOUT_SECS: f64 = 300.0;
 
 pub type OnlineOverlay = HashMap<String, (bool, f64, i64, f64)>;
 
+/// Which devices are online, in a few characters, for the statistics' tag: who is online decides which rows count
+/// (a quiet one a reinstall replaced does not) and how the board shows each, and a device going quiet uploads
+/// nothing, so the usage version alone would answer 304 with the old board for up to an hour (R15-11).
+pub fn online_tag(overlay: &OnlineOverlay) -> String {
+    let mut online: Vec<&String> = overlay.iter().filter(|(_, state)| state.0).map(|(id, _)| id).collect();
+    online.sort();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for id in online {
+        for byte in id.bytes().chain(std::iter::once(b';')) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    format!("{hash:016x}")
+}
+
 pub struct HubStore {
     path: PathBuf,
     write_lock: Mutex<()>,
@@ -3737,5 +3752,22 @@ mod device_tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The statistics' tag follows who is online, not when each was last heard or what it is doing: a device going
+    /// quiet changes it, a heartbeat does not (R15-11).
+    #[test]
+    fn the_statistics_tag_changes_when_a_device_goes_quiet() {
+        let device = |on: bool, seen: f64, rate: f64| (on, seen, 1, rate);
+        let both: OnlineOverlay =
+            HashMap::from([("a".to_string(), device(true, 10.0, 5.0)), ("b".to_string(), device(true, 12.0, 0.0))]);
+        let later: OnlineOverlay =
+            HashMap::from([("b".to_string(), device(true, 40.0, 3.0)), ("a".to_string(), device(true, 42.0, 0.0))]);
+        let a_quiet: OnlineOverlay =
+            HashMap::from([("a".to_string(), device(false, 10.0, 0.0)), ("b".to_string(), device(true, 40.0, 0.0))]);
+        let a_gone: OnlineOverlay = HashMap::from([("b".to_string(), device(true, 40.0, 0.0))]);
+        assert_eq!(online_tag(&both), online_tag(&later));
+        assert_ne!(online_tag(&both), online_tag(&a_quiet));
+        assert_eq!(online_tag(&a_quiet), online_tag(&a_gone));
     }
 }

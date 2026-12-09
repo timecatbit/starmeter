@@ -979,8 +979,9 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             };
             let hour = (ts as i64) / 3600;
             let dev_tag = device.unwrap_or("all");
+            let online = store::online_tag(&overlay);
             let etag = format!(
-                "\"{}-v{usage_ver}-{range}-{group}-{dev_tag}-h{hour}-{}\"",
+                "\"{}-v{usage_ver}-{range}-{group}-{dev_tag}-h{hour}-o{online}-{}\"",
                 boot_id(),
                 if can_delete { 1 } else { 0 }
             );
