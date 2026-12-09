@@ -65,6 +65,10 @@ async function hub(page: Page, options?: {
     down: false,
     password: false,
     canDelete: false,
+    /** The Hub's upload key: it also signs a browser in on a Hub with a password, as the real one does. */
+    agentKey: 'agent-key',
+    /** Only the one-off check of a key (a status read without watch) goes unanswered: the live page keeps reading. */
+    checkDown: false,
     deleteFails: false,
     hubVersion: undefined as string | undefined,
     deviceCount: 3,
@@ -92,7 +96,7 @@ async function hub(page: Page, options?: {
   await page.route('**/api/v1/**', async (route) => {
     const url = new URL(route.request().url());
     const headers = route.request().headers();
-    if (state.password && headers['x-starmeter-token'] !== 'test-password') {
+    if (state.password && headers['x-starmeter-token'] !== 'test-password' && headers['x-starmeter-token'] !== state.agentKey) {
       return route.fulfill({ status: 401, body: '{}' });
     }
     if (route.request().method() === 'DELETE' && url.pathname.includes('/devices/')) {
@@ -106,6 +110,7 @@ async function hub(page: Page, options?: {
     if (url.pathname.endsWith('/status')) {
       state.calls.push(url.searchParams);
       if (state.down) return route.fulfill({ status: 503, body: '{}' });
+      if (state.checkDown && url.searchParams.get('watch') === '0') return route.fulfill({ status: 503, body: '{}' });
       const now = Date.now() / 1000;
       const dt = new Date(now * 1000);
       const todayDay = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
@@ -165,7 +170,7 @@ async function hub(page: Page, options?: {
           liveInterval: state.interval,
           usageVersion: state.version,
           ...(watch ? { samples: { epoch: state.epoch, seq: state.seq, points }, events } : {}),
-          hubCanDelete: state.canDelete || headers['x-starmeter-token'] === 'agent-key',
+          hubCanDelete: state.canDelete || headers['x-starmeter-token'] === state.agentKey,
           hubAuthProtected: state.password,
           ...(state.hubVersion ? { hubVersion: state.hubVersion } : {}),
         },
@@ -890,6 +895,79 @@ test('管理模式 is marked only in a tab holding the key, beside the Hub\'s st
   await expect(page.getByRole('menuitem', { name: '移除设备' })).toHaveCount(0);
 });
 
+test('an upload key is kept only once the Hub takes it, and never locks the board: a wrong one leaves nothing, a changed one is dropped for the password, 退出登录 and another tab leaving admin mode forget it, an unreachable Hub is not a wrong key (R16-01, R16-02, R16-06, R16-07)', async ({ page }) => {
+  const h = await hub(page);
+  h.live = true;
+  h.password = true;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh&view=live&token=test-password');
+  const note = page.locator('.live-note');
+  await expect(note).toContainText('10 分钟没有操作');
+  const stored = () => page.evaluate(() => [sessionStorage.getItem('starmeter.hub.admin'), localStorage.getItem('starmeter.hub.admin')]);
+  // A wrong key, ticked: while it is checked nothing is stored, and the board keeps its password (no login gate).
+  await page.evaluate(() => {
+    const seen: (string | null)[] = [];
+    (window as unknown as { adminSeen: typeof seen }).adminSeen = seen;
+    const look = () => { seen.push(sessionStorage.getItem('starmeter.hub.admin') ?? localStorage.getItem('starmeter.hub.admin')); requestAnimationFrame(look); };
+    requestAnimationFrame(look);
+  });
+  await note.getByRole('button', { name: '填上报 Key，保持开启' }).click();
+  await note.getByRole('checkbox', { name: '在这台设备上记住' }).check();
+  await note.locator('input[type="password"]').fill('wrong-key');
+  await note.getByRole('button', { name: '保持开启' }).click();
+  await expect(note.getByRole('alert')).toContainText('这个 Key 不对');
+  await page.waitForTimeout(2500);
+  expect(await page.evaluate(() => (window as unknown as { adminSeen: (string | null)[] }).adminSeen.filter(Boolean))).toEqual([]);
+  expect(await stored()).toEqual([null, null]);
+  await expect(page.locator('.login')).toHaveCount(0);
+  // The Hub unreachable: not called a wrong key.
+  h.checkDown = true;
+  await note.locator('input[type="password"]').fill('agent-key');
+  await note.getByRole('button', { name: '保持开启' }).click();
+  await expect(note.getByRole('alert')).toContainText('连不上 Hub');
+  expect(await stored()).toEqual([null, null]);
+  h.checkDown = false;
+  // The right key, ticked: kept in the tab and on the device.
+  await note.getByRole('button', { name: '保持开启' }).click();
+  const chip = page.locator('header.bar .admin-chip');
+  await expect(chip).toContainText('管理模式');
+  expect(await stored()).toEqual(['agent-key', 'agent-key']);
+  // Another tab on the device takes the remembered key; leaving admin mode there forgets it in this tab too.
+  const other = await page.context().newPage();
+  const h2 = await hub(other);
+  h2.live = true;
+  h2.password = true;
+  await other.setViewportSize({ width: 1440, height: 900 });
+  await other.goto('/#l=zh&view=live');
+  await expect(other.locator('header.bar .admin-chip')).toContainText('管理模式');
+  await other.getByRole('button', { name: '退出管理模式' }).click();
+  await expect(other.locator('header.bar .admin-chip')).toHaveCount(0);
+  await expect(chip).toHaveCount(0);
+  expect(await stored()).toEqual([null, null]);
+  await other.close();
+  // The Hub's upload key changed while this tab held the old one: dropped, and the board reads on with the password.
+  await note.getByRole('button', { name: '填上报 Key，保持开启' }).click();
+  await note.getByRole('checkbox', { name: '在这台设备上记住' }).check();
+  await note.locator('input[type="password"]').fill('agent-key');
+  await note.getByRole('button', { name: '保持开启' }).click();
+  await expect(chip).toContainText('管理模式');
+  h.agentKey = 'new-agent-key';
+  await expect(chip).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.locator('.login')).toHaveCount(0);
+  expect(await stored()).toEqual([null, null]);
+  // 退出登录 forgets an admin's key with the password: signed out stays signed out, after a reload too.
+  await note.getByRole('button', { name: '填上报 Key，保持开启' }).click();
+  await note.getByRole('checkbox', { name: '在这台设备上记住' }).check();
+  await note.locator('input[type="password"]').fill('new-agent-key');
+  await note.getByRole('button', { name: '保持开启' }).click();
+  await expect(chip).toContainText('管理模式');
+  await page.getByRole('button', { name: '退出登录' }).click();
+  await expect(page.locator('.login input[type="password"]')).toBeVisible();
+  expect(await stored()).toEqual([null, null]);
+  await page.reload();
+  await expect(page.locator('.login input[type="password"]')).toBeVisible();
+});
+
 test('a device on a newer Starmeter than the Hub: whoever manages it is told how to update it, a visitor is not, and closed it stays closed in that tab', async ({ page }) => {
   const h = await hub(page);
   h.hubVersion = '6.0.40';
@@ -926,6 +1004,17 @@ test('a visitor puts the upload key in on a device page to manage devices; a key
   await page.locator('.admin-form button[type="submit"]').click();
   await expect(page.locator('.admin-problem')).toHaveText('这个 Key 不能管理设备');
   expect(await page.evaluate(() => sessionStorage.getItem('starmeter.hub.admin'))).toBeNull();
+  // The tick is a plain box, not dressed as the key's field, and ticking it says what it keeps (R16-04).
+  const tick = page.getByRole('checkbox', { name: '在这台设备上记住' });
+  expect(await tick.evaluate((box) => getComputedStyle(box).paddingLeft)).toBe('0px');
+  await tick.check();
+  await expect(page.locator('.admin-hint')).toContainText('公用电脑上别勾');
+  // Put away, the menu keeps nothing typed in it.
+  await key.press('Escape');
+  await page.locator('.more-btn').click();
+  await expect(key).toHaveValue('');
+  await expect(tick).not.toBeChecked();
+  await expect(page.locator('.admin-problem')).toHaveCount(0);
   await key.fill('agent-key');
   await key.press('Enter');
   await expect(page.getByRole('menuitem', { name: '移除设备' })).toBeVisible();

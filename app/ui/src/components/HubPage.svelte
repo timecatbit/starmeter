@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { HubReader, newestVersion, olderVersion, relativeTime, toolName, type HubRoute } from '../lib/hubStatus.svelte';
+  import { HubReader, newestVersion, olderVersion, relativeTime, toolName, type HubRoute, type HubStatus } from '../lib/hubStatus.svelte';
   import { usageShare } from '../lib/detail';
-  import { acceptHashToken, applyHubEntryTimes, clearHubToken, deleteHubDevice, hasHubToken, prepareHubSnapshot, readStatus, setHubAdminKey, setHubToken, hubAdminRemembered } from '../lib/hubBackend';
+  import { acceptHashToken, applyHubEntryTimes, checkHubAdminKey, clearHubToken, deleteHubDevice, followHubAdminElsewhere, hasHubToken, prepareHubSnapshot, setHubAdminKey, setHubToken, hubAdminRemembered } from '../lib/hubBackend';
   import { language, chooseLanguage, NAMES, localize, shown, t } from '../lib/i18n.svelte';
   import { paintEdges, veil } from '../lib/edges';
   import { PROJECT_URL } from '../lib/project';
@@ -310,27 +310,42 @@
     resume++;
   }
 
-  /** Remembered on this device too when asked (用户：上报key可以记住吗？…加上，默认不勾). */
+  /** Remembered on this device too when asked (用户：上报key可以记住吗？…加上，默认不勾). Read again with each status:
+   *  the key can go on its own (the Hub turned it down, another tab left admin mode). */
   let adminRemembered = $state(hubAdminRemembered());
-  async function becomeAdmin(key: string, remember = false): Promise<boolean> {
+  $effect(() => { void status; adminRemembered = hubAdminRemembered(); });
+  /** A key just taken, until the next status says so itself: the bar's 管理模式 and the live page's note in step, not
+   *  one before the other (R16-07). */
+  let adminPending = $state.raw<HubStatus | null | undefined>(undefined);
+  const admin = $derived(!!status?.hubCanDelete || (adminPending !== undefined && adminPending === status));
+  $effect(() => { if (adminPending !== undefined && adminPending !== status) adminPending = undefined; });
+  /** Checked with the key alone first, and kept only once the Hub says it can manage devices: a wrong key never stands
+   *  in for the password, nor stays on this device (R16-02). 'unreachable' when the Hub didn't answer, so the page
+   *  doesn't call a right key wrong (R16-07). */
+  async function becomeAdmin(key: string, remember = false): Promise<'ok' | 'wrong' | 'unreachable'> {
+    const verdict = await checkHubAdminKey(key);
+    if (verdict !== 'ok') return verdict;
     setHubAdminKey(key, remember);
-    try {
-      const answer = await readStatus(false, false, 0, '', new AbortController().signal);
-      if (answer.hubCanDelete) {
-        adminRemembered = remember;
-        resume++;
-        return true;
-      }
-    } catch {
-      // A key the Hub refuses can't manage either.
-    }
-    setHubAdminKey('');
-    adminRemembered = false;
-    return false;
+    adminRemembered = remember;
+    adminPending = status;
+    resume++;
+    return 'ok';
   }
+  onMount(() => {
+    const elsewhere = (event: StorageEvent) => {
+      if (!followHubAdminElsewhere(event)) return;
+      adminRemembered = false;
+      adminPending = undefined;
+      resume++;
+    };
+    addEventListener('storage', elsewhere);
+    return () => removeEventListener('storage', elsewhere);
+  });
 
   function resetAuth(token: string) {
-    if (token) setHubToken(token); else clearHubToken();
+    clearHubToken();
+    if (token) setHubToken(token);
+    adminRemembered = false;
     password = '';
     reader.status = null;
     reader.snapshot = null;
@@ -698,7 +713,7 @@
         {displayName}
         devices={machines}
         {from}
-        admin={status.hubCanDelete}
+        {admin}
         now={status.now}
         {stale}
         onback={goBack}
@@ -750,6 +765,7 @@
       {stale}
       onselect={(id) => openDevice(id, 'live')}
       onadmin={becomeAdmin}
+      {admin}
     />
   {/if}
 {/snippet}
@@ -889,7 +905,7 @@
             hubBar: {
               nav: hubNav,
               statusText: hubStatusText,
-              admin: !!status?.hubCanDelete,
+              admin,
               adminRemembered,
               onleaveadmin: leaveAdmin,
               statusTone: hubStatusTone,
@@ -914,7 +930,7 @@
               hubBar: {
                 nav: hubNav,
                 statusText: hubStatusText,
-                admin: !!status?.hubCanDelete,
+                admin,
                 adminRemembered,
                 onleaveadmin: leaveAdmin,
                 statusTone: hubStatusTone,
@@ -944,7 +960,7 @@
               hubBar: {
                 nav: hubNav,
                 statusText: hubStatusText,
-                admin: !!status?.hubCanDelete,
+                admin,
                 adminRemembered,
                 onleaveadmin: leaveAdmin,
                 statusTone: hubStatusTone,

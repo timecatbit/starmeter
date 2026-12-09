@@ -104,6 +104,8 @@ export const phrases: Record<string, string> = {
   '10 分钟没有操作，实时会暂停，点一下就继续': 'Live pauses after 10 minutes without activity; tap to resume',
   '填上报 Key，保持开启': 'Keep it on with the agent key', '粘贴上报 Key': 'Paste the agent key', 保持开启: 'Keep on', '正在核对…': 'Checking…',
   '这个 Key 不对：要填 Hub 的上报 Key': 'That key didn\'t work: it takes the Hub\'s agent key',
+  '连不上 Hub，没能核对这个 Key，稍后再试': 'Couldn\'t reach the Hub to check that key. Try again in a moment',
+  '上报 Key 已失效，已退出管理模式': 'The agent key no longer works, so admin mode was left',
   '在桌面 App 的「网络访问 → 多设备」里复制，或点那里的「以管理模式打开网页看板」自动带上。': 'Copy it in the desktop app under Network access → Multiple devices, or click Open Hub dashboard in admin mode there to bring it along.',
   在这台设备上记住: 'Remember on this device',
   '只对这个标签页有效，关掉就忘掉；填好后也能移除设备。': 'For this tab only, forgotten when it closes; it also lets you remove devices.',

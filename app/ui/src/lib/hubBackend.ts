@@ -40,9 +40,23 @@ function adminKey(): string {
   try { return sessionStorage.getItem(ADMIN_KEY)?.trim() || rememberedAdminKey(); } catch { return rememberedAdminKey(); }
 }
 
-/** Whether this device remembers an admin's upload key beyond this tab. */
+/** Whether the key this tab manages with is the one this device remembers (not an older one left there while a newer
+ *  one came in the address, R16-06). */
 export function hubAdminRemembered(): boolean {
-  return !!rememberedAdminKey();
+  const remembered = rememberedAdminKey();
+  return !!remembered && remembered === adminKey();
+}
+
+/** Another tab left admin mode (it forgot the key on this device): this tab forgets the same key too, so no tab goes
+ *  on managing with a key the user took back (R16-06). True when this tab's key changed. */
+export function followHubAdminElsewhere(event: StorageEvent): boolean {
+  if (event.key !== ADMIN_KEY || event.newValue) return false;
+  try {
+    if (!event.oldValue || sessionStorage.getItem(ADMIN_KEY)?.trim() !== event.oldValue.trim()) return false;
+    sessionStorage.removeItem(ADMIN_KEY);
+  } catch { return false; }
+  snapshots.clear();
+  return true;
 }
 
 /** An admin's upload key for this tab, remembered on this device too when asked, or none: forgotten in both (UX-10). */
@@ -101,8 +115,25 @@ export function setHubToken(next: string) {
   snapshots.clear();
 }
 
+/** 退出登录 and a password typed again at the login: an admin's key goes too, else it would keep signing this browser
+ *  in over the password (R16-01). */
 export function clearHubToken() {
   setHubToken('');
+  setHubAdminKey('');
+}
+
+/** Whether an upload key would let this browser manage the Hub's devices, asked with that key alone: nothing is kept
+ *  until the Hub says yes, so a mistyped key never stands in for the password, not even for a moment (R16-02). */
+export async function checkHubAdminKey(key: string): Promise<'ok' | 'wrong' | 'unreachable'> {
+  const candidate = key.trim();
+  if (!candidate) return 'wrong';
+  try {
+    const answer = await request('GET', '/api/v1/status?watch=0&fresh=0', new AbortController().signal,
+      (response) => response.json() as Promise<{ hubCanDelete?: boolean }>, undefined, candidate);
+    return answer.hubCanDelete ? 'ok' : 'wrong';
+  } catch (error) {
+    return error instanceof HubAuthError ? 'wrong' : 'unreachable';
+  }
 }
 
 /** Formats Hub `asOf` timestamp by page language (`HUB-DISP-1`): omits readings <= 1h old; older readings use
@@ -168,10 +199,11 @@ function localizeHubDashboard(d: Dashboard | null | undefined): Dashboard | null
 }
 
 async function request<T>(
-  method: string, path: string, signal: AbortSignal, read: (response: Response) => Promise<T>, etag?: string,
+  method: string, path: string, signal: AbortSignal, read: (response: Response) => Promise<T>, etag?: string, only?: string,
 ): Promise<T> {
   const headers: Record<string, string> = {};
-  const key = adminKey() || token;
+  const admin = only === undefined ? adminKey() : '';
+  const key = only ?? (admin || token);
   if (key) headers['X-Starmeter-Token'] = encodeURIComponent(key);
   if (etag) headers['If-None-Match'] = etag;
 
@@ -183,7 +215,17 @@ async function request<T>(
   const timer = setTimeout(abort, 12_000);
   try {
     const response = await fetch(path, { method, headers, cache: 'no-store', signal: controller.signal });
-    if ([401, 403].includes(response.status)) throw new HubAuthError(token ? '访问密码无效或已过期，请重新输入' : '', !!token);
+    if ([401, 403].includes(response.status)) {
+      if (only !== undefined) throw new HubAuthError('', true);
+      // An admin's key the Hub no longer takes (it was changed): forgotten here and on this device, and the request asked
+      // again with the password, so the board never stays locked behind it (R16-01).
+      if (admin) {
+        setHubAdminKey('');
+        if (token) return await request(method, path, signal, read, etag);
+        throw new HubAuthError('上报 Key 已失效，已退出管理模式', true);
+      }
+      throw new HubAuthError(token ? '访问密码无效或已过期，请重新输入' : '', !!token);
+    }
     if (!response.ok && response.status !== 304) throw new HubProblem(String(response.status));
     return await read(response);
   } finally {
@@ -197,7 +239,11 @@ export async function readStatus(watch: boolean, fresh: boolean, since: number, 
   if (watch && since) q.set('since',String(since));
   if (watch && since && epoch) q.set('epoch', epoch);
   if (watch && device) q.set('device',device);
-  return request('GET', '/api/v1/status?' + q, signal, response => response.json());
+  const sent = adminKey();
+  const status = await request('GET', '/api/v1/status?' + q, signal, response => response.json() as Promise<import('./hubStatus.svelte').HubStatus>);
+  // A public Hub answers an old admin key as it answers anyone: it says so (hubCanDelete false), and the key goes.
+  if (sent && sent === adminKey() && status.hubCanDelete === false) setHubAdminKey('');
+  return status;
 }
 
 export async function readSnapshot(range: string, group: string, device: string, signal: AbortSignal): Promise<Snapshot> {

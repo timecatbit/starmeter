@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { language, t } from '../lib/i18n.svelte';
+  import { composing } from '../lib/ui.svelte';
   import { rateText } from '../lib/live';
   import {
     deviceHref,
@@ -22,6 +23,7 @@
     stale = false,
     onselect,
     onadmin,
+    admin = false,
   }: {
     part: 'plot' | 'list';
     reader: HubReader;
@@ -29,9 +31,11 @@
     events: Activity[];
     stale?: boolean;
     onselect?: (id: string) => void;
-    /** Tries an upload key in this tab, remembered on this device too when asked; true once the Hub lets it manage
-     *  devices (管理模式). */
-    onadmin?: (key: string, remember: boolean) => Promise<boolean>;
+    /** Tries an upload key, kept in this tab (and on this device when asked) only once the Hub lets it manage devices
+     *  (管理模式): 'wrong' when it doesn't, 'unreachable' when the Hub didn't answer. */
+    onadmin?: (key: string, remember: boolean) => Promise<'ok' | 'wrong' | 'unreachable'>;
+    /** This tab manages the Hub (管理模式): the page's own answer, so this note and the bar's chip change together. */
+    admin?: boolean;
   } = $props();
 
   // A visitor's 实时 pauses after 10 minutes untouched; the upload key keeps it on (管理模式, UX-30). The key is typed
@@ -42,11 +46,8 @@
   let keyBusy = $state(false);
   let keyProblem = $state('');
   let keyRemember = $state(false); // unticked unless asked (用户：加上，默认不勾)
-  let granted = $state(false); // accepted, until the next status says so itself: no visitor's note in between
   let keyInput: HTMLInputElement | undefined = $state();
   let keyOpener: HTMLButtonElement | undefined = $state();
-  const admin = $derived(status.hubCanDelete || granted);
-  $effect(() => { if (status.hubCanDelete) granted = false; });
   $effect(() => { if (keyOpen) keyInput?.focus(); });
   function closeKey(back: boolean) {
     keyOpen = false;
@@ -60,13 +61,12 @@
     if (!key || keyBusy || !onadmin) return;
     keyBusy = true;
     keyProblem = '';
-    const ok = await onadmin(key, keyRemember);
+    const verdict = await onadmin(key, keyRemember);
     keyBusy = false;
-    if (ok) {
-      granted = true;
+    if (verdict === 'ok') {
       closeKey(false);
     } else {
-      keyProblem = t('这个 Key 不对：要填 Hub 的上报 Key');
+      keyProblem = verdict === 'wrong' ? t('这个 Key 不对：要填 Hub 的上报 Key') : t('连不上 Hub，没能核对这个 Key，稍后再试');
       keyInput?.select();
     }
   }
@@ -201,9 +201,12 @@
               {/if}
             </p>
             {#if keyOpen}
+              <!-- Esc from anywhere in the form (the box, the tick, the buttons) puts it away. -->
+              <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
               <form
                 class="key-form"
                 onsubmit={(event) => { event.preventDefault(); void submitKey(); }}
+                onkeydown={(event) => { if (event.key === 'Escape' && !composing(event)) { event.stopPropagation(); closeKey(true); } }}
               >
                 <div class="key-row">
                   <input
@@ -217,7 +220,6 @@
                     aria-describedby="live-key-hint"
                     placeholder={t('粘贴上报 Key')}
                     oninput={() => (keyProblem = '')}
-                    onkeydown={(event) => { if (event.key === 'Escape' && !event.isComposing) { event.stopPropagation(); closeKey(true); } }}
                   />
                   <button type="submit" class="key-submit" disabled={!keyValue.trim() || keyBusy}>{keyBusy ? t('正在核对…') : t('保持开启')}</button>
                   <button type="button" class="key-cancel" onclick={() => closeKey(true)}>{t('取消')}</button>
@@ -446,10 +448,10 @@
     cursor: pointer;
     transition: opacity 0.15s, background-color 0.15s;
   }
-  .key-submit { color: light-dark(#fff, #0b1640); background: var(--star); }
+  .key-submit { color: var(--on-star); background: var(--star); }
   .key-submit:disabled { opacity: 0.45; cursor: default; }
-  .key-cancel { color: var(--ink-2); background: light-dark(rgba(14, 29, 76, 0.08), rgba(255, 255, 255, 0.1)); font-weight: 500; }
-  .key-cancel:hover { background: light-dark(rgba(14, 29, 76, 0.14), rgba(255, 255, 255, 0.16)); }
+  .key-cancel { color: var(--ink-2); background: var(--glass-strong); font-weight: 500; }
+  .key-cancel:hover { color: var(--ink); }
   .key-problem { margin: 0; color: var(--warn); }
   .key-remember { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; padding: 2px 4px 2px 2px; color: var(--ink); cursor: pointer; }
   .key-remember input { width: 14px; height: 14px; margin: 0; accent-color: var(--star); cursor: pointer; }

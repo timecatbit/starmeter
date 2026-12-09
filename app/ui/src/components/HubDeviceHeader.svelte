@@ -28,8 +28,9 @@
     onback: () => void;
     onswitch: (id: string) => void;
     onremove: () => void;
-    /** An upload key an admin typed: whether the Hub then lets it manage devices (UX-10). */
-    onadmin: (key: string, remember: boolean) => Promise<boolean>;
+    /** An upload key an admin typed, kept only once the Hub lets it manage devices (UX-10): 'wrong' when it doesn't,
+     *  'unreachable' when the Hub didn't answer. */
+    onadmin: (key: string, remember: boolean) => Promise<'ok' | 'wrong' | 'unreachable'>;
     focusVersion?: number;
   } = $props();
 
@@ -47,13 +48,21 @@
   let adminProblem = $state('');
   let adminRemember = $state(false); // unticked unless asked (用户：加上，默认不勾)
   async function tryAdmin() {
+    if (!adminKey.trim() || adminBusy) return;
     adminBusy = true;
     adminProblem = '';
-    const ok = await onadmin(adminKey.trim(), adminRemember);
+    const verdict = await onadmin(adminKey.trim(), adminRemember);
     adminBusy = false;
-    if (ok) { adminKey = ''; adminRemember = false; }
-    else adminProblem = t('这个 Key 不能管理设备');
+    if (verdict === 'ok') forgetAdminForm();
+    else adminProblem = verdict === 'wrong' ? t('这个 Key 不能管理设备') : t('连不上 Hub，没能核对这个 Key，稍后再试');
   }
+  /** The menu put away keeps nothing typed in it: the key, the tick, the problem (R16-04). */
+  function forgetAdminForm() {
+    adminKey = '';
+    adminRemember = false;
+    adminProblem = '';
+  }
+  $effect(() => { if (!menuOpen && !adminBusy) forgetAdminForm(); });
 
   const working = $derived(device.online && device.state === 'working');
   const readLine = $derived.by(() => {
@@ -213,7 +222,9 @@
                 <label for="hub-admin-key">{t('管理设备要用上报 Key')}</label>
                 <input id="hub-admin-key" type="password" autocomplete="off" spellcheck="false" bind:value={adminKey} placeholder={t('上报 Key')} />
                 <label class="admin-remember"><input type="checkbox" bind:checked={adminRemember} />{t('在这台设备上记住')}</label>
-                <span class="admin-hint">{t('上报 Key 在桌面 App：网络访问 → 多设备 → 复制上报 Key')}</span>
+                <span class="admin-hint">{adminRemember
+                  ? t('会记在这台设备上，退出管理模式才忘掉；公用电脑上别勾。')
+                  : t('上报 Key 在桌面 App：网络访问 → 多设备 → 复制上报 Key')}</span>
                 {#if adminProblem}<span class="admin-problem" role="alert">{adminProblem}</span>{/if}
                 <button type="submit" class="menu-item" disabled={!adminKey.trim() || adminBusy}>{t('管理设备')}</button>
               </form>
@@ -371,8 +382,8 @@
   .menu-item.active { font-weight: 600; }
   .menu-item.danger { color: var(--warn); font-weight: 500; }
   .admin-form { display: grid; gap: 6px; padding: 8px; min-width: 210px; }
-  .admin-form label { font-size: var(--type-caption); color: var(--ink-2); }
-  .admin-form input {
+  .admin-form > label:first-child { font-size: var(--type-caption); color: var(--ink-2); }
+  .admin-form input[type='password'] {
     font: inherit;
     font-size: 13px;
     padding: 6px 8px;
