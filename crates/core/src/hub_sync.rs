@@ -1361,20 +1361,47 @@ pub fn sync_report(runtime: &Runtime, force: bool) -> Result<usize, String> {
     sync_with_readings(runtime, &payload, readings, force || never_uploaded)
 }
 
-/// Wait for both lanes before removing this device. An older heartbeat must not re-create it after DELETE.
+/// Wait for both lanes before removing this device. An older heartbeat must not re-create it after DELETE: the
+/// configuration goes first, so no new heartbeat starts (the reporter checks it under hub-beat.lock before sending),
+/// and the last DELETE is sent holding hub-beat.lock, once the heartbeat out has come back. The Hub may hold that one
+/// up to 19 s for 实时 (`wait`) and answers it when the device is removed, so while it is out the DELETE is sent every
+/// second rather than leaving only after the hold (R15-14).
 pub fn disconnect(runtime: &Runtime) -> Result<(), String> {
     let state = Path::new(&runtime.state_dir);
+    let cache = Path::new(&runtime.cache_dir);
     runtime
-        .with_lock("hub-beat.lock", true, || {
-            runtime
-                .with_lock("hub-sync.lock", true, || {
-                    let removed = delete_remote_device(state, &runtime.device_id());
-                    clear_config(state, Path::new(&runtime.cache_dir));
-                    removed
-                })
-                .ok_or_else(|| String::from("Hub sync lock unavailable"))?
+        .with_lock("hub-sync.lock", true, || {
+            let Some(cfg) = load_config(state) else {
+                clear_config(state, cache);
+                return Ok(());
+            };
+            let device = runtime.device_id();
+            let _ = std::fs::remove_file(config_path(state));
+            let leave = || {
+                let removed = delete_device_on(&cfg, &device);
+                clear_config(state, cache);
+                removed
+            };
+            let started = std::time::Instant::now();
+            let mut nudged = started;
+            loop {
+                if let Some(removed) = runtime.with_lock("hub-beat.lock", false, leave) {
+                    return removed;
+                }
+                // No heartbeat is out longer than its own timeout: past that the lock is waited for as before.
+                if started.elapsed().as_secs_f64() > HELD_TIMEOUT_SECS {
+                    return runtime
+                        .with_lock("hub-beat.lock", true, leave)
+                        .ok_or_else(|| String::from("Hub heartbeat lock unavailable"))?;
+                }
+                if nudged.elapsed() >= std::time::Duration::from_secs(1) {
+                    let _ = delete_device_on(&cfg, &device);
+                    nudged = std::time::Instant::now();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
         })
-        .ok_or_else(|| String::from("Hub heartbeat lock unavailable"))?
+        .ok_or_else(|| String::from("Hub sync lock unavailable"))?
 }
 
 #[cfg(test)]
@@ -1417,6 +1444,114 @@ mod tests {
         assert_eq!(hub_error(&cache), None);
         assert!(beat_state(&cache).0.is_some());
         let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn leaving_the_hub_answers_a_held_heartbeat_instead_of_waiting_it_out() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::time::{Duration, Instant};
+
+        // A Hub that holds a waiting heartbeat 15 s, unless the device is removed meanwhile, as the Hub does.
+        type Fake = Arc<(Mutex<(bool, Vec<&'static str>)>, Condvar)>;
+        fn serve(fake: &Fake, mut stream: TcpStream) {
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            let head_end = loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                request.extend_from_slice(&buf[..n]);
+                if let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break at + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            while request.len() < head_end + length {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+            }
+            let (lock, wake) = &**fake;
+            let body = if head.starts_with("delete ") {
+                let mut state = lock.lock().unwrap();
+                state.0 = true;
+                state.1.push("delete");
+                wake.notify_all();
+                r#"{"deleted":true}"#
+            } else {
+                let until = Instant::now() + Duration::from_secs(15);
+                let mut state = lock.lock().unwrap();
+                while !state.0 && Instant::now() < until {
+                    state = wake.wait_timeout(state, until.saturating_duration_since(Instant::now())).unwrap().0;
+                }
+                state.1.push("heartbeat answered");
+                r#"{"ok":true,"next":10,"mode":"normal","sendUsage":false}"#
+            };
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+        let fake: Fake = Arc::new((Mutex::new((false, Vec::new())), Condvar::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn({
+            let fake = fake.clone();
+            move || {
+                for stream in listener.incoming().flatten() {
+                    let fake = fake.clone();
+                    std::thread::spawn(move || serve(&fake, stream));
+                }
+            }
+        });
+
+        let base = std::env::temp_dir().join(format!("starmeter-hub-leave-{}", crate::runtime::random_hex(8)));
+        let state = base.join("state");
+        let cache = base.join("cache");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        let cfg = HubConfig { url: format!("http://{addr}"), token: "test-token".into(), pull: false, live: true };
+        save_config(&state, &cfg).unwrap();
+        let mut env = std::collections::HashMap::new();
+        env.insert("OCX_STATE_DIR".into(), state.to_string_lossy().into_owned());
+        env.insert("OCX_CACHE_DIR".into(), cache.to_string_lossy().into_owned());
+        let rt = Runtime::new(env, "starmeter");
+
+        // The reporter's heartbeat is out and held, under hub-beat.lock as `Reporter::beat` sends it.
+        let beating = std::thread::spawn({
+            let (cache, cfg) = (PathBuf::from(&rt.cache_dir), cfg.clone());
+            move || {
+                std::fs::create_dir_all(&cache).unwrap();
+                let _lock = crate::platform::lock(&cache.join("hub-beat.lock"), true).unwrap();
+                heartbeat(&cfg, object! { "device" => "dev-1", "wait" => true })
+            }
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let started = Instant::now();
+        disconnect(&rt).expect("left the Hub");
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(5), "left after {took:?}, not when the hold ended");
+        assert!(beating.join().unwrap().is_ok());
+        assert!(load_config(&state).is_none());
+        let log = fake.0.lock().unwrap().1.clone();
+        assert_eq!(log.first(), Some(&"delete"), "the removal answered the held heartbeat: {log:?}");
+        assert!(log.contains(&"heartbeat answered"));
+        assert_eq!(log.last(), Some(&"delete"), "the last DELETE comes after the heartbeat came back: {log:?}");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

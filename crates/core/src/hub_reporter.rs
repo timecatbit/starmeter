@@ -22,6 +22,9 @@ pub struct Reporter {
     live_mode: bool,
     failures: usize,
     fast_first_beat: bool,
+    /// A reporter that keeps beating (the app, `agent run`) and so acts on a live answer; a single heartbeat
+    /// (`agent run --once`, a SwiftBar run) is not one.
+    keeps_beating: bool,
     last_lease_write: Option<f64>,
 }
 
@@ -34,7 +37,14 @@ impl Reporter {
     /// Creates a reporter for a long-running desktop app or CLI agent: its very first heartbeat uses the already-cached
     /// `today` and `sessions` files without blocking on a full log rescan so reconnecting appears online immediately.
     pub fn daemon() -> Self {
-        Self { fast_first_beat: true, ..Self::default() }
+        Self { fast_first_beat: true, keeps_beating: true, ..Self::default() }
+    }
+
+    /// Not yet live: the Hub may keep this heartbeat's answer until someone opens 实时, so the device goes live at
+    /// once rather than at its next heartbeat (用户：感觉10多秒钟才能连接上设备). An older Hub answers at once. A single
+    /// heartbeat has no next one to go live with: held, `agent run --once` sat 9 s doing nothing (R15-14).
+    fn asks_to_wait(&self, live: bool) -> bool {
+        live && !self.live_mode && self.keeps_beating
     }
 
     pub fn retry_delay(&mut self) -> u64 {
@@ -185,9 +195,7 @@ impl Reporter {
             "today"=>self.today.as_ref().filter(|v| v.get("day").and_then(Json::as_str)==Some(day.as_str())).cloned(),
             "usageRev"=>sync.get("observedRev").or_else(|| sync.get("usageRev")).cloned(), "live"=>live,
         };
-        // Not yet live: the Hub may keep this heartbeat's answer until someone opens 实时, so the device goes live
-        // at once rather than at its next heartbeat (用户：感觉10多秒钟才能连接上设备). An older Hub answers at once.
-        if live && !self.live_mode {
+        if self.asks_to_wait(live) {
             packet.insert("wait", true);
         }
         if swiftbar {
@@ -334,6 +342,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_reporter_that_keeps_beating_asks_the_hub_to_hold_its_heartbeat() {
+        let mut daemon = Reporter::daemon();
+        assert!(daemon.asks_to_wait(true));
+        assert!(!daemon.asks_to_wait(false), "live declined");
+        daemon.live_mode = true;
+        assert!(!daemon.asks_to_wait(true), "already live");
+        // `agent run --once` and a SwiftBar run send one heartbeat: nothing to hold it for.
+        assert!(!Reporter::default().asks_to_wait(true));
+    }
+
+    #[test]
     fn heartbeat_today_includes_per_tool_outputs_map() {
         let mut outputs = BTreeMap::new();
         outputs.insert("claude".to_string(), 1200_i64);
@@ -425,6 +444,7 @@ mod tests {
             "first beat must carry cached today figures immediately without rescanning"
         );
         assert_eq!(parsed.get("live").and_then(Json::as_bool), Some(true));
+        assert_eq!(parsed.get("wait").and_then(Json::as_bool), Some(true), "a reporter that keeps beating may wait");
         assert_eq!(parsed.get("liveReason"), None);
 
         let _ = std::fs::remove_dir_all(&base);
