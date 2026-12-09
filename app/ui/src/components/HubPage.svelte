@@ -3,7 +3,7 @@
   import { HubReader, newestVersion, olderVersion, relativeTime, toolName, type HubRoute, type HubStatus } from '../lib/hubStatus.svelte';
   import { usageShare } from '../lib/detail';
   import { acceptHashToken, applyHubEntryTimes, checkHubAdminKey, clearHubToken, deleteHubDevice, followHubAdminElsewhere, hasHubToken, prepareHubSnapshot, setHubAdminKey, setHubToken, hubAdminRemembered } from '../lib/hubBackend';
-  import { language, chooseLanguage, NAMES, localize, shown, t } from '../lib/i18n.svelte';
+  import { language, chooseLanguage, NAMES, localize, reads, shown, t } from '../lib/i18n.svelte';
   import { paintEdges, veil } from '../lib/edges';
   import { PROJECT_URL } from '../lib/project';
   import { applyStageTheme, stageLook } from '../lib/stageLook.svelte';
@@ -483,20 +483,27 @@
   );
 
   const STALE_VALUE_RE = /(截至|刷新失败|刷新失敗|待更新|待同步|过期|過期|离线|離線|未发现|未發現|打开|打開|已标记|已標記|\bas of\b|failed|stale|pending|offline|not found|open\s)/i;
-  const WEEKLY_GAUGE_RE = /^(本周|本週|每周|每週|weekly)$/i;
+  /** A window named the week, in any language (本周, 本週, This week). */
+  const weeklyWindow = (label: string) => {
+    const name = label.trim();
+    return reads(name, '本周') || reads(name, '每周') || /^weekly$/i.test(name);
+  };
   const SUB_MODULES = new Set([
     'chatgpt', 'claude-subscription', 'cursor-subscription', 'gemini-subscription',
     'grok-subscription', 'kimi-subscription', 'minimax', 'minimax-subscription', 'qoder-subscription',
   ]);
   const FRESH_ALERT_MAX_AGE = 600;
 
-  function cleanServiceName(label: string): string {
-    return label.replace(/\s*(订阅|訂閱|Subscription)$/i, '').trim() || label;
+  /** The service's name without 订阅, read from what the engine wrote (English says "ChatGPT plan"), in the language
+   *  chosen. */
+  function cleanServiceName(e: Entry): string {
+    const label = e.source?.label ?? e.label;
+    return shown(label.replace(/\s*(订阅|訂閱|Subscription)$/i, '').trim() || label);
   }
 
   function gaugeAlertText(name: string, gaugeLabel: string, group?: string): string {
     const cleanGauge = gaugeLabel.trim();
-    if (!group && WEEKLY_GAUGE_RE.test(cleanGauge)) {
+    if (!group && weeklyWindow(cleanGauge)) {
       return t('{name} 本周额度已用完', { name });
     }
     const win = group ? `${group} ${cleanGauge}` : cleanGauge;
@@ -568,14 +575,15 @@
       if (!isSub) continue;
       const rawVal = e.source?.value ?? e.value ?? '';
       if (!rawVal || STALE_VALUE_RE.test(rawVal) || e.asOfLabel) continue;
-      const baseName = cleanServiceName(e.label);
+      const baseName = cleanServiceName(e);
       const entryReporters = reportersOf(e.reportedBy, e.children);
 
       if (e.accounts && e.accounts.length >= 2) {
         for (const acc of e.accounts) {
           if (acc.switched || acc.stale) continue;
           if (!acc.asOf || acc.asOf <= 0 || nowSec - acc.asOf > FRESH_ALERT_MAX_AGE) continue;
-          if (acc.value && STALE_VALUE_RE.test(acc.value)) continue;
+          const accRaw = acc.source?.value ?? acc.value ?? '';
+          if (accRaw && STALE_VALUE_RE.test(accRaw)) continue;
           const accReporters = reportersOf(acc.reportedBy, acc.children) ?? entryReporters;
           const accName = acc.label ? `${baseName} (${acc.label})` : baseName;
           const accountKey = acc.fingerprint || acc.label;
@@ -584,14 +592,14 @@
               (g) => g.used >= 100 && g.level === 'critical' && hasOnlineConfirmation(g.confirmedBy, accReporters, acc.asOf),
             );
             if (accGauges.length) {
-              const weekly = accGauges.find((g) => !g.group && WEEKLY_GAUGE_RE.test(g.label.trim()));
+              const weekly = accGauges.find((g) => !g.group && weeklyWindow(g.label));
               const pick = weekly ?? accGauges[0];
               out.push({ key: `${e.module ?? e.label}:${accountKey}:${pick.label}`, text: gaugeAlertText(accName, pick.label, pick.group), entry: e, accountKey });
             }
           } else {
             const accPct = acc.percent !== undefined ? acc.percent : parseExactPercent(acc.value);
             if (accPct !== null && accPct >= 100 && acc.usageLevel === 'critical' && hasOnlineConfirmation(acc.confirmedBy, accReporters, acc.asOf)) {
-              const text = /^(本周已用|本週已用)/.test(acc.value ?? '') ? t('{name} 本周额度已用完', { name: accName }) : t('{name} 额度已用完', { name: accName });
+              const text = /^(本周已用|本週已用)/.test(accRaw) ? t('{name} 本周额度已用完', { name: accName }) : t('{name} 额度已用完', { name: accName });
               out.push({ key: `${e.module ?? e.label}:${accountKey}`, text, entry: e, accountKey });
             }
           }
@@ -605,7 +613,7 @@
           (g) => g.used >= 100 && (g.level === 'critical' || e.usageLevel === 'critical') && hasOnlineConfirmation(g.confirmedBy, entryReporters, e.asOf),
         );
         if (hitGauges.length) {
-          const weekly = hitGauges.find((g) => !g.group && WEEKLY_GAUGE_RE.test(g.label.trim()));
+          const weekly = hitGauges.find((g) => !g.group && weeklyWindow(g.label));
           if (weekly) {
             out.push({ key: `${e.module ?? e.label}:weekly`, text: gaugeAlertText(baseName, weekly.label), entry: e });
           } else {

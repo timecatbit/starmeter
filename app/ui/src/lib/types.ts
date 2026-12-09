@@ -24,6 +24,8 @@ export interface ServiceAccount {
   confirmedBy?: ExhaustionConfirmation[];
   gauges?: { label: string; used: number; level: 'normal' | 'warning' | 'critical'; place: number; group?: string; marks?: { image: string; template: boolean }[]; confirmedBy?: ExhaustionConfirmation[] }[];
   children?: Entry[];
+  /** What the engine wrote before the name and value were translated: the page reads them by their Chinese wording. */
+  source?: { label: string; value?: string };
 }
 
 /** One row: a homepage row, a page's row, a module in the grid or a setting. Rows nest through `children`. */

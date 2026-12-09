@@ -568,7 +568,7 @@ export const phrases: Record<string, string> = {
   '给终端的 Claude Code 单独设 CLAUDE_CONFIG_DIR': 'Give Claude Code in the terminal its own CLAUDE_CONFIG_DIR',
   '再用「添加账号目录…」把那个文件夹加进来': 'then add that folder with Add account folder…',
   查看设置方法: 'How to set it up',
-  移除快照: 'Remove snapshot', 历史账号: 'Previous account',
+  移除快照: 'Remove snapshot', 历史账号: 'Previous account', 账号: 'Account', '账号 {n}': 'Account {n}',
   总览: 'Overview', 用量明细: 'Usage breakdown', 最新状态: 'Latest status', 这台设备的最新状态: 'Latest status on this device',
   查看全部动态: 'Show all activity', '查看全部动态 ({n})': 'Show all activity ({n})',
   '{range}用量': '{range} usage', '{range}费用': '{range} cost', 暂无设备上报: 'No devices reporting yet',

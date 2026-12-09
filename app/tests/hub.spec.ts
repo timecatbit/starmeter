@@ -4995,3 +4995,57 @@ test('versions read as releases: a pre-release is older than its release, build 
   await expect(page.locator('.sheet[role="dialog"] .account-card')).toHaveCount(2);
   expect(errors).toEqual([]);
 });
+
+test('in English and 繁體 the accounts the engine named (账号, 账号 2, 历史账号 #2) are in that language, and a used-up week reads as one (R15-24)', async ({ page }) => {
+  const nowSec = () => Date.now() / 1000;
+  await hub(page, {
+    entriesOverride: () => [
+      {
+        label: 'ChatGPT 订阅', module: 'chatgpt', category: 'subscription', value: '本周已用 100%', usageLevel: 'critical', share: 1,
+        asOf: nowSec() - 30, reportedBy: ['Desktop'], children: [],
+        gauges: [{ label: '5 小时', used: 40, level: 'normal', place: 0 }, { label: '本周', used: 100, level: 'critical', place: 1 }],
+      },
+      {
+        label: 'Claude 订阅', module: 'claude-subscription', category: 'subscription', value: '本周已用 100%', usageLevel: 'critical', share: 1,
+        asOf: nowSec() - 30, reportedBy: ['Desktop'], children: [],
+        accounts: [
+          { fingerprint: 'fp-1', label: '账号', value: '本周已用 100%', percent: 100, usageLevel: 'critical', asOf: nowSec() - 30, reportedBy: ['Desktop'], children: [] },
+          { fingerprint: 'fp-2', label: '账号 2', value: '本周已用 20%', percent: 20, usageLevel: 'normal', asOf: nowSec() - 30, children: [] },
+          { fingerprint: 'fp-3', label: '历史账号 #2', value: '本周已用 70%', percent: 70, usageLevel: 'normal', switched: true, asOf: nowSec() - 3600, children: [] },
+          { fingerprint: 'fp-4', label: '个人', value: '本周已用 5%', percent: 5, usageLevel: 'normal', asOf: nowSec() - 30, children: [] },
+        ],
+      },
+    ],
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const names = async () => {
+    await page.locator('.services-band .plan').nth(1).click();
+    const sheet = page.locator('.sheet[role="dialog"]');
+    await expect(sheet.locator('.account-card')).toHaveCount(4);
+    const all = await sheet.locator('.account-name').evaluateAll((els) => els.map((el) => el.firstChild?.textContent?.trim() ?? ''));
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+    return all;
+  };
+
+  await page.goto('/#l=en');
+  const bar = page.locator('.exhausted-bar');
+  await expect(bar).toContainText('ChatGPT weekly limit reached');
+  await expect(bar).toContainText('Claude (Account) weekly limit reached');
+  await expect(bar).not.toContainText('plan');
+  await expect(bar).not.toContainText('This week');
+  expect(await names()).toEqual(['Account', 'Account 2', 'Previous account #2', '个人']);
+
+  await page.goto('about:blank');
+  await page.goto('/#l=zh-Hant');
+  await expect(page.locator('.exhausted-bar')).toContainText('ChatGPT 本週額度已用完');
+  const hant = await names();
+  expect(hant[2]).toMatch(/^歷史(帳|賬)號 #2$/);
+  expect(hant[0]).toMatch(/^(帳|賬)號$/);
+  expect(hant[3]).toBe('个人'); // a name of the user's own stays as written
+
+  await page.goto('about:blank');
+  await page.goto('/#l=zh');
+  await expect(page.locator('.exhausted-bar')).toContainText('ChatGPT 本周额度已用完');
+  expect(await names()).toEqual(['账号', '账号 2', '历史账号 #2', '个人']);
+});

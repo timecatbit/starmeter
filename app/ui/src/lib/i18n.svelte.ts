@@ -181,6 +181,16 @@ export const reads = (text: string | null | undefined, zh: string) =>
 /** What a row said in Chinese before it was translated: the panel's logic reads rows by their Chinese wording. */
 export const source = (e: Entry) => e.source ?? e;
 
+/** An account's name as the engine writes it when the account has none of its own (账号, 账号 2, 历史账号, with the
+ *  Hub's " #2" when two share it), in the language chosen. A name of the user's (an alias), a hidden address or a
+ *  device's name stays as written. */
+function accountName(label: string): string {
+  if (typeof label !== 'string' || language.current === 'zh') return label;
+  const found = /^(?:账号(?: (\d+))?|(历史账号))( #\d+)?$/.exec(label);
+  if (!found) return label;
+  return (found[2] ? t('历史账号') : found[1] ? t('账号 {n}', { n: found[1] }) : t('账号')) + (found[3] ?? '');
+}
+
 function entry(e: Entry): Entry {
   const label = shown(e.label), value = e.value === undefined ? undefined : shown(e.value);
   // A path or address stays as it is on disk (LANG-1): the converter can't tell where one ends.
@@ -191,13 +201,18 @@ function entry(e: Entry): Entry {
     ...(e.fallbacks ? { fallbacks: e.fallbacks.map(shown) } : {}),
     ...(e.gauges ? { gauges: e.gauges.map((bar) => ({ ...bar, label: shown(bar.label), ...(bar.group ? { group: shown(bar.group) } : {}) })) } : {}),
     ...(e.accounts ? {
-      accounts: e.accounts.map((acc) => ({
-        ...acc,
-        value: acc.value === undefined ? undefined : shown(acc.value),
-        detail: acc.detail === undefined ? undefined : shown(acc.detail),
-        ...(acc.gauges ? { gauges: acc.gauges.map((bar) => ({ ...bar, label: shown(bar.label), ...(bar.group ? { group: shown(bar.group) } : {}) })) } : {}),
-        ...(acc.children ? { children: acc.children.map(entry) } : {}),
-      })),
+      accounts: e.accounts.map((acc) => {
+        const name = accountName(acc.label), value = acc.value === undefined ? undefined : shown(acc.value);
+        return {
+          ...acc,
+          label: name,
+          value,
+          detail: acc.detail === undefined ? undefined : shown(acc.detail),
+          ...(acc.gauges ? { gauges: acc.gauges.map((bar) => ({ ...bar, label: shown(bar.label), ...(bar.group ? { group: shown(bar.group) } : {}) })) } : {}),
+          ...(acc.children ? { children: acc.children.map(entry) } : {}),
+          ...(name !== acc.label || value !== acc.value ? { source: { label: acc.label, value: acc.value } } : {}),
+        };
+      }),
     } : {}),
     ...(changed ? { source: { label: e.label, value: e.value, detail: e.detail } } : {}),
     children: e.children.map(entry),
