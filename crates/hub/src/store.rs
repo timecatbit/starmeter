@@ -1879,28 +1879,32 @@ const LIVE_MARGIN_SECS: f64 = 600.0;
 /// The keys of a service whose figure is the account's, not the key's, counted once per account (HUB-ACCT-1):
 /// DeepSeek's and Kimi's balances, Claude's spend this month (its organization's). Two keys of one account read
 /// the same figure, so keys reading the same amount in the same currency within half an hour are one account. Other
-/// services' keys each count.
-fn same_account_once<'a>(service: &str, keys: &[&'a MergedApiKey]) -> Vec<&'a MergedApiKey> {
+/// services' keys each count. A key whose last refresh failed still shows its last reading and is matched by it like
+/// any other, so one failed read doesn't double the total (R15-10); of one account's keys a successful reading is the
+/// one counted, then the newest. Returns the keys counted and, for each key left out, the label of the one counted.
+fn same_account_once<'a>(service: &str, keys: &[&'a MergedApiKey]) -> (Vec<&'a MergedApiKey>, HashMap<String, String>) {
+    let mut left_out = HashMap::new();
     if !matches!(service, "deepseek" | "kimi-api" | "claude-api") {
-        return keys.to_vec();
+        return (keys.to_vec(), left_out);
     }
-    let mut newest_first: Vec<&MergedApiKey> = keys.to_vec();
-    newest_first.sort_by(|a, b| b.at.total_cmp(&a.at));
+    let mut order: Vec<&MergedApiKey> = keys.to_vec();
+    order.sort_by(|a, b| a.failed.cmp(&b.failed).then_with(|| b.at.total_cmp(&a.at)));
     let mut counted: Vec<&MergedApiKey> = Vec::new();
-    for key in newest_first {
+    for key in order {
         let amount = key.amount.unwrap_or(0.0);
-        let seen = counted.iter().any(|k| {
-            !key.failed
-                && !k.failed
-                && k.currency == key.currency
+        let same = counted.iter().find(|k| {
+            k.currency == key.currency
                 && (k.amount.unwrap_or(0.0) - amount).abs() < 0.005
                 && (k.at - key.at).abs() <= 1800.0
         });
-        if !seen {
-            counted.push(key);
+        match same {
+            Some(k) => {
+                left_out.insert(key.fingerprint.clone(), k.label.clone());
+            }
+            None => counted.push(key),
         }
     }
-    counted
+    (counted, left_out)
 }
 
 fn finalize_api_services(mut map: HashMap<String, ApiServiceMerge>) -> Vec<(String, MergedService)> {
@@ -1954,20 +1958,24 @@ fn finalize_api_services(mut map: HashMap<String, ApiServiceMerge>) -> Vec<(Stri
             // Recompute headline across all deduplicated structured keys only (never blindly sum unattributable legacy
             // devices whose key ownership is unknown, `R14-07`).
             let mut headline = String::new();
+            let mut counted_with: HashMap<String, String> = HashMap::new();
             for (kind, prefix) in [("balance", "余额 "), ("spend", "本月已用 ")] {
                 let matched: Vec<&MergedApiKey> =
                     keys.iter().filter(|k| k.kind == kind && k.amount.is_some()).collect();
                 if matched.is_empty() {
                     continue;
                 }
+                let (counted, left_out) = same_account_once(&id, &matched);
                 let mut totals: BTreeMap<String, f64> = BTreeMap::new();
-                for k in same_account_once(&id, &matched) {
+                for k in &counted {
                     *totals.entry(k.currency.clone()).or_default() += k.amount.unwrap_or(0.0);
                 }
+                // How many keys, as on the panel; the total and its failure mark go by the readings counted.
                 let count = if matched.len() > 1 { format!(" ({})", matched.len()) } else { String::new() };
                 let parts: Vec<String> =
                     totals.iter().map(|(cur, total)| starmeter_core::rows::money_text(*total, cur)).collect();
-                let failed = matched.iter().any(|k| k.failed);
+                let failed = counted.iter().any(|k| k.failed);
+                counted_with = left_out;
                 headline =
                     starmeter_core::rows::with_failure(&format!("{prefix}{}{count}", parts.join(" · ")), true, failed);
                 break;
@@ -1993,7 +2001,16 @@ fn finalize_api_services(mut map: HashMap<String, ApiServiceMerge>) -> Vec<(Stri
                     "label" => k.label.as_str(),
                     "value" => k.value.as_str(),
                 };
-                if let Some(d) = k.detail.as_deref() {
+                // A key counted with another, as the panel says of keys of one Team (R15-10).
+                let once = counted_with
+                    .get(&k.fingerprint)
+                    .map(|other| format!("与「{other}」同一账号（读数相同），合计只算一次"));
+                let detail = match (k.detail.as_deref(), once) {
+                    (Some(d), Some(note)) => Some(format!("{d} · {note}")),
+                    (Some(d), None) => Some(d.to_string()),
+                    (None, note) => note,
+                };
+                if let Some(d) = detail {
                     row.insert("detail", d);
                 }
                 if !k.details.is_empty() {
@@ -3769,5 +3786,60 @@ mod device_tests {
         assert_eq!(online_tag(&both), online_tag(&later));
         assert_ne!(online_tag(&both), online_tag(&a_quiet));
         assert_eq!(online_tag(&a_quiet), online_tag(&a_gone));
+    }
+
+    /// Two keys of one DeepSeek account on two computers, one of whose last refresh failed: its last reading is the
+    /// account's balance all the same, counted once, and the total isn't marked failed when the other read it. The key
+    /// left out says so (R15-10).
+    #[test]
+    fn a_failed_key_of_one_account_is_still_counted_once() {
+        let now = 1_800_400_000.0;
+        let key = |fp: &str, amount: f64, at: f64, failed: bool| -> Json {
+            object! {
+                "fingerprint" => fp, "label" => "默认", "kind" => "balance", "amount" => amount, "currency" => "CNY",
+                "value" => format!("余额 ¥{amount:.2}"), "asOf" => at, "failed" => failed,
+            }
+            .into()
+        };
+        let report = |keys: Vec<Json>| {
+            vec![Json::Object(object! { "id" => "deepseek", "label" => "DeepSeek", "keys" => Json::Array(keys) })]
+        };
+        let headline = |laptop: Vec<Json>, server: Vec<Json>| {
+            let mut map: HashMap<String, ApiServiceMerge> = HashMap::new();
+            merge_api_items(&mut map, &report(laptop), now - 60.0, "Laptop");
+            merge_api_items(&mut map, &report(server), now - 30.0, "Server");
+            let (_, (_, obj, _)) = finalize_api_services(map).remove(0);
+            obj
+        };
+
+        // The server's refresh failed a few minutes after it last read ¥223.30.
+        let obj = headline(
+            vec![key("key:laptop000001", 223.30, now - 30.0, false)],
+            vec![key("key:server000001", 223.30, now - 300.0, true)],
+        );
+        assert_eq!(obj.get("value").and_then(Json::as_str), Some("余额 ¥223.30 (2)"));
+        let notes: Vec<&str> = obj
+            .get("details")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(|d| d.get("detail").and_then(Json::as_str))
+            .collect();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].starts_with("与「默认 · Laptop」同一账号"));
+
+        // Both failed: still once, and marked.
+        let obj = headline(
+            vec![key("key:laptop000001", 223.30, now - 200.0, true)],
+            vec![key("key:server000001", 223.30, now - 300.0, true)],
+        );
+        assert_eq!(obj.get("value").and_then(Json::as_str), Some("余额 ¥223.30 (2) · 刷新失败"));
+
+        // Two accounts, one failed: both counted, the total marked.
+        let obj = headline(
+            vec![key("key:laptop000001", 10.0, now - 30.0, false)],
+            vec![key("key:server000001", 20.0, now - 300.0, true)],
+        );
+        assert_eq!(obj.get("value").and_then(Json::as_str), Some("余额 ¥30.00 (2) · 刷新失败"));
     }
 }
