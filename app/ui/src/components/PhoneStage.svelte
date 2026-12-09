@@ -217,7 +217,11 @@
     const chrome = sh - window.innerHeight;
     return window.outerWidth >= sw - 2 && window.outerHeight >= sh - 2 && chrome >= 20 && chrome <= 180;
   });
-  const effectiveTopInset = $derived(Math.max(topInset, macFullscreen ? 32 : 0));
+  /** The visual viewport's offset is a Mac's (its fullscreen toolbar). On a phone it is where Safari left the view after
+   *  a turn or a zoom, not room the page must leave: added to the top, it opened a band above the bar after turning the
+   *  phone on its side and back (用户：iphone上横屏再竖屏之后，上面空出好大一块). */
+  const touchScreen = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
+  const effectiveTopInset = $derived(Math.max(desk && !touchScreen ? topInset : 0, macFullscreen ? 32 : 0));
   onMount(() => {
     const cleanups: (() => void)[] = [];
     const mql = window.matchMedia?.('(display-mode: fullscreen)');
@@ -236,9 +240,17 @@
       measure();
       view.addEventListener('resize', measure);
       view.addEventListener('scroll', measure);
+      // After a turn Safari settles the visual viewport a moment after its last event: read it again then.
+      let settle: ReturnType<typeof setTimeout> | undefined;
+      const turned = () => { clearTimeout(settle); settle = setTimeout(measure, 350); };
+      window.addEventListener('orientationchange', turned);
+      window.addEventListener('resize', turned);
       cleanups.push(() => {
+        clearTimeout(settle);
         view.removeEventListener('resize', measure);
         view.removeEventListener('scroll', measure);
+        window.removeEventListener('orientationchange', turned);
+        window.removeEventListener('resize', turned);
       });
     }
     return () => { for (const fn of cleanups) fn(); };

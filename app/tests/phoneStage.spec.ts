@@ -117,6 +117,25 @@ test('网页版 is what a phone opens: portrait, balanced within the screen, its
   expect(await panelFigures(page)).toEqual(stage);
 });
 
+test('turned on its side and back, the bar stays at the top of the page and the text keeps its size (用户：横屏再竖屏之后，上面空出好大一块，有的字还变得特别大)', async ({ page }) => {
+  await phone(page);
+  const bar = () => page.locator('.stage header.bar').evaluate((b) => ({ top: Math.round(b.getBoundingClientRect().top), pad: getComputedStyle(b).paddingTop }));
+  const before = await bar();
+  await page.setViewportSize(LANDSCAPE);
+  // Safari leaves the visual viewport offset once the phone is turned (the room its bars took on the side).
+  await page.evaluate(() => {
+    Object.defineProperty(window.visualViewport!, 'offsetTop', { configurable: true, get: () => 64 });
+    window.visualViewport!.dispatchEvent(new Event('scroll'));
+  });
+  await page.setViewportSize(PORTRAIT);
+  await page.evaluate(() => window.visualViewport!.dispatchEvent(new Event('resize')));
+  await page.waitForTimeout(500);
+  expect(await bar()).toEqual(before);
+  // The page sets its own text sizes: Safari does not enlarge long lines on its side and keep them so. (Only iOS's WebKit
+  // has the property, so the test reads the page's styles as written.)
+  expect(await page.evaluate(() => [...document.querySelectorAll('style')].some((s) => /html, body \{[^}]*-webkit-text-size-adjust: 100%/.test(s.textContent ?? '')))).toBe(true);
+});
+
 test('网页版 on its side: a monitor by the desk, the live view still on the left, the rest scrolling on the right', async ({ page: first }) => {
   // Each size in a page of its own: going to the page again while a reading is on its way aborts that reading, and
   // WebKit reports it as an error (on a busy machine, now and then).
