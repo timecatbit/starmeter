@@ -29,7 +29,7 @@
     onswitch: (id: string) => void;
     onremove: () => void;
     /** An upload key an admin typed: whether the Hub then lets it manage devices (UX-10). */
-    onadmin: (key: string) => Promise<boolean>;
+    onadmin: (key: string, remember: boolean) => Promise<boolean>;
     focusVersion?: number;
   } = $props();
 
@@ -45,12 +45,13 @@
   let adminKey = $state('');
   let adminBusy = $state(false);
   let adminProblem = $state('');
+  let adminRemember = $state(false); // unticked unless asked (用户：加上，默认不勾)
   async function tryAdmin() {
     adminBusy = true;
     adminProblem = '';
-    const ok = await onadmin(adminKey.trim());
+    const ok = await onadmin(adminKey.trim(), adminRemember);
     adminBusy = false;
-    if (ok) adminKey = '';
+    if (ok) { adminKey = ''; adminRemember = false; }
     else adminProblem = t('这个 Key 不能管理设备');
   }
 
@@ -211,6 +212,7 @@
               <form class="admin-form" onsubmit={(event) => { event.preventDefault(); void tryAdmin(); }}>
                 <label for="hub-admin-key">{t('管理设备要用上报 Key')}</label>
                 <input id="hub-admin-key" type="password" autocomplete="off" spellcheck="false" bind:value={adminKey} placeholder={t('上报 Key')} />
+                <label class="admin-remember"><input type="checkbox" bind:checked={adminRemember} />{t('在这台设备上记住')}</label>
                 <span class="admin-hint">{t('上报 Key 在桌面 App：网络访问 → 多设备 → 复制上报 Key')}</span>
                 {#if adminProblem}<span class="admin-problem" role="alert">{adminProblem}</span>{/if}
                 <button type="submit" class="menu-item" disabled={!adminKey.trim() || adminBusy}>{t('管理设备')}</button>
@@ -382,6 +384,8 @@
   }
   .admin-form .menu-item:disabled { opacity: 0.45; }
   .admin-problem { font-size: var(--type-caption); color: var(--warn); }
+  .admin-remember { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink); cursor: pointer; }
+  .admin-remember input { width: 14px; height: 14px; margin: 0; accent-color: var(--star); cursor: pointer; }
   .admin-hint { max-width: 220px; font-size: 11px; line-height: 1.4; color: var(--ink-2); }
   .item-check { width: 12px; flex: none; font-size: 11px; color: var(--star); text-align: center; }
   .item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

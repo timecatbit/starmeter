@@ -843,6 +843,8 @@ test('管理模式 is marked only in a tab holding the key, beside the Hub\'s st
   await expect(page.locator('.live-note.admin')).toHaveText('管理模式：实时一直开着，不会暂停');
   await expect(page.locator('.key-form, .note-action')).toHaveCount(0);
   expect(await page.evaluate(() => sessionStorage.getItem('starmeter.hub.admin'))).toBe('agent-key');
+  // Not ticked: for this tab only, nothing left on the device.
+  expect(await page.evaluate(() => localStorage.getItem('starmeter.hub.admin'))).toBeNull();
   // Beside the Hub's state, the bar still one line.
   const mids = await page.locator('header.bar .hub-bar-right > *').evaluateAll((all) => [...new Set(all.map((one) => { const b = one.getBoundingClientRect(); return Math.round(b.top + b.height / 2); }))]);
   expect(mids).toHaveLength(1);
@@ -850,6 +852,30 @@ test('管理模式 is marked only in a tab holding the key, beside the Hub\'s st
   await expect(chip).toHaveCount(0);
   await expect(note).toContainText('10 分钟没有操作');
   await expect(opener).toBeVisible();
+  // Ticked (用户：上报key可以记住吗？…加上，默认不勾): remembered on this device, a new tab is in 管理模式 at once,
+  // and leaving admin mode forgets it there too.
+  await opener.click();
+  const remember = note.getByRole('checkbox', { name: '在这台设备上记住' });
+  await expect(remember).not.toBeChecked();
+  await expect(note.locator('.key-hint')).toContainText('关掉就忘掉');
+  await remember.check();
+  await expect(note.locator('.key-hint')).toContainText('公用电脑上别勾');
+  await key.fill('agent-key');
+  await key.press('Enter');
+  await expect(chip).toContainText('管理模式');
+  await expect(chip).toHaveAttribute('title', /记在这台设备上/);
+  expect(await page.evaluate(() => localStorage.getItem('starmeter.hub.admin'))).toBe('agent-key');
+  await page.evaluate(() => sessionStorage.clear());
+  await page.goto('about:blank');
+  await page.goto('/#l=zh&view=live');
+  await expect(chip).toContainText('管理模式');
+  await expect(page.locator('.live-note.admin')).toBeVisible();
+  await page.getByRole('button', { name: '退出管理模式' }).click();
+  await expect(chip).toHaveCount(0);
+  expect(await page.evaluate(() => [sessionStorage.getItem('starmeter.hub.admin'), localStorage.getItem('starmeter.hub.admin')])).toEqual([null, null]);
+  await page.reload();
+  await expect(note).toContainText('10 分钟没有操作');
+  await expect(chip).toHaveCount(0);
   expect(await page.evaluate(() => sessionStorage.getItem('starmeter.hub.admin'))).toBeNull();
   // A phone's bar has no room for it: a line under the bar, with its own way out.
   await page.setViewportSize({ width: 390, height: 844 });

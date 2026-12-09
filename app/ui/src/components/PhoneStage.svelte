@@ -77,6 +77,8 @@
         /** This tab holds the upload key (管理模式): marked, with a way out; a visitor's tab says nothing of it (the
          *  user: 管理模式，普通的话就不打标). */
         admin?: boolean;
+        /** The upload key remembered on this device, not only in this tab. */
+        adminRemembered?: boolean;
         onleaveadmin?: () => void;
       };
       top?: Snippet;
@@ -709,7 +711,7 @@
                 <span>{hb.statusText}</span>
               </span>
               {#if hb.admin && adminInBar}
-                <span class="admin-chip" title={t('这个标签页可以移除设备，实时不会暂停；关掉标签页就退出')}>
+                <span class="admin-chip" title={hb.adminRemembered ? t('记在这台设备上：可以移除设备，实时不会暂停；退出管理模式时一并忘掉') : t('这个标签页可以移除设备，实时不会暂停；关掉标签页就退出')}>
                   {t('管理模式')}
                   <button type="button" class="admin-leave" aria-label={t('退出管理模式')} title={t('退出管理模式')} onclick={() => hb.onleaveadmin?.()}>
                     <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5" /></svg>
@@ -979,7 +981,7 @@
           <span>{sections.hubBar.statusText}</span>
         </div>
       {:else if sections?.hubBar?.admin && !adminInBar}
-        <div class="hub-admin-bar" role="status" title={t('这个标签页可以移除设备，实时不会暂停；关掉标签页就退出')}>
+        <div class="hub-admin-bar" role="status" title={sections.hubBar.adminRemembered ? t('记在这台设备上：可以移除设备，实时不会暂停；退出管理模式时一并忘掉') : t('这个标签页可以移除设备，实时不会暂停；关掉标签页就退出')}>
           <span><b>{t('管理模式')}</b> · {t('可以移除设备，实时不会暂停')}</span>
           <button type="button" onclick={() => sections?.hubBar?.onleaveadmin?.()}>{t('退出管理')}</button>
         </div>

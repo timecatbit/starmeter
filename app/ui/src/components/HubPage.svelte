@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { HubReader, newestVersion, olderVersion, relativeTime, toolName, type HubRoute } from '../lib/hubStatus.svelte';
   import { usageShare } from '../lib/detail';
-  import { acceptHashToken, applyHubEntryTimes, clearHubToken, deleteHubDevice, hasHubToken, prepareHubSnapshot, readStatus, setHubAdminKey, setHubToken } from '../lib/hubBackend';
+  import { acceptHashToken, applyHubEntryTimes, clearHubToken, deleteHubDevice, hasHubToken, prepareHubSnapshot, readStatus, setHubAdminKey, setHubToken, hubAdminRemembered } from '../lib/hubBackend';
   import { language, chooseLanguage, NAMES, localize, shown, t } from '../lib/i18n.svelte';
   import { paintEdges, veil } from '../lib/edges';
   import { PROJECT_URL } from '../lib/project';
@@ -306,14 +306,18 @@
   /** 退出管理模式: the key forgotten in this tab; the board reads on as a visitor's, its 实时 pausing again. */
   function leaveAdmin() {
     setHubAdminKey('');
+    adminRemembered = false;
     resume++;
   }
 
-  async function becomeAdmin(key: string): Promise<boolean> {
-    setHubAdminKey(key);
+  /** Remembered on this device too when asked (用户：上报key可以记住吗？…加上，默认不勾). */
+  let adminRemembered = $state(hubAdminRemembered());
+  async function becomeAdmin(key: string, remember = false): Promise<boolean> {
+    setHubAdminKey(key, remember);
     try {
       const answer = await readStatus(false, false, 0, '', new AbortController().signal);
       if (answer.hubCanDelete) {
+        adminRemembered = remember;
         resume++;
         return true;
       }
@@ -321,6 +325,7 @@
       // A key the Hub refuses can't manage either.
     }
     setHubAdminKey('');
+    adminRemembered = false;
     return false;
   }
 
@@ -885,6 +890,7 @@
               nav: hubNav,
               statusText: hubStatusText,
               admin: !!status?.hubCanDelete,
+              adminRemembered,
               onleaveadmin: leaveAdmin,
               statusTone: hubStatusTone,
               canShare: false,
@@ -909,6 +915,7 @@
                 nav: hubNav,
                 statusText: hubStatusText,
                 admin: !!status?.hubCanDelete,
+                adminRemembered,
                 onleaveadmin: leaveAdmin,
                 statusTone: hubStatusTone,
                 canShare,
@@ -938,6 +945,7 @@
                 nav: hubNav,
                 statusText: hubStatusText,
                 admin: !!status?.hubCanDelete,
+                adminRemembered,
                 onleaveadmin: leaveAdmin,
                 statusTone: hubStatusTone,
                 canShare,

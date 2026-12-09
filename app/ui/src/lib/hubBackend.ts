@@ -5,8 +5,9 @@ import type { Dashboard, Entry, Snapshot } from './types';
 import type { Language } from './i18n.svelte';
 
 const STORAGE_KEY = 'starmeter.hub.token';
-/** The upload key an admin gave, which can write and remove devices: kept only until this tab closes, so whoever uses
- *  the browser later can't (UX-10). */
+/** The upload key an admin gave, which can write and remove devices: kept until this tab closes, so whoever uses the
+ *  browser later can't (UX-10); on this device as well only when asked to remember it (用户：加上，默认不勾), until
+ *  admin mode is left. */
 const ADMIN_KEY = 'starmeter.hub.admin';
 
 function consumeHashToken(): string {
@@ -31,15 +32,29 @@ function consumeHashToken(): string {
   return hashToken;
 }
 
-function adminKey(): string {
-  try { return sessionStorage.getItem(ADMIN_KEY)?.trim() ?? ''; } catch { return ''; }
+function rememberedAdminKey(): string {
+  try { return localStorage.getItem(ADMIN_KEY)?.trim() ?? ''; } catch { return ''; }
 }
 
-/** An admin's upload key for this tab, or none (UX-10). */
-export function setHubAdminKey(next: string) {
+function adminKey(): string {
+  try { return sessionStorage.getItem(ADMIN_KEY)?.trim() || rememberedAdminKey(); } catch { return rememberedAdminKey(); }
+}
+
+/** Whether this device remembers an admin's upload key beyond this tab. */
+export function hubAdminRemembered(): boolean {
+  return !!rememberedAdminKey();
+}
+
+/** An admin's upload key for this tab, remembered on this device too when asked, or none: forgotten in both (UX-10). */
+export function setHubAdminKey(next: string, remember = false) {
+  const key = next.trim();
   try {
-    if (next.trim()) sessionStorage.setItem(ADMIN_KEY, next.trim());
+    if (key) sessionStorage.setItem(ADMIN_KEY, key);
     else sessionStorage.removeItem(ADMIN_KEY);
+  } catch { /* ignore */ }
+  try {
+    if (key && remember) localStorage.setItem(ADMIN_KEY, key);
+    else localStorage.removeItem(ADMIN_KEY);
   } catch { /* ignore */ }
   snapshots.clear();
 }

@@ -29,8 +29,9 @@
     events: Activity[];
     stale?: boolean;
     onselect?: (id: string) => void;
-    /** Tries an upload key in this tab; true once the Hub lets it manage devices (管理模式). */
-    onadmin?: (key: string) => Promise<boolean>;
+    /** Tries an upload key in this tab, remembered on this device too when asked; true once the Hub lets it manage
+     *  devices (管理模式). */
+    onadmin?: (key: string, remember: boolean) => Promise<boolean>;
   } = $props();
 
   // A visitor's 实时 pauses after 10 minutes untouched; the upload key keeps it on (管理模式, UX-30). The key is typed
@@ -40,6 +41,7 @@
   let keyValue = $state('');
   let keyBusy = $state(false);
   let keyProblem = $state('');
+  let keyRemember = $state(false); // unticked unless asked (用户：加上，默认不勾)
   let granted = $state(false); // accepted, until the next status says so itself: no visitor's note in between
   let keyInput: HTMLInputElement | undefined = $state();
   let keyOpener: HTMLButtonElement | undefined = $state();
@@ -50,6 +52,7 @@
     keyOpen = false;
     keyValue = '';
     keyProblem = '';
+    keyRemember = false;
     if (back) queueMicrotask(() => keyOpener?.focus());
   }
   async function submitKey() {
@@ -57,7 +60,7 @@
     if (!key || keyBusy || !onadmin) return;
     keyBusy = true;
     keyProblem = '';
-    const ok = await onadmin(key);
+    const ok = await onadmin(key, keyRemember);
     keyBusy = false;
     if (ok) {
       granted = true;
@@ -220,9 +223,12 @@
                   <button type="button" class="key-cancel" onclick={() => closeKey(true)}>{t('取消')}</button>
                 </div>
                 {#if keyProblem}<p class="key-problem" role="alert">{keyProblem}</p>{/if}
+                <label class="key-remember"><input type="checkbox" bind:checked={keyRemember} />{t('在这台设备上记住')}</label>
                 <p class="key-hint" id="live-key-hint">
-                  {t('在桌面 App 的「网络访问 → 多设备」里复制上报 Key，或直接点那里的「打开网页看板」。')}<br />
-                  {t('只对这个标签页有效，填好后也能移除设备。')}
+                  {t('在桌面 App 的「网络访问 → 多设备」里复制，或点那里的「以管理模式打开网页看板」自动带上。')}<br />
+                  {keyRemember
+                    ? t('会记在这台设备上，退出管理模式才忘掉；公用电脑上别勾。')
+                    : t('只对这个标签页有效，关掉就忘掉；填好后也能移除设备。')}
                 </p>
               </form>
             {/if}
@@ -409,7 +415,7 @@
     cursor: pointer;
   }
   .note-action:hover { text-decoration: underline; }
-  .key-form { display: flex; flex-direction: column; gap: 6px; max-width: 520px; }
+  .key-form { display: flex; flex-direction: column; gap: 6px; max-width: 600px; }
   .key-row { display: flex; align-items: center; gap: 8px; }
   .key-row input {
     flex: 1;
@@ -445,6 +451,8 @@
   .key-cancel { color: var(--ink-2); background: light-dark(rgba(14, 29, 76, 0.08), rgba(255, 255, 255, 0.1)); font-weight: 500; }
   .key-cancel:hover { background: light-dark(rgba(14, 29, 76, 0.14), rgba(255, 255, 255, 0.16)); }
   .key-problem { margin: 0; color: var(--warn); }
+  .key-remember { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; padding: 2px 4px 2px 2px; color: var(--ink); cursor: pointer; }
+  .key-remember input { width: 14px; height: 14px; margin: 0; accent-color: var(--star); cursor: pointer; }
   .key-hint { margin: 0; font-size: 11.5px; color: var(--ink-3); }
 
   .details { display: flex; flex-direction: column; gap: 20px; width: 100%; }
