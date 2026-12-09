@@ -336,21 +336,44 @@ pub fn extract_hub_balances_and_subscriptions(entries: &[Json]) -> (Vec<Json>, V
 
 /// A key's text in it: a word starting with a known key prefix and going on as a key does (sk-…, xai-…, AIza…,
 /// ghp_…, even shortened or masked), or a bearer token. A name like Desk-Mac or Task-01 is not one: there the prefix
-/// is inside a word (HUB-ACCT-7).
+/// is inside a word (HUB-ACCT-7). Chinese, Japanese or Korean text written right before a key, with no space
+/// (备用sk-proj-…), is no part of its word: those scripts don't put spaces between words (R15-08).
 fn looks_like_secret(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     if lower.contains("bearer ") {
         return true;
     }
+    let in_word = |c: char| c.is_alphanumeric() && !written_without_spaces(c);
     ["sk-", "xai-", "aiza", "ghp_"].iter().any(|prefix| {
         lower.match_indices(prefix).any(|(at, _)| {
-            let starts_word = lower[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+            let starts_word = lower[..at].chars().next_back().is_none_or(|c| !in_word(c));
             let rest = &lower[at + prefix.len()..];
             let run = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').count();
             let masked = rest.chars().nth(run).is_some_and(|c| matches!(c, '…' | '*' | '•'));
             starts_word && (run >= 6 || (run >= 1 && masked))
         })
     })
+}
+
+/// A letter of a script written without spaces between words: Han (Chinese characters, kanji), kana, Hangul, and
+/// their full-width forms.
+fn written_without_spaces(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x11FF
+            | 0x2E80..=0x2FDF
+            | 0x3040..=0x30FF
+            | 0x3100..=0x312F
+            | 0x3130..=0x318F
+            | 0x31A0..=0x31FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7FF
+            | 0xF900..=0xFAFF
+            | 0xFF00..=0xFFEF
+            | 0x20000..=0x3FFFF
+    )
 }
 
 fn looks_like_local_path(text: &str) -> bool {
@@ -1428,6 +1451,27 @@ mod tests {
         assert_eq!(sanitize_hub_label("go7…@gmail.com", "x"), "go7…");
         assert_eq!(sanitize_hub_label("someone@example.com", "fallback"), "fallback");
         assert_eq!(sanitize_hub_label("个人 · a…@x.io", "x"), "个人 · a…");
+    }
+
+    /// R15-08: Chinese, Japanese or Korean written right before a key, no space between, doesn't hide it; a Latin
+    /// word around the prefix (accents included) still does, as in Désk-Mac.
+    #[test]
+    fn a_key_written_right_after_chinese_text_is_still_a_key() {
+        for key in [
+            "备用sk-proj-1234567890",
+            "主账号sk-ant-api03-abcdef",
+            "我的AIzaSyAbcdef1234",
+            "工作用xai-ABCDEFGHIJ",
+            "キーsk-abcdef123456",
+            "키ghp_abcdefgh12",
+            "备用sk-ab…",
+        ] {
+            assert!(looks_like_secret(key), "{key} is a key");
+            assert_eq!(sanitize_hub_label(key, "账号"), "账号", "{key} never goes to the Hub");
+        }
+        for name in ["Desk-Mac", "Task-01", "risk-free", "Désk-machine", "备用 Desk-Mac", "公司Task-01"] {
+            assert!(!looks_like_secret(name), "{name} is no key");
+        }
     }
 
     #[test]
