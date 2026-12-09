@@ -901,15 +901,18 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                 return;
             }
             let exclude = query_param(&head.query, "exclude");
+            // Who is online tells which quiet rows a reinstall replaced; those are left out (R15-06).
+            let ts = now();
+            let overlay = state.live.lock().expect("the live lock").online_overlay(ts);
             // The other computers' payloads only when one of them uploaded since the caller last read them (UX-6).
-            let tag = state.store.device_payloads_tag(exclude).ok();
+            let tag = state.store.device_payloads_tag(exclude, ts, Some(&overlay)).ok();
             if let (Some(tag), Some(given)) = (tag.as_deref(), head.if_none_match.as_deref())
                 && given == tag
             {
                 write_not_modified(&mut stream, tag);
                 return;
             }
-            match state.store.device_payloads(exclude) {
+            match state.store.device_payloads(exclude, ts, Some(&overlay)) {
                 Ok(devices) => {
                     let body = Json::Object(object! { "devices" => Json::Array(devices) });
                     match tag.as_deref() {

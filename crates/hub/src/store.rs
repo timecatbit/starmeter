@@ -549,20 +549,40 @@ impl HubStore {
         Ok(out)
     }
 
-    /// Returns raw `devices.rs` `schema: 1` payloads for all stored devices (excluding `exclude_id` if given),
-    /// consumed by desktop Starmeter clients pulling from the Hub.
-    pub fn device_payloads(&self, exclude_id: Option<&str>) -> Result<Vec<Json>, String> {
-        let db = self.db()?;
-        let rows = db
-            .rows("SELECT device_id, usage_json FROM devices WHERE usage_json != '{}' ORDER BY last_usage_at DESC", &[])
-            .map_err(|e| e.to_string())?;
+    /// The devices whose uploads a desktop pulls: each one that uploaded, but the caller (`exclude_id`) and any a
+    /// reinstall replaced, whose history is the newer one's again: a reinstalled computer pulling its own old row
+    /// would count its history twice (R15-06).
+    fn pulled_rows(
+        &self,
+        exclude_id: Option<&str>,
+        now: f64,
+        overlay: Option<&OnlineOverlay>,
+    ) -> Result<Vec<Vec<Value>>, String> {
+        let rows = self.device_rows()?;
+        let replaced = replaced_devices(&rows, now, overlay);
+        Ok(rows
+            .into_iter()
+            .filter(|row| {
+                let id = database::text(&row[0]).unwrap_or("");
+                database::text(&row[10]).is_some_and(|usage| usage != "{}")
+                    && exclude_id.is_none_or(|ex| ex != id)
+                    && !replaced.contains_key(id)
+            })
+            .collect())
+    }
+
+    /// Returns raw `devices.rs` `schema: 1` payloads for the devices a desktop pulls (`pulled_rows`), newest first.
+    pub fn device_payloads(
+        &self,
+        exclude_id: Option<&str>,
+        now: f64,
+        overlay: Option<&OnlineOverlay>,
+    ) -> Result<Vec<Json>, String> {
+        let mut rows = self.pulled_rows(exclude_id, now, overlay)?;
+        rows.sort_by(|a, b| database::double(&b[6]).unwrap_or(0.0).total_cmp(&database::double(&a[6]).unwrap_or(0.0)));
         let mut out = Vec::new();
         for row in rows {
-            let id = database::text(&row[0]).unwrap_or("");
-            if exclude_id.is_some_and(|ex| ex == id) {
-                continue;
-            }
-            let Some(raw) = database::text(&row[1]) else { continue };
+            let Some(raw) = database::text(&row[10]) else { continue };
             if let Ok(Json::Object(obj)) = Json::parse_str(raw)
                 && obj.get("schema") == Some(&Json::Int(1))
                 && obj.get("ranges").and_then(Json::as_object).is_some()
@@ -573,20 +593,20 @@ impl HubStore {
         Ok(out)
     }
 
-    /// A tag of the other computers' payloads, changing when any of them uploads, joins or is removed, so a desktop
-    /// that already has them is answered 304 (UX-6).
-    pub fn device_payloads_tag(&self, exclude_id: Option<&str>) -> Result<String, String> {
-        let db = self.db()?;
-        let rows = db
-            .rows("SELECT device_id, last_usage_at FROM devices WHERE usage_json != '{}' ORDER BY device_id", &[])
-            .map_err(|e| e.to_string())?;
+    /// A tag of the other computers' payloads, changing when any of them uploads, joins, is removed or is found
+    /// replaced by a reinstall, so a desktop that already has them is answered 304 (UX-6, R15-06).
+    pub fn device_payloads_tag(
+        &self,
+        exclude_id: Option<&str>,
+        now: f64,
+        overlay: Option<&OnlineOverlay>,
+    ) -> Result<String, String> {
+        let mut rows = self.pulled_rows(exclude_id, now, overlay)?;
+        rows.sort_by(|a, b| database::text(&a[0]).cmp(&database::text(&b[0])));
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         for row in rows {
             let id = database::text(&row[0]).unwrap_or("");
-            if exclude_id.is_some_and(|ex| ex == id) {
-                continue;
-            }
-            let at = database::double(&row[1]).unwrap_or(0.0);
+            let at = database::double(&row[6]).unwrap_or(0.0);
             for byte in format!("{id}={at};").bytes() {
                 hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
             }
@@ -3678,6 +3698,43 @@ mod device_tests {
         let old = devices.iter().find(|d| d.get("id").and_then(Json::as_str) == Some("re-old")).unwrap();
         assert!(old.get("replacedBy").and_then(Json::as_str).is_some_and(|s| s.starts_with("Mini")));
         assert_eq!(old.get("fresh"), Some(&Json::Bool(false)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a desktop pulls leaves out a row a reinstall replaced: the reinstalled computer would otherwise merge its
+    /// own old history beside its new one. The tag changes when a row turns out replaced, so the desktop reads again
+    /// and drops its copy (R15-06).
+    #[test]
+    fn a_desktop_does_not_pull_a_row_a_reinstall_replaced() {
+        let (store, dir) = open("pull");
+        let now = 1_800_300_000.0;
+        let days = [("claude", "2026-11-01", 100.0), ("claude", "2026-11-02", 200.0), ("claude", "2026-11-03", 300.0)];
+        upload(&store, "stu-old", "Studio", "macos", now - 7200.0, &days);
+        upload(
+            &store,
+            "stu-new",
+            "Studio",
+            "macos",
+            now - 60.0,
+            &[days[0], days[1], days[2], ("claude", "2026-11-04", 9.0)],
+        );
+        upload(&store, "box", "Box", "linux", now - 100.0, &[("codex", "2026-11-02", 50.0)]);
+        let ids = |payloads: Vec<Json>| -> Vec<String> {
+            payloads.iter().filter_map(|p| p.get("device").and_then(Json::as_str).map(String::from)).collect()
+        };
+
+        assert_eq!(ids(store.device_payloads(Some("stu-new"), now, None).unwrap()), vec!["box".to_string()]);
+        assert_eq!(ids(store.device_payloads(Some("box"), now, None).unwrap()), vec!["stu-new".to_string()]);
+
+        // While the old row was still heard from it was another computer, and pulled; once it is found replaced the
+        // tag moves on.
+        let still_on: OnlineOverlay = HashMap::from([("stu-old".to_string(), (true, now - 30.0, 0, 0.0))]);
+        assert_eq!(store.device_payloads(Some("box"), now, Some(&still_on)).unwrap().len(), 2);
+        assert_ne!(
+            store.device_payloads_tag(Some("box"), now, Some(&still_on)).unwrap(),
+            store.device_payloads_tag(Some("box"), now, None).unwrap()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
