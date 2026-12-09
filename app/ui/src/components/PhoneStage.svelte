@@ -1783,7 +1783,9 @@
   }
   /* On a computer's screen every section's heading alike (统计, 设备, 用量明细, 最新状态). */
   .desk .details-title { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
-  .details-head :global(.tabs) { flex: none; margin-top: 0; height: auto; }
+  /* The tabs take the rest of the line, right-aligned. Not flex: none: on a phone .tabs is a size container
+     (phone-tabs), which has no width of its own, and 工具 / 模型 shrank to a sliver off the right edge. */
+  .details-head :global(.tabs) { flex: 1 1 0; min-width: 0; justify-content: flex-end; margin-top: 0; height: auto; }
   .hub-totals { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
   .hub-totals.stale { opacity: 0.68; }
   .desk .hub-totals { grid-column: 1 / -1; margin-top: 22px; gap: 14px; }

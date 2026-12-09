@@ -4566,3 +4566,26 @@ test('HUB-UX-R8: Hub restart epoch replay (7->7, 19->7, 9->23), duplicate live s
     expect(detNum, `${mode} Device detail rate not double-counted (${detRate})`).toBeLessThan(75);
   }
 });
+
+test('用量明细 has 工具 / 模型 beside it on a phone, whole and on the screen (not a sliver off the right edge)', async ({ page }) => {
+  await hub(page);
+  for (const [width, hash] of [[320, '/#l=zh'], [390, '/#l=zh'], [430, '/#l=zh'], [320, '/#l=en'], [390, '/#l=zh&device=Desktop']] as const) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('about:blank');
+    await page.goto(hash);
+    const pills = page.locator('.details-head .pills');
+    await expect(pills).toBeVisible();
+    const title = await page.locator('.details-title').boundingBox();
+    const row = await pills.boundingBox();
+    const choices = page.locator('.details-head .choice');
+    expect(await choices.count()).toBeGreaterThanOrEqual(2);
+    expect(row!.width, `${hash} at ${width}`).toBeGreaterThan(80);
+    expect(row!.x + row!.width, `${hash} at ${width}`).toBeLessThanOrEqual(width);
+    expect(Math.abs((row!.y + row!.height / 2) - (title!.y + title!.height / 2)), `${hash} at ${width}`).toBeLessThan(6);
+    for (const box of await Promise.all((await choices.all()).map((c) => c.boundingBox()))) {
+      expect(box!.x).toBeGreaterThanOrEqual(row!.x - 0.5);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(row!.x + row!.width + 0.5);
+    }
+    expect(await pills.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
+});
