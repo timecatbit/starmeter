@@ -94,7 +94,9 @@
   const hubUpdate = $derived.by(() => {
     if (!status?.hubCanDelete || !status.hubVersion) return '';
     const newest = newestVersion(status.devices);
-    return newest && olderVersion(status.hubVersion, newest) && newest !== hubUpdateClosed ? newest : '';
+    // Closed for a version, it stays closed for it and any before it (a device on the newest one removed, the next
+    // newest is no news); a newer release says it again.
+    return newest && olderVersion(status.hubVersion, newest) && (!hubUpdateClosed || olderVersion(hubUpdateClosed, newest)) ? newest : '';
   });
   function closeHubUpdate() {
     const version = hubUpdate;

@@ -5049,3 +5049,31 @@ test('in English and 繁體 the accounts the engine named (账号, 账号 2, 历
   await expect(page.locator('.exhausted-bar')).toContainText('ChatGPT 本周额度已用完');
   expect(await names()).toEqual(['账号', '账号 2', '历史账号 #2', '个人']);
 });
+
+test('the Hub update notice closed for a version stays closed when the device on it goes, and comes back for a newer one (R15-29)', async ({ page }) => {
+  const versions: Record<string, string> = { a: '6.0.42', b: '6.0.45' };
+  const h = await hub(page, {
+    devices: (now, todayDay) => Object.entries(versions).map(([id, version]) => ({
+      id, name: `Mac ${id}`, os: 'macos', arch: 'aarch64', version, online: true, lastSeen: now, lastUsage: now - 30,
+      state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10, live: 'on' as const,
+      today: { day: todayDay, tokens: 1000, outputTokens: 10, requests: 1, costUsd: 0.01 },
+    })),
+  });
+  h.hubVersion = '6.0.40';
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh&admin=agent-key');
+  const notice = page.locator('.hub-update');
+  await expect(notice).toContainText('Hub 可更新到 6.0.45（现在 6.0.40）');
+  await notice.getByRole('button', { name: '关闭提示' }).click();
+  await expect(notice).toHaveCount(0);
+  // The device on 6.0.45 removed: 6.0.42 is older than what was closed, nothing said.
+  delete versions.b;
+  await page.reload();
+  await expect(page.locator('.fleet-table a.device-row')).toHaveCount(1);
+  await expect(notice).toHaveCount(0);
+  // A device on a newer release than the one closed: said again.
+  versions.c = '6.0.46';
+  await page.reload();
+  await expect(page.locator('.fleet-table a.device-row')).toHaveCount(2);
+  await expect(notice).toContainText('Hub 可更新到 6.0.46（现在 6.0.40）');
+});
