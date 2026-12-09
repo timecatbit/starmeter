@@ -744,6 +744,7 @@
       part="plot"
       {stale}
       onselect={(id) => openDevice(id, 'live')}
+      onadmin={becomeAdmin}
     />
   {/if}
 {/snippet}

@@ -21,6 +21,7 @@
     part,
     stale = false,
     onselect,
+    onadmin,
   }: {
     part: 'plot' | 'list';
     reader: HubReader;
@@ -28,7 +29,44 @@
     events: Activity[];
     stale?: boolean;
     onselect?: (id: string) => void;
+    /** Tries an upload key in this tab; true once the Hub lets it manage devices (管理模式). */
+    onadmin?: (key: string) => Promise<boolean>;
   } = $props();
+
+  // A visitor's 实时 pauses after 10 minutes untouched; the upload key keeps it on (管理模式, UX-30). The key is typed
+  // right under the note that says so (the user: 既然是在这里的说明，那就允许在这一页添加key吧), and the note says
+  // something else once the tab is in 管理模式 (进入管理模式之后，这个提示也要跟着变一下).
+  let keyOpen = $state(false);
+  let keyValue = $state('');
+  let keyBusy = $state(false);
+  let keyProblem = $state('');
+  let granted = $state(false); // accepted, until the next status says so itself: no visitor's note in between
+  let keyInput: HTMLInputElement | undefined = $state();
+  let keyOpener: HTMLButtonElement | undefined = $state();
+  const admin = $derived(status.hubCanDelete || granted);
+  $effect(() => { if (status.hubCanDelete) granted = false; });
+  $effect(() => { if (keyOpen) keyInput?.focus(); });
+  function closeKey(back: boolean) {
+    keyOpen = false;
+    keyValue = '';
+    keyProblem = '';
+    if (back) queueMicrotask(() => keyOpener?.focus());
+  }
+  async function submitKey() {
+    const key = keyValue.trim();
+    if (!key || keyBusy || !onadmin) return;
+    keyBusy = true;
+    keyProblem = '';
+    const ok = await onadmin(key);
+    keyBusy = false;
+    if (ok) {
+      granted = true;
+      closeKey(false);
+    } else {
+      keyProblem = t('这个 Key 不对：要填 Hub 的上报 Key');
+      keyInput?.select();
+    }
+  }
 
   let clock = $state(Date.now());
   let boxWidth = $state(typeof window === 'undefined' ? 1200 : window.innerWidth);
@@ -148,10 +186,47 @@
             <StageLiveChart source={chartSource} height={240} />
           </div>
         </div>
-        {#if !status.hubCanDelete}
-          <!-- A visitor's: when 实时 stops and how it wouldn't (the user: 要在合适的地方提醒用户实时一定时间会停，如果不停，就怎么样);
-               a tab in 管理模式 never pauses (UX-30). -->
-          <p class="pause-note">{t('实时 10 分钟没人操作会暂停，点一下继续。进入管理模式就一直开着：在设备页 ⋯ 里填上报 Key，或从已连上 Hub 的电脑打开看板。')}</p>
+        {#if admin}
+          <p class="live-note admin" role="status"><i aria-hidden="true"></i>{t('管理模式：实时一直开着，不会暂停')}</p>
+        {:else}
+          <!-- A visitor's: when 实时 stops, and the key that keeps it on typed right here. -->
+          <div class="live-note">
+            <p>
+              <span>{t('10 分钟没有操作，实时会暂停，点一下就继续')}</span>
+              {#if onadmin && !keyOpen}
+                <button type="button" class="note-action" bind:this={keyOpener} onclick={() => (keyOpen = true)}>{t('填上报 Key，保持开启')}</button>
+              {/if}
+            </p>
+            {#if keyOpen}
+              <form
+                class="key-form"
+                onsubmit={(event) => { event.preventDefault(); void submitKey(); }}
+              >
+                <div class="key-row">
+                  <input
+                    bind:this={keyInput}
+                    bind:value={keyValue}
+                    type="password"
+                    autocomplete="off"
+                    spellcheck="false"
+                    aria-label={t('上报 Key')}
+                    aria-invalid={keyProblem ? 'true' : undefined}
+                    aria-describedby="live-key-hint"
+                    placeholder={t('粘贴上报 Key')}
+                    oninput={() => (keyProblem = '')}
+                    onkeydown={(event) => { if (event.key === 'Escape' && !event.isComposing) { event.stopPropagation(); closeKey(true); } }}
+                  />
+                  <button type="submit" class="key-submit" disabled={!keyValue.trim() || keyBusy}>{keyBusy ? t('正在核对…') : t('保持开启')}</button>
+                  <button type="button" class="key-cancel" onclick={() => closeKey(true)}>{t('取消')}</button>
+                </div>
+                {#if keyProblem}<p class="key-problem" role="alert">{keyProblem}</p>{/if}
+                <p class="key-hint" id="live-key-hint">
+                  {t('在桌面 App 的「网络访问 → 多设备」里复制上报 Key，或直接点那里的「打开网页看板」。')}<br />
+                  {t('只对这个标签页有效，填好后也能移除设备。')}
+                </p>
+              </form>
+            {/if}
+          </div>
         {/if}
       {:else}
         <div class="empty-card live-unavailable-card">
@@ -320,7 +395,57 @@
   .metric span, time { color: var(--ink-2); font-size: 12px; }
   .metric-sub { margin: 0; font-size: 13px; color: var(--ink-2); }
   .chart-wrap { width: 100%; min-width: 0; }
-  .pause-note { margin: 10px 2px 0; font-size: 11.5px; line-height: 1.5; color: var(--ink-2); }
+  .live-note { display: flex; flex-direction: column; gap: 8px; margin: 12px 4px 0; font-size: 12px; line-height: 1.5; color: var(--ink-2); }
+  .live-note > p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin: 0; }
+  .live-note.admin { flex-direction: row; align-items: center; gap: 7px; }
+  .live-note.admin i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--star); box-shadow: 0 0 6px var(--star); }
+  .note-action {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--star);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .note-action:hover { text-decoration: underline; }
+  .key-form { display: flex; flex-direction: column; gap: 6px; max-width: 520px; }
+  .key-row { display: flex; align-items: center; gap: 8px; }
+  .key-row input {
+    flex: 1;
+    min-width: 0;
+    height: 34px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 999px;
+    color: var(--ink);
+    background: var(--glass);
+    box-shadow: inset 0 0 0 1px var(--line);
+    font: inherit;
+    font-size: 13px;
+  }
+  .key-row input:focus-visible { outline: 2px solid color-mix(in srgb, var(--star) 70%, transparent); outline-offset: 1px; }
+  .key-row input[aria-invalid='true'] { box-shadow: inset 0 0 0 1px var(--warn); }
+  .key-row input[aria-invalid='true']:focus-visible { outline-color: color-mix(in srgb, var(--warn) 55%, transparent); }
+  .key-row button {
+    flex: none;
+    height: 34px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 999px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: opacity 0.15s, background-color 0.15s;
+  }
+  .key-submit { color: light-dark(#fff, #0b1640); background: var(--star); }
+  .key-submit:disabled { opacity: 0.45; cursor: default; }
+  .key-cancel { color: var(--ink-2); background: light-dark(rgba(14, 29, 76, 0.08), rgba(255, 255, 255, 0.1)); font-weight: 500; }
+  .key-cancel:hover { background: light-dark(rgba(14, 29, 76, 0.14), rgba(255, 255, 255, 0.16)); }
+  .key-problem { margin: 0; color: var(--warn); }
+  .key-hint { margin: 0; font-size: 11.5px; color: var(--ink-3); }
 
   .details { display: flex; flex-direction: column; gap: 20px; width: 100%; }
   .details > section { display: flex; flex-direction: column; width: 100%; min-width: 0; }

@@ -812,26 +812,44 @@ test('a live page in a tab holding the upload key never pauses, and the key put 
   await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
 });
 
-test('管理模式 is marked only in a tab holding the key, beside the Hub\'s state on a wide bar or under a narrow one, and leaves on a click; a visitor is told when 实时 pauses and how it wouldn\'t', async ({ page }) => {
+test('管理模式 is marked only in a tab holding the key, beside the Hub\'s state on a wide bar or under a narrow one, and leaves on a click; a visitor is told when 实时 pauses and types the key that keeps it on right there', async ({ page }) => {
   const h = await hub(page);
   h.live = true;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/#l=zh&view=live');
-  // A visitor's tab: no mark, and under the live chart when it pauses and how to keep it on.
-  await expect(page.locator('.pause-note')).toContainText('10 分钟没人操作会暂停');
-  await expect(page.locator('.pause-note')).toContainText('管理模式');
+  // A visitor's tab: no mark; under the live chart, when it pauses and the key that keeps it on, typed right there
+  // (用户：既然是在这里的说明，那就允许在这一页添加key吧).
+  const note = page.locator('.live-note');
+  await expect(note).toContainText('10 分钟没有操作，实时会暂停，点一下就继续');
   await expect(page.locator('.admin-chip, .hub-admin-bar')).toHaveCount(0);
-  await page.goto('about:blank');
-  await page.goto('/#l=zh&view=live&admin=agent-key');
+  const opener = note.getByRole('button', { name: '填上报 Key，保持开启' });
+  await opener.click();
+  const key = note.locator('input[type="password"]');
+  await expect(key).toBeFocused();
+  await expect(note.locator('.key-hint')).toContainText('网络访问 → 多设备');
+  await key.fill('wrong-key');
+  await note.getByRole('button', { name: '保持开启' }).click();
+  await expect(note.getByRole('alert')).toContainText('这个 Key 不对');
+  expect(await page.evaluate(() => sessionStorage.getItem('starmeter.hub.admin'))).toBeNull();
+  await key.press('Escape');
+  await expect(note.locator('.key-form')).toHaveCount(0);
+  await expect(opener).toBeFocused();
+  // The right key: 管理模式 at once, and the note says so instead (进入管理模式之后，这个提示也要跟着变一下).
+  await opener.click();
+  await key.fill('agent-key');
+  await key.press('Enter');
   const chip = page.locator('header.bar .admin-chip');
   await expect(chip).toContainText('管理模式');
-  await expect(page.locator('.pause-note')).toHaveCount(0);
+  await expect(page.locator('.live-note.admin')).toHaveText('管理模式：实时一直开着，不会暂停');
+  await expect(page.locator('.key-form, .note-action')).toHaveCount(0);
+  expect(await page.evaluate(() => sessionStorage.getItem('starmeter.hub.admin'))).toBe('agent-key');
   // Beside the Hub's state, the bar still one line.
   const mids = await page.locator('header.bar .hub-bar-right > *').evaluateAll((all) => [...new Set(all.map((one) => { const b = one.getBoundingClientRect(); return Math.round(b.top + b.height / 2); }))]);
   expect(mids).toHaveLength(1);
   await page.getByRole('button', { name: '退出管理模式' }).click();
   await expect(chip).toHaveCount(0);
-  await expect(page.locator('.pause-note')).toBeVisible();
+  await expect(note).toContainText('10 分钟没有操作');
+  await expect(opener).toBeVisible();
   expect(await page.evaluate(() => sessionStorage.getItem('starmeter.hub.admin'))).toBeNull();
   // A phone's bar has no room for it: a line under the bar, with its own way out.
   await page.setViewportSize({ width: 390, height: 844 });
