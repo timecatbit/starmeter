@@ -8,14 +8,19 @@
   let { hours, label, height = 26 }: { hours: number[]; label: string; height?: number } = $props();
 
   let width = $state(0);
-  const id = `spark-${Math.random().toString(36).slice(2, 8)}`;
+  /** Its gradient's id, one per curve on the page. */
+  const uid = $props.id();
+  const id = `spark-${uid}`;
   const colour = $derived(summaryColour(panel.dark));
   const pad = 3;
-  const peak = $derived(Math.max(0, ...hours));
+  /** An hour the Hub couldn't count (null, not a number, below zero) is an hour of nothing: one doesn't flatten the
+   *  whole curve (a NaN peak) or draw it under the base line. */
+  const counted = $derived(hours.map((v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0)));
+  const peak = $derived(Math.max(0, ...counted));
   const points = $derived.by((): [number, number][] => {
-    if (width <= 0 || hours.length === 0) return [];
+    if (width <= 0 || counted.length === 0) return [];
     const span = width - pad * 2, rise = height - pad * 2 - 1;
-    return hours.map((v, i) => [pad + (i / 23) * span, height - pad - (peak > 0 ? (v / peak) * rise : 0)]);
+    return counted.map((v, i) => [pad + (i / 23) * span, height - pad - (peak > 0 ? (v / peak) * rise : 0)]);
   });
   const line = $derived(points.length > 1 ? svgPath(monotoneCurve(points)) : '');
   const last = $derived(points[points.length - 1]);

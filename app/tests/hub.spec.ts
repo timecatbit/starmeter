@@ -5131,3 +5131,30 @@ test('a card\'s warning keeps its room beside a long name: the name gives way, t
     }
   }
 });
+
+test('a device\'s today curve takes an hour it couldn\'t count as nothing, never below its base line, and each curve fills from its own gradient (R15-29)', async ({ page }) => {
+  const hours = Array.from({ length: 24 }, (_, h) => (h === 3 ? null : h === 6 ? -500 : h === 9 ? 1000 : h === 10 ? 600 : 0));
+  await hub(page, {
+    dashboardOverride: () => ({
+      deviceList: ['Desktop', 'Legacy', 'Server'].map((id) => ({ id, name: id, online: true, fresh: true, tokens: 1000, requests: 1, costUsd: 0.01, todayHours: hours })),
+    }),
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh');
+  await expect(page.locator('.fleet-table .col-spark svg')).toHaveCount(3);
+  const curves = await page.locator('.fleet-table .col-spark svg').evaluateAll((svgs) => svgs.map((svg) => {
+    const base = Number(svg.querySelector('line.base')!.getAttribute('y1'));
+    const line = svg.querySelector<SVGPathElement>('path.line')!;
+    const length = line.getTotalLength();
+    let lowest = -Infinity;
+    for (let i = 0; i <= 200; i++) lowest = Math.max(lowest, line.getPointAtLength((length * i) / 200).y);
+    const fill = svg.querySelector('path[fill^="url("]')!.getAttribute('fill')!;
+    const id = /url\(#(.+)\)/.exec(fill)![1];
+    return { below: lowest - base, id, defined: svg.querySelectorAll(`[id="${id}"]`).length };
+  }));
+  for (const c of curves) {
+    expect(c.below).toBeLessThanOrEqual(0.5);
+    expect(c.defined).toBe(1);
+  }
+  expect(new Set(curves.map((c) => c.id)).size).toBe(3);
+});
