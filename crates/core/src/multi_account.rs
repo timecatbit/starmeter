@@ -275,11 +275,14 @@ fn chatgpt_workspace_member(tokens: &Object, account: &str) -> Option<String> {
     // Codex's personal plans (PlanType in codex-rs/protocol); every other plan is a workspace's.
     const PERSONAL: [&str; 6] = ["free", "go", "plus", "pro", "prolite", "promax"];
     let claims: Vec<&str> = ["access_token", "id_token"].iter().filter_map(|name| tokens.get(name)?.as_str()).collect();
-    let current = claims
+    // The plan said by a token for the workspace signed in now, else by any (a token for it that doesn't say its plan
+    // is no answer; R15-26).
+    let plan = claims
         .iter()
-        .find(|jwt| jwt_claim(jwt, "chatgpt_account_id").is_some_and(|id| id == account))
-        .or_else(|| claims.iter().find(|jwt| jwt_claim(jwt, "chatgpt_plan_type").is_some()))?;
-    let plan = jwt_claim(current, "chatgpt_plan_type")?.to_ascii_lowercase();
+        .filter(|jwt| jwt_claim(jwt, "chatgpt_account_id").is_some_and(|id| id == account))
+        .find_map(|jwt| jwt_claim(jwt, "chatgpt_plan_type"))
+        .or_else(|| claims.iter().find_map(|jwt| jwt_claim(jwt, "chatgpt_plan_type")))?
+        .to_ascii_lowercase();
     if PERSONAL.contains(&plan.as_str()) {
         return None;
     }
@@ -288,6 +291,16 @@ fn chatgpt_workspace_member(tokens: &Object, account: &str) -> Option<String> {
 
 /// Local Claude (`CLAUDE_CONFIG_DIR/.claude.json` or `~/.claude.json`) account fingerprint: `(fingerprint, authentic)`.
 pub fn claude_account_fingerprint(home: &str, config_dir: Option<&str>, device_id: &str) -> (String, bool) {
+    if let Some((id, _)) = claude_sign_in(home, config_dir) {
+        return (hash_fingerprint("acct", "claude-subscription", &id), true);
+    }
+    let scope_tail = config_dir.unwrap_or("default");
+    (hash_fingerprint("dev", "claude-subscription", &format!("{device_id}\0{scope_tail}")), false)
+}
+
+/// Claude Code's sign-in, from the first of its files that says whose it is: the account's id and its address, if
+/// the file has one. The fingerprint and the address shown come from the same file (R15-26).
+fn claude_sign_in(home: &str, config_dir: Option<&str>) -> Option<(String, Option<String>)> {
     let mut candidates = Vec::new();
     if let Some(dir) = config_dir.map(str::trim).filter(|s| !s.is_empty()) {
         let base = paths::expand_user(dir);
@@ -297,9 +310,8 @@ pub fn claude_account_fingerprint(home: &str, config_dir: Option<&str>, device_i
         candidates.push(Path::new(home).join(".claude.json"));
         candidates.push(Path::new(home).join(".claude").join(".claude.json"));
     }
-    for path in &candidates {
-        let Ok(bytes) = std::fs::read(path) else { continue };
-        let Ok(Json::Object(root)) = Json::parse(&bytes) else { continue };
+    candidates.iter().find_map(|path| {
+        let Json::Object(root) = Json::parse(&std::fs::read(path).ok()?).ok()? else { return None };
         let oauth = root.get("oauthAccount").and_then(Json::as_object);
         let raw_id = oauth
             .and_then(|acc| {
@@ -314,13 +326,10 @@ pub fn claude_account_fingerprint(home: &str, config_dir: Option<&str>, device_i
             })
             .or_else(|| {
                 root.get("userID").and_then(Json::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from)
-            });
-        if let Some(id) = raw_id {
-            return (hash_fingerprint("acct", "claude-subscription", &id), true);
-        }
-    }
-    let scope_tail = config_dir.unwrap_or("default");
-    (hash_fingerprint("dev", "claude-subscription", &format!("{device_id}\0{scope_tail}")), false)
+            })?;
+        let email = oauth.and_then(|acc| acc.get("emailAddress")).and_then(Json::as_str).map(String::from);
+        Some((raw_id, email))
+    })
 }
 
 /// Local Cursor (`state.vscdb` / `~/.config/cursor/auth.json`) account fingerprint without prompting Keychain.
@@ -349,7 +358,8 @@ fn cursor_state_value(home: &str, environment: &HashMap<String, String>, key: &s
     };
     match val? {
         Value::Text(t) => Some(t.trim().to_string()).filter(|s| !s.is_empty()),
-        Value::Blob(b) => Some(String::from_utf8_lossy(&b).trim().to_string()).filter(|s| !s.is_empty()),
+        // Cursor writes some values as UTF-16LE blobs, as its token reader knows (R15-26).
+        Value::Blob(b) => Some(cursor::blob_text(&b).trim().to_string()).filter(|s| !s.is_empty()),
         _ => None,
     }
 }
@@ -416,6 +426,15 @@ pub fn subscription_fingerprint(runtime: &Runtime, service: &str, dir_override: 
 /// which an alias's 24 characters are not (R15-19).
 const HINT_CHARS: usize = 48;
 
+/// Whether text is an e-mail address: something before one @ and a domain after it, no spaces. "@x.com" or "user@"
+/// is no address to name an account by (R15-26).
+pub fn is_address(text: &str) -> bool {
+    let text = text.trim();
+    text.split_once('@').is_some_and(|(name, domain)| {
+        !name.is_empty() && !domain.is_empty() && !domain.contains('@') && !text.chars().any(char::is_whitespace)
+    })
+}
+
 /// An address with most of it hidden (go7…@gmail.com): enough to tell two of someone's accounts apart on screen.
 pub fn hidden_address(email: &str) -> String {
     let (name, domain) = email.split_once('@').unwrap_or((email, ""));
@@ -476,19 +495,8 @@ pub fn account_hint(runtime: &Runtime, service: &str) -> Option<String> {
                     return None;
                 }
             }
-            let base = runtime
-                .environment
-                .get("CLAUDE_CONFIG_DIR")
-                .map(|dir| paths::expand_user(dir.trim()))
-                .filter(|dir| !dir.as_os_str().is_empty());
-            let files = match base {
-                Some(dir) => vec![dir.join(".claude.json"), dir.join("claude.json")],
-                None => vec![Path::new(&runtime.home).join(".claude.json")],
-            };
-            files.iter().find_map(|path| {
-                let root = Json::parse(&std::fs::read(path).ok()?).ok()?;
-                root.get("oauthAccount")?.get("emailAddress")?.as_str().map(String::from)
-            })
+            let env_dir = runtime.environment.get("CLAUDE_CONFIG_DIR").map(String::as_str);
+            claude_sign_in(&runtime.home, env_dir)?.1
         }
         // The ChatGPT client's sign-in, from its id token; OpenCodex's accounts have names of their own.
         "chatgpt" if runtime.chatgpt_source() != "proxy" => {
@@ -501,7 +509,7 @@ pub fn account_hint(runtime: &Runtime, service: &str) -> Option<String> {
         _ => None,
     }?;
     let address = address.trim();
-    address.contains('@').then(|| hidden_address(address)).filter(|label| valid_hint(label))
+    is_address(address).then(|| hidden_address(address)).filter(|label| valid_hint(label))
 }
 
 pub fn load(state: &Path) -> Object {
@@ -917,20 +925,23 @@ pub fn other_snapshots(
     out
 }
 
+/// Read, changed and written under the same lock as every other change, so one made meanwhile isn't lost (R15-26).
 pub fn remove_snapshot(state: &Path, service: &str, fingerprint: &str) -> Result<(), String> {
-    let mut data = load(state);
-    let mut all = data.get("snapshots").and_then(Json::as_object).cloned().unwrap_or_default();
-    if let Some(mut per) = all.get(service).and_then(Json::as_object).cloned() {
-        per.remove(fingerprint);
-        if per.is_empty() {
-            all.remove(service);
-        } else {
-            all.insert(service.to_string(), Json::Object(per));
+    locked(state, || {
+        let mut data = load(state);
+        let mut all = data.get("snapshots").and_then(Json::as_object).cloned().unwrap_or_default();
+        if let Some(mut per) = all.get(service).and_then(Json::as_object).cloned() {
+            per.remove(fingerprint);
+            if per.is_empty() {
+                all.remove(service);
+            } else {
+                all.insert(service.to_string(), Json::Object(per));
+            }
+            data.insert("snapshots", Json::Object(all));
+            save(state, data)?;
         }
-        data.insert("snapshots", Json::Object(all));
-        save(state, data)?;
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -1264,6 +1275,110 @@ mod tests {
         for dir in [dir_a, dir_b, dir_c] {
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// R15-26: Cursor's address kept as a UTF-16LE blob is read as text; a ChatGPT workspace token that doesn't say its
+    /// plan leaves it to the other; Claude Code's sign-in in ~/.claude/.claude.json is named by that file's address;
+    /// and only an address is an address.
+    #[test]
+    fn small_edges_of_reading_whose_account_it_is() {
+        assert!(is_address("a@b.c") && is_address(" person@example.com "));
+        for broken in ["@example.com", "person@", "a@b@c", "a b@c.d", "no-at-sign", ""] {
+            assert!(!is_address(broken), "{broken:?}");
+        }
+        assert_eq!(cursor::blob_text(&[b'a', 0, b'@', 0, b'b', 0]), "a@b");
+        assert_eq!(cursor::blob_text(b"a@b"), "a@b");
+
+        // Cursor's cached address as UTF-16LE: the same account as the address written as text.
+        let dir = temp_dir("edges");
+        let home = dir.join("home");
+        let home_text = home.to_string_lossy().into_owned();
+        let environment = HashMap::new();
+        let root = PathBuf::from(cursor::app_root(&home_text, &environment));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = Database::open(&root.join("state.vscdb"), 1.0, Mode::ReadWrite).unwrap();
+        db.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)").unwrap();
+        let utf16: Vec<u8> = "person@example.com".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        db.run(
+            "INSERT INTO ItemTable VALUES (?, ?)",
+            &[Value::Text("cursorAuth/cachedEmail".into()), Value::Blob(utf16)],
+        )
+        .unwrap();
+        drop(db);
+        assert_eq!(
+            cursor_account_fingerprint(&home_text, &environment, "dev"),
+            (hash_fingerprint("acct", "cursor-subscription", "person@example.com"), true)
+        );
+
+        // A Team token that matches the account but doesn't say its plan: the id token for it does.
+        let jwt =
+            |claims: &str| format!("h.{}.s", crate::dashboard::base64_encode(claims.as_bytes()).trim_end_matches('='));
+        let tokens = object! {
+            "access_token" => jwt(r#"{"https://api.openai.com/auth":{"chatgpt_account_id":"ws-1","chatgpt_user_id":"user-a"}}"#),
+            "id_token" => jwt(r#"{"https://api.openai.com/auth":{"chatgpt_account_id":"ws-1","chatgpt_plan_type":"team","chatgpt_user_id":"user-a"}}"#),
+        };
+        assert_eq!(chatgpt_workspace_member(&tokens, "ws-1").as_deref(), Some("user-a"));
+
+        // Claude Code signed in through ~/.claude/.claude.json: its address is shown, and only that file's.
+        let runtime = {
+            let mut runtime = Runtime::new(
+                HashMap::from([
+                    ("OCX_STATE_DIR".to_string(), dir.join("state").to_string_lossy().into_owned()),
+                    ("OCX_CACHE_DIR".to_string(), dir.join("cache").to_string_lossy().into_owned()),
+                ]),
+                "starmeter-test",
+            );
+            runtime.home = home_text.clone();
+            runtime
+        };
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".claude").join(".claude.json"),
+            r#"{"oauthAccount":{"accountUuid":"u1","emailAddress":"claude.person@example.com"}}"#,
+        )
+        .unwrap();
+        assert_eq!(account_hint(&runtime, "claude-subscription").as_deref(), Some("cla…@example.com"));
+        std::fs::write(home.join(".claude.json"), r#"{"userID":"api-user"}"#).unwrap();
+        assert_eq!(account_hint(&runtime, "claude-subscription"), None, "~/.claude.json says whose it is, no address");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The snapshot removed while aliases are written: none of them is lost (R15-26).
+    #[test]
+    fn removing_a_snapshot_keeps_aliases_written_meanwhile() {
+        let state = temp_dir("remove-locked");
+        let snapshot = AccountSnapshot {
+            fingerprint: "acct:aaaaaaaaaaaa".into(),
+            label: "个人".into(),
+            captured_at: crate::runtime::now(),
+            value: "本周已用 10%".into(),
+            percent: Some(10.0),
+            level: "normal".into(),
+            share_level: None,
+            detail: None,
+            gauges: vec![],
+            details: vec![],
+        };
+        record_snapshot(&state, "claude-subscription", &snapshot);
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let state = state.clone();
+                std::thread::spawn(move || {
+                    if i % 2 == 0 {
+                        set_alias(&state, "claude-subscription", &format!("acct:{i:012x}"), Some("名")).unwrap();
+                    } else {
+                        remove_snapshot(&state, "claude-subscription", "acct:aaaaaaaaaaaa").unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        for i in (0..16).step_by(2) {
+            assert!(alias(&state, "claude-subscription", &format!("acct:{i:012x}")).is_some(), "alias {i}");
+        }
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     /// R15-07: OpenCodex's accounts are read from its cached payload (not the record's top level), the one in use is

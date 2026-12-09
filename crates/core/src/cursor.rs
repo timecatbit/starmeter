@@ -97,20 +97,19 @@ fn app_token(root: &str) -> Option<String> {
     };
     match value? {
         Value::Text(text) => Some(text.trim().to_string()),
-        Value::Blob(bytes) => {
-            let text = if bytes.len() > 1 && bytes[1] == 0 {
-                let units: Vec<u16> = bytes
-                    .chunks(2)
-                    .filter(|pair| pair.len() == 2)
-                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-                    .collect();
-                String::from_utf16_lossy(&units)
-            } else {
-                String::from_utf8_lossy(&bytes).into_owned()
-            };
-            Some(text.trim().to_string())
-        }
+        Value::Blob(bytes) => Some(blob_text(&bytes).trim().to_string()),
         _ => None,
+    }
+}
+
+/// A value Cursor's state database keeps as a blob: UTF-16LE when its second byte is zero, else UTF-8.
+pub fn blob_text(bytes: &[u8]) -> String {
+    if bytes.len() > 1 && bytes[1] == 0 {
+        let units: Vec<u16> =
+            bytes.chunks(2).filter(|pair| pair.len() == 2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
     }
 }
 

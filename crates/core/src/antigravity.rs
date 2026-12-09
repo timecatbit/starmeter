@@ -120,7 +120,7 @@ fn account(port: i64, token: &str) -> Option<(String, String)> {
     .filter(|response| response.status == 200)?;
     let status = Json::parse(&response.body).ok()?;
     let email = status.get("userStatus")?.get("email")?.as_str()?.trim().to_string();
-    if !email.contains('@') {
+    if !crate::multi_account::is_address(&email) {
         return None;
     }
     Some((

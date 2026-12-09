@@ -103,7 +103,9 @@ pub mod qoder {
         };
         // The account the line is for, which the app writes beside it: kept only as a one-way fingerprint and the
         // address with most of it hidden, so a switch keeps each account's figures apart.
-        if let Some(email) = data.get("email").and_then(Json::as_str).map(str::trim).filter(|e| e.contains('@')) {
+        if let Some(email) =
+            data.get("email").and_then(Json::as_str).map(str::trim).filter(|e| crate::multi_account::is_address(e))
+        {
             row.insert("accountFp", crate::multi_account::hash_fingerprint("acct", "qoder-subscription", email));
             row.insert("accountLabel", crate::multi_account::hidden_address(email));
         }
@@ -366,6 +368,12 @@ mod qoder_account_tests {
         std::fs::write(logs.join("main.log"), line("")).unwrap();
         let older = qoder::snapshot(&home_text, &HashMap::new(), now).unwrap();
         assert!(older.get("plan").is_some() && older.get("accountFp").is_none());
+        // R15-26: something with an @ but no address ("@x.com", "user@") names no account either.
+        for broken in ["@example.com", "person@"] {
+            std::fs::write(logs.join("main.log"), line(broken)).unwrap();
+            let read = qoder::snapshot(&home_text, &HashMap::new(), now).unwrap();
+            assert!(read.get("plan").is_some() && read.get("accountFp").is_none(), "{broken}");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 }
