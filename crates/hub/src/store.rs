@@ -1018,7 +1018,9 @@ impl HubStore {
                     "arch" => arch,
                     "version" => version,
                     "online" => online,
-                    "fresh" => (online || fresh_usage) && replaced_by.is_none(),
+                    // A reinstall's old row is left out of every total, but on its own page it shows its own figures,
+                    // which that page counts (R15-05).
+                    "fresh" => (online || fresh_usage) && (replaced_by.is_none() || (include && filter.is_some())),
                     "replacedBy" => replaced_by.clone().map_or(Json::Null, Json::from),
                     "updatedAt" => last_usage_at.max(last_heartbeat),
                     "lastUsage" => last_usage_at,
@@ -3396,6 +3398,106 @@ mod chart_tests {
             .find(|e| e.get("module").and_then(Json::as_str) == Some("claude-subscription"))
             .unwrap();
         assert_eq!(claude3.get("value").and_then(Json::as_str), Some("本周已用 60%"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+
+    pub(super) fn open(tag: &str) -> (HubStore, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("starmeter-hub-device-{tag}-{}", starmeter_core::runtime::random_hex(6)));
+        let _ = std::fs::remove_dir_all(&dir);
+        (HubStore::open(&dir).unwrap(), dir)
+    }
+
+    /// One computer's upload received at `at`: its whole history by day, per tool, and nothing for today.
+    pub(super) fn upload(store: &HubStore, id: &str, name: &str, os: &str, at: f64, days: &[(&str, &str, f64)]) {
+        let mut sources = Object::new();
+        for (source, date, tokens) in days {
+            if !sources.contains_key(source) {
+                sources.insert(
+                    *source,
+                    object! {
+                        "summary" => object! { "totalTokens" => 0.0, "requests" => 0.0 },
+                        "days" => Json::Array(vec![]),
+                    },
+                );
+            }
+            let Some(Json::Object(obj)) = sources.get_mut(source) else { continue };
+            if let Some(Json::Array(list)) = obj.get_mut("days") {
+                list.push(object! { "date" => *date, "totalTokens" => *tokens, "requests" => 1 }.into());
+            }
+            if let Some(Json::Object(summary)) = obj.get_mut("summary") {
+                let total = summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0) + tokens;
+                let requests = summary.get("requests").and_then(Json::number).unwrap_or(0.0) + 1.0;
+                summary.insert("totalTokens", total);
+                summary.insert("requests", requests);
+            }
+        }
+        store
+            .upsert_usage(
+                &UsageInput {
+                    device_id: id.into(),
+                    name: name.into(),
+                    os: os.into(),
+                    arch: "aarch64".into(),
+                    version: "6.0.54".into(),
+                    usage_payload: object! {
+                        "schema" => 1,
+                        "device" => id,
+                        "name" => name,
+                        "updatedAt" => at,
+                        "ranges" => object! { "all" => object! { "start" => 0, "end" => at, "sources" => sources } },
+                    },
+                    balances: None,
+                    subscriptions: None,
+                },
+                at,
+            )
+            .unwrap();
+    }
+
+    pub(super) fn row<'a>(snapshot: &'a Object, id: &str) -> &'a Json {
+        snapshot
+            .get("dashboard")
+            .and_then(|d| d.get("deviceList"))
+            .and_then(Json::as_array)
+            .and_then(|list| list.iter().find(|r| r.get("id").and_then(Json::as_str) == Some(id)))
+            .expect("the device is listed")
+    }
+
+    /// A reinstall's old row: left out of the totals and marked on the board, but on its own page it shows its own
+    /// figures, not "未计入" over an empty page (R15-05).
+    #[test]
+    fn a_replaced_computer_shows_its_own_figures_on_its_own_page() {
+        let (store, dir) = open("own-page");
+        let now = 1_800_100_000.0;
+        let days = [("claude", "2026-11-01", 100.0), ("claude", "2026-11-02", 200.0), ("claude", "2026-11-03", 300.0)];
+        upload(&store, "stu-old", "Studio", "macos", now - 7200.0, &days);
+        let mut newer = days.to_vec();
+        newer.push(("claude", "2026-11-04", 400.0));
+        upload(&store, "stu-new", "Studio", "macos", now - 60.0, &newer);
+        let none = |_: &str| None;
+
+        let board = store.snapshot("all", "tool", None, now, None, none).unwrap();
+        let old = row(&board, "stu-old");
+        assert!(old.get("replacedBy").and_then(Json::as_str).is_some_and(|s| s.starts_with("Studio")));
+        assert_eq!(old.get("fresh"), Some(&Json::Bool(false)));
+
+        let own = store.snapshot("all", "tool", Some("stu-old"), now, None, none).unwrap();
+        let old = row(&own, "stu-old");
+        assert!(old.get("replacedBy").and_then(Json::as_str).is_some_and(|s| s.starts_with("Studio")));
+        assert_eq!(old.get("fresh"), Some(&Json::Bool(true)));
+        assert_eq!(old.get("tokens").and_then(Json::integer), Some(600));
+        let providers = own.get("dashboard").and_then(|d| d.get("providers")).and_then(Json::as_array).unwrap();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].get("tokens").and_then(Json::number), Some(600.0));
+        // Beside it the new one, not on its page, stays as on the board.
+        assert_eq!(row(&own, "stu-new").get("fresh"), Some(&Json::Bool(true)));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
