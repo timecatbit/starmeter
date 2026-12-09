@@ -21,6 +21,8 @@ pub const AUTHOR: &str = "timecatbit";
 /// An update handed to the helper that hasn't put the new copy in place this long after is over: the helper waits a
 /// minute for the app to quit.
 const HANDOVER_TIME: f64 = 300.0;
+/// How long SwiftBar's panel stays closed before an update may quit it, in seconds: as the app's own.
+const QUIET_AFTER: f64 = 180.0;
 
 struct Failed(String);
 
@@ -694,10 +696,23 @@ impl Runtime {
                     object! { "status" => "failed", "version" => latest.as_str(), "reason" => "这个版本不能在应用内更新" },
                 );
             }
-        } else if self.plugin.ends_with(".sh") && Path::new(&self.plugin).is_file() && !self.swiftbar_panel_shown() {
+        } else if self.plugin_ready_to_update(&latest, &release, now()) {
             // The installer's run marks itself under way once it holds the lock (self_update_worker).
             shell::detach(&["/bin/bash", "-p", &self.plugin, "--self-update", &latest], None);
         }
+    }
+
+    /// The SwiftBar plugin can put `latest` in place on its own now: it is an installed plugin, the release has its
+    /// zip (a release without it would be tried once, fail and never be tried again), and nobody is using its panel.
+    fn plugin_ready_to_update(&self, latest: &str, release: &Object, moment: f64) -> bool {
+        let asset = self.update_asset_name(latest);
+        self.plugin.ends_with(".sh")
+            && Path::new(&self.plugin).is_file()
+            && release
+                .get("assets")
+                .and_then(Json::as_array)
+                .is_some_and(|assets| assets.iter().any(|entry| entry.get("name") == Some(&Json::from(asset.as_str()))))
+            && !self.swiftbar_panel_busy(moment)
     }
 
     /// How an update handed to the helper went, said once by the copy that opens next (this one, `pid`): opened new,
@@ -751,16 +766,23 @@ impl Runtime {
         Some((latest, release))
     }
 
-    /// SwiftBar's panel on screen now (its panel-state.json, written by a running panel).
-    fn swiftbar_panel_shown(&self) -> bool {
-        let state = std::fs::read(Path::new(&self.cache_dir).join("panel-state.json"))
+    /// SwiftBar's panel in use, as the app's own is for its update (its panel-state.json, written by a running panel
+    /// at each change): on screen, a phone looking (在手机上看, `phoneUntil`), or closed less than three minutes ago
+    /// (when the file was last written). The update quits the panel, and a phone's page with it.
+    fn swiftbar_panel_busy(&self, moment: f64) -> bool {
+        let path = Path::new(&self.cache_dir).join("panel-state.json");
+        let state = std::fs::read(&path)
             .ok()
             .and_then(|data| Json::parse(&data).ok())
             .and_then(|value| value.as_object().cloned())
             .unwrap_or_default();
         let pid = state.get("pid").filter(|pid| pid.as_bool().is_none()).and_then(Json::integer);
+        if !pid.and_then(|pid| u32::try_from(pid).ok()).is_some_and(platform::alive) {
+            return false;
+        }
         state.get("visible") == Some(&Json::Bool(true))
-            && pid.and_then(|pid| u32::try_from(pid).ok()).is_some_and(platform::alive)
+            || state.get("phoneUntil").and_then(Json::python_float).is_some_and(|until| until > moment)
+            || platform::modified(&path).is_none_or(|changed| moment - changed < QUIET_AFTER)
     }
 
     /// What the background worker does once its reads are in: OpenCodex's own update, new-version notices, alerts.
@@ -872,6 +894,58 @@ mod auto_update_tests {
         let host = std::sync::Arc::new(App::default());
         runtime.host = host.clone();
         (runtime, host)
+    }
+
+    /// R15-16: the plugin puts a release in place on its own only when the release has its zip and nobody is using
+    /// its panel: on screen, a phone looking, or closed less than three minutes ago.
+    #[cfg(unix)]
+    #[test]
+    fn the_plugin_updates_only_with_its_zip_and_its_panel_left_alone() {
+        let folder = std::env::temp_dir().join(format!("starmeter-plugin-update-{}", runtime::random_hex(8)));
+        std::fs::create_dir_all(&folder).unwrap();
+        let plugin = folder.join("starmeter.30s.sh");
+        std::fs::write(&plugin, "").unwrap();
+        let environment = HashMap::from([
+            ("OCX_STATE_DIR".to_string(), folder.join("state").to_string_lossy().into_owned()),
+            ("OCX_CACHE_DIR".to_string(), folder.join("cache").to_string_lossy().into_owned()),
+            ("OCX_PLUGIN_PATH".to_string(), plugin.to_string_lossy().into_owned()),
+        ]);
+        let runtime = Runtime::new(environment, "starmeter");
+        std::fs::create_dir_all(&runtime.cache_dir).unwrap();
+        let moment = now();
+        let zip = object! { "assets" => Json::Array(vec![object! { "name" => "starmeter-99.0.0.zip" }.into()]) };
+        let without =
+            object! { "assets" => Json::Array(vec![object! { "name" => "starmeter-99.0.0-windows-x64.zip" }.into()]) };
+        // No panel running: the zip decides.
+        assert!(runtime.plugin_ready_to_update("99.0.0", &zip, moment));
+        assert!(!runtime.plugin_ready_to_update("99.0.0", &without, moment));
+        // A running panel (this process stands for it), closed long ago and no phone: free.
+        let state = Path::new(&runtime.cache_dir).join("panel-state.json");
+        let write = |visible: bool, phone: f64, age: f64| {
+            let text = format!(
+                r#"{{"schema":1,"visible":{visible},"asks":true,"pid":{},"phoneUntil":{phone}}}"#,
+                std::process::id()
+            );
+            std::fs::write(&state, text).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(moment - age);
+            std::fs::File::options().write(true).open(&state).unwrap().set_modified(at).unwrap();
+        };
+        write(false, 0.0, 600.0);
+        assert!(runtime.plugin_ready_to_update("99.0.0", &zip, moment));
+        // On screen; a phone looking; closed a minute ago: left alone.
+        write(true, 0.0, 600.0);
+        assert!(!runtime.plugin_ready_to_update("99.0.0", &zip, moment));
+        write(false, moment + 30.0, 600.0);
+        assert!(!runtime.plugin_ready_to_update("99.0.0", &zip, moment));
+        write(false, 0.0, 60.0);
+        assert!(!runtime.plugin_ready_to_update("99.0.0", &zip, moment));
+        // The panel that wrote it gone: nothing to interrupt.
+        let mut gone = std::process::Command::new("/bin/sleep").arg("0").spawn().unwrap();
+        let pid = gone.id();
+        let _ = gone.wait();
+        std::fs::write(&state, format!(r#"{{"visible":true,"pid":{pid},"phoneUntil":{}}}"#, moment + 30.0)).unwrap();
+        assert!(runtime.plugin_ready_to_update("99.0.0", &zip, moment));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// The app and the SwiftBar plugin share the settings folder on a Mac: each keeps its own update's state.
