@@ -316,6 +316,19 @@ def run(folder):
         check("a reinstall after old logs were cleaned", (rows.get("re-old", {}).get("replacedBy") or "").startswith("Re"),
               f"re-old replacedBy {rows.get('re-old', {}).get('replacedBy')}")
 
+        # 17. R15-12: two computers left with the default name; the lightly used one goes quiet. The busy one has
+        # every one of its days with far more on each: another computer, not the light one's logs read again.
+        report(hub, "pro-light", "MacBook Pro", today=0, heartbeat=False,
+               all_days={"2026-11-10": 3000, "2026-11-11": 2000, "2026-11-12": 4000})
+        time.sleep(1.1)
+        report(hub, "pro-busy", "MacBook Pro", today=0,
+               all_days={"2026-11-10": 300000, "2026-11-11": 250000, "2026-11-12": 400000, "2026-11-13": 380000})
+        hub.age({"pro-light": 3600})
+        rows = {d["id"]: d for d in board(hub, "all")["dashboard"]["deviceList"]}
+        light = rows.get("pro-light", {})
+        check("a light second computer of one name still counts", not light.get("replacedBy") and light.get("tokens") == 9000,
+              f"pro-light replacedBy {light.get('replacedBy')} · tokens {light.get('tokens')}")
+
         if KEEP:
             print(f"\nThe Hub stays up for a look: http://{hub.address}/  (Ctrl-C to stop)")
             try:

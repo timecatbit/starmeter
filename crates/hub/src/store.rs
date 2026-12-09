@@ -265,7 +265,8 @@ impl HubStore {
                  usage_json TEXT NOT NULL DEFAULT '{}',
                  balances_json TEXT NOT NULL DEFAULT '[]',
                  subscriptions_json TEXT NOT NULL DEFAULT '[]',
-                 live_json TEXT NOT NULL DEFAULT '{}'
+                 live_json TEXT NOT NULL DEFAULT '{}',
+                 first_seen REAL NOT NULL DEFAULT 0
              );",
         )
         .map_err(|e| e.to_string())?;
@@ -273,6 +274,13 @@ impl HubStore {
         let has_live_json = cols.iter().any(|r| database::text(&r[1]) == Some("live_json"));
         if !has_live_json {
             db.execute("ALTER TABLE devices ADD COLUMN live_json TEXT NOT NULL DEFAULT '{}';")
+                .map_err(|e| e.to_string())?;
+        }
+        // When the Hub first heard from a device, to tell a reinstall (the old one stopped before the new one began)
+        // from two computers of one name reporting side by side (R15-12). Rows from before it take the time of their
+        // next report.
+        if !cols.iter().any(|r| database::text(&r[1]) == Some("first_seen")) {
+            db.execute("ALTER TABLE devices ADD COLUMN first_seen REAL NOT NULL DEFAULT 0;")
                 .map_err(|e| e.to_string())?;
         }
         let salt_path = data_dir.join("account-salt");
@@ -316,6 +324,20 @@ impl HubStore {
         Database::open(&self.path, 5.0, Mode::ReadWrite).map_err(|e| e.to_string())
     }
 
+    /// Every device as the board reads it, by name: id, name, os, arch, version, last heartbeat, last usage, running
+    /// sessions, output rate, active tools, usage, balances, subscriptions, first seen.
+    fn device_rows(&self) -> Result<Vec<Vec<Value>>, String> {
+        self.db()?
+            .rows(
+                "SELECT device_id, name, os, arch, version, last_heartbeat, last_usage_at,
+                        running_sessions, output_rate, active_tools, usage_json, balances_json, subscriptions_json,
+                        first_seen
+                 FROM devices ORDER BY LOWER(name) ASC, device_id ASC",
+                &[],
+            )
+            .map_err(|e| e.to_string())
+    }
+
     pub fn upsert_heartbeat(&self, input: &HeartbeatInput, now: f64) -> Result<(), String> {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let db = self.db()?;
@@ -329,9 +351,11 @@ impl HubStore {
         let live_json = merge_heartbeat_into_live_json(&existing_live, input.persist.as_ref());
         db.run(
             "INSERT INTO devices (
-                 device_id, name, os, arch, version, last_heartbeat, running_sessions, output_rate, active_tools, live_json
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 device_id, name, os, arch, version, last_heartbeat, running_sessions, output_rate, active_tools, live_json,
+                 first_seen
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?6)
              ON CONFLICT(device_id) DO UPDATE SET
+                 first_seen = CASE WHEN devices.first_seen > 0 THEN devices.first_seen ELSE excluded.first_seen END,
                  name = CASE WHEN excluded.name != '' THEN excluded.name ELSE devices.name END,
                  os = CASE WHEN excluded.os != '' THEN excluded.os ELSE devices.os END,
                  arch = CASE WHEN excluded.arch != '' THEN excluded.arch ELSE devices.arch END,
@@ -374,9 +398,11 @@ impl HubStore {
         let live_json = merge_usage_into_live_json(&existing_live, today_win.as_ref(), now);
         db.run(
             "INSERT INTO devices (
-                 device_id, name, os, arch, version, last_heartbeat, last_usage_at, usage_json, balances_json, subscriptions_json, live_json
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 device_id, name, os, arch, version, last_heartbeat, last_usage_at, usage_json, balances_json, subscriptions_json, live_json,
+                 first_seen
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?6)
              ON CONFLICT(device_id) DO UPDATE SET
+                 first_seen = CASE WHEN devices.first_seen > 0 THEN devices.first_seen ELSE excluded.first_seen END,
                  name = CASE WHEN excluded.name != '' THEN excluded.name ELSE devices.name END,
                  os = CASE WHEN excluded.os != '' THEN excluded.os ELSE devices.os END,
                  arch = CASE WHEN excluded.arch != '' THEN excluded.arch ELSE devices.arch END,
@@ -577,15 +603,7 @@ impl HubStore {
         overlay: Option<&OnlineOverlay>,
     ) -> Result<Object, String> {
         let range = if RANGES.iter().any(|(k, _)| *k == range_key) { range_key } else { "today" };
-        let db = self.db()?;
-        let rows = db
-            .rows(
-                "SELECT device_id, name, os, arch, version, last_heartbeat, last_usage_at,
-                        running_sessions, output_rate, active_tools, usage_json, balances_json, subscriptions_json
-                 FROM devices ORDER BY LOWER(name) ASC, device_id ASC",
-                &[],
-            )
-            .map_err(|e| e.to_string())?;
+        let rows = self.device_rows()?;
 
         let mut devices_out = Vec::new();
         let mut merged_tools: HashMap<String, Object> = HashMap::new();
@@ -604,6 +622,20 @@ impl HubStore {
         for row in &rows {
             *name_counts.entry(database::text(&row[1]).unwrap_or("").to_ascii_lowercase()).or_default() += 1;
         }
+        let shown_names: HashMap<String, String> = rows
+            .iter()
+            .filter_map(|r| {
+                let id = database::text(&r[0])?.to_string();
+                let n = database::text(&r[1]).unwrap_or(&id).to_string();
+                let shown = if name_counts.get(&n.to_ascii_lowercase()).copied().unwrap_or(0) > 1 {
+                    format!("{n} ({})", id.chars().take(6).collect::<String>())
+                } else {
+                    n
+                };
+                Some((id, shown))
+            })
+            .collect();
+        let shown_name = |id: &str| shown_names.get(id).cloned().unwrap_or_default();
 
         for row in rows {
             let device_id = database::text(&row[0]).unwrap_or("").to_string();
@@ -629,9 +661,14 @@ impl HubStore {
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
 
-            let include_in_agg = filter
-                .is_none_or(|f| if filter_matches_id { f == device_id } else { f.eq_ignore_ascii_case(&raw_name) })
-                && (filter.is_some() || !replaced.contains_key(&device_id));
+            // A device a reinstall replaced counts only when asked for by its id: by name it is the newer one's
+            // history again (R15-12).
+            let replaced_by = replaced.get(&device_id).map(|newer| shown_name(newer));
+            let include_in_agg = match filter {
+                None => replaced_by.is_none(),
+                Some(f) if filter_matches_id => f == device_id,
+                Some(f) => f.eq_ignore_ascii_case(&raw_name) && replaced_by.is_none(),
+            };
 
             if include_in_agg
                 && let Some(raw_b) = database::text(&row[11])
@@ -710,6 +747,8 @@ impl HubStore {
                     "arch" => arch,
                     "version" => version,
                     "online" => online,
+                    "fresh" => (online || fresh_usage) && (replaced_by.is_none() || (include_in_agg && filter.is_some())),
+                    "replacedBy" => replaced_by.map_or(Json::Null, Json::from),
                     "lastHeartbeat" => last_heartbeat,
                     "lastUsageAt" => last_usage_at,
                     "runningSessions" => if online { running_sessions } else { 0 },
@@ -850,15 +889,7 @@ impl HubStore {
         let range = if RANGES.iter().any(|(k, _)| *k == range_key) { range_key } else { "today" };
         let grouping = if group_key == "model" { "model" } else { "tool" };
         let filter = device_filter.map(str::trim).filter(|s| !s.is_empty() && *s != "all");
-        let db = self.db()?;
-        let rows = db
-            .rows(
-                "SELECT device_id, name, os, arch, version, last_heartbeat, last_usage_at,
-                        running_sessions, output_rate, active_tools, usage_json, balances_json, subscriptions_json
-                 FROM devices ORDER BY LOWER(name) ASC, device_id ASC",
-                &[],
-            )
-            .map_err(|e| e.to_string())?;
+        let rows = self.device_rows()?;
 
         let mut merged_tools: HashMap<String, Object> = HashMap::new();
         let mut device_list: Vec<Json> = Vec::new();
@@ -913,9 +944,11 @@ impl HubStore {
 
             // A device a reinstall replaced counts only when looked at on its own (HUB-ACCT-2).
             let replaced_by = replaced.get(&device_id).map(|newer| shown_names.get(newer).cloned().unwrap_or_default());
-            let include = filter
-                .is_none_or(|f| if filter_matches_id { f == device_id } else { f.eq_ignore_ascii_case(&name) })
-                && (filter.is_some() || replaced_by.is_none());
+            let include = match filter {
+                None => replaced_by.is_none(),
+                Some(f) if filter_matches_id => f == device_id,
+                Some(f) => f.eq_ignore_ascii_case(&name) && replaced_by.is_none(),
+            };
             let (online, last_heartbeat, running_sessions, output_rate) =
                 if let Some(&(on, seen, run, rate)) = overlay.and_then(|m| m.get(&device_id)) {
                     (on, last_heartbeat.max(seen), run, rate)
@@ -1380,9 +1413,9 @@ fn day_number(date: &str) -> Option<i64> {
     Some(i64::from(day.since(jiff::civil::date(2000, 1, 1)).ok()?.get_days()))
 }
 
-/// A device's whole history by day (its 全部 range, every tool together): {date: tokens}.
-fn all_days(usage_obj: &Object) -> BTreeMap<String, f64> {
-    let mut days = BTreeMap::new();
+/// A device's whole history by day and tool (its 全部 range): {date: {tool: tokens}}.
+fn all_days(usage_obj: &Object) -> BTreeMap<String, BTreeMap<String, f64>> {
+    let mut days: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
     let sources =
         usage_obj.get("ranges").and_then(|r| r.get("all")).and_then(|a| a.get("sources")).and_then(Json::as_object);
     for (source, usage) in sources.map(|s| s.iter().collect::<Vec<_>>()).unwrap_or_default() {
@@ -1395,24 +1428,31 @@ fn all_days(usage_obj: &Object) -> BTreeMap<String, f64> {
             else {
                 continue;
             };
-            *days.entry(date.to_string()).or_default() += tokens;
+            if tokens > 0.0 {
+                *days.entry(date.to_string()).or_default().entry(source.clone()).or_default() += tokens;
+            }
         }
     }
     days
 }
 
+/// How long before a new device's first report the old one may still have been heard from, in a reinstall.
+const REINSTALL_OVERLAP_SECS: f64 = 300.0;
+
 /// Devices a reinstall replaced (HUB-ACCT-2): a new device id on the same computer (its settings folder reset, the
 /// system reinstalled) left the old row, which kept counting its history beside the new one's. An offline device is
-/// taken for replaced by a newer one of the same name, system and chip whose own history covers the old one's: every
-/// day the old one used in its last 30 days is there in the new one's, at least as much (the same computer's logs
-/// read again; older days may have been cleaned from disk since). Another computer of the same name has days of its
-/// own, and so has one still in use after its logs were copied to a new one: neither is taken. {old: its replacement}.
+/// taken for replaced by one of the same name, system and chip that the Hub first heard from after the old one went
+/// quiet, and whose history is the old one's logs read again (`same_logs`). Another computer of the same name has
+/// days of its own, or far more or less of each tool on the same days, or was heard from while the old one still was
+/// (R15-12): a lightly used second computer is not swallowed by a busy one. One still in use after its logs were
+/// copied to a new one has days of its own too. None of these is taken. {old: its replacement}.
 fn replaced_devices(rows: &[Vec<Value>], now: f64, overlay: Option<&OnlineOverlay>) -> HashMap<String, String> {
-    struct Seen {
+    struct Seen<'a> {
         id: String,
         online: bool,
+        first: f64,
         last: f64,
-        days: BTreeMap<String, f64>,
+        usage: Option<&'a str>,
     }
     let mut groups: HashMap<(String, String, String), Vec<Seen>> = HashMap::new();
     for row in rows {
@@ -1425,40 +1465,84 @@ fn replaced_devices(rows: &[Vec<Value>], now: f64, overlay: Option<&OnlineOverla
         }
         let heartbeat = database::double(&row[5]).unwrap_or(0.0);
         let usage_at = database::double(&row[6]).unwrap_or(0.0);
-        let online = overlay
+        // The Hub's own record of a device's last heartbeat is written now and then; what it heard last is in memory.
+        let (online, seen) = overlay
             .and_then(|m| m.get(&id))
-            .map_or(heartbeat > 0.0 && now - heartbeat <= ONLINE_TIMEOUT_SECS, |&(on, _, _, _)| on);
-        let usage_obj = database::text(&row[10])
-            .and_then(|s| Json::parse_str(s).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
+            .map_or((heartbeat > 0.0 && now - heartbeat <= ONLINE_TIMEOUT_SECS, 0.0), |&(on, seen, _, _)| (on, seen));
         groups.entry((name, os, arch)).or_default().push(Seen {
             id,
             online,
-            last: heartbeat.max(usage_at),
-            days: all_days(&usage_obj),
+            first: row.get(13).and_then(database::double).unwrap_or(0.0),
+            last: heartbeat.max(usage_at).max(seen),
+            usage: database::text(&row[10]),
         });
     }
     let mut replaced = HashMap::new();
-    for seen in groups.values().filter(|group| group.len() > 1) {
-        for old in seen.iter().filter(|d| !d.online) {
-            let used: Vec<(&String, &f64)> = old.days.iter().filter(|(_, tokens)| **tokens > 0.0).collect();
-            let Some(last_day) = used.last().and_then(|(date, _)| day_number(date)) else { continue };
-            let recent: Vec<&(&String, &f64)> =
-                used.iter().filter(|(date, _)| day_number(date).is_some_and(|d| d + 30 >= last_day)).collect();
-            let newer = seen
+    for group in groups.values().filter(|group| group.len() > 1) {
+        // Each history read once, only for names more than one device goes by.
+        let days: Vec<BTreeMap<String, BTreeMap<String, f64>>> = group
+            .iter()
+            .map(|d| {
+                d.usage
+                    .and_then(|s| Json::parse_str(s).ok())
+                    .and_then(|v| v.as_object().map(all_days))
+                    .unwrap_or_default()
+            })
+            .collect();
+        for (o, old) in group.iter().enumerate().filter(|(_, d)| !d.online) {
+            let Some(last_day) = days[o].keys().next_back().and_then(|date| day_number(date)) else { continue };
+            let newer = group
                 .iter()
-                .filter(|d| d.id != old.id && d.last > old.last)
-                .filter(|d| {
-                    recent.iter().all(|(date, tokens)| d.days.get(*date).is_some_and(|t| *t >= **tokens * 0.95))
-                })
-                .max_by(|a, b| a.last.total_cmp(&b.last));
-            if let Some(newer) = newer {
+                .enumerate()
+                .filter(|(n, d)| *n != o && d.last > old.last)
+                .filter(|(_, d)| d.first <= 0.0 || d.first + REINSTALL_OVERLAP_SECS >= old.last)
+                .filter(|(n, _)| same_logs(&days[o], &days[*n], last_day))
+                .max_by(|a, b| a.1.last.total_cmp(&b.1.last));
+            if let Some((_, newer)) = newer {
                 replaced.insert(old.id.clone(), newer.id.clone());
             }
         }
     }
     replaced
+}
+
+/// Whether `theirs` is `ours` read again (R15-12): every tool of every day in our last 30 (to `last_day`) there, as
+/// much on our last day (they went on that day) and about as much before it; of our older days, the ones they still
+/// have about as much (the rest may have been cleaned from disk). Two days at least to judge by: one day is too
+/// little to tell the same logs from another computer's.
+fn same_logs(
+    ours: &BTreeMap<String, BTreeMap<String, f64>>,
+    theirs: &BTreeMap<String, BTreeMap<String, f64>>,
+    last_day: i64,
+) -> bool {
+    let about = |mine: f64, other: f64| other >= mine * 0.95 && other <= mine * 1.5;
+    let mut compared = 0;
+    for (date, tools) in ours {
+        let Some(day) = day_number(date) else { continue };
+        let read = theirs.get(date);
+        if day + 30 >= last_day {
+            let all_there = tools.iter().all(|(tool, tokens)| {
+                let other = read.and_then(|t| t.get(tool)).copied().unwrap_or(0.0);
+                if day == last_day { other >= tokens * 0.95 } else { about(*tokens, other) }
+            });
+            if !all_there {
+                return false;
+            }
+            compared += 1;
+        } else if let Some(read) = read {
+            let mut kept = false;
+            for (tool, tokens) in tools {
+                if let Some(other) = read.get(tool) {
+                    if !about(*tokens, *other) {
+                        return false;
+                    }
+                    kept = true;
+                }
+            }
+            compared += usize::from(kept);
+        }
+    }
+    compared >= 2
 }
 
 fn device_today_hours(usage_obj: &Object, last_usage_at: f64, now: f64) -> Vec<i64> {
@@ -3498,6 +3582,102 @@ mod device_tests {
         assert_eq!(providers[0].get("tokens").and_then(Json::number), Some(600.0));
         // Beside it the new one, not on its page, stays as on the board.
         assert_eq!(row(&own, "stu-new").get("fresh"), Some(&Json::Bool(true)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn replaced_by(store: &HubStore, now: f64, id: &str) -> Option<String> {
+        let board = store.snapshot("all", "tool", None, now, None, |_| None).unwrap();
+        row(&board, id).get("replacedBy").and_then(Json::as_str).map(String::from)
+    }
+
+    /// Two computers left with a default name: a lightly used one gone quiet is not taken for a reinstall of a busy
+    /// one whose days merely hold more, nor one heard from beside it, nor one with a single day to go by (R15-12). A
+    /// true reinstall still is.
+    #[test]
+    fn a_light_second_computer_of_one_name_is_not_taken_for_a_reinstall() {
+        let (store, dir) = open("reinstall");
+        let now = 1_800_200_000.0;
+        let busy = [
+            ("claude", "2026-11-01", 300_000.0),
+            ("claude", "2026-11-02", 250_000.0),
+            ("claude", "2026-11-03", 400_000.0),
+            ("codex", "2026-11-03", 90_000.0),
+            ("claude", "2026-11-04", 380_000.0),
+        ];
+        // The light one went quiet an hour ago; the busy one first reported after (its first report says nothing).
+        upload(
+            &store,
+            "light",
+            "MacBook Pro",
+            "macos",
+            now - 3600.0,
+            &[("claude", "2026-11-01", 3_000.0), ("claude", "2026-11-02", 2_000.0), ("claude", "2026-11-03", 4_000.0)],
+        );
+        upload(&store, "busy", "MacBook Pro", "macos", now - 60.0, &busy);
+        assert_eq!(replaced_by(&store, now, "light"), None);
+
+        // The same logs on both, but the newer one reported while the older one still did: two computers.
+        upload(&store, "lab-b", "ubuntu", "linux", now - 7000.0, &[("codex", "2026-11-05", 10.0)]);
+        let lab = [("codex", "2026-11-01", 500.0), ("codex", "2026-11-02", 700.0)];
+        upload(&store, "lab-a", "ubuntu", "linux", now - 3600.0, &lab);
+        upload(&store, "lab-b", "ubuntu", "linux", now - 60.0, &lab);
+        assert_eq!(replaced_by(&store, now, "lab-a"), None);
+
+        // One day only: too little to tell.
+        upload(&store, "once", "Studio", "macos", now - 3600.0, &[("claude", "2026-11-01", 900.0)]);
+        upload(
+            &store,
+            "steady",
+            "Studio",
+            "macos",
+            now - 60.0,
+            &[("claude", "2026-11-01", 900.0), ("claude", "2026-11-02", 800.0)],
+        );
+        assert_eq!(replaced_by(&store, now, "once"), None);
+
+        // A reinstall: the old one stopped, the new one read its logs again (one more tool turned on since, and the
+        // old one's last day went on), with its June cleaned from disk.
+        upload(
+            &store,
+            "re-old",
+            "Mini",
+            "macos",
+            now - 3600.0,
+            &[
+                ("claude", "2026-06-01", 5_000.0),
+                ("claude", "2026-11-01", 100.0),
+                ("claude", "2026-11-02", 200.0),
+                ("claude", "2026-11-03", 300.0),
+            ],
+        );
+        upload(
+            &store,
+            "re-new",
+            "Mini",
+            "macos",
+            now - 60.0,
+            &[
+                ("claude", "2026-11-01", 100.0),
+                ("claude", "2026-11-02", 200.0),
+                ("gemini", "2026-11-02", 50_000.0),
+                ("claude", "2026-11-03", 900.0),
+                ("claude", "2026-11-04", 400.0),
+            ],
+        );
+        assert!(replaced_by(&store, now, "re-old").is_some_and(|s| s.starts_with("Mini")));
+
+        // By name the old row is not counted again beside the new one; by its id it is shown on its own.
+        let by_name = store.snapshot("all", "tool", Some("Mini"), now, None, |_| None).unwrap();
+        let providers = by_name.get("dashboard").and_then(|d| d.get("providers")).and_then(Json::as_array).unwrap();
+        let claude = providers.iter().find(|p| p.get("id").and_then(Json::as_str) == Some("claude")).unwrap();
+        assert_eq!(claude.get("tokens").and_then(Json::number), Some(1600.0));
+        let overview = store.overview("all", Some("Mini"), now, None).unwrap();
+        assert_eq!(overview.get("summary").and_then(|s| s.get("totalDevices")).and_then(Json::integer), Some(1));
+        let devices = overview.get("devices").and_then(Json::as_array).unwrap();
+        let old = devices.iter().find(|d| d.get("id").and_then(Json::as_str) == Some("re-old")).unwrap();
+        assert!(old.get("replacedBy").and_then(Json::as_str).is_some_and(|s| s.starts_with("Mini")));
+        assert_eq!(old.get("fresh"), Some(&Json::Bool(false)));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
