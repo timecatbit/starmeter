@@ -500,9 +500,12 @@ fn subscription_cache_sample(data: &Object, module: &str) -> (Option<String>, Op
     let Some(cache_name) = subscription_cache_name(module) else { return (None, None) };
     let payload = crate::module_rows::object(data, cache_name);
     let cache_fp = payload.get("_accountFp").and_then(Json::as_str).map(String::from);
+    // When the figures were taken: Qoder's is when its log line was written (observedAt), not when the log was read,
+    // which on a computer reading an old log later would look newer than another's fresh reading (R15-20).
     let sample_at = payload
         .get("updatedAt")
         .or_else(|| payload.get("capturedAt"))
+        .or_else(|| payload.get("observedAt"))
         .or_else(|| payload.get("_fetchedAt"))
         .and_then(Json::number)
         .filter(|v| v.is_finite() && *v > 0.0);
@@ -1477,6 +1480,19 @@ mod tests {
         for name in ["Desk-Mac", "Task-01", "risk-free", "Désk-machine", "备用 Desk-Mac", "公司Task-01"] {
             assert!(!looks_like_secret(name), "{name} is no key");
         }
+    }
+
+    /// R15-20: Qoder's figures are as of when its log line was written, not when the log was read.
+    #[test]
+    fn a_qoder_reading_is_as_of_its_log_line() {
+        let data = object! {
+            "qoder_subscription" => object! { "observedAt" => 1_800_000_000.0, "_fetchedAt" => 1_800_003_600.0 },
+            "claude_subscription" => object! { "updatedAt" => 1_800_000_100.0, "_fetchedAt" => 1_800_003_600.0 },
+            "cursor_subscription" => object! { "_fetchedAt" => 1_800_003_600.0 },
+        };
+        assert_eq!(subscription_cache_sample(&data, "qoder-subscription").1, Some(1_800_000_000.0));
+        assert_eq!(subscription_cache_sample(&data, "claude-subscription").1, Some(1_800_000_100.0));
+        assert_eq!(subscription_cache_sample(&data, "cursor-subscription").1, Some(1_800_003_600.0));
     }
 
     /// R15-19: the Hub gets an account's hidden address cut to its first letters, while the snapshot kept on this

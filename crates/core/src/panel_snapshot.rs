@@ -792,7 +792,7 @@ impl Runtime {
             };
             // Claude Code's sign-in went back and forth with the App's account: say why figures can go astray, and how
             // to keep the two apart.
-            if !self.environment.contains_key("CLAUDE_CONFIG_DIR")
+            if !claude_subscription::own_config_dir(&self.environment)
                 && let Some(app_fp) = claude_subscription::desktop(&self.source_path("claude"), crate::runtime::now())
                     .get("accountFp")
                     .and_then(Json::as_str)

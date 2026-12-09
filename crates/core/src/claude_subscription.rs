@@ -221,11 +221,19 @@ const LOGIN_WINDOW: f64 = 3.0 * 86_400.0;
 /// Notes the account Claude Code's sign-in file (.claude.json) names now, when it differs from the last one noted,
 /// keeping the changes of the last few days. The Claude App's Code tab shares that file with Claude Code in the
 /// terminal and writes its own account into it (anthropics/claude-code#102201), so it can go back and forth.
+///
+/// Each change is kept with the last time its account was known to be the sign-in: the one before a change was so
+/// until now, however long ago it was first noted, so a sign-in steady for days and then gone back and forth is still
+/// seen (R15-20).
 pub fn note_code_login(state: &str, fingerprint: &str, now: f64) {
     let path = format!("{state}/{LOGIN_HISTORY}");
     let mut changes = read_state(&path).get("changes").and_then(Json::as_array).cloned().unwrap_or_default();
     if changes.last().and_then(|change| change.get("fp")).and_then(Json::as_str) == Some(fingerprint) {
         return;
+    }
+    if let Some(before) = changes.last_mut().and_then(Json::as_object_mut) {
+        let noted = before.get("at").and_then(Json::number).unwrap_or(now);
+        before.insert("at", noted.max(now));
     }
     changes.push(object! { "fp" => fingerprint, "at" => now }.into());
     changes.retain(|change| change.get("at").and_then(Json::number).is_some_and(|at| now - at <= LOGIN_WINDOW));
@@ -233,6 +241,12 @@ pub fn note_code_login(state: &str, fingerprint: &str, now: f64) {
         changes.drain(..changes.len() - 64);
     }
     write_state(&path, &object! { "schema" => 1, "changes" => Json::Array(changes) });
+}
+
+/// Whether Claude Code has a folder of its own (CLAUDE_CONFIG_DIR set to something): an empty value is none, and Claude
+/// Code then signs in with the shared ~/.claude.json as without it (R15-20).
+pub fn own_config_dir(environment: &HashMap<String, String>) -> bool {
+    environment.get("CLAUDE_CONFIG_DIR").is_some_and(|dir| !dir.trim().is_empty())
 }
 
 /// Whether, in the last few days, Claude Code's sign-in went to another account and came back, the Claude App's
@@ -1040,7 +1054,7 @@ impl Runtime {
             &self.device_id(),
         );
         // The shared sign-in file only: a folder of Claude Code's own isn't the Code tab's to write.
-        if code_known && !self.environment.contains_key("CLAUDE_CONFIG_DIR") {
+        if code_known && !own_config_dir(&self.environment) {
             note_code_login(&self.state_dir, &code_fp, now());
         }
         // Code OAuth is independent of browser cookies and does not invoke a model.
@@ -1349,7 +1363,25 @@ mod tests {
         // Days ago is over: no.
         noted(&[("acct:a", t - 5.0 * 86_400.0), ("acct:b", t - 4.5 * 86_400.0), ("acct:a", t - 4.0 * 86_400.0)]);
         assert!(!code_login_goes_back_and_forth(&state, "acct:b", t));
+        // R15-20: signed in to A for days (noted once, then the same each time), then to the App's B and back: yes.
+        noted(&[
+            ("acct:a", t - 6.0 * 86_400.0),
+            ("acct:a", t - 1.0 * 86_400.0),
+            ("acct:b", t - 600.0),
+            ("acct:a", t - 300.0),
+        ]);
+        assert!(code_login_goes_back_and_forth(&state, "acct:b", t));
         let _ = std::fs::remove_dir_all(&state);
+    }
+
+    /// R15-20: CLAUDE_CONFIG_DIR set to nothing is no folder of Claude Code's own; it signs in with ~/.claude.json.
+    #[test]
+    fn an_empty_claude_config_dir_is_no_folder_of_its_own() {
+        let with = |value: &str| HashMap::from([("CLAUDE_CONFIG_DIR".to_string(), value.to_string())]);
+        assert!(!own_config_dir(&HashMap::new()));
+        assert!(!own_config_dir(&with("")));
+        assert!(!own_config_dir(&with("  ")));
+        assert!(own_config_dir(&with("~/.claude-work")));
     }
 
     #[test]

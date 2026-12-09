@@ -98,8 +98,16 @@ pub fn api_key_fingerprint(provider: &str, secret: &str, owner: Option<(&str, &s
 /// codex-accounts.json, only that field and its token's claims read) tell accounts apart across computers, and as
 /// ChatGPT accounts, so one is the same account read directly elsewhere. Without them it is this computer's row.
 pub fn opencodex_account_fingerprint(runtime: &Runtime, raw_id: &str, idx: usize) -> String {
-    let device_id = runtime.device_id();
     let raw_id = raw_id.trim();
+    let row = if raw_id.is_empty() { idx.to_string() } else { raw_id.to_string() };
+    // An OpenCodex on another computer: its rows are that computer's sign-ins, which this one's files say nothing
+    // about. They go by that OpenCodex (its address) and its own row ids, the same from every computer looking at it
+    // (R15-20).
+    if !runtime.base_is_local() {
+        let base = runtime.base.trim().trim_end_matches('/');
+        return hash_fingerprint("dev", "opencodex", &format!("{base}\0{row}"));
+    }
+    let device_id = runtime.device_id();
     if raw_id == "__main__" {
         let (fp, known) = chatgpt_account_fingerprint(&runtime.codex_home_absolute(), &device_id);
         if known {
@@ -110,7 +118,6 @@ pub fn opencodex_account_fingerprint(runtime: &Runtime, raw_id: &str, idx: usize
     {
         return fp;
     }
-    let row = if raw_id.is_empty() { idx.to_string() } else { raw_id.to_string() };
     hash_fingerprint("dev", "opencodex", &format!("{device_id}\0{row}"))
 }
 
@@ -1211,6 +1218,52 @@ mod tests {
         assert!(x.starts_with("dev:") && y.starts_with("dev:") && x != y);
         let _ = std::fs::remove_dir_all(&dir_a);
         let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    /// R15-20: an OpenCodex on another computer: its rows aren't this computer's Codex sign-in or pooled logins, and
+    /// two computers looking at it see its rows as the same accounts.
+    #[test]
+    fn a_remote_opencodexs_rows_go_by_it_not_by_this_computers_files() {
+        let computer = |tag: &str, base: &str| {
+            let dir = temp_dir(tag);
+            let (codex, ocx) = (dir.join("codex"), dir.join("ocx"));
+            std::fs::create_dir_all(&codex).unwrap();
+            std::fs::create_dir_all(&ocx).unwrap();
+            std::fs::write(codex.join("auth.json"), r#"{"tokens":{"account_id":"acc-here"}}"#).unwrap();
+            std::fs::write(
+                ocx.join("codex-accounts.json"),
+                r#"{"chatgpt-1789000000001":{"credential":{"chatgptAccountId":"acc-pooled-here"}}}"#,
+            )
+            .unwrap();
+            let runtime = Runtime::new(
+                HashMap::from([
+                    ("OCX_STATE_DIR".to_string(), dir.join("state").to_string_lossy().into_owned()),
+                    ("OCX_CACHE_DIR".to_string(), dir.join("cache").to_string_lossy().into_owned()),
+                    ("CODEX_HOME".to_string(), codex.to_string_lossy().into_owned()),
+                    ("OCX_HOME".to_string(), ocx.to_string_lossy().into_owned()),
+                    ("OCX_BASE_URL".to_string(), base.to_string()),
+                ]),
+                "starmeter-test",
+            );
+            (dir, runtime)
+        };
+        let here = |account: &str| hash_fingerprint("acct", "chatgpt", account);
+        let (dir_a, a) = computer("ocx-remote-a", "http://192.168.1.5:10100");
+        let (dir_b, b) = computer("ocx-remote-b", "http://192.168.1.5:10100/");
+        let (dir_c, local) = computer("ocx-remote-c", "http://127.0.0.1:10100");
+        for (id, idx) in [("__main__", 0), ("chatgpt-1789000000001", 1)] {
+            let fp = opencodex_account_fingerprint(&a, id, idx);
+            assert!(fp.starts_with("dev:"), "{id}: {fp}");
+            assert_ne!(fp, here("acc-here"));
+            assert_ne!(fp, here("acc-pooled-here"));
+            assert_eq!(fp, opencodex_account_fingerprint(&b, id, idx), "the same OpenCodex from two computers");
+        }
+        // On this computer: its files say whose rows they are, as before.
+        assert_eq!(opencodex_account_fingerprint(&local, "__main__", 0), here("acc-here"));
+        assert_eq!(opencodex_account_fingerprint(&local, "chatgpt-1789000000001", 1), here("acc-pooled-here"));
+        for dir in [dir_a, dir_b, dir_c] {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// R15-07: OpenCodex's accounts are read from its cached payload (not the record's top level), the one in use is
