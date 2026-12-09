@@ -1442,7 +1442,8 @@
     overflow-x: hidden;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
-    overscroll-behavior-y: contain;
+    /* No rubber band: pulled past its top the page used to drag the bar down with it (用户：在页面整体下拉的时候，fix住这里吧). */
+    overscroll-behavior-y: none;
   }
   .frame {
     max-width: 600px;
@@ -1854,13 +1855,28 @@
     height: 54px;
     margin: 0 -18px;
     padding: var(--safe-top) 18px 0;
-    transition: background-color 0.3s, box-shadow 0.3s, padding-top 0.15s;
+    transition: padding-top 0.15s;
   }
-  /* Scrolled, the bar is the status bar's own colour carried down: one band at the top of the screen. */
-  .bar.raised {
-    /* Solid: the status bar's own colour (Safari takes it from the samplers at the top edge, index.html) carried on
-       down, one band; see-through, what scrolled under it showed and the two read as different colours. */
-    background: var(--edge-top);
+  /* Scrolled, the bar is the status bar's own colour carried down: one band at the top of the screen. Solid: the
+     status bar's own colour (Safari takes it from the samplers at the top edge, index.html) carried on down; see-through,
+     what scrolled under it showed and the two read as different colours. Drawn under the bar from one edge of the window
+     to the other: as wide as the page's column only, on a wide screen it was a darker box under the browser's toolbar
+     (用户：最上面这一条的背景似乎也有问题). Fixed to the window's top, as tall as the bar, so the page grows no wider. */
+  .bar::before {
+    content: '';
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: -1;
+    box-sizing: inherit;
+    height: inherit;
+    padding-top: inherit;
+    pointer-events: none;
+    transition: background-color 0.3s, box-shadow 0.3s;
+  }
+  .bar.raised::before {
+    background-color: var(--edge-top);
     box-shadow: 0 0.5px 0 var(--glass-edge);
   }
   /* TOP-ROOM-1: give desktop browsers breathing room below the address bar via sticky margin-top so the bar scrolls
@@ -2363,7 +2379,7 @@
   .stage.sketch .look-choice[aria-checked='true'],
   .stage.sketch .look-auto[aria-checked='true'] { box-shadow: inset 0 0 0 1.4px var(--coral); }
   .stage.sketch .turn-done { background: var(--paper); }
-  .stage.sketch .bar.raised { background: var(--paper); box-shadow: inset 0 -1px var(--separator); }
+  .stage.sketch .bar.raised::before { background-color: var(--paper); box-shadow: inset 0 -1px var(--separator); }
   /* The wobble filter on what stands still only (worked out again whenever what it covers is drawn): the live chart draws
      its lines twice by hand itself, and the trend's end stops breathing. */
   .stage.sketch :global(:is(.chart svg, .ring svg, .dial svg, .bar .fill, .model-fill, .window-fill)) { filter: url(#hand); }

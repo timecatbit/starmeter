@@ -722,7 +722,7 @@ test('Safari 26\'s bars: at the middle of each edge the frontmost thing is a fix
   await page.locator('.stage > .scroll').evaluate((s) => { s.scrollTop = 600; });
   await page.waitForTimeout(400);
   await check('#1F3A7A', '#050A24', 'scrolled');
-  expect(await page.locator('.stage .bar.raised').evaluate((b) => getComputedStyle(b).backgroundColor)).toBe(rgb('#1F3A7A'));
+  expect(await page.locator('.stage .bar.raised').evaluate((b) => getComputedStyle(b, '::before').backgroundColor)).toBe(rgb('#1F3A7A'));
   // The computer turns light: the samplers follow, and are read again (12 points for a moment).
   const before = (await page.evaluate(() => (window as unknown as { refreshes: string[] }).refreshes.length));
   await computerChose(page, { theme: 'light' });

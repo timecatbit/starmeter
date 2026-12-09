@@ -4608,6 +4608,38 @@ test('用量明细 has 工具 / 模型 beside it on a phone, whole and on the sc
   }
 });
 
+test('scrolled, the bar\'s band runs from one edge of the window to the other, and pulling the page past its top drags nothing (用户：最上面这一条的背景似乎也有问题 / 在页面整体下拉的时候，fix住这里吧)', async ({ page }) => {
+  await hub(page);
+  for (const [width, height] of [[1440, 900], [2000, 1100], [820, 1180], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto('about:blank');
+    await page.goto('/#l=zh');
+    await expect(page.locator('.device-row').first()).toBeVisible();
+    const scroller = page.locator('.stage > .scroll');
+    expect(await scroller.evaluate((s) => getComputedStyle(s).overscrollBehaviorY)).toBe('none');
+    await scroller.evaluate((s) => { s.scrollTop = 400; });
+    const bar = page.locator('header.bar.raised');
+    await expect(bar).toBeVisible();
+    await page.waitForTimeout(350);
+    const band = await bar.evaluate((b) => {
+      const before = getComputedStyle(b, '::before');
+      const scroll = b.closest('.scroll') as HTMLElement;
+      return {
+        position: before.position, left: before.left, right: before.right, top: before.top,
+        height: parseFloat(before.height) + parseFloat(before.paddingTop), bar: b.getBoundingClientRect(),
+        colour: before.backgroundColor, wider: scroll.scrollWidth > scroll.clientWidth,
+      };
+    });
+    // Fixed to the window's top edge to edge, as tall as the bar stuck there, and the page no wider for it.
+    expect(band, `${width}`).toMatchObject({ position: 'fixed', left: '0px', right: '0px', top: '0px', wider: false });
+    expect(band.bar.top, `${width}`).toBeLessThanOrEqual(1);
+    expect(Math.abs(band.height - band.bar.height), `${width}`).toBeLessThanOrEqual(1);
+    expect(band.colour, `${width}`).not.toBe('rgba(0, 0, 0, 0)');
+    await scroller.evaluate((s) => { s.scrollTop = 0; });
+    await expect(page.locator('header.bar.raised')).toHaveCount(0);
+  }
+});
+
 test('a detail sheet or dialog over the page dims the phone\'s status bar with it; a sheet from the bottom gives the bottom bar its colour', async ({ page }) => {
   await hub(page, {
     entriesOverride: (now) => [{
