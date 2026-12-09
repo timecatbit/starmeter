@@ -1176,6 +1176,25 @@ mod tests {
         };
         record_snapshot(&state, "gemini-subscription", &snap("dev:aaaaaaaaaaaa"));
         record_snapshot(&state, "gemini-subscription", &snap("acct:bbbbbbbbbbbb"));
+        // A computer's own reading may be in the file whether or not `record_snapshot` keeps one (an older Starmeter
+        // wrote it): put there as it would be, so the first check has a reading to leave out (R15-28).
+        let mut data = load(&state);
+        let mut snapshots = data.get("snapshots").and_then(Json::as_object).cloned().unwrap_or_default();
+        let mut gemini = snapshots.get("gemini-subscription").and_then(Json::as_object).cloned().unwrap_or_default();
+        gemini.insert(
+            "dev:aaaaaaaaaaaa",
+            object! {
+                "fingerprint" => "dev:aaaaaaaaaaaa", "label" => "", "capturedAt" => now - 60.0,
+                "value" => "本周已用 53%", "percent" => 53.0, "level" => "normal",
+            },
+        );
+        snapshots.insert("gemini-subscription", gemini);
+        data.insert("snapshots", snapshots);
+        save(&state, data).unwrap();
+        // Both are there, seen when nothing is known now.
+        let mut both = shown(&[]);
+        both.sort();
+        assert_eq!(both, vec!["acct:bbbbbbbbbbbb".to_string(), "dev:aaaaaaaaaaaa".to_string()]);
         // The account known now: the computer's old reading is no other account.
         assert!(shown(&["acct:bbbbbbbbbbbb"]).is_empty());
         // Known only by the computer now (an older Starmeter beside a newer one): the account's reading isn't another.

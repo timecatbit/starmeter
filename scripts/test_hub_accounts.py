@@ -244,10 +244,13 @@ def run(folder):
         expected_today = 100 + 200 + 50 + 50 + 10 + 10 + 10 + 10 + 40
         check("today counts the reinstalled computer once", today_total == expected_today,
               f"{today_total} (expected {expected_today})")
-        # On its own page the replaced row still shows its own figures.
+        # On its own page the replaced row still shows its own figures, as fresh, its whole history (R15-05).
         own = hub.get("/api/v1/snapshot?range=all&group=tool&device=stu-old")
-        check("the replaced computer on its own page", own["dashboard"].get("deviceName", "").startswith("Studio"),
-              own["dashboard"].get("deviceName", ""))
+        own_row = next((d for d in own["dashboard"]["deviceList"] if d["id"] == "stu-old"), {})
+        own_tokens = sum(p.get("tokens", 0) for p in own["dashboard"]["providers"])
+        check("the replaced computer on its own page", own["dashboard"].get("deviceName", "").startswith("Studio")
+              and own_row.get("fresh") is True and own_row.get("replacedBy") and own_tokens == sum(days.values()) + 40,
+              f"{own['dashboard'].get('deviceName', '')} · fresh {own_row.get('fresh')} · tokens {own_tokens}")
 
         # 9. HUB-ACCT-6: a computer away for five days still counts in 全部, not in today.
         report(hub, "nas", "NAS", today=500, all_days={"2026-09-01": 7000, TODAY: 500}, os="linux", arch="x86_64",
@@ -278,12 +281,14 @@ def run(folder):
         labels = [a["label"] for a in e.get("accounts", [])] if e else []
         check("an older client beside a new one", any("旧版" in l for l in labels) and len(labels) == 2, ", ".join(labels))
 
-        # 13. One account live on one computer now, switched away from on another five minutes ago: the live one.
+        # 13. One account read live on one computer five minutes ago; another computer switched away from it just now,
+        # its snapshot five minutes newer than the live reading, inside the ten minutes a live one is given: the live
+        # one shows (HUB-ACCT-4).
         report(hub, "l-1", "Live One", today=0, subs=[sub("gemini-subscription", "Gemini",
-                                                            account("acct:geminilive1", "l…", 50, NOW))])
+                                                            account("acct:geminilive1", "l…", 50, NOW - 300))])
         report(hub, "l-2", "Switched One", today=0, subs=[sub("gemini-subscription", "Gemini",
                                                                 account("acct:geminiaaaa1", "go7…", 35, NOW),
-                                                                account("acct:geminilive1", "l…", 30, NOW - 300, switched=True))])
+                                                                account("acct:geminilive1", "l…", 30, NOW, switched=True))])
         e = entry(board(hub), "gemini-subscription")
         live_one = next((a for a in e.get("accounts", []) if a["label"].startswith("l")), {}) if e else {}
         check("a live reading over a slightly newer switch", live_one.get("percent") == 50 and not live_one.get("switched"),
