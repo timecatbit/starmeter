@@ -4663,7 +4663,35 @@ test('scrolled, the bar\'s band runs from one edge of the window to the other, a
     expect(band.colour, `${width}`).not.toBe('rgba(0, 0, 0, 0)');
     await scroller.evaluate((s) => { s.scrollTop = 0; });
     await expect(page.locator('header.bar.raised')).toHaveCount(0);
+    // On a computer the bar first rises through the room above it: no band until it is held at the top (R16-03).
+    const room = await page.locator('header.bar').evaluate((b) => parseFloat(getComputedStyle(b).marginTop) || 0);
+    if (room > 6) {
+      await scroller.evaluate((s, r) => { s.scrollTop = r - 4; }, room);
+      await page.waitForTimeout(100);
+      await expect(page.locator('header.bar.raised')).toHaveCount(0);
+      await scroller.evaluate((s, r) => { s.scrollTop = r + 2; }, room);
+      await expect(page.locator('header.bar.raised')).toHaveCount(1);
+      expect(await page.locator('header.bar').evaluate((b) => Math.round(b.getBoundingClientRect().top))).toBeLessThanOrEqual(1);
+      await scroller.evaluate((s) => { s.scrollTop = 0; });
+    }
   }
+  // Where the system draws a scroll bar beside the page (Windows, Linux, a Mac set to always show them), the band stops
+  // short of it instead of covering its top (R16-03).
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addStyleTag({ content: '.stage > .scroll::-webkit-scrollbar { width: 12px; } .stage > .scroll::-webkit-scrollbar-thumb { background: #888; }' });
+  const scroller = page.locator('.stage > .scroll');
+  const gutter = await scroller.evaluate(async (s) => {
+    // The new scroll bar style takes hold once the scroller lays out again.
+    s.style.overflowY = 'hidden';
+    void s.offsetWidth;
+    s.style.overflowY = '';
+    await new Promise(requestAnimationFrame);
+    return s.offsetWidth - s.clientWidth;
+  });
+  expect(gutter).toBeGreaterThan(0);
+  await scroller.evaluate((s) => { s.scrollTop = 400; });
+  await expect(page.locator('header.bar.raised')).toHaveCount(1);
+  expect(await page.locator('header.bar').evaluate((b) => getComputedStyle(b, '::before').right)).toBe(`${gutter}px`);
 });
 
 test('a detail sheet or dialog over the page dims the phone\'s status bar with it; a sheet from the bottom gives the bottom bar its colour', async ({ page }) => {

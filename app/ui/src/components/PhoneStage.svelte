@@ -276,6 +276,21 @@
       clearInterval(ticking);
     };
   });
+  /** The page's own scroll bar, where the system draws one (Windows, Linux, a Mac set to always show them): the bar's
+   *  band stops short of it instead of covering its top (R16-03). */
+  let scrollbarW = $state(0);
+  /** The bar takes its band once it is held at the top: on a computer it first rises through the room left above it
+   *  (14 points), and a band raised before then cut across it (R16-03). */
+  function raise(top: number) {
+    const bar = scroller?.querySelector<HTMLElement>(':scope > .frame > header.bar, header.bar');
+    const room = bar ? parseFloat(getComputedStyle(bar).marginTop) || 0 : 0;
+    const next = top > Math.max(6, room);
+    if (next !== raised) raised = next;
+    if (scroller) {
+      const width = scroller.offsetWidth - scroller.clientWidth;
+      if (width !== scrollbarW) scrollbarW = width;
+    }
+  }
   function onscroll() {
     if (!scroller) return;
     // Ignore shrink-clamped scroll events fired while switching routes or restoring a deeper saved scroll (`R13-13`).
@@ -285,14 +300,12 @@
         kept = scroller.scrollTop;
         pendingRestore = null;
       }
-      const next = scroller.scrollTop > 6;
-      if (next !== raised) raised = next;
+      raise(scroller.scrollTop);
       return;
     }
     kept = scroller.scrollTop;
     if (hubRoute && hubRoute === keptHubRoute) savedHubScrolls.set(hubRoute, kept);
-    const next = kept > 6;
-    if (next !== raised) raised = next;
+    raise(kept);
   }
   // The browser's bars take the sky's own edges (its top band and its foot are flat for them), in the computer's theme,
   // look and background.
@@ -625,7 +638,8 @@
 
 <div class="stage {layout} {pane}" class:hub-mode={!!sections} class:light={!panel.dark} class:sketch class:wide class:hub-stack={!!sections?.stack} class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
   style:--visible-h={visible ? `${visible}px` : null}
-  style:--vp-top={effectiveTopInset ? `${effectiveTopInset}px` : null}>
+  style:--vp-top={effectiveTopInset ? `${effectiveTopInset}px` : null}
+  style:--scrollbar-w={scrollbarW ? `${scrollbarW}px` : null}>
   <div class="sky" aria-hidden="true">
     <!-- The lights fade out at the top and the foot, so the edges stay the flat colour the browser's bars take. -->
     <div class="lights">
@@ -1881,17 +1895,19 @@
     position: fixed;
     top: 0;
     left: 0;
-    right: 0;
+    right: var(--scrollbar-w, 0px);
     z-index: -1;
     box-sizing: inherit;
     height: inherit;
     padding-top: inherit;
     pointer-events: none;
-    transition: background-color 0.3s, box-shadow 0.3s;
+    /* Gone quickly as the bar leaves the top, so it doesn't linger above the bar coming down. */
+    transition: background-color 0.12s, box-shadow 0.12s;
   }
   .bar.raised::before {
     background-color: var(--edge-top);
     box-shadow: 0 0.5px 0 var(--glass-edge);
+    transition-duration: 0.3s;
   }
   /* TOP-ROOM-1: give desktop browsers breathing room below the address bar via sticky margin-top so the bar scrolls
      naturally into top: 0 at its exact 72px/54px height with zero layout jump and zero double-counting in macOS fullscreen. */
