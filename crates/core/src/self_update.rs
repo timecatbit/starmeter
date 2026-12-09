@@ -175,6 +175,16 @@ fn search(pattern: &str, text: &str) -> Option<Vec<String>> {
     Some((0..found.len()).map(|index| found.get(index).map_or(String::new(), |m| m.as_str().to_string())).collect())
 }
 
+/// SwiftBar's 在手机上看 has its public link (Cloudflare's) open: an update quitting the panel brings it back at a new
+/// address, and a phone on the old one reads nothing however long its screen had been off (R15-30).
+fn public_link_open(state_dir: &str, moment: f64) -> bool {
+    std::fs::read(Path::new(state_dir).join("phone-swiftbar.json"))
+        .ok()
+        .and_then(|bytes| Json::parse(&bytes).ok())
+        .and_then(|kept| kept.get("publicUntil").and_then(Json::python_float))
+        .is_some_and(|until| until > moment)
+}
+
 /// True when SwiftBar's 在手机上看 had any active link (local/proxy, VPN, or unexpired Cloudflare public link).
 pub(crate) fn phone_view_active(state_dir: &str, moment: f64) -> bool {
     let path = Path::new(state_dir).join("phone-swiftbar.json");
@@ -814,6 +824,7 @@ impl Runtime {
         state.get("visible") == Some(&Json::Bool(true))
             || state.get("phoneUntil").and_then(Json::python_float).is_some_and(|until| until > moment)
             || platform::modified(&path).is_none_or(|changed| moment - changed < QUIET_AFTER)
+            || public_link_open(&self.state_dir, moment)
     }
 
     /// What the background worker does once its reads are in: OpenCodex's own update, new-version notices, alerts.
@@ -970,6 +981,14 @@ mod auto_update_tests {
         assert!(!runtime.plugin_ready_to_update("99.0.0", &zip, moment));
         write(false, 0.0, 60.0);
         assert!(!runtime.plugin_ready_to_update("99.0.0", &zip, moment));
+        // R15-30: its public link open, the phone's screen off for a while: left alone until the link's hour is up.
+        write(false, 0.0, 600.0);
+        let kept = Path::new(&runtime.state_dir).join("phone-swiftbar.json");
+        std::fs::create_dir_all(&runtime.state_dir).unwrap();
+        std::fs::write(&kept, format!(r#"{{"publicUntil":{}}}"#, moment + 1800.0)).unwrap();
+        assert!(!runtime.plugin_ready_to_update("99.0.0", &zip, moment));
+        std::fs::write(&kept, format!(r#"{{"publicUntil":{}}}"#, moment - 60.0)).unwrap();
+        assert!(runtime.plugin_ready_to_update("99.0.0", &zip, moment));
         // The panel that wrote it gone: nothing to interrupt.
         let mut gone = std::process::Command::new("/bin/sleep").arg("0").spawn().unwrap();
         let pid = gone.id();

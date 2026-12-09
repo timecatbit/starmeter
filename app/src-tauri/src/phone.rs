@@ -681,6 +681,13 @@ fn proxy_set_up(kept: &Kept) -> bool {
     kept.domain.is_some()
 }
 
+/// The public link (Cloudflare's) is open: its address is new each time it opens, so an update restarting the app
+/// would leave a phone on the old one reading nothing.
+pub fn public_link_open(app: &AppHandle) -> bool {
+    app.try_state::<Data>().is_some()
+        && read_kept(&kept_file(app)).public_until.is_some_and(|until| until > starmeter_core::runtime::now())
+}
+
 /// The kept state; a key that isn't one of ours (32 hex digits), or an address that isn't one, is left out.
 fn read_kept(path: &Path) -> Kept {
     let mut kept: Kept =

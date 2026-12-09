@@ -906,7 +906,7 @@ impl DesktopHost for AppHost {
     /// Its panel closed (and not pinned) for three minutes, no phone looking: an update's restart takes nothing from
     /// anyone, and isn't there the moment they reach for the star.
     fn quiet(&self) -> bool {
-        quiet()
+        quiet(&self.app)
     }
 
     fn update_app(&self, version: &str) -> bool {
@@ -951,12 +951,15 @@ impl DesktopHost for AppHost {
     }
 }
 
-/// Nobody is using the app: its panel closed (and not pinned) for three minutes, no phone looking.
-fn quiet() -> bool {
+/// Nobody is using the app: its panel closed (and not pinned) for three minutes, no phone looking, no public link
+/// (Cloudflare's) open for one: the restart would bring the link back at a new address, the phone's page on the old one
+/// reading nothing however long its screen had been off (R15-30). The link's hour bounds that wait.
+fn quiet(app: &AppHandle) -> bool {
     !PANEL_OPEN.load(Ordering::SeqCst)
         && !PANEL_PINNED.load(Ordering::SeqCst)
         && !phone_active()
         && settled(PANEL_CHANGED.load(Ordering::SeqCst), since_start())
+        && !crate::phone::public_link_open(app)
 }
 
 impl AppHost {
@@ -971,7 +974,7 @@ impl AppHost {
             .spawn(move || {
                 crate::data::changed(&app);
                 let runtime = engine.runtime();
-                let ready = || !auto || quiet();
+                let ready = || !auto || quiet(&app);
                 match runtime.update_app_in_place(&version, std::process::id(), &ready) {
                     Ok(true) => app.exit(0),
                     // Another update already under way says how it goes itself; one put off is tried again later.
