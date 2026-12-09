@@ -20,6 +20,14 @@ function keep(change: Kept) {
 }
 
 let painted = '';
+let keptKey = '';
+/** The colours the page asked for, before any veil. */
+let base: { top: string; bottom: string; mid?: string } | null = null;
+/** Overlays open over the page (a sheet, a dialog), the last on top: the bars take the page's colours as seen through
+ *  them, so the status bar dims with the page instead of standing out above the veil (用户：这个最上方可以一起模糊或者保持
+ *  一致吗？现在有点割裂). */
+type Veil = { colour: string; cover?: string };
+const veils: Veil[] = [];
 
 /** The page's ground under everything, three screens tall and centred: the top's colour all the way up beyond the
  *  page, the bottom's all the way down (Safari 26 shows the page's ground in its bars' bands: repeated, the gradient put
@@ -34,6 +42,21 @@ export function skyGround(top: string, mid: string | undefined, bottom: string):
 
 export function paintEdges(top: string, bottom: string, mid?: string) {
   if (typeof document === 'undefined' || !top || !bottom) return;
+  base = { top, bottom, mid };
+  const key = `${top}|${mid ?? ''}|${bottom}`;
+  // Kept undimmed: a reload's first frame is the page, not the page under a sheet.
+  if (key !== keptKey) { keptKey = key; keep({ top, mid, bottom }); }
+  draw();
+}
+
+function draw() {
+  if (!base) return;
+  const veil = veils.at(-1);
+  const top = veil ? through(base.top, veil.colour) : base.top;
+  const mid = veil && base.mid ? through(base.mid, veil.colour) : base.mid;
+  const low = veil ? through(base.bottom, veil.colour) : base.bottom;
+  // What covers the bottom edge over the veil (a sheet risen from the bottom): its colour is the bottom bar's.
+  const bottom = veil?.cover ? through(low, veil.cover) : low;
   const key = `${top}|${mid ?? ''}|${bottom}`;
   if (key === painted) return;
   painted = key;
@@ -49,9 +72,62 @@ export function paintEdges(top: string, bottom: string, mid?: string) {
   root.setProperty('--bar-top', top);
   root.setProperty('--bar-bottom', bottom);
   document.documentElement.classList.add('phone-page');
-  keep({ top, mid, bottom });
   rereadBars();
   watchBars();
+}
+
+/** A colour as red, green, blue and alpha: #rgb, #rrggbb, rgb() and rgba(), as pages and getComputedStyle write them. */
+function channels(colour: string): [number, number, number, number] | null {
+  const s = colour.trim();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+  if (hex) {
+    const h = hex[1].length === 3 ? [...hex[1]].map((c) => c + c).join('') : hex[1];
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
+  }
+  const rgb = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+)(%?))?\s*\)$/i.exec(s);
+  if (!rgb) return null;
+  const alpha = rgb[4] === undefined ? 1 : rgb[5] ? Number(rgb[4]) / 100 : Number(rgb[4]);
+  return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), alpha];
+}
+
+/** `under` seen through `over` (a colour with alpha laid on it). Colours it cannot read are left as they are. */
+function through(under: string, over: string): string {
+  const u = channels(under);
+  const o = channels(over);
+  if (!u || !o) return under;
+  const a = Math.min(1, Math.max(0, o[3]));
+  const mix = (i: number) => Math.round(o[i] * a + u[i] * (1 - a));
+  return `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`;
+}
+
+/** A Svelte action for an overlay laid over the whole page: while it is there the bars take the page's colours through
+ *  its background. `cover` names the element in it that may reach the bottom edge across the whole width (a sheet risen
+ *  from the bottom on a phone); when it does, the bottom bar takes that element's colour. Nothing outside a phone page. */
+export function veil(node: HTMLElement, cover?: string) {
+  let entry: Veil | null = null;
+  const place = () => {
+    if (entry) veils.splice(veils.indexOf(entry), 1);
+    const colour = getComputedStyle(node).backgroundColor;
+    const covering = cover ? node.querySelector<HTMLElement>(cover) : null;
+    const box = covering?.getBoundingClientRect();
+    const reaches = !!box && box.left <= 1 && box.right >= innerWidth - 1 && box.bottom >= innerHeight - 1;
+    entry = { colour, cover: reaches && covering ? getComputedStyle(covering).backgroundColor : undefined };
+    veils.push(entry);
+    draw();
+  };
+  place();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const soon = () => { clearTimeout(timer); timer = setTimeout(place, 120); };
+  addEventListener('resize', soon);
+  return {
+    destroy() {
+      clearTimeout(timer);
+      removeEventListener('resize', soon);
+      if (entry) veils.splice(veils.indexOf(entry), 1);
+      entry = null;
+      draw();
+    },
+  };
 }
 
 /** Safari keeps the colour it read: the samplers change height for two frames, and it reads them again. */

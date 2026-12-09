@@ -4,7 +4,7 @@
   import { usageShare } from '../lib/detail';
   import { acceptHashToken, applyHubEntryTimes, clearHubToken, deleteHubDevice, hasHubToken, prepareHubSnapshot, readStatus, setHubAdminKey, setHubToken } from '../lib/hubBackend';
   import { language, chooseLanguage, NAMES, localize, shown, t } from '../lib/i18n.svelte';
-  import { paintEdges } from '../lib/edges';
+  import { paintEdges, veil } from '../lib/edges';
   import { PROJECT_URL } from '../lib/project';
   import { applyStageTheme, stageLook } from '../lib/stageLook.svelte';
   import { panel } from '../lib/ui.svelte';
@@ -964,7 +964,7 @@
   {/if}
 
   {#if confirmRemove && selected}
-    <div class="confirm-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !removing) confirmRemove = false; }}>
+    <div class="confirm-backdrop" use:veil role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !removing) confirmRemove = false; }}>
       <div class="confirm-card" role="dialog" aria-modal="true" aria-labelledby="remove-device-title">
         <h2 id="remove-device-title">{t('移除设备')}</h2>
         <p>

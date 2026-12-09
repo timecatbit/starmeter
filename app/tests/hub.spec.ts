@@ -4589,3 +4589,51 @@ test('用量明细 has 工具 / 模型 beside it on a phone, whole and on the sc
     expect(await pills.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   }
 });
+
+test('a detail sheet or dialog over the page dims the phone\'s status bar with it; a sheet from the bottom gives the bottom bar its colour', async ({ page }) => {
+  await hub(page, {
+    entriesOverride: (now) => [{
+      label: 'Claude 订阅', module: 'claude-subscription', category: 'subscription', value: '本周已用 46%',
+      usageLevel: 'normal', share: 0.46, asOf: now - 30, reportedBy: ['Charles MBA'],
+      gauges: [{ label: '5 小时', used: 15, level: 'normal', place: 0 }, { label: '本周', used: 46, level: 'normal', place: 1 }],
+      children: [{ label: '本周', value: '已用 46%', children: [] }],
+    }],
+  });
+  const bars = () => page.evaluate(() => ({
+    top: document.documentElement.style.getPropertyValue('--bar-top'),
+    bottom: document.documentElement.style.getPropertyValue('--bar-bottom'),
+    meta: document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content ?? '',
+    kept: JSON.parse(localStorage.getItem('starmeter.edges') ?? '{}').top as string,
+  }));
+  const rgb = (c: string) => {
+    const hex = /^#([0-9a-f]{6})$/i.exec(c.trim());
+    if (hex) return [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16));
+    return (c.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
+  };
+  const through = (under: string, over: number[], a: number) => rgb(under).map((v, i) => Math.round(over[i] * a + v * (1 - a)));
+
+  for (const [width, phone] of [[390, true], [1280, false]] as const) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('about:blank');
+    await page.goto('/#l=zh');
+    await expect(page.locator('.services-band .plan')).toHaveCount(1);
+    const before = await bars();
+    expect(before.top).toBeTruthy();
+
+    await page.locator('.services-band .plan').first().click();
+    const sheet = page.locator('.sheet[role="dialog"]');
+    await expect(sheet).toBeVisible();
+    await expect.poll(async () => rgb((await bars()).top)).toEqual(through(before.top, [5, 10, 28], 0.48));
+    const open = await bars();
+    expect(open.meta).toBe(open.top);
+    expect(open.kept).toBe(before.kept); // a reload's first frame is still the page itself
+    const sheetColour = await sheet.evaluate((el) => getComputedStyle(el).backgroundColor);
+    if (phone) expect(rgb(open.bottom)).toEqual(rgb(sheetColour));
+    else expect(rgb(open.bottom)).toEqual(through(before.bottom, [5, 10, 28], 0.48));
+
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+    await expect.poll(async () => (await bars()).top).toBe(before.top);
+    expect((await bars()).bottom).toBe(before.bottom);
+  }
+});

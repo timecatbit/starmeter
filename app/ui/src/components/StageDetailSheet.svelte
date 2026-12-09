@@ -4,6 +4,7 @@
   // all quota windows with reset time & linear pace, reserves, free resets, payback, named API keys, and reporting device(s).
   import { barColor, usageColor } from '../lib/colors';
   import { usageShare } from '../lib/detail';
+  import { veil } from '../lib/edges';
   import { language, t } from '../lib/i18n.svelte';
   import { panel } from '../lib/ui.svelte';
   import type { Entry } from '../lib/types';
@@ -115,6 +116,7 @@
 {#if entry}
   <div
     class="sheet-backdrop"
+    use:veil={'.sheet'}
     role="presentation"
     onclick={(e) => { if (e.target === e.currentTarget) onclose(); }}
   >
