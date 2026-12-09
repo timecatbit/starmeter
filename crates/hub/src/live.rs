@@ -484,12 +484,13 @@ impl LiveState {
         if !self.wants_live_for(device_id, now) || !self.can_hold(device_id) {
             return None;
         }
-        let interval = self.live_interval_secs;
         let dev = self.devices.get_mut(device_id)?;
         dev.live_commanded = true;
         dev.live_confirmed = false;
-        dev.last_next = interval;
-        // Its first live heartbeat a second on, not the full live interval: the speed shows that much sooner.
+        // The device counts `next` from when it sent the held heartbeat, so after a hold of more than a second its
+        // first live heartbeat goes at once; that one sets the live pace. Until it comes, the device keeps the pace it
+        // was last given: the live pace's shorter timeout, counted from the held heartbeat up to 19 s back, had it
+        // look offline the moment it was released, or while its first live read took a few seconds (R15-04).
         Some(HeartbeatReply { next: 1, mode: "live", send_usage: false, persist_db: false })
     }
 
@@ -1572,6 +1573,36 @@ mod tests {
         // On battery the plugin's next run comes about six minutes later.
         assert_eq!(online(&mut live, t0 + 360.0), Some(true));
         assert_eq!(online(&mut live, t0 + 430.0), Some(false));
+    }
+
+    #[test]
+    fn a_held_heartbeat_released_to_go_live_keeps_the_device_online_until_its_first_live_heartbeat() {
+        // (heartbeat, live interval, when the page opens during the hold, when the first live heartbeat comes in):
+        // a 20 s heartbeat held 12 s, a 1 s live interval, and the default 10 s / 2 s with a slow first live read.
+        for (heartbeat, live_interval, opened, first_live) in
+            [(20, 2, 12.0, 15.5), (10, 1, 8.5, 11.5), (10, 2, 8.5, 12.0)]
+        {
+            let mut live = LiveState::new(heartbeat, live_interval, Vec::new());
+            let t0 = 1_765_000_000.0;
+            assert_eq!(live.on_heartbeat(packet("dev-1", t0, 1_000), t0).mode, "normal");
+            let _ = live.status(true, false, None, Some("dev-1"), false, false, t0 + opened);
+            assert_eq!(live.live_now("dev-1", t0 + opened).expect("goes live").mode, "live");
+
+            // The page keeps reading while the device's first live read takes a few seconds.
+            let st = live.status(true, false, None, Some("dev-1"), false, false, t0 + first_live - 0.5);
+            let dev = st.get("devices").and_then(Json::as_array).and_then(|d| d.first()).cloned().unwrap();
+            assert_eq!(dev.get("online").and_then(Json::as_bool), Some(true), "{heartbeat}/{live_interval}");
+            assert_eq!(dev.get("live").and_then(Json::as_str), Some("starting"));
+
+            let reply = live.on_heartbeat(packet("dev-1", t0 + first_live, 1_200), t0 + first_live);
+            assert_eq!(reply.mode, "live");
+            assert_eq!(reply.next, live_interval);
+            let dev = &live.devices["dev-1"];
+            assert_eq!(dev.online_gen, 1, "the same online session, not a reconnect");
+            assert!(dev.live_commanded && dev.live_confirmed);
+            assert_eq!(live.events.iter().filter(|e| e.kind == "online").count(), 1);
+            assert!(!live.events.iter().any(|e| e.kind == "offline"));
+        }
     }
 
     #[test]
