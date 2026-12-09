@@ -1097,6 +1097,8 @@ impl HubStore {
 
             let today_hours = device_today_hours(&usage_obj, last_usage_at, now);
             dev_tools.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            // The top four by name, and how many it used, so the row can say +N for the rest (R15-22).
+            let tool_count = dev_tools.len() as i64;
             let tools: Vec<Json> = dev_tools
                 .into_iter()
                 .take(4)
@@ -1123,6 +1125,7 @@ impl HubStore {
                     "costUsd" => if has_cost { Json::from(dev_cost) } else { Json::Null },
                     "todayHours" => Json::Array(today_hours.into_iter().map(Json::from).collect()),
                     "tools" => Json::Array(tools),
+                    "toolCount" => tool_count,
                 }
                 .into(),
             );
@@ -4097,5 +4100,31 @@ mod device_tests {
             assert_eq!(account_salt(&dir).unwrap(), kept);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A device row names its four busiest tools and says how many it used, so the board can show +N for the rest
+    /// (R15-22).
+    #[test]
+    fn a_device_row_says_how_many_tools_it_used() {
+        let (store, dir) = open("tools");
+        let now = 1_800_800_000.0;
+        let tools = ["claude", "codex", "gemini", "qoder", "opencode", "workbuddy"];
+        let days: Vec<(&str, &str, f64)> =
+            tools.iter().enumerate().map(|(i, tool)| (*tool, "2026-11-01", 1000.0 - i as f64 * 100.0)).collect();
+        upload(&store, "many", "Many", "linux", now - 60.0, &days);
+        upload(&store, "two", "Two", "linux", now - 60.0, &days[..2]);
+        let board = store.snapshot("all", "tool", None, now, None, |_| None).unwrap();
+        let many = row(&board, "many");
+        let shown: Vec<&str> = many
+            .get("tools")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("id").and_then(Json::as_str))
+            .collect();
+        assert_eq!(shown, vec!["claude", "codex", "gemini", "qoder"]);
+        assert_eq!(many.get("toolCount").and_then(Json::integer), Some(6));
+        assert_eq!(row(&board, "two").get("toolCount").and_then(Json::integer), Some(2));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
