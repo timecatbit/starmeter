@@ -178,7 +178,7 @@ pub static WHOLE: [Rule; 4] = [
 ];
 
 /// One part of the engine's text.
-pub static RULES: [Rule; 107] = [
+pub static RULES: [Rule; 109] = [
     rule!(r"^已用 (\d+(?:\.\d+)?%)$", |m| format!("{} used", group(m, 1))),
     rule!(r"^已用 (\d+(?:\.\d+)?%) 截至 (.+)$", |m| format!("{} used as of {}", group(m, 1), group(m, 2))),
     rule!(r"^已用 (.+)$", |m| format!("Used: {}", translate(group(m, 1)))),
@@ -189,6 +189,15 @@ pub static RULES: [Rule; 107] = [
     rule!(r"^([^·]*\S)已用 (\d+(?:\.\d+)?%)$", |m| format!("{} used on {}", group(m, 2), translate(group(m, 1)))),
     rule!(r"^(本周|本周期|5 小时) (\d+(?:\.\d+)?%)$", |m| format!("{} {}", translate(group(m, 1)), group(m, 2))),
     rule!(r"^截至 (.+)$", |m| format!("as of {}", group(m, 1))),
+    rule!(r"^与「(.+)」同一(Team|组织)，主页合计只算一次$", |m| format!(
+        "Same {} as “{}”: counted once on the homepage",
+        if group(m, 2) == "组织" { "organization" } else { "Team" },
+        group(m, 1)
+    )),
+    rule!(r"^与「(.+)」同一账号（读数相同），合计只算一次$", |m| format!(
+        "Same account as “{}” (same reading): counted once in the total",
+        group(m, 1)
+    )),
     rule!(r"^(\d+) 个账户$", |m| format!("{} accounts", group(m, 1))),
     rule!(r"^(\d+) 个 Key$", |m| format!("{} {}", group(m, 1), plural(group(m, 1), "key", "keys"))),
     rule!(r"^(\d+) 台电脑$", |m| format!("{} {}", group(m, 1), plural(group(m, 1), "computer", "computers"))),

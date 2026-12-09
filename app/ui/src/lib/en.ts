@@ -616,6 +616,8 @@ export const rules: Rule[] = [
   [/^([^·]*\S)已用 (\d+(?:\.\d+)?%)$/, (m, tr) => `${m[2]} used on ${tr(m[1])}`],
   [/^(本周|本周期|5 小时) (\d+(?:\.\d+)?%)$/, (m, tr) => `${tr(m[1])} ${m[2]}`],
   [/^截至 (.+)$/, (m) => `as of ${m[1]}`],
+  [/^与「(.+)」同一(Team|组织)，主页合计只算一次$/, (m) => `Same ${m[2] === '组织' ? 'organization' : 'Team'} as “${m[1]}”: counted once on the homepage`],
+  [/^与「(.+)」同一账号（读数相同），合计只算一次$/, (m) => `Same account as “${m[1]}” (same reading): counted once in the total`],
   [/^(\d+) 个账户$/, (m) => `${m[1]} accounts`],
   [/^(\d+) 个 Key$/, (m) => `${m[1]} ${plural(m[1], 'key', 'keys')}`],
   [/^(\d+) 台电脑$/, (m) => `${m[1]} ${plural(m[1], 'computer', 'computers')}`],
