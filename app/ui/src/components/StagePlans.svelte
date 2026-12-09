@@ -163,7 +163,7 @@
             </div>
             {#if e.accounts && e.accounts.length >= 2}
               <div class="acct-list">
-                {#each e.accounts.slice(0, 2) as acc, ai (acc.fingerprint ?? acc.label + ai)}
+                {#each e.accounts.slice(0, 2) as acc, ai (acc.fingerprint || acc.label + ai)}
                   {@const accGauges = (acc.gauges ?? []).slice(0, 2)}
                   {@const accPct = acc.percent ?? 0}
                   <div class="acct-item" class:stale={acc.switched}>

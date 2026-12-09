@@ -166,7 +166,7 @@
           <section class="sheet-section">
             <h3>{t('账号明细')}</h3>
             <div class="account-cards">
-              {#each accounts as acc, ai (acc.fingerprint ?? acc.label + ai)}
+              {#each accounts as acc, ai (acc.fingerprint || acc.label + ai)}
                 {@const accRows = cleanRows(acc.children)}
                 {@const accUpdated = formatExactTime(acc.asOf)}
                 {@const accKey = acc.fingerprint || acc.label}

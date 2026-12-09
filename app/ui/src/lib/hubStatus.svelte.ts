@@ -163,11 +163,36 @@ export interface HubStatus {
   hubVersion?: string;
 }
 
-/** Whether Starmeter version `a` is older than `b` (6.0.9 before 6.0.10). */
+/** Whether Starmeter version `a` is older than `b` (6.0.9 before 6.0.10), read as the engine reads releases: a
+ *  pre-release comes before its release (6.0.52-rc.1 before 6.0.52, rc.2 after rc.1) and build metadata after a "+"
+ *  is left out (6.0.52+1 is 6.0.52). */
 export function olderVersion(a: string, b: string): boolean {
-  const parts = (v: string) => v.split(/[.+-]/).map((x) => Number.parseInt(x, 10) || 0);
-  const x = parts(a), y = parts(b);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0);
+  const split = (v: string) => {
+    const bare = v.trim().replace(/^v/i, '').split('+')[0];
+    const dash = bare.indexOf('-');
+    return {
+      core: (dash < 0 ? bare : bare.slice(0, dash)).split('.').map((x) => Number.parseInt(x, 10) || 0),
+      pre: dash < 0 ? [] : bare.slice(dash + 1).split('.'),
+    };
+  };
+  const x = split(a), y = split(b);
+  for (let i = 0; i < Math.max(x.core.length, y.core.length); i++) {
+    if ((x.core[i] ?? 0) !== (y.core[i] ?? 0)) return (x.core[i] ?? 0) < (y.core[i] ?? 0);
+  }
+  if (!x.pre.length || !y.pre.length) return x.pre.length > 0 && y.pre.length === 0;
+  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
+    const p = x.pre[i], q = y.pre[i];
+    if (p === undefined || q === undefined) return p === undefined;
+    if (p === q) continue;
+    const pn = /^\d+$/.test(p), qn = /^\d+$/.test(q);
+    // Numbers by their value, before words; words by their letters.
+    if (pn && qn) {
+      if (Number(p) !== Number(q)) return Number(p) < Number(q);
+      continue;
+    }
+    if (pn !== qn) return pn;
+    return p < q;
+  }
   return false;
 }
 

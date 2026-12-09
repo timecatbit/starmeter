@@ -4958,3 +4958,40 @@ test('a device row\'s tools stay inside their column, "+N" counts every tool it 
     }
   }
 });
+
+test('versions read as releases: a pre-release is older than its release, build metadata counts for nothing; accounts with an empty fingerprint each show (R15-23)', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const versions = { stable: '6.0.52', rc: '6.0.52-rc.1', build: '6.0.52+1' };
+  const h = await hub(page, {
+    devices: (now, todayDay) => Object.entries(versions).map(([id, version]) => ({
+      id, name: `Mac ${id}`, os: 'macos', arch: 'aarch64', version, online: true, lastSeen: now, lastUsage: now - 30,
+      state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10, live: 'on' as const,
+      today: { day: todayDay, tokens: 1000, outputTokens: 10, requests: 1, costUsd: 0.01 },
+    })),
+    entriesOverride: () => [{
+      label: 'Claude 订阅', module: 'claude-subscription', category: 'subscription', value: '本周已用 46%',
+      usageLevel: 'normal', share: 0.46, asOf: Date.now() / 1000 - 30, reportedBy: ['Mac stable'], children: [],
+      accounts: [
+        { fingerprint: '', label: '个人', value: '本周已用 46%', percent: 46, usageLevel: 'normal', asOf: Date.now() / 1000 - 30, children: [] },
+        { fingerprint: '', label: '公司', value: '本周已用 12%', percent: 12, usageLevel: 'normal', asOf: Date.now() / 1000 - 30, children: [] },
+      ],
+    }],
+  });
+  h.hubVersion = '6.0.52';
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh&admin=agent-key');
+  await expect(page.locator('.fleet-table a.device-row')).toHaveCount(3);
+  const older = (id: string) => page.locator(`a.device-row[href="#device=${id}"] .ver.older`);
+  // Only the release candidate is behind; 6.0.52 and 6.0.52+1 are the same release.
+  await expect(older('rc')).toHaveCount(1);
+  await expect(older('stable')).toHaveCount(0);
+  await expect(older('build')).toHaveCount(0);
+  // A Hub on 6.0.52 is up to date with all of them.
+  await expect(page.locator('.hub-update')).toHaveCount(0);
+  // Two accounts with no fingerprint: both on the card and in its sheet, the page carries on.
+  await expect(page.locator('.services-band .plan .acct-item')).toHaveCount(2);
+  await page.locator('.services-band .plan').first().click();
+  await expect(page.locator('.sheet[role="dialog"] .account-card')).toHaveCount(2);
+  expect(errors).toEqual([]);
+});
