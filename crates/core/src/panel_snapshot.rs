@@ -1492,7 +1492,16 @@ impl Runtime {
                 separator(),
                 with("修改 Hub 连接…", object! { "symbol" => "server.rack", "action" => action(&["configure-hub"]) }),
                 with("立即同步 Hub", object! { "symbol" => "arrow.clockwise", "action" => action(&["sync-hub-now"]) }),
-                with("打开网页看板", object! { "symbol" => "arrow.up.right", "href" => board }),
+                // Said for what it is when it carries the key (用户：应该写成以管理模式打开网页看板。提示一下这个会自动加上那个上报key).
+                if takes_key {
+                    with(
+                        "以管理模式打开网页看板",
+                        object! { "symbol" => "arrow.up.right", "href" => board,
+                        "detail" => "自动带上上报 Key：实时不会暂停，也能移除设备" },
+                    )
+                } else {
+                    with("打开网页看板", object! { "symbol" => "arrow.up.right", "href" => board })
+                },
                 with(
                     "复制上报 Key",
                     object! { "symbol" => "doc.on.doc", "detail" => "其他电脑接入这个 Hub、或在手机看板上移除设备时填",
@@ -1834,11 +1843,14 @@ mod tests {
         // One board link: the plain address until the Hub says it takes the key off it, then with the key.
         assert!(swiftbar.contains("\"https://hub.example\""));
         assert!(!swiftbar.contains("#admin="));
+        assert!(swiftbar.contains("打开网页看板") && !swiftbar.contains("以管理模式"));
         let pacing = object! { "schema" => 1, "mode" => "normal", "next" => 10, "hubVersion" => "6.0.48" };
         runtime.write_json_cache(&runtime.cache_path("hub-pacing"), &Json::Object(pacing));
         let shown = runtime.devices_row().serialized();
         assert!(shown.contains("https://hub.example/#admin=fixture"));
         assert_eq!(shown.matches("打开网页看板").count(), 1);
+        assert!(shown.contains("以管理模式打开网页看板"));
+        assert!(shown.contains("自动带上上报 Key"));
         // A Hub behind the newest release this computer knows of is said, with where to read how to update it.
         assert!(!shown.contains("Hub 可更新"));
         let release = |latest: &str| {
