@@ -702,6 +702,14 @@ impl Runtime {
         }
     }
 
+    /// Whether 自动更新 Starmeter can do anything for this copy (R15-30): the SwiftBar plugin, or a standalone app
+    /// that replaces itself in place (its bundle, a Windows install, an AppImage). Not a .deb, a Windows portable
+    /// folder or a build run from source, whose row only links to the release: the switch is left out of 通用 there,
+    /// on and doing nothing.
+    pub(crate) fn updates_itself(&self) -> bool {
+        !(self.mac_app || self.is_desktop()) || crate::app_update::this_app().is_some()
+    }
+
     /// The SwiftBar plugin can put `latest` in place on its own now: it is an installed plugin, the release has its
     /// zip (a release without it would be tried once, fail and never be tried again), and nobody is using its panel.
     fn plugin_ready_to_update(&self, latest: &str, release: &Object, moment: f64) -> bool {
@@ -945,6 +953,31 @@ mod auto_update_tests {
         let _ = gone.wait();
         std::fs::write(&state, format!(r#"{{"visible":true,"pid":{pid},"phoneUntil":{}}}"#, moment + 30.0)).unwrap();
         assert!(runtime.plugin_ready_to_update("99.0.0", &zip, moment));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// 自动更新 Starmeter is offered where it can do something: the plugin, not an app that can't replace itself
+    /// (this test binary stands for one, a .deb or a portable folder).
+    #[test]
+    fn the_automatic_update_switch_is_offered_only_where_it_works() {
+        let folder = std::env::temp_dir().join(format!("starmeter-update-switch-{}", runtime::random_hex(8)));
+        let plugin = runtime(&folder);
+        let (app, _) = app(&folder);
+        let general = |runtime: &Runtime| -> Vec<String> {
+            let options = runtime.module_options(&Object::new());
+            let page = options.iter().find(|page| page.get("label") == Some(&Json::from("通用"))).cloned();
+            page.and_then(|page| page.get("children").and_then(Json::as_array).cloned())
+                .unwrap_or_default()
+                .iter()
+                .map(|row| py::str(row.get("label")))
+                .collect()
+        };
+        assert!(plugin.updates_itself());
+        assert!(general(&plugin).iter().any(|label| label == "自动更新 Starmeter"));
+        assert!(!app.updates_itself());
+        let rows = general(&app);
+        assert!(rows.iter().any(|label| label == "菜单栏显示"), "{rows:?}");
+        assert!(!rows.iter().any(|label| label == "自动更新 Starmeter"));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

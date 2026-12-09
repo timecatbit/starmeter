@@ -1175,7 +1175,7 @@ impl Runtime {
                 ]),
             },
         ));
-        let general = vec![
+        let mut general = vec![
             with(
                 "菜单栏显示",
                 object! {
@@ -1209,6 +1209,9 @@ impl Runtime {
             with("高级配置文件…", object! { "symbol" => "doc.text", "action" => action(&["open-settings"]) }),
             with("恢复默认模块", object! { "action" => action(&["reset-modules"]) }),
         ];
+        if !self.updates_itself() {
+            general.retain(|row| row.get("label") != Some(&Json::from("自动更新 Starmeter")));
+        }
         let alerts = vec![
             with(
                 "用量提醒",
