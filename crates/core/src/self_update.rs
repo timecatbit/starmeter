@@ -689,7 +689,7 @@ impl Runtime {
             }
             // Marked under way by the update itself, once it holds the lock (update_app_in_place): a mark written
             // here first stayed a quarter of an hour when another update held the lock.
-            if !desktop.update_app(&latest) {
+            if !desktop.update_app_when_quiet(&latest) {
                 self.write_self_update_state(
                     object! { "status" => "failed", "version" => latest.as_str(), "reason" => "这个版本不能在应用内更新" },
                 );
@@ -858,7 +858,7 @@ mod auto_update_tests {
         fn local_proxy(&self, _: &str) -> bool {
             false
         }
-        fn update_app(&self, version: &str) -> bool {
+        fn update_app_when_quiet(&self, version: &str) -> bool {
             self.updates.lock().unwrap().push(version.to_string());
             true
         }

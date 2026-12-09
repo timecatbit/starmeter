@@ -884,31 +884,15 @@ impl DesktopHost for AppHost {
     /// Its panel closed (and not pinned) for three minutes, no phone looking: an update's restart takes nothing from
     /// anyone, and isn't there the moment they reach for the star.
     fn quiet(&self) -> bool {
-        !PANEL_OPEN.load(Ordering::SeqCst)
-            && !PANEL_PINNED.load(Ordering::SeqCst)
-            && !phone_active()
-            && (now() as u64).saturating_sub(PANEL_CHANGED.load(Ordering::SeqCst)) >= 180
+        quiet()
     }
 
     fn update_app(&self, version: &str) -> bool {
-        let Some(engine) = self.engine.upgrade() else { return false };
-        let (app, version) = (self.app.clone(), version.to_string());
-        std::thread::Builder::new()
-            .name("starmeter-app-update".into())
-            .spawn(move || {
-                crate::data::changed(&app);
-                let runtime = engine.runtime();
-                match runtime.update_app_in_place(&version, std::process::id()) {
-                    Ok(true) => app.exit(0),
-                    // Another update already under way says how it goes itself.
-                    Ok(false) => crate::data::changed(&app),
-                    Err(reason) => {
-                        runtime.host.notify(&format!("更新失败：{reason}"), "Starmeter 更新");
-                        crate::data::changed(&app);
-                    }
-                }
-            })
-            .is_ok()
+        self.start_update(version, false)
+    }
+
+    fn update_app_when_quiet(&self, version: &str) -> bool {
+        self.start_update(version, true)
     }
 
     fn submit_test(&self, provider: &str, id: &str) {
@@ -942,6 +926,41 @@ impl DesktopHost for AppHost {
 
     fn local_proxy(&self, base: &str) -> bool {
         host::local_address(base)
+    }
+}
+
+/// Nobody is using the app: its panel closed (and not pinned) for three minutes, no phone looking.
+fn quiet() -> bool {
+    !PANEL_OPEN.load(Ordering::SeqCst)
+        && !PANEL_PINNED.load(Ordering::SeqCst)
+        && !phone_active()
+        && (now() as u64).saturating_sub(PANEL_CHANGED.load(Ordering::SeqCst)) >= 180
+}
+
+impl AppHost {
+    /// 应用内升级 on a worker, the app quitting once the helper has it. An automatic one (`auto`) looks again once
+    /// the download is checked, minutes after it started maybe: someone back at the app by then (R15-01), and it is
+    /// put off, the app left open under them.
+    fn start_update(&self, version: &str, auto: bool) -> bool {
+        let Some(engine) = self.engine.upgrade() else { return false };
+        let (app, version) = (self.app.clone(), version.to_string());
+        std::thread::Builder::new()
+            .name("starmeter-app-update".into())
+            .spawn(move || {
+                crate::data::changed(&app);
+                let runtime = engine.runtime();
+                let ready = || !auto || quiet();
+                match runtime.update_app_in_place(&version, std::process::id(), &ready) {
+                    Ok(true) => app.exit(0),
+                    // Another update already under way says how it goes itself; one put off is tried again later.
+                    Ok(false) => crate::data::changed(&app),
+                    Err(reason) => {
+                        runtime.host.notify(&format!("更新失败：{reason}"), "Starmeter 更新");
+                        crate::data::changed(&app);
+                    }
+                }
+            })
+            .is_ok()
     }
 }
 

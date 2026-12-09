@@ -92,6 +92,12 @@ pub trait DesktopHost: Host {
     fn update_app(&self, _version: &str) -> bool {
         false
     }
+    /// The automatic update (自动更新 Starmeter): the same, but put off, the new copy thrown away and the version left
+    /// to try again, when someone has come back to the app (its panel, a pin, a phone) by the time the download is
+    /// checked: quitting then would close the app under them.
+    fn update_app_when_quiet(&self, _version: &str) -> bool {
+        false
+    }
     /// Nobody is using the app now (its panel closed a while, not pinned, no phone looking): an update may restart
     /// it without taking anything from under anyone.
     fn quiet(&self) -> bool {
