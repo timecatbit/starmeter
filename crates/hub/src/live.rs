@@ -267,6 +267,11 @@ pub struct LiveState {
     devices: HashMap<String, DeviceLive>,
     samples: VecDeque<RateSample>,
     events: VecDeque<LiveEvent>,
+    /// Each device's newest heartbeat, by a token, and whether the Hub is holding it for 实时 (`wait`). Only the newest
+    /// may be held, so a device holds one at most: a newer heartbeat (a retry after a proxy gave up, a restarted
+    /// reporter) or a removal answers an older one at once instead of leaving it held until its time is up (R15-15).
+    beats: HashMap<String, (u64, bool)>,
+    beat_seq: u64,
 }
 
 fn resolve_day_end(start: f64, day_end: Option<f64>, tz: Option<&str>) -> f64 {
@@ -423,6 +428,8 @@ impl LiveState {
             devices,
             samples: VecDeque::new(),
             events: VecDeque::new(),
+            beats: HashMap::new(),
+            beat_seq: 0,
         }
     }
 
@@ -485,13 +492,45 @@ impl LiveState {
             return None;
         }
         let dev = self.devices.get_mut(device_id)?;
+        // Already told to go live, and maybe already reporting live: a confirmation is not taken back (R15-15).
         dev.live_commanded = true;
-        dev.live_confirmed = false;
         // The device counts `next` from when it sent the held heartbeat, so after a hold of more than a second its
         // first live heartbeat goes at once; that one sets the live pace. Until it comes, the device keeps the pace it
         // was last given: the live pace's shorter timeout, counted from the held heartbeat up to 19 s back, had it
         // look offline the moment it was released, or while its first live read took a few seconds (R15-04).
         Some(HeartbeatReply { next: 1, mode: "live", send_usage: false, persist_db: false })
+    }
+
+    /// A heartbeat from the device has come in: it is now the only one of the device's that may be held. Gives its
+    /// token, and whether an older one was being held, which the caller then wakes to answer.
+    pub fn newest_beat(&mut self, device_id: &str) -> (u64, bool) {
+        self.beat_seq += 1;
+        let released = self.beats.insert(device_id.to_string(), (self.beat_seq, false)).is_some_and(|(_, held)| held);
+        (self.beat_seq, released)
+    }
+
+    /// Starts holding the heartbeat with this token: not when a newer one of the device's has come in since, the device
+    /// can't be held, or the Hub already holds `max`.
+    pub fn begin_hold(&mut self, device_id: &str, token: u64, max: usize) -> bool {
+        if !self.can_hold(device_id)
+            || self.beats.get(device_id) != Some(&(token, false))
+            || self.beats.values().filter(|(_, held)| *held).count() >= max
+        {
+            return false;
+        }
+        self.beats.insert(device_id.to_string(), (token, true));
+        true
+    }
+
+    /// Whether this heartbeat is still held: a newer heartbeat of the device's, or its removal, ends the hold.
+    pub fn holding(&self, device_id: &str, token: u64) -> bool {
+        self.beats.get(device_id) == Some(&(token, true))
+    }
+
+    pub fn end_hold(&mut self, device_id: &str, token: u64) {
+        if self.holding(device_id, token) {
+            self.beats.insert(device_id.to_string(), (token, false));
+        }
     }
 
     fn wants_live_for(&self, device_id: &str, now: f64) -> bool {
@@ -1043,6 +1082,7 @@ impl LiveState {
             self.usage_version += 1;
         }
         self.watch_device_until.remove(device_id);
+        self.beats.remove(device_id);
         self.samples.retain(|s| s.device != device_id);
         self.events.retain(|e| e.device != device_id);
     }
@@ -1573,6 +1613,42 @@ mod tests {
         // On battery the plugin's next run comes about six minutes later.
         assert_eq!(online(&mut live, t0 + 360.0), Some(true));
         assert_eq!(online(&mut live, t0 + 430.0), Some(false));
+    }
+
+    #[test]
+    fn only_a_devices_newest_heartbeat_is_held_and_a_late_release_keeps_its_live_confirmation() {
+        let mut live = LiveState::new(10, 2, Vec::new());
+        let t0 = 1_765_000_000.0;
+        for id in ["d0", "d1", "d2"] {
+            live.on_heartbeat(packet(id, t0, 1_000), t0);
+        }
+        let (a, _) = live.newest_beat("d0");
+        assert!(live.begin_hold("d0", a, 2));
+        let (b, _) = live.newest_beat("d1");
+        assert!(live.begin_hold("d1", b, 2));
+        let (c, _) = live.newest_beat("d2");
+        assert!(!live.begin_hold("d2", c, 2), "the Hub holds two at most");
+
+        // d0 sends again: the one it had held is answered, and only the new one may be held.
+        let (a2, released) = live.newest_beat("d0");
+        assert!(released && !live.holding("d0", a));
+        assert!(!live.begin_hold("d0", a, 2), "an older heartbeat can't be held after a newer one came in");
+        assert!(live.begin_hold("d0", a2, 2));
+        live.end_hold("d0", a2);
+        assert!(!live.holding("d0", a2));
+        assert!(!live.newest_beat("d0").1, "nothing held, nothing released");
+
+        // Removing a device answers its held heartbeat.
+        live.on_delete("d1");
+        assert!(!live.holding("d1", b));
+
+        // A device already reporting live: a held heartbeat released late to go live doesn't take that back.
+        let _ = live.status(true, false, None, Some("d2"), false, false, t0 + 1.0);
+        assert_eq!(live.on_heartbeat(packet("d2", t0 + 2.0, 1_100), t0 + 2.0).mode, "live");
+        live.on_heartbeat(packet("d2", t0 + 4.0, 1_200), t0 + 4.0);
+        assert!(live.devices["d2"].live_confirmed);
+        assert_eq!(live.live_now("d2", t0 + 4.5).expect("still watched").mode, "live");
+        assert!(live.devices["d2"].live_commanded && live.devices["d2"].live_confirmed);
     }
 
     #[test]
