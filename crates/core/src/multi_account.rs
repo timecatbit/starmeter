@@ -120,6 +120,64 @@ pub fn opencodex_legacy_fingerprint(raw_id: &str, idx: usize, device_id: &str) -
     hash_fingerprint("acct", "opencodex", if raw_id.trim().is_empty() { &fallback_id } else { raw_id })
 }
 
+/// OpenCodex's accounts as its cache keeps them: the list in the cached payload, in OpenCodex's order (R15-07).
+pub fn opencodex_cached_accounts(runtime: &Runtime) -> Vec<Json> {
+    runtime
+        .read_cache("accounts")
+        .get("payload")
+        .and_then(|payload| payload.get("accounts"))
+        .and_then(Json::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The fingerprint of the OpenCodex account in use (the one pinned, else the first), None with none cached.
+pub fn opencodex_current_fingerprint(runtime: &Runtime) -> Option<String> {
+    let accounts = opencodex_cached_accounts(runtime);
+    let pinned = runtime
+        .read_cache("active")
+        .get("payload")
+        .and_then(|payload| payload.get("pinnedAccountId"))
+        .and_then(Json::as_str)
+        .map(String::from);
+    let (idx, row) = pinned
+        .as_deref()
+        .and_then(|id| accounts.iter().enumerate().find(|(_, row)| row.get("id").and_then(Json::as_str) == Some(id)))
+        .or_else(|| accounts.iter().enumerate().next())?;
+    Some(opencodex_account_fingerprint(runtime, row.get("id").and_then(Json::as_str).unwrap_or(""), idx))
+}
+
+/// The fingerprint the cached OpenCodex row now going by `fingerprint` had before (R14-14), if one does.
+fn opencodex_legacy_of(runtime: &Runtime, fingerprint: &str) -> Option<String> {
+    let device_id = runtime.device_id();
+    opencodex_cached_accounts(runtime).iter().enumerate().find_map(|(idx, row)| {
+        let raw_id = row.get("id").and_then(Json::as_str).unwrap_or("");
+        (opencodex_account_fingerprint(runtime, raw_id, idx) == fingerprint)
+            .then(|| opencodex_legacy_fingerprint(raw_id, idx, &device_id))
+            .filter(|legacy| legacy != fingerprint)
+    })
+}
+
+/// An OpenCodex row's alias: its own, else the one given it before it went by ChatGPT account.
+pub fn opencodex_alias(runtime: &Runtime, fingerprint: &str) -> Option<String> {
+    let state = Path::new(&runtime.state_dir);
+    alias(state, "chatgpt", fingerprint)
+        .or_else(|| opencodex_legacy_of(runtime, fingerprint).and_then(|legacy| alias(state, "chatgpt", &legacy)))
+}
+
+/// Names (or, with an empty or no label, unnames) an OpenCodex row, dropping the name it had before it went by ChatGPT
+/// account: that one would otherwise show again once this one is cleared (R15-07).
+pub fn set_opencodex_alias(runtime: &Runtime, fingerprint: &str, label: Option<&str>) -> Result<(), String> {
+    let state = Path::new(&runtime.state_dir);
+    set_alias(state, "chatgpt", fingerprint, label)?;
+    if let Some(legacy) =
+        opencodex_legacy_of(runtime, fingerprint).filter(|legacy| alias(state, "chatgpt", legacy).is_some())
+    {
+        set_alias(state, "chatgpt", &legacy, None)?;
+    }
+    Ok(())
+}
+
 /// A pooled OpenCodex login's ChatGPT account, from OpenCodex's own ledger of them.
 fn opencodex_pool_fingerprint(ocx_home: &str, raw_id: &str) -> Option<String> {
     let root = Json::parse(&std::fs::read(Path::new(ocx_home).join("codex-accounts.json")).ok()?).ok()?;
@@ -1103,6 +1161,65 @@ mod tests {
         assert!(x.starts_with("dev:") && y.starts_with("dev:") && x != y);
         let _ = std::fs::remove_dir_all(&dir_a);
         let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    /// R15-07: OpenCodex's accounts are read from its cached payload (not the record's top level), the one in use is
+    /// the one it pins, and naming or unnaming a row drops the name it had before it went by ChatGPT account.
+    #[test]
+    fn opencodex_rows_are_read_from_its_cache_and_an_old_name_goes_with_the_new() {
+        let dir = temp_dir("ocx-alias");
+        let (codex, ocx) = (dir.join("codex"), dir.join("ocx"));
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::create_dir_all(&ocx).unwrap();
+        std::fs::write(codex.join("auth.json"), r#"{"tokens":{"account_id":"acc-app"}}"#).unwrap();
+        std::fs::write(
+            ocx.join("codex-accounts.json"),
+            r#"{"chatgpt-1789000000001":{"credential":{"chatgptAccountId":"acc-pooled"}}}"#,
+        )
+        .unwrap();
+        let runtime = Runtime::new(
+            HashMap::from([
+                ("OCX_STATE_DIR".to_string(), dir.join("state").to_string_lossy().into_owned()),
+                ("OCX_CACHE_DIR".to_string(), dir.join("cache").to_string_lossy().into_owned()),
+                ("CODEX_HOME".to_string(), codex.to_string_lossy().into_owned()),
+                ("OCX_HOME".to_string(), ocx.to_string_lossy().into_owned()),
+            ]),
+            "starmeter-test",
+        );
+        let _ = std::fs::create_dir_all(&runtime.cache_dir);
+        assert!(opencodex_cached_accounts(&runtime).is_empty());
+        assert_eq!(opencodex_current_fingerprint(&runtime), None);
+        let cached = |name: &str, payload: Object| {
+            runtime.write_json_cache(
+                &runtime.cache_path(name),
+                &Json::Object(object! { "schema" => 1, "fetchedAt" => crate::runtime::now(), "payload" => payload }),
+            );
+        };
+        let rows = Json::Array(vec![
+            object! { "id" => "__main__", "logLabel" => "App" }.into(),
+            object! { "id" => "chatgpt-1789000000001", "logLabel" => "Pooled" }.into(),
+        ]);
+        cached("accounts", object! { "accounts" => rows });
+        let chatgpt = |account: &str| hash_fingerprint("acct", "chatgpt", account);
+        assert_eq!(opencodex_cached_accounts(&runtime).len(), 2);
+        // Nothing pinned: the first row; the one pinned once OpenCodex says.
+        assert_eq!(opencodex_current_fingerprint(&runtime), Some(chatgpt("acc-app")));
+        cached("active", object! { "pinnedAccountId" => "chatgpt-1789000000001" });
+        let pooled = chatgpt("acc-pooled");
+        assert_eq!(opencodex_current_fingerprint(&runtime).as_deref(), Some(pooled.as_str()));
+        // A name given before rows went by ChatGPT account still shows, until this row is named or unnamed.
+        let state = Path::new(&runtime.state_dir);
+        let legacy = opencodex_legacy_fingerprint("chatgpt-1789000000001", 1, &runtime.device_id());
+        set_alias(state, "chatgpt", &legacy, Some("旧名")).unwrap();
+        assert_eq!(opencodex_alias(&runtime, &pooled).as_deref(), Some("旧名"));
+        set_opencodex_alias(&runtime, &pooled, Some("工作")).unwrap();
+        assert_eq!(opencodex_alias(&runtime, &pooled).as_deref(), Some("工作"));
+        assert_eq!(alias(state, "chatgpt", &legacy), None);
+        set_alias(state, "chatgpt", &legacy, Some("旧名")).unwrap();
+        set_opencodex_alias(&runtime, &pooled, Some("")).unwrap();
+        assert_eq!(opencodex_alias(&runtime, &pooled), None, "cleared, the old name doesn't come back");
+        assert_eq!(alias(state, "chatgpt", &legacy), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A ChatGPT workspace's account id is shared by its members; each member's own user id keeps two people apart,

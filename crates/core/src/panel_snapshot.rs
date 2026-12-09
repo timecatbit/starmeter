@@ -498,10 +498,7 @@ impl Runtime {
             let state = Path::new(&self.state_dir);
             let using_proxy = self.chatgpt_source() == "proxy";
             if using_proxy {
-                let cached_accounts = crate::py::dict(self.read_cache("accounts").get("accounts"))
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
+                let cached_accounts = crate::multi_account::opencodex_cached_accounts(self);
                 if cached_accounts.is_empty() {
                     children.push(with(
                         "账号别名…",
@@ -1778,6 +1775,46 @@ impl Runtime {
 mod tests {
     use super::*;
     use crate::hub_sync::{HubConfig, save_config};
+
+    /// R15-07: with OpenCodex in use, ChatGPT 订阅's page names each account OpenCodex keeps (read from its cached
+    /// payload), each row's action carrying that account's fingerprint.
+    #[test]
+    fn chatgpt_settings_list_each_opencodex_account_for_its_alias() {
+        let root = std::env::temp_dir().join(format!("starmeter-panel-ocx-{}", crate::runtime::random_hex(8)));
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let prefs =
+            object! { "schema" => 1, "visible" => Json::from(vec!["chatgpt".to_string(), "opencodex".to_string()]) };
+        std::fs::write(state.join("preferences.json"), Json::Object(prefs).serialized()).unwrap();
+        let runtime = Runtime::new(
+            [
+                ("OCX_CACHE_DIR".into(), root.join("cache").to_string_lossy().into_owned()),
+                ("OCX_STATE_DIR".into(), state.to_string_lossy().into_owned()),
+                ("OCX_HOME".into(), root.join("ocx").to_string_lossy().into_owned()),
+                ("CODEX_HOME".into(), root.join("codex").to_string_lossy().into_owned()),
+                ("OCX_BASE_URL".into(), "http://127.0.0.1:10100".into()),
+            ]
+            .into(),
+            "starmeter",
+        );
+        assert_eq!(runtime.chatgpt_source(), "proxy");
+        let _ = std::fs::create_dir_all(&runtime.cache_dir);
+        let rows = Json::Array(vec![
+            object! { "id" => "alpha", "logLabel" => "Alpha" }.into(),
+            object! { "id" => "beta", "logLabel" => "Beta" }.into(),
+        ]);
+        runtime.write_json_cache(
+            &runtime.cache_path("accounts"),
+            &Json::Object(object! { "schema" => 1, "fetchedAt" => now(), "payload" => object! { "accounts" => rows } }),
+        );
+        let page = runtime.client_connection_entry("chatgpt").serialized();
+        assert!(page.contains("Alpha · 别名…") && page.contains("Beta · 别名…"), "{page}");
+        for (idx, id) in ["alpha", "beta"].iter().enumerate() {
+            let fp = crate::multi_account::opencodex_account_fingerprint(&runtime, id, idx);
+            assert!(page.contains(&format!(r#"["set-account-alias", "chatgpt", "{fp}"]"#)), "{page}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// Claude Code's sign-in gone back and forth with the App's account puts a row at the top of Claude 订阅's page
     /// saying why figures can go astray and how to keep the two apart; without it, or with a folder of Claude Code's

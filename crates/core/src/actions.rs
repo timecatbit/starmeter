@@ -1430,6 +1430,7 @@ impl Runtime {
                     return invalid("invalid alias action");
                 }
                 let service = &extra[0];
+                let opencodex = service == "chatgpt" && self.chatgpt_source() == "proxy";
                 let fp = if extra.len() == 2 {
                     extra[1].clone()
                 } else if service == "minimax" {
@@ -1443,40 +1444,30 @@ impl Runtime {
                     let secret = self.entry_secret("minimax", &first_id);
                     crate::multi_account::api_key_fingerprint("minimax", &secret, None)
                         .unwrap_or_else(|| crate::multi_account::hash_fingerprint("dev", "minimax", &self.device_id()))
-                } else if service == "chatgpt" && self.chatgpt_source() == "proxy" {
-                    let cached_accounts = crate::py::dict(self.read_cache("accounts").get("accounts"))
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default();
-                    let active_id = self.read_cache("active").get("accountId").and_then(Json::as_str).map(String::from);
-                    let picked = active_id
-                        .as_deref()
-                        .and_then(|aid| {
-                            cached_accounts
-                                .iter()
-                                .enumerate()
-                                .find(|(_, a)| a.get("id").and_then(Json::as_str) == Some(aid))
-                        })
-                        .or_else(|| cached_accounts.iter().enumerate().next());
-                    match picked {
-                        Some((idx, a)) => {
-                            let raw_id = a.get("id").and_then(Json::as_str).unwrap_or("");
-                            crate::multi_account::opencodex_account_fingerprint(self, raw_id, idx)
-                        }
-                        None => crate::multi_account::subscription_fingerprint(self, service, None).0,
-                    }
+                } else if opencodex {
+                    // The account in use, from OpenCodex's cached list (its payload) and the one it pins (R15-07).
+                    crate::multi_account::opencodex_current_fingerprint(self)
+                        .unwrap_or_else(|| crate::multi_account::subscription_fingerprint(self, service, None).0)
                 } else {
                     crate::multi_account::subscription_fingerprint(self, service, None).0
                 };
-                let current = crate::multi_account::alias(Path::new(&self.state_dir), service, &fp).unwrap_or_default();
+                let current = if opencodex {
+                    crate::multi_account::opencodex_alias(self, &fp)
+                } else {
+                    crate::multi_account::alias(Path::new(&self.state_dir), service, &fp)
+                }
+                .unwrap_or_default();
                 let Some(next_label) =
                     self.text_dialog("为当前账号设置别名（如「个人」「公司」；留空清除）", &current, "账号别名")
                 else {
                     return Ok(0);
                 };
-                if let Err(err) =
+                let saved = if opencodex {
+                    crate::multi_account::set_opencodex_alias(self, &fp, Some(&next_label))
+                } else {
                     crate::multi_account::set_alias(Path::new(&self.state_dir), service, &fp, Some(&next_label))
-                {
+                };
+                if let Err(err) = saved {
                     self.dialog_error("别名无效", &err);
                     return Ok(0);
                 }
