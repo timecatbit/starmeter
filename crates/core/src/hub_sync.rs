@@ -1024,10 +1024,11 @@ fn build_hub_subscription_accounts(
     let (primary_fp, primary_authentic) = crate::multi_account::subscription_fingerprint(runtime, module, None);
     active_fps.insert(primary_fp.clone());
 
-    let primary_label = crate::multi_account::alias(state_dir, module, &primary_fp)
-        .or_else(|| primary_authentic.then(|| crate::multi_account::account_hint(runtime, module)).flatten())
-        .map(|a| sanitize_hub_label(&a, ""))
-        .unwrap_or_default();
+    // Its name here (an alias, or the address it gave with most of it hidden) and the Hub's, cut further: the
+    // snapshot kept on this computer keeps this one's, which tells two accounts apart (R15-19).
+    let local_label = crate::multi_account::alias(state_dir, module, &primary_fp)
+        .or_else(|| primary_authentic.then(|| crate::multi_account::account_hint(runtime, module)).flatten());
+    let primary_label = local_label.as_deref().map(|a| sanitize_hub_label(a, "")).unwrap_or_default();
     let (cache_fp, sample_at) = subscription_cache_sample(data, module);
     let mismatched = is_mismatched_subscription_cache(state_dir, module, &primary_fp, cache_fp.as_deref(), sample_at);
 
@@ -1064,11 +1065,7 @@ fn build_hub_subscription_accounts(
 
         let is_stale_reading = value.contains("截至") || value.contains("刷新失败") || value.contains("待更新");
         if primary_authentic && !is_stale_reading && (percent.is_some() || !gauges.is_empty()) {
-            let snap_label = if primary_label.is_empty() {
-                crate::multi_account::account_hint(runtime, module).unwrap_or_else(|| runtime.device_name())
-            } else {
-                primary_label.clone()
-            };
+            let snap_label = local_label.clone().unwrap_or_else(|| runtime.device_name());
             crate::multi_account::record_snapshot(
                 state_dir,
                 module,
@@ -1480,6 +1477,63 @@ mod tests {
         for name in ["Desk-Mac", "Task-01", "risk-free", "Désk-machine", "备用 Desk-Mac", "公司Task-01"] {
             assert!(!looks_like_secret(name), "{name} is no key");
         }
+    }
+
+    /// R15-19: the Hub gets an account's hidden address cut to its first letters, while the snapshot kept on this
+    /// computer keeps the address with its domain, which tells two accounts apart here.
+    #[test]
+    fn the_snapshot_kept_here_keeps_the_hidden_address_the_hub_gets_cut() {
+        let root = std::env::temp_dir().join(format!("starmeter-r15-19-{}", crate::runtime::random_hex(8)));
+        let (home, state) = (root.join("home"), root.join("state"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            home.join(".claude.json"),
+            r#"{"oauthAccount":{"organizationUuid":"org-A","accountUuid":"usr-A","emailAddress":"someone@privaterelay.appleid.com"}}"#,
+        )
+        .unwrap();
+        let runtime = Runtime::new(
+            [
+                ("HOME".into(), home.to_string_lossy().into_owned()),
+                ("CLAUDE_CONFIG_DIR".into(), home.to_string_lossy().into_owned()),
+                ("OCX_STATE_DIR".into(), state.to_string_lossy().into_owned()),
+                ("OCX_CACHE_DIR".into(), root.join("cache").to_string_lossy().into_owned()),
+            ]
+            .into(),
+            "starmeter",
+        );
+        let (fp, known) = crate::multi_account::subscription_fingerprint(&runtime, "claude-subscription", None);
+        assert!(known);
+        let at = now() - 30.0;
+        let data = object! {
+            "claude_subscription" => object! {
+                "updatedAt" => at, "_fetchedAt" => at, "_accountFp" => fp.as_str(),
+                "windows" => Json::Array(vec![object! { "label" => "本周", "used" => 40.0 }.into()]),
+            },
+        };
+        let entries = vec![
+            object! {
+                "module" => "claude-subscription", "label" => "Claude 订阅", "value" => "本周已用 40%",
+                "usageLevel" => "normal", "share" => 0.4,
+                "gauges" => Json::Array(vec![object! { "label" => "本周", "used" => 40.0, "level" => "normal", "place" => 0 }.into()]),
+            }
+            .into(),
+        ];
+        let (_, subs) = extract_hub_balances_and_subscriptions_with_runtime(&runtime, &data, &entries);
+        let sent = Json::Array(subs.clone()).serialized();
+        assert!(!sent.contains("@"), "{sent}");
+        let accounts = subs[0].get("accounts").and_then(Json::as_array).unwrap();
+        let row = accounts.iter().find(|a| a.get("fingerprint").and_then(Json::as_str) == Some(fp.as_str())).unwrap();
+        assert_eq!(row.get("label").and_then(Json::as_str), Some("som…"));
+        let kept = crate::multi_account::load(&state);
+        let label = kept
+            .get("snapshots")
+            .and_then(|all| all.get("claude-subscription"))
+            .and_then(|per| per.get(&fp))
+            .and_then(|snap| snap.get("label"))
+            .and_then(Json::as_str);
+        assert_eq!(label, Some("som…@privaterelay.appleid.com"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

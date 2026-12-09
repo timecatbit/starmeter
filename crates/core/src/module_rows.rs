@@ -1193,13 +1193,14 @@ impl Runtime {
     /// The account a reading named itself (Gemini's Google account, Qoder's), by its alias or its address with most
     /// of it hidden: a switch to another keeps this one's last figures below, marked 已切换. None until one is named.
     fn current_account_row(&self, service: &str) -> Option<String> {
-        let hint = crate::multi_account::account_hint(self, service)?;
         let (fingerprint, known) = crate::multi_account::subscription_fingerprint(self, service, None);
         if !known {
             return None;
         }
+        // Its alias first: a named account keeps its row even when the address it gave can't be shown (R15-19).
         let state = std::path::Path::new(&self.state_dir);
-        let shown = crate::multi_account::alias(state, service, &fingerprint).unwrap_or(hint);
+        let shown = crate::multi_account::alias(state, service, &fingerprint)
+            .or_else(|| crate::multi_account::account_hint(self, service))?;
         Some(item(
             "当前账号",
             1,
@@ -1464,6 +1465,49 @@ mod tests {
         assert!(line.contains("已用 39% · 刷新失败"), "{line}");
         let line = first(kept(900.0));
         assert!(!line.contains("39%") && line.contains("刷新失败"), "{line}");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// R15-19: 当前账号 shows the account Antigravity named by its alias, else by its address with most of it hidden,
+    /// a long domain included; an alias keeps the row when the address can't be shown.
+    #[test]
+    fn the_current_account_row_shows_a_long_address_and_an_alias_without_one() {
+        let home = std::env::temp_dir().join(format!("starmeter-current-acct-{}", crate::runtime::random_hex(6)));
+        let environment: std::collections::HashMap<String, String> = [
+            ("HOME", home.to_string_lossy().into_owned()),
+            ("OCX_STATE_DIR", home.join("state").to_string_lossy().into_owned()),
+            ("OCX_CACHE_DIR", home.join("cache").to_string_lossy().into_owned()),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value))
+        .collect();
+        let runtime = Runtime::new(environment, "starmeter");
+        std::fs::create_dir_all(&runtime.cache_dir).unwrap();
+        let fp = crate::multi_account::hash_fingerprint("acct", "gemini-subscription", "someone@example.com");
+        let reading = |payload: Object| {
+            runtime.write_json_cache(
+                &runtime.cache_path("gemini_subscription"),
+                &Json::Object(object! { "schema" => 1, "fetchedAt" => now(), "payload" => payload }),
+            );
+        };
+        let address = crate::multi_account::hidden_address("someone@privaterelay.appleid.com");
+        reading(
+            object! { "windows" => Json::Array(vec![]), "accountFp" => fp.as_str(), "accountLabel" => address.as_str() },
+        );
+        let row = runtime.current_account_row("gemini-subscription").expect("当前账号");
+        assert!(row.contains("som…@privaterelay.appleid.com"), "{row}");
+        // No address to show: the row is there by its alias, and not without one.
+        reading(object! { "windows" => Json::Array(vec![]), "accountFp" => fp.as_str() });
+        assert_eq!(runtime.current_account_row("gemini-subscription"), None);
+        crate::multi_account::set_alias(
+            std::path::Path::new(&runtime.state_dir),
+            "gemini-subscription",
+            &fp,
+            Some("工作"),
+        )
+        .unwrap();
+        let row = runtime.current_account_row("gemini-subscription").expect("当前账号 by its alias");
+        assert!(row.contains("工作"), "{row}");
         let _ = std::fs::remove_dir_all(&home);
     }
 

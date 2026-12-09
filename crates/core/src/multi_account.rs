@@ -405,11 +405,33 @@ pub fn subscription_fingerprint(runtime: &Runtime, service: &str, dir_override: 
     }
 }
 
+/// The longest a service's name for an account (its address with most of it hidden) is shown: room for a long domain,
+/// which an alias's 24 characters are not (R15-19).
+const HINT_CHARS: usize = 48;
+
 /// An address with most of it hidden (go7…@gmail.com): enough to tell two of someone's accounts apart on screen.
 pub fn hidden_address(email: &str) -> String {
     let (name, domain) = email.split_once('@').unwrap_or((email, ""));
     let shown: String = name.chars().take(if name.chars().count() > 4 { 3 } else { 1 }).collect();
-    format!("{shown}…@{domain}")
+    fitted(&format!("{shown}…@{domain}"))
+}
+
+/// A hidden address cut to HINT_CHARS at its domain's start, keeping the end that tells domains apart
+/// (som…@…ng.example.com).
+fn fitted(label: &str) -> String {
+    if label.chars().count() <= HINT_CHARS {
+        return label.to_string();
+    }
+    let Some((name, domain)) = label.split_once('@') else { return label.chars().take(HINT_CHARS).collect() };
+    let room = HINT_CHARS.saturating_sub(name.chars().count() + 2);
+    let skip = domain.chars().count().saturating_sub(room);
+    format!("{name}@…{}", domain.chars().skip(skip).collect::<String>())
+}
+
+/// A name a service gave an account, fit to show: no longer than HINT_CHARS, no control characters or |.
+fn valid_hint(value: &str) -> bool {
+    let count = value.trim().chars().count();
+    (1..=HINT_CHARS).contains(&count) && value.chars().all(|c| !((c as u32) < 0x20 || c as u32 == 0x7F || c == '|'))
 }
 
 /// The account a reading named itself (Gemini's from Antigravity, Qoder's from its log), as its cache keeps it.
@@ -434,9 +456,8 @@ pub fn account_hint(runtime: &Runtime, service: &str) -> Option<String> {
                 .get("payload")
                 .and_then(|p| p.get("accountLabel"))
                 .and_then(Json::as_str)
-                .map(str::trim)
-                .filter(|s| valid_label(s))
-                .map(String::from);
+                .map(|label| fitted(label.trim()))
+                .filter(|label| valid_hint(label));
         }
         // Claude Code's sign-in (its folder's .claude.json), as its fingerprint reads it; not when the figures are
         // the App's and it is signed in to another account, whose address nothing on this computer says.
@@ -473,7 +494,7 @@ pub fn account_hint(runtime: &Runtime, service: &str) -> Option<String> {
         _ => None,
     }?;
     let address = address.trim();
-    address.contains('@').then(|| hidden_address(address)).filter(|label| valid_label(label))
+    address.contains('@').then(|| hidden_address(address)).filter(|label| valid_hint(label))
 }
 
 pub fn load(state: &Path) -> Object {
@@ -951,6 +972,35 @@ mod tests {
         if runtime.chatgpt_source() != "proxy" {
             assert_eq!(account_hint(&runtime, "chatgpt").as_deref(), Some("gpt…@example.org"));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R15-19: an address with a long domain is still the account's name; one too long to show keeps its domain's end.
+    #[test]
+    fn a_long_domain_is_still_shown_and_a_very_long_one_keeps_its_end() {
+        assert_eq!(hidden_address("someone@privaterelay.appleid.com"), "som…@privaterelay.appleid.com");
+        assert_eq!(hidden_address("student@mail.tsinghua.edu.cn"), "stu…@mail.tsinghua.edu.cn");
+        let long = hidden_address("someone@a-very-long-department-name.engineering.example-company.com");
+        assert_eq!(long.chars().count(), HINT_CHARS);
+        assert!(long.starts_with("som…@…") && long.ends_with(".engineering.example-company.com"), "{long}");
+        let dir = temp_dir("long-hint");
+        let runtime = Runtime::new(
+            HashMap::from([
+                ("OCX_STATE_DIR".to_string(), dir.join("state").to_string_lossy().into_owned()),
+                ("OCX_CACHE_DIR".to_string(), dir.join("cache").to_string_lossy().into_owned()),
+            ]),
+            "starmeter-test",
+        );
+        let _ = std::fs::create_dir_all(&runtime.cache_dir);
+        let fp = hash_fingerprint("acct", "qoder-subscription", "someone@privaterelay.appleid.com");
+        runtime.write_json_cache(
+            &runtime.cache_path("qoder_subscription"),
+            &Json::Object(object! {
+                "schema" => 1, "fetchedAt" => crate::runtime::now(),
+                "payload" => object! { "accountFp" => fp.as_str(), "accountLabel" => "som…@privaterelay.appleid.com" },
+            }),
+        );
+        assert_eq!(account_hint(&runtime, "qoder-subscription").as_deref(), Some("som…@privaterelay.appleid.com"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
