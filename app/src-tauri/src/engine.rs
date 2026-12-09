@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use starmeter_core::desktop::{self, Shell};
@@ -77,8 +77,30 @@ fn live_sessions(runtime: &Runtime) -> (Value, serde_json::Map<String, Value>, V
 pub static PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 /// Whether the panel is currently pinned (live mode).
 pub static PANEL_PINNED: AtomicBool = AtomicBool::new(false);
-/// When the panel last opened or closed, in seconds: an automatic update waits until it has been closed a while.
-pub static PANEL_CHANGED: AtomicU64 = AtomicU64::new(0);
+/// When the panel last opened or closed, or the computer woke, in seconds since the app started: an automatic update
+/// waits until three minutes after. 0 is the app's start, which is someone at the computer too (R15-02: it was 0 on the
+/// wall clock, and an update could start at launch, or the moment a laptop was opened, before its network was back).
+static PANEL_CHANGED: AtomicU64 = AtomicU64::new(0);
+/// The app's start, on a clock that setting the computer's time doesn't move (the wall clock set back would have
+/// kept the panel from ever having been closed long enough).
+static STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
+/// How long the panel stays closed before an update may restart the app.
+const QUIET_AFTER: u64 = 180;
+
+fn since_start() -> u64 {
+    STARTED.elapsed().as_secs()
+}
+
+/// The panel opened or closed, or the computer woke: someone is at it, and an automatic update waits three minutes
+/// from now.
+pub fn note_presence() {
+    PANEL_CHANGED.store(since_start(), Ordering::SeqCst);
+}
+
+/// Three minutes since the last sign of someone at the app (`changed`), at `at`, both in seconds since its start.
+fn settled(changed: u64, at: u64) -> bool {
+    at.saturating_sub(changed) >= QUIET_AFTER
+}
 /// When a phone last read the homepage (在手机上看), in seconds: for a minute after, the core keeps the open panel's
 /// pace, so a monitor's status or an account's figure is current on the phone too.
 pub static PHONE_READ: AtomicU64 = AtomicU64::new(0);
@@ -934,7 +956,7 @@ fn quiet() -> bool {
     !PANEL_OPEN.load(Ordering::SeqCst)
         && !PANEL_PINNED.load(Ordering::SeqCst)
         && !phone_active()
-        && (now() as u64).saturating_sub(PANEL_CHANGED.load(Ordering::SeqCst)) >= 180
+        && settled(PANEL_CHANGED.load(Ordering::SeqCst), since_start())
 }
 
 impl AppHost {
@@ -973,6 +995,7 @@ pub fn start_clock(engine: Arc<Engine>) {
     std::thread::Builder::new()
         .name("starmeter-clock".into())
         .spawn(move || {
+            LazyLock::force(&STARTED);
             let mut clock = Clock::new(now());
             let (lock, wake) = clock_wake();
             let mut seen = *lock.lock().expect("the clock lock");
@@ -994,7 +1017,11 @@ pub fn start_clock(engine: Arc<Engine>) {
                 let period = if active { ACTIVE_REFRESH } else { IDLE_REFRESH };
                 match clock.tick_with(moment, step, period, online) {
                     Tick::Refresh => engine.refresh(),
-                    Tick::AfterWake => engine.refresh_after_wake(),
+                    Tick::AfterWake => {
+                        // Back from sleep: the lid just opened, most likely, by someone about to use the computer.
+                        note_presence();
+                        engine.refresh_after_wake();
+                    }
                     Tick::Wait => {}
                 }
             }
@@ -1112,6 +1139,23 @@ fn today_from_cache(runtime: &Runtime, seen: &mut f64) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R15-02: three minutes from the last sign of someone, the app's start counting as one, on the app's own clock.
+    #[test]
+    fn an_update_waits_three_minutes_from_the_start_or_the_last_sign_of_someone() {
+        // Just started (nothing opened yet): not before three minutes are up.
+        assert!(!settled(0, 10));
+        assert!(!settled(0, QUIET_AFTER - 1));
+        assert!(settled(0, QUIET_AFTER));
+        // The panel closed, or the computer woke, at 600 s.
+        assert!(!settled(600, 700));
+        assert!(settled(600, 600 + QUIET_AFTER));
+        // A mark ahead of the clock (it can't be, on a clock that never goes back) holds back, never lets through.
+        assert!(!settled(900, 600));
+        // The mark is on the app's clock: noted now, it is not three minutes ago.
+        note_presence();
+        assert!(!settled(PANEL_CHANGED.load(Ordering::SeqCst), since_start()));
+    }
 
     /// STAGE-14: the live readings' today comes from the cache only. No cache: nothing, and nothing fetched (the logs
     /// not read: no cache written). A cache: its dashboard; the same cache again: nothing to render; written again:
