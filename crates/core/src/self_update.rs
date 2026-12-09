@@ -689,7 +689,9 @@ impl Runtime {
     /// then opened again new), the SwiftBar plugin with its installer. A failure stays on its row, for a click to try
     /// again; an update already under way, a copy that can't be updated in place, or the command line does nothing.
     pub fn auto_update_self(&self) {
-        if self.mac_app || self.is_desktop() {
+        // Only by the app itself: a command line or another engine process reading in the moments between the old
+        // app quitting and the new one opening would take the update for one that failed.
+        if (self.mac_app || self.is_desktop()) && crate::app_update::this_app().is_some() {
             self.settle_handover(std::process::id(), now());
         }
         let Some((latest, release)) = self.auto_update_target() else { return };
