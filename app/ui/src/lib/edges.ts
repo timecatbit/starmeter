@@ -100,20 +100,47 @@ function through(under: string, over: string): string {
   return `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`;
 }
 
+/** `colour` with its alpha multiplied by `factor` (an element's opacity). Colours it cannot read are left as they are. */
+function faded(colour: string, factor: number): string {
+  const c = channels(colour);
+  if (!c || factor >= 1) return colour;
+  return `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${c[3] * Math.max(0, factor)})`;
+}
+
 /** A Svelte action for an overlay laid over the whole page: while it is there the bars take the page's colours through
  *  its background. `cover` names the element in it that may reach the bottom edge across the whole width (a sheet risen
- *  from the bottom on a phone); when it does, the bottom bar takes that element's colour. Nothing outside a phone page. */
+ *  from the bottom on a phone); when it does, the bottom bar takes that element's colour. Nothing outside a phone page.
+ *  The bars follow the overlay's own opacity frame by frame while it fades in: taking the full veil at once dimmed the
+ *  status bar a fifth of a second before the page under it (用户：打开的时候会闪一下是怎么回事？). */
 export function veil(node: HTMLElement, cover?: string) {
   let entry: Veil | null = null;
+  let colour = '';
+  let covered: string | undefined;
+  let frame = 0;
+  const show = () => {
+    if (!entry) return false;
+    const opacity = Number(getComputedStyle(node).opacity);
+    const shown = Number.isFinite(opacity) ? opacity : 1;
+    entry.colour = faded(colour, shown);
+    entry.cover = covered === undefined ? undefined : faded(covered, shown);
+    draw();
+    return shown < 1 || node.getAnimations({ subtree: false }).some((a) => a.playState === 'running');
+  };
+  const follow = () => {
+    frame = 0;
+    if (show()) frame = requestAnimationFrame(follow);
+  };
   const place = () => {
     if (entry) veils.splice(veils.indexOf(entry), 1);
-    const colour = getComputedStyle(node).backgroundColor;
+    colour = getComputedStyle(node).backgroundColor;
     const covering = cover ? node.querySelector<HTMLElement>(cover) : null;
     const box = covering?.getBoundingClientRect();
     const reaches = !!box && box.left <= 1 && box.right >= innerWidth - 1 && box.bottom >= innerHeight - 1;
-    entry = { colour, cover: reaches && covering ? getComputedStyle(covering).backgroundColor : undefined };
+    covered = reaches && covering ? getComputedStyle(covering).backgroundColor : undefined;
+    entry = { colour, cover: covered };
     veils.push(entry);
-    draw();
+    cancelAnimationFrame(frame);
+    follow();
   };
   place();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -122,6 +149,7 @@ export function veil(node: HTMLElement, cover?: string) {
   return {
     destroy() {
       clearTimeout(timer);
+      cancelAnimationFrame(frame);
       removeEventListener('resize', soon);
       if (entry) veils.splice(veils.indexOf(entry), 1);
       entry = null;
