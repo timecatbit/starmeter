@@ -734,7 +734,13 @@ impl Runtime {
         if matches!(status, "handed" | "done") && version == VERSION {
             if !state.get("told").is_some_and(Json::is_truthy) {
                 self.write_self_update_state(object! { "status" => "done", "version" => VERSION, "told" => true });
-                self.notify(&format!("Starmeter 已更新到 {VERSION}"), "Starmeter 更新");
+                self.notify(
+                    &self.in_panel_language(
+                        &format!("Starmeter 已更新到 {VERSION}"),
+                        &format!("Starmeter updated to {VERSION}"),
+                    ),
+                    &self.in_panel_language("Starmeter 更新", "Starmeter update"),
+                );
             }
             return;
         }
@@ -748,7 +754,24 @@ impl Runtime {
             self.write_self_update_state(
                 object! { "status" => "failed", "version" => version.as_str(), "reason" => reason },
             );
-            self.notify(&format!("更新失败：{reason}"), "Starmeter 更新");
+            self.notify(
+                &self.in_panel_language(
+                    &format!("更新失败：{reason}"),
+                    &format!("Couldn't update to {version}: the new version didn't take the old one's place"),
+                ),
+                &self.in_panel_language("Starmeter 更新", "Starmeter update"),
+            );
+        }
+    }
+
+    /// Words of Starmeter's own update, for a notice, in the language a panel chose on this computer, else the
+    /// system's, as the star's menu picks it: Simplified, Traditional (from the Simplified) or English. They were
+    /// Simplified whatever the panel's language (R15-30).
+    pub fn in_panel_language(&self, chinese: &str, english: &str) -> String {
+        match crate::widget::read_language(Path::new(&self.state_dir)).as_str() {
+            "en" => english.to_string(),
+            "zh-Hant" => crate::hant::convert(chinese),
+            _ => chinese.to_string(),
         }
     }
 
@@ -953,6 +976,41 @@ mod auto_update_tests {
         let _ = gone.wait();
         std::fs::write(&state, format!(r#"{{"visible":true,"pid":{pid},"phoneUntil":{}}}"#, moment + 30.0)).unwrap();
         assert!(runtime.plugin_ready_to_update("99.0.0", &zip, moment));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// R15-30: the update's notices follow the language a panel chose, as the star's menu does.
+    #[test]
+    fn the_updates_notices_are_in_the_panels_language() {
+        let folder = std::env::temp_dir().join(format!("starmeter-update-words-{}", runtime::random_hex(8)));
+        let (app, host) = app(&folder);
+        let said = |language: &str| {
+            std::fs::write(Path::new(&app.state_dir).join("language"), language).unwrap();
+            host.notices.lock().unwrap().clear();
+            app.write_self_update_state(object! { "status" => "handed", "version" => VERSION, "pid" => 1 });
+            app.settle_handover(2, now());
+            host.notices.lock().unwrap().first().cloned().expect("told")
+        };
+        assert_eq!(said("en"), (format!("Starmeter updated to {VERSION}"), "Starmeter update".to_string()));
+        assert_eq!(said("zh"), (format!("Starmeter 已更新到 {VERSION}"), "Starmeter 更新".to_string()));
+        let traditional = |text: &str| crate::hant::convert(text);
+        assert_eq!(
+            said("zh-Hant"),
+            (traditional(&format!("Starmeter 已更新到 {VERSION}")), traditional("Starmeter 更新"))
+        );
+        // A failure too.
+        host.notices.lock().unwrap().clear();
+        app.write_self_update_state(object! { "status" => "handed", "version" => "99.0.0", "pid" => 1 });
+        app.settle_handover(2, now());
+        assert_eq!(host.notices.lock().unwrap()[0].0, traditional("更新失败：新版本没能替换旧版本"));
+        std::fs::write(Path::new(&app.state_dir).join("language"), "en").unwrap();
+        host.notices.lock().unwrap().clear();
+        app.write_self_update_state(object! { "status" => "handed", "version" => "99.0.0", "pid" => 1 });
+        app.settle_handover(2, now());
+        assert_eq!(
+            host.notices.lock().unwrap()[0].0,
+            "Couldn't update to 99.0.0: the new version didn't take the old one's place"
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 

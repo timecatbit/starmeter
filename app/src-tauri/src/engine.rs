@@ -977,7 +977,15 @@ impl AppHost {
                     // Another update already under way says how it goes itself; one put off is tried again later.
                     Ok(false) => crate::data::changed(&app),
                     Err(reason) => {
-                        runtime.host.notify(&format!("更新失败：{reason}"), "Starmeter 更新");
+                        runtime.host.notify(
+                            &runtime.in_panel_language(
+                                &format!("更新失败：{reason}"),
+                                &format!(
+                                    "Couldn't update to {version}; the reason is on the Starmeter row in Tool updates"
+                                ),
+                            ),
+                            &runtime.in_panel_language("Starmeter 更新", "Starmeter update"),
+                        );
                         crate::data::changed(&app);
                     }
                 }
