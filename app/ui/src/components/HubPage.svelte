@@ -387,7 +387,9 @@
   $effect(() => {
     const effective = stageLook.theme === 'auto' ? 'dark' : stageLook.theme;
     applyStageTheme(effective);
-    if (effective === 'dark') paintEdges('#1F3A7A', '#050A24', '#0E1D4C');
+    // The login page is always the night sky, whatever the theme chosen: its bars too.
+    if (reader.auth !== null) paintEdges('#1A2D64', '#050A24', '#0D1942');
+    else if (effective === 'dark') paintEdges('#1F3A7A', '#050A24', '#0E1D4C');
     else if (effective === 'light') paintEdges('#DCE3FF', '#F7F6FF', '#EEF0FF');
   });
 

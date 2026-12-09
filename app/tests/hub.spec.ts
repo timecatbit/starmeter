@@ -5206,3 +5206,25 @@ test('a dialog over a sheet: the bars take the page through both, and a resize k
   expect(rgb((await bars()).top)).toEqual(top);
   expect(rgb((await bars()).bottom)).toEqual(bottom);
 });
+
+test('the Hub\'s login page is the night sky in every theme, and so are the phone\'s bars over it; signed in, they take the theme (R15-29)', async ({ page }) => {
+  const h = await hub(page);
+  h.password = true;
+  await page.setViewportSize({ width: 390, height: 844 });
+  const top = () => page.evaluate(() => document.documentElement.style.getPropertyValue('--bar-top').toUpperCase());
+  for (const theme of ['light', 'dark', 'sketch']) {
+    await page.goto('about:blank');
+    await page.goto('/#l=zh');
+    await page.evaluate((t) => localStorage.setItem('starmeter.stage.theme', t), theme);
+    await page.reload();
+    await expect(page.locator('.login input[type="password"]')).toBeVisible();
+    await expect.poll(top).toBe('#1A2D64');
+  }
+  // Signed in on 浅色: the page's own light sky.
+  await page.evaluate(() => localStorage.setItem('starmeter.stage.theme', 'light'));
+  await page.reload();
+  await page.locator('.login input[type="password"]').fill('test-password');
+  await page.locator('.login button').click();
+  await expect(page.locator('.device-row').first()).toBeVisible();
+  await expect.poll(top).toBe('#DCE3FF');
+});
