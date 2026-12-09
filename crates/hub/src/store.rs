@@ -2181,6 +2181,10 @@ fn gauge_identity(obj: &Object) -> (String, String) {
 struct ExhaustionTracker {
     account: Vec<ExhaustionConfirmation>,
     gauges: HashMap<(String, String), Vec<ExhaustionConfirmation>>,
+    /// The newest live reading of the account, and of each window, that showed it not used up: a confirmation older
+    /// than that is out of date, the limit has reset since (R15-13).
+    account_cleared: f64,
+    gauges_cleared: HashMap<(String, String), f64>,
 }
 
 struct SubReadingMeta<'a> {
@@ -2204,18 +2208,34 @@ impl ExhaustionTracker {
             let Some(gobj) = g.as_object() else { continue };
             let Some(used) = gobj.get("used").and_then(Json::number) else { continue };
             let glevel = gobj.get("level").and_then(Json::as_str).unwrap_or("");
+            let key = gauge_identity(gobj);
             if used >= 100.0 && (glevel == "critical" || meta.level == "critical") {
-                let key = gauge_identity(gobj);
                 push_confirmation(self.gauges.entry(key).or_default(), meta.device_id, meta.device_name, meta.as_of);
+            } else {
+                let cleared = self.gauges_cleared.entry(key).or_default();
+                *cleared = cleared.max(meta.as_of);
             }
         }
         let eff_pct = meta.percent.or_else(|| parse_max_percent(meta.value));
         if meta.level == "critical" && eff_pct.is_some_and(|p| p >= 100.0) {
             push_confirmation(&mut self.account, meta.device_id, meta.device_name, meta.as_of);
+        } else {
+            self.account_cleared = self.account_cleared.max(meta.as_of);
         }
     }
 
-    fn annotate_gauges(&self, gauges: &[Json]) -> Vec<Json> {
+    /// Who confirms the account used up, as of the reading shown: no one when that reading is stale or switched away
+    /// from, and none older than a later reading that showed it not used up (R15-13).
+    fn account_confirmed(&self, shown_live: bool) -> Json {
+        let current: Vec<ExhaustionConfirmation> = if shown_live {
+            self.account.iter().filter(|c| c.as_of >= self.account_cleared).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        confirmations_json(&current)
+    }
+
+    fn annotate_gauges(&self, gauges: &[Json], shown_live: bool) -> Vec<Json> {
         gauges
             .iter()
             .map(|g| {
@@ -2224,8 +2244,13 @@ impl ExhaustionTracker {
                 if used.is_some_and(|u| u >= 100.0) {
                     let mut cloned = obj.clone();
                     let key = gauge_identity(obj);
-                    let list = self.gauges.get(&key).map(Vec::as_slice).unwrap_or(&[]);
-                    cloned.insert("confirmedBy", confirmations_json(list));
+                    let cleared = self.gauges_cleared.get(&key).copied().unwrap_or(0.0);
+                    let current: Vec<ExhaustionConfirmation> = if shown_live {
+                        self.gauges.get(&key).into_iter().flatten().filter(|c| c.as_of >= cleared).cloned().collect()
+                    } else {
+                        Vec::new()
+                    };
+                    cloned.insert("confirmedBy", confirmations_json(&current));
                     Json::Object(cloned)
                 } else {
                     g.clone()
@@ -2433,9 +2458,9 @@ fn finalize_sub_services(
                             as_of: leg_at,
                         });
                         if !leg_gauges.is_empty() {
-                            leg_obj.insert("gauges", Json::Array(confirmed.annotate_gauges(&leg_gauges)));
+                            leg_obj.insert("gauges", Json::Array(confirmed.annotate_gauges(&leg_gauges, true)));
                         }
-                        leg_obj.insert("confirmedBy", confirmations_json(&confirmed.account));
+                        leg_obj.insert("confirmedBy", confirmed.account_confirmed(true));
                         (leg_at, leg_obj, vec![dev])
                     } else {
                         (
@@ -2487,13 +2512,14 @@ fn finalize_sub_services(
 
             if accounts.len() == 1 {
                 let acc = accounts.remove(0);
-                let annotated_gauges = acc.confirmed.annotate_gauges(&acc.gauges);
+                let shown_live = !(acc.stale || acc.switched);
+                let annotated_gauges = acc.confirmed.annotate_gauges(&acc.gauges, shown_live);
                 let mut obj = object! {
                     "id" => id.as_str(),
                     "label" => svc.label.as_str(),
                     "value" => acc.value,
                     "level" => acc.level,
-                    "confirmedBy" => confirmations_json(&acc.confirmed.account),
+                    "confirmedBy" => acc.confirmed.account_confirmed(shown_live),
                 };
                 if let Some(p) = acc.percent {
                     obj.insert("percent", p);
@@ -2513,19 +2539,27 @@ fn finalize_sub_services(
                 return (id, (acc.at, obj, acc.reporters));
             }
 
-            // Multiple distinct accounts: the current ones first (live, and read within an hour of the newest live
-            // reading: a computer offline since yesterday doesn't make the headline, HUB-ACCT-3), then highest usage
-            // percent, then newest timestamp, then fingerprint.
+            // Multiple distinct accounts in three tiers (R15-13): the current ones (live, and read within an hour of the
+            // newest live reading: a computer offline since yesterday doesn't make the headline, HUB-ACCT-3), highest
+            // usage first; then the ones still signed in whose reading is stale or an hour behind, newest first; then
+            // the ones switched away from, newest first. A switched-away account never heads over one still in use.
             let newest_live =
                 accounts.iter().filter(|a| !(a.stale || a.switched)).map(|a| a.at).fold(0.0_f64, f64::max);
-            let current = |a: &MergedSubAccount| !(a.stale || a.switched) && a.at + 3600.0 >= newest_live;
+            let tier = |a: &MergedSubAccount| {
+                if a.switched {
+                    2
+                } else if a.stale || a.at + 3600.0 < newest_live {
+                    1
+                } else {
+                    0
+                }
+            };
             accounts.sort_by(|a, b| {
-                let a_live = if current(a) { 0 } else { 1 };
-                let b_live = if current(b) { 0 } else { 1 };
-                a_live
-                    .cmp(&b_live)
-                    .then_with(|| b.percent.unwrap_or(-1.0).total_cmp(&a.percent.unwrap_or(-1.0)))
-                    .then_with(|| b.at.total_cmp(&a.at))
+                let by_percent = b.percent.unwrap_or(-1.0).total_cmp(&a.percent.unwrap_or(-1.0));
+                let by_time = b.at.total_cmp(&a.at);
+                tier(a)
+                    .cmp(&tier(b))
+                    .then(if tier(a) == 0 { by_percent.then(by_time) } else { by_time.then(by_percent) })
                     .then_with(|| a.fingerprint.cmp(&b.fingerprint))
             });
 
@@ -2552,7 +2586,8 @@ fn finalize_sub_services(
                 for rep in &acc.reporters {
                     push_unique_name(&mut adopted_reporters, rep);
                 }
-                let annotated_gauges = acc.confirmed.annotate_gauges(&acc.gauges);
+                let shown_live = !(acc.stale || acc.switched);
+                let annotated_gauges = acc.confirmed.annotate_gauges(&acc.gauges, shown_live);
                 let mut aj = object! {
                     "fingerprint" => acc.fingerprint.as_str(),
                     "label" => acc.label.as_str(),
@@ -2562,7 +2597,7 @@ fn finalize_sub_services(
                     "switched" => acc.switched,
                     "asOf" => acc.at,
                     "reportedBy" => Json::Array(acc.reporters.iter().cloned().map(Json::from).collect()),
-                    "confirmedBy" => confirmations_json(&acc.confirmed.account),
+                    "confirmedBy" => acc.confirmed.account_confirmed(shown_live),
                 };
                 if let Some(p) = acc.percent {
                     aj.insert("percent", p);
@@ -2597,7 +2632,8 @@ fn finalize_sub_services(
 
             // The headline's time is its own account's, so an old one says 截至.
             let latest_at = primary.at;
-            let primary_gauges = primary.confirmed.annotate_gauges(&primary.gauges);
+            let primary_live = !(primary.stale || primary.switched);
+            let primary_gauges = primary.confirmed.annotate_gauges(&primary.gauges, primary_live);
             let mut obj = object! {
                 "id" => id.as_str(),
                 "label" => svc.label.as_str(),
@@ -2605,7 +2641,7 @@ fn finalize_sub_services(
                 "level" => primary.level.as_str(),
                 "accounts" => Json::Array(accounts_json),
                 "details" => Json::Array(fallback_details),
-                "confirmedBy" => confirmations_json(&primary.confirmed.account),
+                "confirmedBy" => primary.confirmed.account_confirmed(primary_live),
             };
             if let Some(p) = primary.percent {
                 obj.insert("percent", p);
@@ -3841,5 +3877,103 @@ mod device_tests {
             vec![key("key:server000001", 20.0, now - 300.0, true)],
         );
         assert_eq!(obj.get("value").and_then(Json::as_str), Some("余额 ¥30.00 (2) · 刷新失败"));
+    }
+
+    fn account(fp: &str, used: f64, at: f64, stale: bool, switched: bool) -> Json {
+        let level = if used >= 100.0 { "critical" } else { "normal" };
+        object! {
+            "fingerprint" => fp, "label" => fp, "value" => format!("本周已用 {used}%"), "percent" => used,
+            "level" => level, "asOf" => at, "stale" => stale, "switched" => switched,
+            "gauges" => Json::Array(vec![object! { "label" => "本周", "used" => used, "level" => level }.into()]),
+        }
+        .into()
+    }
+
+    fn merged(readings: &[(&str, &str, Vec<Json>)]) -> Object {
+        let mut map: HashMap<String, SubServiceMerge> = HashMap::new();
+        for (device, name, accounts) in readings {
+            let item = Json::Object(
+                object! { "id" => "claude-subscription", "label" => "Claude", "accounts" => Json::Array(accounts.clone()) },
+            );
+            merge_sub_items(&mut map, &[item], 0.0, device, name);
+        }
+        finalize_sub_services(map, true).remove(0).1.1
+    }
+
+    fn order(obj: &Object) -> Vec<String> {
+        obj.get("accounts")
+            .and_then(Json::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(|a| a.get("label").and_then(Json::as_str).map(String::from))
+            .collect()
+    }
+
+    /// The account in use heads even while its reading is stale, over one switched away from ten days ago at a higher
+    /// figure; in the list, ones still signed in come before ones switched away from (R15-13).
+    #[test]
+    fn an_account_switched_away_from_never_heads_one_still_in_use() {
+        let now = 1_800_500_000.0;
+        let obj = merged(&[(
+            "mac",
+            "Mac",
+            vec![
+                account("in-use", 15.0, now - 600.0, true, false),
+                account("old", 90.0, now - 10.0 * 86400.0, false, true),
+            ],
+        )]);
+        assert_eq!(obj.get("value").and_then(Json::as_str), Some("本周已用 15%"));
+        assert_eq!(order(&obj), vec!["in-use", "old"]);
+
+        // A live reading an hour and more behind the newest still comes before a switched-away one read since.
+        let obj = merged(&[
+            (
+                "mac",
+                "Mac",
+                vec![account("now", 10.0, now, false, false), account("gone", 95.0, now - 1800.0, false, true)],
+            ),
+            ("box", "Box", vec![account("asleep", 60.0, now - 7200.0, false, false)]),
+        ]);
+        assert_eq!(obj.get("value").and_then(Json::as_str), Some("本周已用 10%"));
+        assert_eq!(order(&obj), vec!["now", "asleep", "gone"]);
+    }
+
+    fn confirmers(json: Option<&Json>) -> Vec<String> {
+        json.and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c.get("device").and_then(Json::as_str).map(String::from))
+            .collect()
+    }
+
+    /// Who confirms an account used up follows the reading shown: a later reading below the limit drops the earlier
+    /// confirmations, and a switched-away reading shown has none (R15-13).
+    #[test]
+    fn used_up_confirmations_go_with_the_reading_shown() {
+        let now = 1_800_600_000.0;
+        // Mac read it used up; Box read it reset since; Desk reads it used up again.
+        let obj = merged(&[
+            ("mac", "Mac", vec![account("shared", 100.0, now - 900.0, false, false)]),
+            ("box", "Box", vec![account("shared", 30.0, now - 600.0, false, false)]),
+        ]);
+        assert_eq!(obj.get("value").and_then(Json::as_str), Some("本周已用 30%"));
+        assert!(confirmers(obj.get("confirmedBy")).is_empty());
+        let obj = merged(&[
+            ("mac", "Mac", vec![account("shared", 100.0, now - 900.0, false, false)]),
+            ("box", "Box", vec![account("shared", 30.0, now - 600.0, false, false)]),
+            ("desk", "Desk", vec![account("shared", 100.0, now - 60.0, false, false)]),
+        ]);
+        assert_eq!(confirmers(obj.get("confirmedBy")), vec!["Desk"]);
+        let gauge = obj.get("gauges").and_then(Json::as_array).unwrap()[0].clone();
+        assert_eq!(confirmers(gauge.get("confirmedBy")), vec!["Desk"]);
+
+        // Mac read it used up; a switched-away snapshot of it more than ten minutes newer is what shows: no one confirms.
+        let obj = merged(&[
+            ("mac", "Mac", vec![account("shared", 100.0, now - 3600.0, false, false)]),
+            ("box", "Box", vec![account("shared", 100.0, now - 60.0, false, true)]),
+        ]);
+        assert!(confirmers(obj.get("confirmedBy")).is_empty());
+        let gauge = obj.get("gauges").and_then(Json::as_array).unwrap()[0].clone();
+        assert!(confirmers(gauge.get("confirmedBy")).is_empty());
     }
 }
