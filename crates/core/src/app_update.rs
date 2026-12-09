@@ -245,7 +245,11 @@ impl Runtime {
         };
         let _ = files::replace_atomically(Path::new(&log), told.as_bytes(), ".self-update-log-", || Ok(()));
         match &outcome {
-            Ok(()) => self.write_self_update_state(object! { "status" => "done", "version" => version }),
+            // Handed over, not yet done: the helper may still find the app running, or fail to put the new copy in
+            // place, and the old version opens again. The copy that opens next says how it went (auto_update_self).
+            Ok(()) => self.write_self_update_state(
+                object! { "status" => "handed", "version" => version, "pid" => i64::from(pid) },
+            ),
             Err(reason) => self.write_self_update_state(
                 object! { "status" => "failed", "version" => version, "reason" => reason.as_str() },
             ),

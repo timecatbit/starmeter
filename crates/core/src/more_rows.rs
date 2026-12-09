@@ -732,7 +732,7 @@ impl Runtime {
     }
 
     pub fn self_update_state(&self) -> Object {
-        let state = claude_subscription::read_state(&format!("{}/self-update.json", self.state_dir));
+        let state = claude_subscription::read_state(&self.self_update_file());
         let Some(moment) = state.get("at").filter(|at| at.as_bool().is_none()).and_then(Json::number) else {
             return Object::new();
         };

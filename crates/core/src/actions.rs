@@ -924,7 +924,7 @@ impl Runtime {
     pub(crate) fn write_self_update_state(&self, values: Object) {
         let mut state = values;
         state.insert("at", now());
-        self.write_json_cache(&format!("{}/self-update.json", self.state_dir), &Json::Object(state));
+        self.write_json_cache(&self.self_update_file(), &Json::Object(state));
     }
 
     // The actions

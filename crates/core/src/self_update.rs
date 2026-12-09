@@ -18,6 +18,9 @@ use crate::{accounts, files, object, platform, py, shell};
 pub const REPOSITORY: &str = "https://github.com/timecatbit/starmeter";
 const RELEASES_API: &str = "https://api.github.com/repos/timecatbit/starmeter/releases/latest";
 pub const AUTHOR: &str = "timecatbit";
+/// An update handed to the helper that hasn't put the new copy in place this long after is over: the helper waits a
+/// minute for the app to quit.
+const HANDOVER_TIME: f64 = 300.0;
 
 struct Failed(String);
 
@@ -494,10 +497,19 @@ impl Runtime {
         result
     }
 
+    /// Where this copy keeps the state of its own update: the standalone app (and the Windows and Linux ones) in
+    /// app-update.json, the SwiftBar plugin in self-update.json. The Mac app and the plugin share the settings folder,
+    /// and one's update isn't the other's: a plugin updated to X wrote `done` there, and the app, still on the version
+    /// before, then never put X in place on its own; a failure of one showed on the other's row.
+    pub(crate) fn self_update_file(&self) -> String {
+        let name = if self.mac_app || self.is_desktop() { "app-update.json" } else { "self-update.json" };
+        format!("{}/{name}", self.state_dir)
+    }
+
     fn set_self_update_state(&self, state: Object) {
         let mut state = state;
         state.insert("at", now());
-        let path = format!("{}/self-update.json", self.state_dir);
+        let path = self.self_update_file();
         let _ = files::make_directory(Path::new(&self.state_dir), 0o700);
         let _ = files::replace_atomically(
             Path::new(&path),
@@ -665,16 +677,8 @@ impl Runtime {
     /// then opened again new), the SwiftBar plugin with its installer. A failure stays on its row, for a click to try
     /// again; an update already under way, a copy that can't be updated in place, or the command line does nothing.
     pub fn auto_update_self(&self) {
-        // The app opened again new after an update (its own or a click): said once, as the plugin's installer does.
         if self.mac_app || self.is_desktop() {
-            let state = self.self_update_state();
-            if state.get("status") == Some(&Json::from("done"))
-                && state.get("version") == Some(&Json::from(VERSION))
-                && !state.get("told").is_some_and(Json::is_truthy)
-            {
-                self.write_self_update_state(object! { "status" => "done", "version" => VERSION, "told" => true });
-                self.notify(&format!("Starmeter 已更新到 {VERSION}"), "Starmeter 更新");
-            }
+            self.settle_handover(std::process::id(), now());
         }
         let Some((latest, release)) = self.auto_update_target() else { return };
         if self.mac_app || self.is_desktop() {
@@ -699,6 +703,35 @@ impl Runtime {
         }
     }
 
+    /// How an update handed to the helper went, said once by the copy that opens next (this one, `pid`): opened new,
+    /// it is done; still the version before, once the app that handed it over has gone (or long after), the new copy
+    /// never took its place (the app didn't quit in time, the move or the installer failed) and it is a failure, left
+    /// on the row for a click, not said `done` and skipped for good.
+    fn settle_handover(&self, pid: u32, moment: f64) {
+        let state = self.self_update_state();
+        let status = state.get("status").and_then(Json::as_str).unwrap_or("");
+        let version = py::str(state.get("version"));
+        if matches!(status, "handed" | "done") && version == VERSION {
+            if !state.get("told").is_some_and(Json::is_truthy) {
+                self.write_self_update_state(object! { "status" => "done", "version" => VERSION, "told" => true });
+                self.notify(&format!("Starmeter 已更新到 {VERSION}"), "Starmeter 更新");
+            }
+            return;
+        }
+        let handed_by = state.get("pid").and_then(Json::integer).and_then(|pid| u32::try_from(pid).ok());
+        let at = state.get("at").and_then(Json::number).unwrap_or(0.0);
+        let newer = version_tuple(Some(&Json::from(version.as_str())))
+            .zip(version_tuple(Some(&Json::from(VERSION))))
+            .is_some_and(|(handed, running)| handed > running);
+        if status == "handed" && newer && (handed_by != Some(pid) || moment - at > HANDOVER_TIME) {
+            let reason = "新版本没能替换旧版本";
+            self.write_self_update_state(
+                object! { "status" => "failed", "version" => version.as_str(), "reason" => reason },
+            );
+            self.notify(&format!("更新失败：{reason}"), "Starmeter 更新");
+        }
+    }
+
     /// The release an automatic update would put in place, with its version: none while it is turned off, nothing
     /// is newer, or this version was tried already (or is being tried: a failed one waits for 更新到 X… rather than
     /// going round again).
@@ -714,7 +747,7 @@ impl Runtime {
         let latest = py::str(release.get("latest"));
         let state = self.self_update_state();
         if state.get("version") == Some(&Json::from(latest.as_str()))
-            && matches!(state.get("status").and_then(Json::as_str), Some("running" | "failed" | "done"))
+            && matches!(state.get("status").and_then(Json::as_str), Some("running" | "handed" | "failed" | "done"))
         {
             return None;
         }
@@ -773,6 +806,133 @@ mod auto_update_tests {
             &runtime.cache_path("self_update"),
             &Json::Object(object! { "schema" => 1, "fetchedAt" => now(), "payload" => object! { "latest" => latest, "assets" => Json::Array(vec![]) } }),
         );
+    }
+
+    /// The standalone app as the core sees it, with nothing shown on screen: its notices noted, nobody at its panel
+    /// unless said, and an update asked of it noted instead of started.
+    #[derive(Default)]
+    struct App {
+        notices: std::sync::Mutex<Vec<(String, String)>>,
+        busy: std::sync::atomic::AtomicBool,
+        updates: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl crate::host::Host for App {
+        fn confirm(&self, _: &str, _: &str, _: &str) -> bool {
+            false
+        }
+        fn text_dialog(&self, _: &str, _: &str, _: bool, _: &str) -> Option<String> {
+            None
+        }
+        fn choose(&self, _: &str, _: &str, _: (&str, &str), _: (&str, &str)) -> Option<String> {
+            None
+        }
+        fn choose_path(&self, _: &str, _: bool) -> Option<String> {
+            None
+        }
+        fn save_path(&self, _: &str, _: &str) -> Option<String> {
+            None
+        }
+        fn error(&self, _: &str, _: &str) {}
+        fn notify(&self, message: &str, subtitle: &str) {
+            self.notices.lock().unwrap().push((message.to_string(), subtitle.to_string()));
+        }
+        fn open_local(&self, _: &str, _: bool) -> Result<(), crate::host::HostFailure> {
+            Ok(())
+        }
+        fn copy(&self, _: &str) {}
+        fn desktop(&self) -> Option<&dyn crate::host::DesktopHost> {
+            Some(self)
+        }
+    }
+
+    impl crate::host::DesktopHost for App {
+        fn save_overrides(&self, _: &[(String, String)]) -> Result<(), crate::host::HostFailure> {
+            Ok(())
+        }
+        fn config_file(&self) -> String {
+            String::new()
+        }
+        fn open_claude(&self) {}
+        fn update_cli(&self, _: &str, _: &str, _: &[String]) {}
+        fn submit_test(&self, _: &str, _: &str) {}
+        fn request_refresh(&self, _: Option<&str>) {}
+        fn save_range(&self, _: &str) {}
+        fn local_proxy(&self, _: &str) -> bool {
+            false
+        }
+        fn update_app(&self, version: &str) -> bool {
+            self.updates.lock().unwrap().push(version.to_string());
+            true
+        }
+        fn quiet(&self) -> bool {
+            !self.busy.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn app(folder: &Path) -> (Runtime, std::sync::Arc<App>) {
+        let mut runtime = runtime(folder);
+        let host = std::sync::Arc::new(App::default());
+        runtime.host = host.clone();
+        (runtime, host)
+    }
+
+    /// The app and the SwiftBar plugin share the settings folder on a Mac: each keeps its own update's state.
+    #[test]
+    fn the_app_and_the_plugin_keep_their_updates_apart() {
+        let folder = std::env::temp_dir().join(format!("starmeter-update-files-{}", runtime::random_hex(8)));
+        let plugin = runtime(&folder);
+        let (app, _) = app(&folder);
+        assert!(plugin.self_update_file().ends_with("/self-update.json"));
+        assert!(app.self_update_file().ends_with("/app-update.json"));
+        // The plugin updated to 99.0.0: the app, still on this version, isn't kept from putting 99.0.0 in place.
+        plugin.write_self_update_state(object! { "status" => "done", "version" => "99.0.0" });
+        release(&app, "99.0.0");
+        assert_eq!(app.auto_update_target().map(|(latest, _)| latest).as_deref(), Some("99.0.0"));
+        assert!(app.self_update_state().is_empty());
+        // Nor does the app's failure show on the plugin's row.
+        app.write_self_update_state(object! { "status" => "failed", "version" => "99.0.1" });
+        assert_eq!(plugin.self_update_state().get("status"), Some(&Json::from("done")));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Handed to the helper is not done: the copy that opens next says how it went.
+    #[test]
+    fn an_update_handed_over_is_done_only_once_the_new_version_opens() {
+        let folder = std::env::temp_dir().join(format!("starmeter-handover-{}", runtime::random_hex(8)));
+        let (app, host) = app(&folder);
+        let moment = now();
+        let handed = |version: &str, pid: u32| {
+            app.write_self_update_state(
+                object! { "status" => "handed", "version" => version, "pid" => i64::from(pid) },
+            );
+        };
+        // Still being handed over by this very app (it is about to quit): nothing to say yet, and not tried again.
+        release(&app, "99.0.0");
+        handed("99.0.0", 4242);
+        app.settle_handover(4242, moment);
+        assert_eq!(app.self_update_state().get("status"), Some(&Json::from("handed")));
+        assert!(app.auto_update_target().is_none());
+        assert!(host.notices.lock().unwrap().is_empty());
+        // Opened again still on this version: the new copy never took its place. A failure, left for a click.
+        app.settle_handover(4343, moment);
+        let state = app.self_update_state();
+        assert_eq!(state.get("status"), Some(&Json::from("failed")));
+        assert_eq!(state.get("reason"), Some(&Json::from("新版本没能替换旧版本")));
+        assert!(app.auto_update_target().is_none());
+        assert_eq!(host.notices.lock().unwrap().len(), 1);
+        // The same app long after it handed it over: over too.
+        handed("99.0.0", 4242);
+        app.settle_handover(4242, moment + HANDOVER_TIME + 1.0);
+        assert_eq!(app.self_update_state().get("status"), Some(&Json::from("failed")));
+        // Opened new: done, and said once.
+        host.notices.lock().unwrap().clear();
+        handed(VERSION, 4242);
+        app.settle_handover(4343, moment);
+        app.settle_handover(4343, moment);
+        assert_eq!(app.self_update_state().get("status"), Some(&Json::from("done")));
+        assert_eq!(host.notices.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
