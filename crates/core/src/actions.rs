@@ -1356,6 +1356,7 @@ impl Runtime {
                     return Ok(0);
                 }
                 crate::hub_sync::clear_sync_state(Path::new(&self.cache_dir));
+                crate::hub_sync::forget_hub_replies(Path::new(&self.cache_dir));
                 self.publish_device(true);
                 self.schedule_background_refresh();
             }

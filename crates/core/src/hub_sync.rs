@@ -198,6 +198,14 @@ pub fn clear_sync_state(cache_root: &Path) {
     let _ = std::fs::remove_file(state_cache_path(cache_root));
 }
 
+/// Forgets what the last Hub's heartbeats said (its version and pace, and a heartbeat that failed): after the
+/// connection is changed, another Hub's version would put the upload key on the board link of one that may leave it in
+/// the address bar, and its error would show until the first heartbeat (R15-18).
+pub fn forget_hub_replies(cache_root: &Path) {
+    let _ = std::fs::remove_file(cache_root.join("hub-pacing.json"));
+    let _ = std::fs::remove_file(beat_path(cache_root));
+}
+
 pub fn load_config(state_dir: &Path) -> Option<HubConfig> {
     let data = std::fs::read(config_path(state_dir)).ok()?;
     let obj = Json::parse(&data).ok()?.as_object()?.clone();

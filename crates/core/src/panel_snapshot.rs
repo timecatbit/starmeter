@@ -1446,9 +1446,16 @@ impl Runtime {
             let hub_version =
                 self.read_cache("hub-pacing").get("hubVersion").and_then(Json::as_str).unwrap_or("").to_string();
             let takes_key = !hub_version.is_empty();
-            // The Hub behind the newest release this computer knows of (its own update check): said here, with the
+            // The Hub behind the newest release this computer knows of (its own update check, or this computer's own
+            // version when the check hasn't said a newer one: turned off, not run yet; R15-18): said here, with the
             // way to update it, since a Hub doesn't update itself.
-            let release = self.read_cache("self_update").get("payload").and_then(|p| p.get("latest")).cloned();
+            let checked = self.read_cache("self_update").get("payload").and_then(|p| p.get("latest")).cloned();
+            let own = Json::from(crate::VERSION);
+            let release = match (version_tuple(checked.as_ref()), version_tuple(Some(&own))) {
+                (Some(checked_version), Some(own_version)) if checked_version >= own_version => checked,
+                (_, Some(_)) => Some(own),
+                _ => checked,
+            };
             let hub_behind =
                 match (version_tuple(Some(&Json::from(hub_version.as_str()))), version_tuple(release.as_ref())) {
                     (Some(hub), Some(latest)) => hub < latest,
@@ -1881,8 +1888,15 @@ mod tests {
         assert!(swiftbar.contains("\"https://hub.example\""));
         assert!(!swiftbar.contains("#admin="));
         assert!(swiftbar.contains("打开网页看板") && !swiftbar.contains("以管理模式"));
-        let pacing = object! { "schema" => 1, "mode" => "normal", "next" => 10, "hubVersion" => "6.0.48" };
-        runtime.write_json_cache(&runtime.cache_path("hub-pacing"), &Json::Object(pacing));
+        let hub_at = |version: &str| {
+            let pacing = object! { "schema" => 1, "mode" => "normal", "next" => 10, "hubVersion" => version };
+            runtime.write_json_cache(&runtime.cache_path("hub-pacing"), &Json::Object(pacing));
+        };
+        // A Hub as new as this computer.
+        let own = crate::VERSION;
+        let parts: Vec<i64> = own.split('.').map(|part| part.parse().unwrap()).collect();
+        let ahead = format!("{}.{}.{}", parts[0], parts[1], parts[2] + 1);
+        hub_at(own);
         let shown = runtime.devices_row().serialized();
         assert!(shown.contains("https://hub.example/#admin=fixture"));
         assert_eq!(shown.matches("打开网页看板").count(), 1);
@@ -1895,13 +1909,29 @@ mod tests {
                 object! { "schema" => 1, "fetchedAt" => crate::runtime::now(), "payload" => object! { "latest" => latest } },
             )
         };
-        runtime.write_json_cache(&runtime.cache_path("self_update"), &release("6.0.50"));
+        runtime.write_json_cache(&runtime.cache_path("self_update"), &release(&ahead));
         let behind = runtime.devices_row().serialized();
-        assert!(behind.contains("Hub 可更新到 6.0.50"));
-        assert!(behind.contains("现在 6.0.48"));
+        assert!(behind.contains(&format!("Hub 可更新到 {ahead}")));
+        assert!(behind.contains(&format!("现在 {own}")));
         assert!(behind.contains("docker/hub/README.md#%E6%9B%B4%E6%96%B0-hub"));
-        runtime.write_json_cache(&runtime.cache_path("self_update"), &release("6.0.48"));
+        runtime.write_json_cache(&runtime.cache_path("self_update"), &release(own));
         assert!(!runtime.devices_row().serialized().contains("Hub 可更新"));
+        // R15-18: a Hub behind this computer's own version is behind with no update check to say so (turned off, not
+        // run yet, or knowing only an older release).
+        hub_at("0.0.1");
+        let _ = std::fs::remove_file(runtime.cache_path("self_update"));
+        assert!(runtime.devices_row().serialized().contains(&format!("Hub 可更新到 {own}")));
+        runtime.write_json_cache(&runtime.cache_path("self_update"), &release("0.0.2"));
+        assert!(runtime.devices_row().serialized().contains(&format!("Hub 可更新到 {own}")));
+        // Connected to another Hub: the last one's version and its failed heartbeat are forgotten, so the board link
+        // carries no key and no error shows until the new Hub answers.
+        let cache = Path::new(&runtime.cache_dir);
+        crate::hub_sync::record_beat(cache, Err("心跳上报失败（HTTP 401）"));
+        assert!(runtime.devices_row().serialized().contains("心跳上报失败"));
+        crate::hub_sync::forget_hub_replies(cache);
+        let fresh = runtime.devices_row().serialized();
+        assert!(!fresh.contains("#admin=") && !fresh.contains("以管理模式") && !fresh.contains("Hub 可更新"));
+        assert!(!fresh.contains("心跳上报失败"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
