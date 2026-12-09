@@ -5077,3 +5077,20 @@ test('the Hub update notice closed for a version stays closed when the device on
   await expect(page.locator('.fleet-table a.device-row')).toHaveCount(2);
   await expect(notice).toContainText('Hub 可更新到 6.0.46（现在 6.0.40）');
 });
+
+test('on a phone, a device on an older Starmeter has its version marked on its card as on a computer\'s row (R15-29)', async ({ page }) => {
+  await hub(page);
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/#l=zh');
+    await expect(page.locator('.fleet-cards a.device-row')).toHaveCount(3);
+    const legacy = page.locator('a.device-row[href="#device=Legacy"] .mob-left');
+    await expect(legacy).toHaveText('Linux · x64 · v6.0.35');
+    await expect(legacy.locator('.ver.older')).toHaveText('v6.0.35');
+    await expect(legacy.locator('.ver.older')).toHaveAttribute('title', '比其他设备的 Starmeter 旧，可以更新');
+    const orange = await legacy.locator('.ver.older').evaluate((el) => getComputedStyle(el).color);
+    expect(orange).not.toBe(await legacy.evaluate((el) => getComputedStyle(el).color));
+    await expect(page.locator('a.device-row[href="#device=Desktop"] .mob-left .ver.older')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+  }
+});

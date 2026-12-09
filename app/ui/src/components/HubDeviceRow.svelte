@@ -140,6 +140,10 @@
       : [plat, detailText, unavailableText].filter(Boolean).join(' · '),
   );
 
+  /** On a phone the line under the name is the system and the version when nothing else is said: the version marked
+   *  as on a computer's row when it is older than another device's. */
+  const metaVersion = $derived(mode === 'home' && !detailText && !unavailableText && !!versionText);
+
   const statusSummary = $derived([pillText, detailText, unavailableText].filter(Boolean).join(' · '));
   const ariaLabel = $derived(
     mode === 'home' && !single
@@ -159,6 +163,10 @@
     onselect?.(device.id);
   }
 </script>
+
+{#snippet mobileMeta()}
+  {#if metaVersion}{plat}{#if plat}{' · '}{/if}<span class="ver" class:older title={olderTitle}>{versionText}</span>{:else}{mobileMetaLine}{/if}
+{/snippet}
 
 {#snippet mark(tool: { name: string; image?: string; template?: boolean; symbol?: string }, size: number)}
   {#if tool.image || tool.symbol}
@@ -212,12 +220,12 @@
     {#if mode === 'home' && single}
       {#if mobileMetaLine}
         <span class="mob-sub">
-          <span class="mob-left" title={mobileMetaLine}>{mobileMetaLine}</span>
+          <span class="mob-left" title={mobileMetaLine}>{@render mobileMeta()}</span>
         </span>
       {/if}
     {:else}
       <span class="mob-sub">
-        <span class="mob-left" title={mobileMetaLine}>{mobileMetaLine}</span>
+        <span class="mob-left" title={mobileMetaLine}>{@render mobileMeta()}</span>
         {#if mode === 'home'}
           <span class="mob-right num">
             <span class="mob-range-tag" class:reading>{rangeLabel || t('今天')}</span>
