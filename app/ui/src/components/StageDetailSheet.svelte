@@ -154,7 +154,7 @@
               <span class="meta-chip">{entry.detail}</span>
             {/if}
             {#if entry.reportedBy?.length}
-              <span class="meta-chip">{t('上报设备')} · {entry.reportedBy.join('、')}</span>
+              <span class="meta-chip">{t('上报设备')} · {entry.reportedBy.join(language.current === 'en' ? ', ' : '、')}</span>
             {/if}
             {#if updatedExact}
               <span class="meta-chip num">{t('更新于')} {updatedExact}</span>
@@ -184,7 +184,7 @@
                   </div>
                   {#if acc.reportedBy?.length || accUpdated}
                     <div class="account-meta">
-                      {#if acc.reportedBy?.length}<span>{t('上报设备')} · {acc.reportedBy.join('、')}</span>{/if}
+                      {#if acc.reportedBy?.length}<span>{t('上报设备')} · {acc.reportedBy.join(language.current === 'en' ? ', ' : '、')}</span>{/if}
                       {#if accUpdated}<span class="num">{t('更新于')} {accUpdated}</span>{/if}
                     </div>
                   {/if}
@@ -302,7 +302,7 @@
                           <span class="detail-sub">{row.detail}</span>
                         {/if}
                         {#if row.reportedBy?.length}
-                          <span class="detail-origin">{t('上报设备')} · {row.reportedBy.join('、')}</span>
+                          <span class="detail-origin">{t('上报设备')} · {row.reportedBy.join(language.current === 'en' ? ', ' : '、')}</span>
                         {/if}
                       </div>
                       {#if row.value}
