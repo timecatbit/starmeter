@@ -54,12 +54,16 @@ export function paintEdges(top: string, bottom: string, mid?: string) {
 
 function draw() {
   if (!base) return;
-  const veil = veils.at(-1);
-  const top = veil ? through(base.top, veil.colour) : base.top;
-  const mid = veil && base.mid ? through(base.mid, veil.colour) : base.mid;
-  const low = veil ? through(base.bottom, veil.colour) : base.bottom;
-  // What covers the bottom edge over the veil (a sheet risen from the bottom): its colour is the bottom bar's.
-  const bottom = veil?.cover ? through(low, veil.cover) : low;
+  // The page through every overlay open, the first laid on first (a dialog over a sheet: the sheet's dimming and the
+  // dialog's both), not only the last.
+  let top = base.top, mid = base.mid, bottom = base.bottom;
+  for (const veil of veils) {
+    top = through(top, veil.colour);
+    mid = mid ? through(mid, veil.colour) : mid;
+    bottom = through(bottom, veil.colour);
+    // What covers the bottom edge over the veil (a sheet risen from the bottom): its colour is the bottom bar's.
+    if (veil.cover) bottom = through(bottom, veil.cover);
+  }
   const key = `${top}|${mid ?? ''}|${bottom}`;
   if (key === painted) return;
   painted = key;
@@ -143,15 +147,12 @@ export function veil(node: HTMLElement, cover?: string) {
     cancelAnimationFrame(frame);
     follow();
   };
-  const place = () => {
-    if (entry) veils.splice(veils.indexOf(entry), 1);
-    entry = { colour: '', resample };
-    veils.push(entry);
-    resample();
-  };
-  place();
+  entry = { colour: '', resample };
+  veils.push(entry);
+  resample();
+  // A resize reads its colours again where it is: it stays under an overlay opened after it.
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const soon = () => { clearTimeout(timer); timer = setTimeout(place, 120); };
+  const soon = () => { clearTimeout(timer); timer = setTimeout(resample, 120); };
   addEventListener('resize', soon);
   return {
     destroy() {

@@ -5158,3 +5158,51 @@ test('a device\'s today curve takes an hour it couldn\'t count as nothing, never
   }
   expect(new Set(curves.map((c) => c.id)).size).toBe(3);
 });
+
+test('a dialog over a sheet: the bars take the page through both, and a resize keeps them in their order (R15-29)', async ({ page }) => {
+  await hub(page, {
+    entriesOverride: () => [{
+      label: 'Claude 订阅', module: 'claude-subscription', category: 'subscription', value: '本周已用 46%', usageLevel: 'normal', share: 0.46,
+      asOf: Date.now() / 1000 - 30, reportedBy: ['Desktop'], children: [],
+      gauges: [{ label: '5 小时', used: 15, level: 'normal', place: 0 }, { label: '本周', used: 46, level: 'normal', place: 1 }],
+    }],
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#l=zh&device=Desktop&admin=agent-key');
+  await expect(page.locator('.services-band .plan')).toHaveCount(1);
+  const bars = () => page.evaluate(() => ({
+    top: document.documentElement.style.getPropertyValue('--bar-top'),
+    bottom: document.documentElement.style.getPropertyValue('--bar-bottom'),
+  }));
+  const before = await bars();
+  const rgb = (c: string) => {
+    const hex = /^#([0-9a-f]{6})$/i.exec(c.trim());
+    if (hex) return [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16));
+    return (c.match(/[\d.]+/g) ?? []).map(Number);
+  };
+  const through = (under: number[], over: number[]) => {
+    const a = over[3] ?? 1;
+    return [0, 1, 2].map((i) => Math.round(over[i] * a + under[i] * (1 - a)));
+  };
+  await page.locator('.services-band .plan').first().click();
+  await expect(page.locator('.sheet[role="dialog"]')).toBeVisible();
+  // The dialog to remove the device, opened over the sheet (its menu is behind the sheet's veil, so by the page's own
+  // hand rather than a pointer).
+  await page.evaluate(() => document.querySelector<HTMLElement>('.more-btn')!.click());
+  await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((m) => m.textContent?.includes('移除设备'))!.click());
+  await expect(page.locator('.confirm-card[role="dialog"]')).toBeVisible();
+  const veils = await page.evaluate(() => ({
+    sheet: getComputedStyle(document.querySelector('.sheet-backdrop')!).backgroundColor,
+    cover: getComputedStyle(document.querySelector('.sheet')!).backgroundColor,
+    dialog: getComputedStyle(document.querySelector('.confirm-backdrop')!).backgroundColor,
+  }));
+  const top = through(through(rgb(before.top), rgb(veils.sheet)), rgb(veils.dialog));
+  const bottom = through(through(through(rgb(before.bottom), rgb(veils.sheet)), rgb(veils.cover)), rgb(veils.dialog));
+  await expect.poll(async () => rgb((await bars()).top)).toEqual(top);
+  expect(rgb((await bars()).bottom)).toEqual(bottom);
+  // A resize (the phone turned and back) reads them again where they are: the dialog stays over the sheet.
+  await page.setViewportSize({ width: 391, height: 844 });
+  await page.waitForTimeout(400);
+  expect(rgb((await bars()).top)).toEqual(top);
+  expect(rgb((await bars()).bottom)).toEqual(bottom);
+});
