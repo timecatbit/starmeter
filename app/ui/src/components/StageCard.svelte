@@ -31,7 +31,7 @@
         class="initial">{[...p.name][0] ?? '·'}</span>{/if}</span>
     <span class="who">
       <span class="name">{p.name}</span>
-      {#if said.length}<span class="notes">{#each said as [text, warning], i (i)}<span class="note" class:warning>{text}</span>{/each}</span>{/if}
+      {#if said.length}<span class="notes" class:warn={said.some(([, warning]) => warning)}>{#each said as [text, warning], i (i)}<span class="note" class:warning>{text}</span>{/each}</span>{/if}
     </span>
     <span class="amount num"><StageNumber value={amount} /></span>
   </div>
@@ -82,10 +82,13 @@
   .head > .mark { margin-top: 7px; }
   .head > .who { padding-top: 13px; }
   .head > .amount { margin-top: 11px; }
-  /* A note beside the name, quiet and cut short before it pushes anything, never a line of its own. */
+  /* A note beside the name, quiet and cut short before it pushes anything, never a line of its own. A warning (unpriced
+     requests, a problem) keeps its room, up to 60% of the line: a long name (a model's) gives way to it instead of
+     pushing it out of sight. */
   .head > .who { flex-direction: row; align-items: baseline; gap: 8px; }
-  .head > .who .name { flex: none; max-width: 100%; }
+  .head > .who .name { flex: 0 1 auto; min-width: 0; }
   .head > .who .notes { flex: 1; min-width: 0; }
+  .head > .who .notes.warn { flex: none; max-width: 60%; }
   .mark {
     flex: none;
     width: 34px;

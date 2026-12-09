@@ -5094,3 +5094,40 @@ test('on a phone, a device on an older Starmeter has its version marked on its c
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
   }
 });
+
+test('a card\'s warning keeps its room beside a long name: the name gives way, the warning is read (R15-29)', async ({ page }) => {
+  const base = demo.dashboards.today.providers[2];
+  const long = { ...base, id: 'claude-opus-long', name: 'Claude Opus 4.5 20251101 extended thinking preview build for the enterprise workspace of a very long team name', priceNote: '3 次未定价', subtitle: '' };
+  const short = { ...base, id: 'claude-short', name: 'Claude', priceNote: '1 次未定价', subtitle: '' };
+  const quiet = { ...base, id: 'claude-quiet', name: 'Claude Opus 4.5 20251101 extended thinking preview build for the enterprise workspace of a very long team name', priceNote: null, subtitle: '14 次已由 Magpie 计入' };
+  await hub(page, { dashboardOverride: () => ({ providers: [long, short, quiet], cards: [long, short, quiet] }) });
+  for (const [lang, warning] of [['zh', '3 次未定价'], ['en', null]] as const) {
+    for (const width of [390, 1240]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`/#l=${lang}`);
+      const card = (id: string) => page.locator(`.card[data-card="${id}"]`);
+      await expect(card('claude-opus-long')).toBeVisible();
+      // The cards laid out in their columns (a moment after the page opens).
+      await expect.poll(() => card('claude-opus-long').evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThan(width * 0.4);
+      const seen = await card('claude-opus-long').evaluate((el) => {
+        const who = el.querySelector('.head .who')!.getBoundingClientRect();
+        const name = el.querySelector<HTMLElement>('.head .name')!;
+        const notes = el.querySelector<HTMLElement>('.head .notes')!;
+        const note = notes.querySelector<HTMLElement>('.note.warning')!;
+        return {
+          notes: notes.getBoundingClientRect().width, inside: notes.getBoundingClientRect().right <= who.right + 0.5,
+          whole: note.scrollWidth <= note.clientWidth + 0.5, text: note.textContent, nameCut: name.scrollWidth > name.clientWidth,
+        };
+      });
+      expect(seen.notes).toBeGreaterThan(40);
+      expect(seen.inside).toBe(true);
+      expect(seen.whole).toBe(true);
+      expect(seen.nameCut).toBe(true);
+      if (warning) expect(seen.text).toBe(warning);
+      // A short name keeps all of itself beside its warning; a quiet note still gives way to a long name.
+      expect(await card('claude-short').locator('.head .name').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      const quietNote = await card('claude-quiet').locator('.head .notes').evaluate((el) => el.getBoundingClientRect().width);
+      expect(quietNote).toBeLessThan(1);
+    }
+  }
+});
