@@ -4697,15 +4697,25 @@ test('a detail sheet or dialog over the page dims the phone\'s status bar with i
     expect(before.top).toBeTruthy();
 
     // Frame by frame from the click: the bars follow the veil as it fades in, not the full veil at once (用户：打开的时候会闪一下).
+    // Each frame also notes which top sampler is there: Safari reads its bars again only when a fixed element comes or
+    // goes, so a new colour has to come with a new sampler, in the same frame (用户：背景模糊变化有时间差).
     await page.evaluate(() => {
-      const frames: { opacity: number; top: string }[] = [];
+      const frames: { opacity: number; top: string; sampler: number; samplerColour: string }[] = [];
       (window as unknown as { barFrames: typeof frames }).barFrames = frames;
+      const ids = new WeakMap<Element, number>();
       let start = 0;
       const tick = (t: number) => {
         const backdrop = document.querySelector<HTMLElement>('.sheet-backdrop');
         if (backdrop) {
           start ||= t;
-          frames.push({ opacity: Number(getComputedStyle(backdrop).opacity), top: document.documentElement.style.getPropertyValue('--bar-top') });
+          const sampler = document.querySelector('.bar-tint.top')!;
+          if (!ids.has(sampler)) ids.set(sampler, frames.length + 1);
+          frames.push({
+            opacity: Number(getComputedStyle(backdrop).opacity),
+            top: document.documentElement.style.getPropertyValue('--bar-top'),
+            sampler: ids.get(sampler)!,
+            samplerColour: getComputedStyle(sampler).backgroundColor,
+          });
         }
         if (!start || t - start < 400) requestAnimationFrame(tick);
       };
@@ -4717,14 +4727,17 @@ test('a detail sheet or dialog over the page dims the phone\'s status bar with i
     const full = through(before.top, [5, 10, 28], 0.48);
     await expect.poll(async () => rgb((await bars()).top)).toEqual(full);
     await expect.poll(() => page.evaluate(() => (window as unknown as { barFrames: unknown[] }).barFrames.length)).toBeGreaterThan(8);
-    const frames = await page.evaluate(() => (window as unknown as { barFrames: { opacity: number; top: string }[] }).barFrames);
+    const frames = await page.evaluate(() => (window as unknown as { barFrames: { opacity: number; top: string; sampler: number; samplerColour: string }[] }).barFrames);
     const early = frames.filter((f) => f.opacity < 0.5);
     expect(early.length).toBeGreaterThan(0);
     for (const f of early) expect(rgb(f.top)).not.toEqual(full);
     for (let i = 1; i < frames.length; i++) {
       const [a, b] = [rgb(frames[i - 1].top), rgb(frames[i].top)];
       for (let c = 0; c < 3; c++) expect(b[c]).toBeLessThanOrEqual(a[c]); // only ever darker: nothing flashes back
+      if (a.join() !== b.join()) expect(frames[i].sampler, `frame ${i}`).not.toBe(frames[i - 1].sampler);
     }
+    for (const f of frames) expect(rgb(f.samplerColour)).toEqual(rgb(f.top));
+    expect(new Set(frames.map((f) => f.sampler)).size).toBeGreaterThan(4); // read again all through the fade
     const open = await bars();
     expect(open.meta).toBe(open.top);
     expect(open.kept).toBe(before.kept); // a reload's first frame is still the page itself

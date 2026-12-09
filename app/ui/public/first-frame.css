@@ -7,8 +7,9 @@
    window) is to it an overlay over a colour it keeps: it reads a fixed element along the top or bottom edge, as
    wide as the screen, frontmost, with a solid background colour, and carries that colour into the bar. These two
    are such elements, at the page's edge colours (first-frame.js, then src/lib/edges.ts), painting nothing:
-   clipped to their text, and they have none. 11 points: over WebKit's 10 for reading the colour directly; 12 for
-   two frames when the colour changes, so Safari reads it again. */
+   clipped to their text, and they have none. 11 points: over WebKit's 10 for reading the colour directly. Safari
+   reads them again only when a fixed element comes or goes, so src/lib/edges.ts puts new ones in their place when
+   the colours change. */
 .bar-tint { display: none; }
 :root.phone-page .bar-tint {
   display: block; position: fixed; left: 0; right: 0; height: 11px; z-index: 2147483647; pointer-events: none;
@@ -17,5 +18,4 @@
 }
 :root.phone-page .bar-tint.top { top: 0; background-color: var(--bar-top, transparent); }
 :root.phone-page .bar-tint.bottom { bottom: 0; background-color: var(--bar-bottom, transparent); }
-:root.phone-page.bar-refresh .bar-tint { height: 12px; }
 

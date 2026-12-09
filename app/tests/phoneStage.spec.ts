@@ -706,13 +706,14 @@ test('Safari 26\'s bars: at the middle of each edge the frontmost thing is a fix
   await page.emulateMedia({ colorScheme: 'dark' });
   await phone(page);
   await page.evaluate(() => {
+    // Safari reads its bars again when a fixed element comes or goes: new samplers put in place of the old ones.
     const seen: string[] = [];
     (window as unknown as { refreshes: string[] }).refreshes = seen;
-    new MutationObserver(() => seen.push(document.documentElement.className)).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    new MutationObserver((records) => {
+      for (const r of records) for (const n of r.addedNodes) if (n instanceof HTMLElement && n.classList.contains('bar-tint')) seen.push(n.className);
+    }).observe(document.body, { childList: true, subtree: true });
   });
   const check = async (top: string, bottom: string, where: string) => {
-    // (Not in the middle of being read again: 12 points for two frames.)
-    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains('bar-refresh'))).toBe(false);
     const seen = await barSamples(page);
     expect(seen.top, where).toMatchObject({ sampler: 'bar-tint top', colour: rgb(top), position: 'fixed', left: 0, width: await page.evaluate(() => innerWidth), height: 11 });
     expect(seen.bottom, where).toMatchObject({ sampler: 'bar-tint bottom', colour: rgb(bottom), position: 'fixed', left: 0, height: 11 });
@@ -723,15 +724,15 @@ test('Safari 26\'s bars: at the middle of each edge the frontmost thing is a fix
   await page.waitForTimeout(400);
   await check('#1F3A7A', '#050A24', 'scrolled');
   expect(await page.locator('.stage .bar.raised').evaluate((b) => getComputedStyle(b, '::before').backgroundColor)).toBe(rgb('#1F3A7A'));
-  // The computer turns light: the samplers follow, and are read again (12 points for a moment).
+  // The computer turns light: the samplers follow, new ones in place of the old, so Safari reads them again.
   const before = (await page.evaluate(() => (window as unknown as { refreshes: string[] }).refreshes.length));
   await computerChose(page, { theme: 'light' });
   await expect(page.locator('.stage.light')).toBeVisible();
   await expect.poll(async () => (await barSamples(page)).top.colour).toBe(rgb('#DCE3FF'));
   await check('#DCE3FF', '#F7F6FF', 'light');
   const refreshes = (await page.evaluate(() => (window as unknown as { refreshes: string[] }).refreshes)).slice(before);
-  expect(refreshes.some((c) => c.includes('bar-refresh'))).toBe(true);
-  expect(await page.evaluate(() => document.documentElement.classList.contains('bar-refresh'))).toBe(false);
+  expect(refreshes).toEqual(expect.arrayContaining(['bar-tint top', 'bar-tint bottom']));
+  expect(await page.locator('.bar-tint').count()).toBe(2);
   // On its side.
   await page.setViewportSize(LANDSCAPE);
   await page.waitForTimeout(500);

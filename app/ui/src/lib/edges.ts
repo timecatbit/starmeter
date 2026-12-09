@@ -2,8 +2,8 @@
 // page runs on under them instead of stopping at a white band. theme-color is the top's (the status bar in Safari
 // before iOS 26, and in Chrome); the page's background behind everything is the top's colour above and the bottom's
 // below. Safari 26 ignores theme-color and reads a fixed element along each edge (index.html's two samplers, which paint
-// nothing): they take the colours here, and are read again when they change (their height 12 for two frames), when
-// the phone turns, and when the page comes back.
+// nothing): they take the colours here, and new ones take their place when the colours change, when the phone turns,
+// and when the page comes back, so Safari reads them again (see rereadBars).
 //
 // Safari takes the bars' colour from the first frame it draws: the colours and the computer's theme are kept in the
 // page's storage, and on a reload public/first-frame.js paints them before anything else (else the first frame is the
@@ -158,11 +158,13 @@ export function veil(node: HTMLElement, cover?: string) {
   };
 }
 
-/** Safari keeps the colour it read: the samplers change height for two frames, and it reads them again. */
+/** Safari reads its bars' colours again only when a fixed element comes or goes, a load commits, or its own bars change
+ *  size (WebKit: didAddOrRemoveViewportConstrainedObjects sets m_needsFixedContainerEdgesUpdate): a sampler that only
+ *  changes its colour or its height keeps the colour read last. New samplers in place of the old ones are read in the
+ *  frame they are drawn, so the status bar dims with the veil frame by frame instead of catching up with it later
+ *  (用户：应该不是闪，就是背景模糊变化有时间差？). */
 function rereadBars() {
-  const root = document.documentElement;
-  root.classList.add('bar-refresh');
-  requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('bar-refresh')));
+  for (const old of document.querySelectorAll<HTMLElement>('.bar-tint')) old.replaceWith(old.cloneNode(false));
 }
 let watching = false;
 /** Read again when the phone turns and when the page comes back (from another tab, from the app switcher). */
