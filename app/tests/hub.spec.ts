@@ -4868,3 +4868,93 @@ test('a detail sheet or dialog over the page dims the phone\'s status bar with i
     expect((await bars()).bottom).toBe(before.bottom);
   }
 });
+
+test('a device row\'s tools stay inside their column, "+N" counts every tool it used, and a row left out of the totals shows no tools and no curve (R15-22)', async ({ page }) => {
+  const hours = Array.from({ length: 24 }, (_, h) => (h === 9 ? 4000 : h === 10 ? 2500 : 0));
+  const device = (id: string, name: string, online: boolean, now: number, todayDay: string): MockDevice => ({
+    id, name, os: 'macos', arch: 'aarch64', version: '6.0.54', online, lastSeen: online ? now : now - 7200, lastUsage: now - 60,
+    state: 'idle', runningSessions: 0, activeTools: [], outputRate: 0, next: 10, live: 'on',
+    today: { day: todayDay, tokens: 50_000, outputTokens: 500, requests: 5, costUsd: 0.5 },
+  });
+  await hub(page, {
+    devices: (now, todayDay) => [
+      device('six', 'Six Tools Mac', true, now, todayDay),
+      device('four', 'Four Tools (older Hub)', true, now, todayDay),
+      device('three', 'Three Tools', true, now, todayDay),
+      device('odd', 'Odd Tool Box', true, now, todayDay),
+      device('reinst', 'Reinstalled Mac', false, now, todayDay),
+      device('stale', 'Stale Box', false, now, todayDay),
+    ],
+    dashboardOverride: () => ({
+      deviceList: [
+        { id: 'six', name: 'Six Tools Mac', online: true, fresh: true, tokens: 100_000, requests: 10, costUsd: 1, todayHours: hours,
+          tools: [{ id: 'claude', tokens: 40_000 }, { id: 'codex', tokens: 20_000 }, { id: 'gemini', tokens: 10_000 }, { id: 'magpie', tokens: 10_000 }], toolCount: 6 },
+        { id: 'four', name: 'Four Tools (older Hub)', online: true, fresh: true, tokens: 40_000, requests: 4, costUsd: 0.4, todayHours: hours,
+          tools: [{ id: 'claude', tokens: 10_000 }, { id: 'codex', tokens: 10_000 }, { id: 'gemini', tokens: 10_000 }, { id: 'qoder', tokens: 10_000 }] },
+        { id: 'three', name: 'Three Tools', online: true, fresh: true, tokens: 30_000, requests: 3, costUsd: 0.3, todayHours: hours,
+          tools: [{ id: 'claude', tokens: 10_000 }, { id: 'codex', tokens: 10_000 }, { id: 'gemini', tokens: 10_000 }], toolCount: 3 },
+        { id: 'odd', name: 'Odd Tool Box', online: true, fresh: true, tokens: 10_000, requests: 1, costUsd: 0.1, todayHours: hours,
+          tools: [{ id: 'newtool', tokens: 10_000 }], toolCount: 1 },
+        // Reinstalled: its record is counted in another device's; the Hub still sends its tools and today's hours.
+        { id: 'reinst', name: 'Reinstalled Mac', online: false, fresh: false, replacedBy: 'Six Tools Mac', tokens: 80_000, requests: 8, costUsd: 0.8,
+          todayHours: hours, tools: [{ id: 'retired-tool', tokens: 80_000 }], toolCount: 1 },
+        { id: 'stale', name: 'Stale Box', online: false, fresh: false, tokens: 5_000, requests: 1, costUsd: 0.05, todayHours: hours,
+          tools: [{ id: 'claude', tokens: 5_000 }], toolCount: 1 },
+      ],
+    }),
+  });
+  const row = (id: string) => page.locator(`a.device-row[href="#device=${id}"]`);
+  /** Every mark and "+N" inside the column (or, on a phone, inside the card), the column not scrolled sideways. */
+  const inside = (selector: string) => page.evaluate((sel) => [...document.querySelectorAll<HTMLElement>(sel)].map((box) => {
+    const r = box.getBoundingClientRect();
+    const parts = [...box.querySelectorAll<HTMLElement>('.tool-mark, .tool-more')].map((p) => p.getBoundingClientRect());
+    return { fits: box.scrollWidth <= box.clientWidth + 0.5 && parts.every((p) => p.left >= r.left - 0.5 && p.right <= r.right + 0.5), parts: parts.length };
+  }), selector);
+
+  for (const lang of ['zh', 'en']) {
+    for (const width of [1440, 1240, 768]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`/#l=${lang}`);
+      await expect(page.locator('.fleet-table a.device-row')).toHaveCount(6);
+      // Six tools: two marks and +4 (the Hub listed four of them); four on an older Hub: two marks and +2; three: all three.
+      await expect(row('six').locator('.col-tools .tool-mark')).toHaveCount(2);
+      await expect(row('six').locator('.col-tools .tool-more')).toHaveText('+4');
+      await expect(row('six').locator('.col-tools')).toHaveAttribute('title', /^Claude 40% · ChatGPT 20% · Gemini 10% · Magpie 10% · \+2$/);
+      await expect(row('four').locator('.col-tools .tool-mark')).toHaveCount(2);
+      await expect(row('four').locator('.col-tools .tool-more')).toHaveText('+2');
+      await expect(row('three').locator('.col-tools .tool-mark')).toHaveCount(3);
+      await expect(row('three').locator('.col-tools .tool-more')).toHaveCount(0);
+      // A tool with no logo here is its first letter, not an empty square.
+      await expect(row('odd').locator('.col-tools .tool-initial')).toHaveText('n');
+      for (const box of await inside('.fleet-table a.device-row .col-tools')) expect(box.fits).toBe(true);
+      // Left out of the totals: no tools, no curve, — as its figures.
+      for (const id of ['reinst', 'stale']) {
+        await expect(row(id).locator('.col-tools .tool-mark')).toHaveCount(0);
+        await expect(row(id).locator('.col-tools')).toHaveText('—');
+        await expect(row(id).locator('.col-cost')).toHaveText('—');
+        if (width >= 880) await expect(row(id).locator('.col-spark .spark')).toHaveCount(0);
+      }
+      if (width >= 880) await expect(row('six').locator('.col-spark .spark svg')).toHaveCount(1);
+    }
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto(`/#l=${lang}`);
+      await expect(page.locator('.fleet-cards a.device-row')).toHaveCount(5);
+      await page.locator('.fleet-more').click();
+      await expect(page.locator('.fleet-cards a.device-row')).toHaveCount(6);
+      await expect(row('six').locator('.tool-marks .tool-mark')).toHaveCount(2);
+      await expect(row('six').locator('.tool-marks .tool-more')).toHaveText('+4');
+      await expect(row('reinst').locator('.tool-marks')).toHaveCount(0);
+      await expect(row('stale').locator('.tool-marks')).toHaveCount(0);
+      const cards = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.fleet-cards a.device-row')].map((card) => {
+        const r = card.getBoundingClientRect();
+        const end = card.querySelector<HTMLElement>('.mob-end')!.getBoundingClientRect();
+        const name = card.querySelector<HTMLElement>('.dev-name')!.getBoundingClientRect();
+        return end.right <= r.right + 0.5 && name.width > 30;
+      }));
+      expect(cards.every(Boolean)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+      await page.locator('.fleet-more').click();
+    }
+  }
+});

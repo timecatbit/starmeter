@@ -34,10 +34,17 @@
   );
   /** The tools' names and logos, from the tool cards (always per tool, whatever the grouping). */
   const toolInfo = $derived(new Map((data?.providers ?? []).map((p) => [p.id, p])));
+  /** How many tools the device used in the range: the Hub lists the first few by tokens and counts them all
+   *  (`toolCount`; an older Hub only lists them). */
+  const toolCountOf = (id: string) => {
+    const row = byId.get(id);
+    return Math.max(row?.toolCount ?? 0, row?.tools?.length ?? 0);
+  };
   function toolsOf(id: string) {
     const row = byId.get(id);
     const list = row?.tools ?? [];
-    const total = list.reduce((sum, tool) => sum + tool.tokens, 0);
+    // Each tool's part of everything the device used, not only of the few listed.
+    const total = Math.max(row?.tokens ?? 0, list.reduce((sum, tool) => sum + tool.tokens, 0));
     return list.map((tool) => {
       const info = toolInfo.get(tool.id);
       return {
@@ -83,6 +90,7 @@
           rangeStats={stats ?? null}
           todayHours={stats?.todayHours ?? []}
           tools={toolsOf(d.id)}
+          toolCount={toolCountOf(d.id)}
           tokenShare={shareOf(d.id)}
           older={isOlder(d)}
           onselect={choose}
@@ -117,6 +125,7 @@
           rangeStats={stats ?? null}
           todayHours={stats?.todayHours ?? []}
           tools={toolsOf(d.id)}
+          toolCount={toolCountOf(d.id)}
           tokenShare={shareOf(d.id)}
           older={isOlder(d)}
           onselect={choose}

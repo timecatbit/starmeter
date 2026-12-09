@@ -26,6 +26,7 @@
     rangeStats = null,
     todayHours = [],
     tools = [],
+    toolCount = 0,
     tokenShare = null,
     older = false,
     liveInterval = 2,
@@ -48,6 +49,8 @@
     todayHours?: number[];
     /** The tools this device used most in the range, with their logos, for the overview (most first). */
     tools?: { id: string; name: string; share: number; image?: string; template?: boolean; symbol?: string }[];
+    /** How many tools it used in the range, the listed ones and the rest. */
+    toolCount?: number;
     /** This device's part of every device's tokens in the range (0–1), or null when there is nothing to divide. */
     tokenShare?: number | null;
     /** Its Starmeter is older than another device's: said beside its version. */
@@ -63,9 +66,20 @@
   const plat = $derived(platformLabel(device, t));
   const versionText = $derived(device.version ? `v${device.version}` : '');
   const olderTitle = $derived(older ? t('比其他设备的 Starmeter 旧，可以更新') : undefined);
-  const shownTools = $derived(tools.slice(0, 3));
+  /** A row whose figures don't count (reinstalled, its record in another; or out of date) shows none of its tools and
+   *  no curve either, as its figures say —. */
+  const excluded = $derived(!!rangeStats?.replacedBy || rangeStats?.fresh === false);
+  /** Three marks fit the column; more tools than that are two marks and "+N" in the same room. */
+  const toolTotal = $derived(excluded ? 0 : Math.max(toolCount, tools.length));
+  const shownTools = $derived(excluded ? [] : tools.slice(0, toolTotal > 3 ? 2 : 3));
+  const moreTools = $derived(toolTotal - shownTools.length);
   const toolsTitle = $derived(
-    tools.map((tool) => `${tool.name} ${Math.round(tool.share * 100)}%`).join(' · '),
+    excluded
+      ? ''
+      : [
+          ...tools.map((tool) => `${tool.name} ${Math.round(tool.share * 100)}%`),
+          ...(toolTotal > tools.length ? [`+${toolTotal - tools.length}`] : []),
+        ].join(' · '),
   );
   const shareText = $derived(
     tokenShare != null && tokenShare > 0
@@ -146,6 +160,14 @@
   }
 </script>
 
+{#snippet mark(tool: { name: string; image?: string; template?: boolean; symbol?: string }, size: number)}
+  {#if tool.image || tool.symbol}
+    <Glyph image={tool.image} template={tool.template} symbol={tool.symbol} {size} tint="var(--ink)" />
+  {:else}
+    <span class="tool-initial" style:font-size="{size - 4}px">{[...tool.name][0] ?? '·'}</span>
+  {/if}
+{/snippet}
+
 <a
   {href}
   class="device-row"
@@ -174,8 +196,9 @@
           {#if shownTools.length}
             <span class="tool-marks" title={toolsTitle}>
               {#each shownTools as tool (tool.id)}
-                <span class="tool-mark"><Glyph image={tool.image} template={tool.template} symbol={tool.symbol} size={13} tint="var(--ink)" /></span>
+                <span class="tool-mark">{@render mark(tool, 13)}</span>
               {/each}
+              {#if moreTools > 0}<span class="tool-more">+{moreTools}</span>{/if}
             </span>
           {/if}
         {:else if liveReady && liveRate !== null}
@@ -235,9 +258,9 @@
       <span class="col-tools" class:reading title={toolsTitle || excludedTitle}>
         {#if shownTools.length}
           {#each shownTools as tool (tool.id)}
-            <span class="tool-mark"><Glyph image={tool.image} template={tool.template} symbol={tool.symbol} size={15} tint="var(--ink)" /></span>
+            <span class="tool-mark">{@render mark(tool, 15)}</span>
           {/each}
-          {#if tools.length > shownTools.length}<span class="tool-more">+{tools.length - shownTools.length}</span>{/if}
+          {#if moreTools > 0}<span class="tool-more">+{moreTools}</span>{/if}
         {:else}
           <span class="muted">—</span>
         {/if}
@@ -249,7 +272,7 @@
       </span>
       <span class="col-req num" class:reading class:muted={!hasRangeData} title={excludedTitle}>{requestsText}</span>
       <span class="col-spark">
-        {#if todayHours.length}
+        {#if todayHours.length && !excluded}
           <HubSpark hours={todayHours} label={t('今天每小时的 Token 用量')} />
         {:else}
           <span class="muted">—</span>
@@ -468,6 +491,7 @@
     justify-content: center;
     gap: 5px;
     min-width: 0;
+    overflow: hidden;
     transition: opacity 0.35s;
   }
   .tool-mark {
@@ -481,8 +505,17 @@
     background: color-mix(in srgb, var(--ink) 7%, transparent);
   }
   .tool-more {
+    flex: none;
     font: 600 11px/1 var(--rounded);
     color: var(--ink-3);
+  }
+  /* A tool without a logo here (one only a device left out of the totals used): its first letter. */
+  .tool-initial {
+    font-family: var(--rounded);
+    font-weight: 600;
+    line-height: 1;
+    color: var(--ink-2);
+    text-transform: uppercase;
   }
   .tool-marks {
     display: inline-flex;
