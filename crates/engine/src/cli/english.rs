@@ -189,14 +189,15 @@ pub static RULES: [Rule; 109] = [
     rule!(r"^([^·]*\S)已用 (\d+(?:\.\d+)?%)$", |m| format!("{} used on {}", group(m, 2), translate(group(m, 1)))),
     rule!(r"^(本周|本周期|5 小时) (\d+(?:\.\d+)?%)$", |m| format!("{} {}", translate(group(m, 1)), group(m, 2))),
     rule!(r"^截至 (.+)$", |m| format!("as of {}", group(m, 1))),
+    // The key named as its row is (默认 is Default; R17-07).
     rule!(r"^与「(.+)」同一(Team|组织)，主页合计只算一次$", |m| format!(
         "Same {} as “{}”: counted once on the homepage",
         if group(m, 2) == "组织" { "organization" } else { "Team" },
-        group(m, 1)
+        translate(group(m, 1))
     )),
     rule!(r"^与「(.+)」同一账号（读数相同），合计只算一次$", |m| format!(
         "Same account as “{}” (same reading): counted once in the total",
-        group(m, 1)
+        translate(group(m, 1))
     )),
     rule!(r"^(\d+) 个账户$", |m| format!("{} accounts", group(m, 1))),
     rule!(r"^(\d+) 个 Key$", |m| format!("{} {}", group(m, 1), plural(group(m, 1), "key", "keys"))),
@@ -380,6 +381,29 @@ fn plural_tokens(text: &str) -> String {
     out
 }
 
+/// The text's parts between " · ", a name in 「…」 kept whole: a key's or a device's name can have " · " of its own
+/// (与「默认 · Laptop」同一账号…, R17-07). A 「 left open splits as before.
+fn parts(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut start) = (0usize, 0usize);
+    for (at, c) in text.char_indices() {
+        match c {
+            '「' => depth += 1,
+            '」' => depth = depth.saturating_sub(1),
+            ' ' if depth == 0 && at >= start && text[at..].starts_with(" · ") => {
+                out.push(&text[start..at]);
+                start = at + " · ".len();
+            }
+            _ => {}
+        }
+    }
+    if depth > 0 {
+        return text.split(" · ").collect();
+    }
+    out.push(&text[start..]);
+    out
+}
+
 /// A piece of the engine's text in English; what the dictionary doesn't know stays as it is.
 pub fn translate(text: &str) -> String {
     if !CJK.is_match(text) {
@@ -396,7 +420,10 @@ pub fn translate(text: &str) -> String {
         return out;
     }
     if text.contains(" · ") {
-        return text.split(" · ").map(translate).collect::<Vec<_>>().join(" · ");
+        let pieces = parts(text);
+        if pieces.len() > 1 {
+            return pieces.into_iter().map(translate).collect::<Vec<_>>().join(" · ");
+        }
     }
     if let Some((head, rest)) = text.split_once('：') {
         let english = translate(head);
@@ -529,5 +556,30 @@ mod tests {
         assert_eq!(translate("my-project"), "my-project");
         assert_eq!(phrase("{n} 请求", Some("1")), "{n} request");
         assert_eq!(phrase("{n} 请求", Some("2")), "{n} requests");
+    }
+
+    /// R17-07: a key counted with another is named as its row is (默认 is Default), and a name with " · " of its own
+    /// (the Hub's 默认 · Laptop) stays one name, even after a detail of its own.
+    #[test]
+    fn a_key_counted_once_names_the_other_as_its_row_does() {
+        assert_eq!(
+            translate("与「默认」同一Team，主页合计只算一次"),
+            "Same Team as “Default”: counted once on the homepage"
+        );
+        assert_eq!(
+            translate("与「公司」同一组织，主页合计只算一次"),
+            "Same organization as “公司”: counted once on the homepage"
+        );
+        assert_eq!(
+            translate("与「默认 · Laptop」同一账号（读数相同），合计只算一次"),
+            "Same account as “Default · Laptop” (same reading): counted once in the total"
+        );
+        assert_eq!(
+            translate("刷新失败 · 与「默认 · Laptop」同一账号（读数相同），合计只算一次"),
+            "Refresh failed · Same account as “Default · Laptop” (same reading): counted once in the total"
+        );
+        assert_eq!(parts("a · 「b · c」 · d"), ["a", "「b · c」", "d"]);
+        // A 「 left open: split as before.
+        assert_eq!(parts("「a · b"), ["「a", "b"]);
     }
 }

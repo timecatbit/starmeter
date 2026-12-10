@@ -130,6 +130,25 @@ export function addPhrases(more: Record<string, string>) {
 /** A figure in tokens as the engine writes it (2.41M Token): English counts them in the plural. */
 const TOKENS = /(\d[\d.,]*[KMB]?) Token\b(?!\/)/g;
 
+/** The text's parts between " · ", a name in 「…」 kept whole: a key's or a device's name can have " · " of its own
+ *  (与「默认 · Laptop」同一账号…, R17-07). A 「 left open splits as before. */
+function parts(text: string): string[] {
+  const out: string[] = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '「') depth++;
+    else if (text[i] === '」') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && text.startsWith(' · ', i)) {
+      out.push(text.slice(start, i));
+      start = i + 3;
+      i += 2;
+    }
+  }
+  if (depth > 0) return text.split(' · ');
+  out.push(text.slice(start));
+  return out;
+}
+
 export function translate(text: string): string {
   // Fields the engine leaves empty (null) pass through as they are.
   if (typeof text !== 'string') return text;
@@ -146,7 +165,10 @@ export function translate(text: string): string {
     return null;
   };
   let out = phrases[text] ?? extra[text] ?? rule(whole);
-  if (out === null && text.includes(' · ')) out = text.split(' · ').map(translate).join(' · ');
+  if (out === null && text.includes(' · ')) {
+    const pieces = parts(text);
+    if (pieces.length > 1) out = pieces.map(translate).join(' · ');
+  }
   if (out === null && text.includes('：')) {
     const at = text.indexOf('：'), head = translate(text.slice(0, at));
     if (head !== text.slice(0, at)) out = `${head}: ${translate(text.slice(at + 1))}`;

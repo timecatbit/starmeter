@@ -346,3 +346,22 @@ test.describe('a panel that never chose', () => {
     expect(await page.evaluate(() => document.documentElement.lang)).toBe('zh-Hans');
   });
 });
+
+test('a key counted with another names it as its row does, a name with " · " of its own kept whole (R17-07)', async ({ page }) => {
+  await english(page);
+  const said = await page.evaluate(async () => {
+    const { translate } = await import('/src/lib/i18n.svelte.ts');
+    return [
+      '与「默认」同一Team，主页合计只算一次',
+      '与「默认 · Laptop」同一账号（读数相同），合计只算一次',
+      '刷新失败 · 与「默认 · Laptop」同一账号（读数相同），合计只算一次',
+      '与「公司」同一组织，主页合计只算一次',
+    ].map(translate);
+  });
+  expect(said).toEqual([
+    'Same Team as “Default”: counted once on the homepage',
+    'Same account as “Default · Laptop” (same reading): counted once in the total',
+    'Refresh failed · Same account as “Default · Laptop” (same reading): counted once in the total',
+    'Same organization as “公司”: counted once on the homepage',
+  ]);
+});
