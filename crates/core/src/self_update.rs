@@ -698,11 +698,7 @@ impl Runtime {
     /// then opened again new), the SwiftBar plugin with its installer. A failure stays on its row, for a click to try
     /// again; an update already under way, a copy that can't be updated in place, or the command line does nothing.
     pub fn auto_update_self(&self) {
-        // Only by the app itself: a command line or another engine process reading in the moments between the old
-        // app quitting and the new one opening would take the update for one that failed.
-        if (self.mac_app || self.is_desktop()) && crate::app_update::this_app().is_some() {
-            self.settle_handover(std::process::id(), now());
-        }
+        self.settle_own_update();
         let Some((latest, release)) = self.auto_update_target() else { return };
         if self.mac_app || self.is_desktop() {
             let Some(desktop) = self.desktop() else { return };
@@ -742,6 +738,16 @@ impl Runtime {
                 .and_then(Json::as_array)
                 .is_some_and(|assets| assets.iter().any(|entry| entry.get("name") == Some(&Json::from(asset.as_str()))))
             && !self.swiftbar_panel_busy(moment)
+    }
+
+    /// How the update this app handed to the helper went, said by the app itself: at its start, before its panel
+    /// first shows the row (R17-02: until then a failed handover still read 正在更新), and again after each read.
+    /// Only by the app: a command line or another engine process reading in the moments between the old app
+    /// quitting and the new one opening would take the update for one that failed.
+    pub fn settle_own_update(&self) {
+        if (self.mac_app || self.is_desktop()) && crate::app_update::this_app().is_some() {
+            self.settle_handover(std::process::id(), now());
+        }
     }
 
     /// How an update handed to the helper went, said once by the copy that opens next (this one, `pid`): opened new,
@@ -1108,6 +1114,67 @@ mod auto_update_tests {
         assert_eq!(plugin.self_update_worker("99.0.0"), 0);
         assert_eq!(plugin.self_update_state().get("status"), Some(&Json::from("running")));
         drop(held);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The plugin's host for a click's question: asked, noted and answered no.
+    #[derive(Default)]
+    struct Asked(std::sync::Mutex<Vec<String>>);
+
+    impl crate::host::Host for Asked {
+        fn confirm(&self, message: &str, _: &str, _: &str) -> bool {
+            self.0.lock().unwrap().push(message.to_string());
+            false
+        }
+        fn text_dialog(&self, _: &str, _: &str, _: bool, _: &str) -> Option<String> {
+            None
+        }
+        fn choose(&self, _: &str, _: &str, _: (&str, &str), _: (&str, &str)) -> Option<String> {
+            None
+        }
+        fn choose_path(&self, _: &str, _: bool) -> Option<String> {
+            None
+        }
+        fn save_path(&self, _: &str, _: &str) -> Option<String> {
+            None
+        }
+        fn error(&self, _: &str, _: &str) {}
+        fn notify(&self, _: &str, _: &str) {}
+        fn open_local(&self, _: &str, _: bool) -> Result<(), crate::host::HostFailure> {
+            Ok(())
+        }
+        fn copy(&self, _: &str) {}
+    }
+
+    /// R17-02: an update handed to the helper (the app about to quit, the new copy being put in place) is under way
+    /// on its row and to a click: 正在更新 with no 更新到 X…, and a click asks nothing, so it can't write over the
+    /// handover the next copy settles. A handover of another version doesn't stand in the way.
+    #[test]
+    fn an_update_handed_over_is_under_way_on_its_row_and_to_a_click() {
+        let folder = std::env::temp_dir().join(format!("starmeter-handed-row-{}", runtime::random_hex(8)));
+        let mut plugin = runtime(&folder);
+        let asked = std::sync::Arc::new(Asked::default());
+        plugin.host = asked.clone();
+        release(&plugin, "99.0.0");
+        let data = object! { "self_update" => object! { "latest" => "99.0.0", "assets" => Json::Array(vec![]) } };
+        let pid = i64::from(std::process::id());
+        plugin.write_self_update_state(object! { "status" => "handed", "version" => "99.0.0", "pid" => pid });
+        let lines = plugin.self_update_lines(&data);
+        assert!(lines[0].contains("正在更新"), "{lines:?}");
+        assert!(lines.iter().any(|line| line.contains("已下载并校验，App 退出后替换并重新打开")), "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("update-self")), "{lines:?}");
+        assert!(plugin.self_update_in_tools(&data)[0].contains("正在更新"));
+        let _ = plugin.run_action("update-self", &[]);
+        assert!(asked.0.lock().unwrap().is_empty());
+        assert_eq!(plugin.self_update_state().get("status"), Some(&Json::from("handed")));
+        // Running still reads as before.
+        plugin.write_self_update_state(object! { "status" => "running", "version" => "99.0.0", "pid" => pid });
+        assert!(plugin.self_update_lines(&data).iter().any(|line| line.contains("正在下载并安装，完成后自动刷新")));
+        // A handover of an earlier version, settled nowhere, leaves this one to be asked.
+        plugin.write_self_update_state(object! { "status" => "handed", "version" => "98.0.0", "pid" => pid });
+        assert!(plugin.self_update_lines(&data).iter().any(|line| line.contains("update-self")));
+        let _ = plugin.run_action("update-self", &[]);
+        assert_eq!(asked.0.lock().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

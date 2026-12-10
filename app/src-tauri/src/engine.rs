@@ -346,12 +346,15 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
 }
 
 impl Engine {
-    /// First launch: choose the modules found on this machine, as 5.x's first run did.
+    /// First launch: choose the modules found on this machine, as 5.x's first run did. Every launch: an update this
+    /// app handed over is settled before the panel first shows its row, not after the first read, which can take a
+    /// while (R17-02).
     pub fn prepare(&self) {
         let runtime = self.runtime();
         if !Path::new(&format!("{}/preferences.json", runtime.state_dir)).exists() {
             discovery::initialize(&runtime.state_dir, &runtime.detected_modules());
         }
+        runtime.settle_own_update();
         self.queue(|jobs| jobs.refresh = true);
     }
 

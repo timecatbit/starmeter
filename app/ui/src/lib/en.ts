@@ -258,6 +258,7 @@ export const phrases: Record<string, string> = {
   '正在下载并安装，完成后自动刷新': 'Downloading and installing; refreshes when done', 日志: 'Log', 安装失败: 'Install failed',
   '安装失败：下载失败': 'Install failed: the download failed', 安装包大小异常: 'The package\'s size is wrong',
   安装包结构异常: 'The package\'s layout is wrong', '正在下载新版本，校验后自动替换并重新打开': 'Downloading the new version; once checked it takes this one\'s place and opens again',
+  '已下载并校验，App 退出后替换并重新打开': 'Downloaded and checked; it takes this one\'s place once the app quits, and opens again',
   这个版本不能在应用内更新: 'This copy can\'t update itself', 新版本的签名校验不通过: 'The new version\'s signature didn\'t check out',
   '安装包里的 App 不是 Starmeter': 'The package doesn\'t hold Starmeter', '安装包打不开（DMG 挂载失败）': 'The package wouldn\'t open (the DMG didn\'t mount)',
   更新程序没能启动: 'The updater didn\'t start', 新版本没能替换旧版本: 'The new version didn\'t take the old one\'s place', '这份 Starmeter 不能在原处更新，请从发布页下载': 'This copy of Starmeter can\'t be updated in place; download it from the release page',

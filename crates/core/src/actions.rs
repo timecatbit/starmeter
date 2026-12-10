@@ -1987,10 +1987,15 @@ impl Runtime {
                     self.notify(&format!("Starmeter 已是最新版本 {VERSION}"), "");
                     return Ok(0);
                 };
-                if self.self_update_state().get("status") == Some(&Json::from("running")) {
+                let latest = py::str(release.get("latest"));
+                // Under way, or handed to the helper with the app about to quit: a click now would write over the
+                // handover the next copy settles (R17-02).
+                let state = self.self_update_state();
+                if state.get("status") == Some(&Json::from("running"))
+                    || crate::more_rows::self_update_under_way(&state, &latest)
+                {
                     return Ok(0);
                 }
-                let latest = py::str(release.get("latest"));
                 // The standalone app (and the Windows and Linux ones): its own package, put in place of itself.
                 if self.mac_app || self.is_desktop() {
                     let assets = release.get("assets").and_then(Json::as_array).cloned().unwrap_or_default();

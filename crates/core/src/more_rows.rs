@@ -92,6 +92,14 @@ pub fn version_tuple(value: Option<&Json>) -> Option<Vec<i64>> {
     Some(parts.iter().map(|part| part.parse().unwrap_or(0)).collect())
 }
 
+/// Starmeter's own update to `latest` under way: running, or handed to the helper (the app about to quit, the helper
+/// putting the new copy in place) until the copy that opens next says how it went. A handed update read as not under
+/// way offered 更新到 X… again, and a click on it wrote over the handover the next copy settles (R17-02).
+pub(crate) fn self_update_under_way(state: &Object, latest: &str) -> bool {
+    state.get("version") == Some(&Json::from(latest))
+        && matches!(state.get("status").and_then(Json::as_str), Some("running" | "handed"))
+}
+
 pub fn update_attention_count(rows: &[Object]) -> usize {
     rows.iter()
         .filter(|row| {
@@ -769,7 +777,7 @@ impl Runtime {
         let latest = py::str(release.get("latest"));
         let state = self.self_update_state();
         let mine = state.get("version") == Some(&Json::from(latest.as_str()));
-        let running = state.get("status") == Some(&Json::from("running")) && mine;
+        let running = self_update_under_way(&state, &latest);
         let failed = state.get("status") == Some(&Json::from("failed")) && mine;
         let status = if running {
             "正在更新"
@@ -830,7 +838,8 @@ impl Runtime {
             ];
         }
         let mine = state.get("version") == Some(&Json::from(latest.as_str()));
-        let running = state.get("status") == Some(&Json::from("running")) && mine;
+        let running = self_update_under_way(&state, &latest);
+        let handed = running && state.get("status") == Some(&Json::from("handed"));
         let failed = state.get("status") == Some(&Json::from("failed")) && mine;
         let badge = if running {
             "正在更新".to_string()
@@ -848,7 +857,9 @@ impl Runtime {
             item(&format!("当前 {VERSION} → 最新 {latest}"), 1, object! { "color" => MUTED_COLOR, "size" => 11 }),
         ];
         if running {
-            let note = if in_place {
+            let note = if handed {
+                "已下载并校验，App 退出后替换并重新打开"
+            } else if in_place {
                 "正在下载新版本，校验后自动替换并重新打开"
             } else {
                 "正在下载并安装，完成后自动刷新"
