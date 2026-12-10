@@ -275,8 +275,42 @@
         document.removeEventListener('focusout', typed);
       });
     }
+    // Turned, Safari draws the page for a moment where its bars on the other side had left it, lower down, then moves
+    // it back with a jolt, and the page can't see where (用户：横屏转回竖屏的时候，你看就会猛的有跳变). The page's content
+    // waits out the turn behind the sky and fades in once the size has stopped changing.
+    if (touchScreen) {
+      let upright = window.innerHeight >= window.innerWidth;
+      let quiet: ReturnType<typeof setTimeout> | undefined;
+      let longest: ReturnType<typeof setTimeout> | undefined;
+      const reveal = () => { clearTimeout(quiet); clearTimeout(longest); turning = false; };
+      const hold = () => { clearTimeout(quiet); quiet = setTimeout(reveal, 220); };
+      const turn = () => {
+        turning = true;
+        clearTimeout(longest);
+        longest = setTimeout(reveal, 1200);
+        hold();
+      };
+      const resized = () => {
+        const nowUpright = window.innerHeight >= window.innerWidth;
+        if (nowUpright !== upright) { upright = nowUpright; turn(); }
+        else if (turning) hold();
+      };
+      window.addEventListener('orientationchange', turn);
+      window.addEventListener('resize', resized);
+      view?.addEventListener('resize', resized);
+      view?.addEventListener('scroll', resized);
+      cleanups.push(() => {
+        reveal();
+        window.removeEventListener('orientationchange', turn);
+        window.removeEventListener('resize', resized);
+        view?.removeEventListener('resize', resized);
+        view?.removeEventListener('scroll', resized);
+      });
+    }
     return () => { for (const fn of cleanups) fn(); };
   });
+  /** The phone being turned: the content hidden until Safari has put the page where it belongs. */
+  let turning = $state(false);
   let asleep = $state(false);
   /** The clock the turns' timers and "6 分钟前" read: each second while the page shows. */
   let now = $state(Date.now());
@@ -669,7 +703,7 @@
 
 <svelte:window bind:innerWidth={screenW} bind:innerHeight={screenH} />
 
-<div class="stage {layout} {pane}" class:hub-mode={!!sections} class:touch={touchScreen} class:light={!panel.dark} class:sketch class:wide class:hub-stack={!!sections?.stack} class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
+<div class="stage {layout} {pane}" class:hub-mode={!!sections} class:touch={touchScreen} class:light={!panel.dark} class:sketch class:wide class:hub-stack={!!sections?.stack} class:still={panel.reduceMotion} class:asleep class:working class:waking class:turning bind:this={stageBox}
   style:--visible-h={visible ? `${visible}px` : null}
   style:--vp-top={effectiveTopInset ? `${effectiveTopInset}px` : null}
   style:--scrollbar-w={scrollbarW ? `${scrollbarW}px` : null}>
@@ -1506,6 +1540,10 @@
     /* No rubber band: pulled past its top the page used to drag the bar down with it (用户：在页面整体下拉的时候，fix住这里吧). */
     overscroll-behavior-y: none;
   }
+  /* Being turned, the content waits behind the sky, then fades in where Safari has put the page (see turning). */
+  .touch .scroll, .touch .turn-done { transition: opacity 0.2s ease-out; }
+  .turning .scroll, .turning .turn-done { opacity: 0; transition: none; }
+  .still .scroll, .still .turn-done { transition: none; }
   .frame {
     max-width: 600px;
     margin: 0 auto;
