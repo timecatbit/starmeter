@@ -21,13 +21,10 @@ function keep(change: Kept) {
 
 let painted = '';
 let keptKey = '';
-/** The colours the page asked for, before any veil. */
+/** The colours the page asked for. Overlays (the detail sheet, the Hub's dialogs) leave them as they are: Safari changes
+ *  its bars a beat after the page, so bars dimmed with an overlay lagged it on opening and on closing whatever the page
+ *  did (BAR-DIM-3, tried on an iPhone: 用户：用方案P吧). The overlays fade out toward the top instead (--top-fade). */
 let base: { top: string; bottom: string; mid?: string } | null = null;
-/** Overlays open over the page (a sheet, a dialog), the last on top: the bars take the page's colours as seen through
- *  them, so the status bar dims with the page instead of standing out above the veil (用户：这个最上方可以一起模糊或者保持
- *  一致吗？现在有点割裂). */
-type Veil = { colour: string; cover?: string; resample: () => void };
-const veils: Veil[] = [];
 
 /** The page's ground under everything, three screens tall and centred: the top's colour all the way up beyond the
  *  page, the bottom's all the way down (Safari 26 shows the page's ground in its bars' bands: repeated, the gradient put
@@ -44,26 +41,13 @@ export function paintEdges(top: string, bottom: string, mid?: string) {
   if (typeof document === 'undefined' || !top || !bottom) return;
   base = { top, bottom, mid };
   const key = `${top}|${mid ?? ''}|${bottom}`;
-  // Kept undimmed: a reload's first frame is the page, not the page under a sheet.
   if (key !== keptKey) { keptKey = key; keep({ top, mid, bottom }); }
-  // New colours for the page come with a new theme, which gives an overlay (a sheet's own background) new colours too:
-  // read again, else the bottom bar keeps the sheet's colour of the theme before (R15-21).
-  for (const v of [...veils]) v.resample();
   draw();
 }
 
 function draw() {
   if (!base) return;
-  // The page through every overlay open, the first laid on first (a dialog over a sheet: the sheet's dimming and the
-  // dialog's both), not only the last.
-  let top = base.top, mid = base.mid, bottom = base.bottom;
-  for (const veil of veils) {
-    top = through(top, veil.colour);
-    mid = mid ? through(mid, veil.colour) : mid;
-    bottom = through(bottom, veil.colour);
-    // What covers the bottom edge over the veil (a sheet risen from the bottom): its colour is the bottom bar's.
-    if (veil.cover) bottom = through(bottom, veil.cover);
-  }
+  const { top, mid, bottom } = base;
   const key = `${top}|${mid ?? ''}|${bottom}`;
   if (key === painted) return;
   painted = key;
@@ -83,94 +67,10 @@ function draw() {
   watchBars();
 }
 
-/** A colour as red, green, blue and alpha: #rgb, #rrggbb, rgb() and rgba(), as pages and getComputedStyle write them. */
-function channels(colour: string): [number, number, number, number] | null {
-  const s = colour.trim();
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
-  if (hex) {
-    const h = hex[1].length === 3 ? [...hex[1]].map((c) => c + c).join('') : hex[1];
-    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 1];
-  }
-  const rgb = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+)(%?))?\s*\)$/i.exec(s);
-  if (!rgb) return null;
-  const alpha = rgb[4] === undefined ? 1 : rgb[5] ? Number(rgb[4]) / 100 : Number(rgb[4]);
-  return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), alpha];
-}
-
-/** `under` seen through `over` (a colour with alpha laid on it). Colours it cannot read are left as they are. */
-function through(under: string, over: string): string {
-  const u = channels(under);
-  const o = channels(over);
-  if (!u || !o) return under;
-  const a = Math.min(1, Math.max(0, o[3]));
-  const mix = (i: number) => Math.round(o[i] * a + u[i] * (1 - a));
-  return `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`;
-}
-
-/** `colour` with its alpha multiplied by `factor` (an element's opacity). Colours it cannot read are left as they are. */
-function faded(colour: string, factor: number): string {
-  const c = channels(colour);
-  if (!c || factor >= 1) return colour;
-  return `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${c[3] * Math.max(0, factor)})`;
-}
-
-/** A Svelte action for an overlay laid over the whole page: while it is there the bars take the page's colours through
- *  its background. `cover` names the element in it that may reach the bottom edge across the whole width (a sheet risen
- *  from the bottom on a phone); when it does, the bottom bar takes that element's colour. Nothing outside a phone page.
- *  The bars follow the overlay's own opacity frame by frame while it fades in: taking the full veil at once dimmed the
- *  status bar a fifth of a second before the page under it (用户：打开的时候会闪一下是怎么回事？). */
-export function veil(node: HTMLElement, cover?: string) {
-  let entry: Veil | null = null;
-  let colour = '';
-  let covered: string | undefined;
-  let frame = 0;
-  const show = () => {
-    if (!entry) return false;
-    const opacity = Number(getComputedStyle(node).opacity);
-    const shown = Number.isFinite(opacity) ? opacity : 1;
-    entry.colour = faded(colour, shown);
-    entry.cover = covered === undefined ? undefined : faded(covered, shown);
-    draw();
-    return shown < 1 || node.getAnimations({ subtree: false }).some((a) => a.playState === 'running');
-  };
-  const follow = () => {
-    frame = 0;
-    if (show()) frame = requestAnimationFrame(follow);
-  };
-  /** The overlay's colours as they are now: its background, and the covering element's where it reaches the bottom. */
-  const resample = () => {
-    colour = getComputedStyle(node).backgroundColor;
-    const covering = cover ? node.querySelector<HTMLElement>(cover) : null;
-    const box = covering?.getBoundingClientRect();
-    const reaches = !!box && box.left <= 1 && box.right >= innerWidth - 1 && box.bottom >= innerHeight - 1;
-    covered = reaches && covering ? getComputedStyle(covering).backgroundColor : undefined;
-    cancelAnimationFrame(frame);
-    follow();
-  };
-  entry = { colour: '', resample };
-  veils.push(entry);
-  resample();
-  // A resize reads its colours again where it is: it stays under an overlay opened after it.
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const soon = () => { clearTimeout(timer); timer = setTimeout(resample, 120); };
-  addEventListener('resize', soon);
-  return {
-    destroy() {
-      clearTimeout(timer);
-      cancelAnimationFrame(frame);
-      removeEventListener('resize', soon);
-      if (entry) veils.splice(veils.indexOf(entry), 1);
-      entry = null;
-      draw();
-    },
-  };
-}
-
 /** Safari reads its bars' colours again only when a fixed element comes or goes, a load commits, or its own bars change
  *  size (WebKit: didAddOrRemoveViewportConstrainedObjects sets m_needsFixedContainerEdgesUpdate): a sampler that only
- *  changes its colour or its height keeps the colour read last. New samplers in place of the old ones are read in the
- *  frame they are drawn, so the status bar dims with the veil frame by frame instead of catching up with it later
- *  (用户：应该不是闪，就是背景模糊变化有时间差？). */
+ *  changes its colour or its height keeps the colour read last. New samplers in place of the old ones are read again,
+ *  so the bars take a new theme's colours. */
 function rereadBars() {
   for (const old of document.querySelectorAll<HTMLElement>('.bar-tint')) old.replaceWith(old.cloneNode(false));
 }

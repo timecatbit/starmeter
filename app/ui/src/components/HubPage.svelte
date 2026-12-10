@@ -4,7 +4,7 @@
   import { usageShare } from '../lib/detail';
   import { acceptHashToken, applyHubEntryTimes, checkHubAdminKey, clearHubToken, deleteHubDevice, followHubAdminElsewhere, hasHubToken, prepareHubSnapshot, setHubAdminKey, setHubToken, hubAdminRemembered } from '../lib/hubBackend';
   import { language, chooseLanguage, NAMES, localize, reads, shown, t } from '../lib/i18n.svelte';
-  import { paintEdges, veil } from '../lib/edges';
+  import { paintEdges } from '../lib/edges';
   import { PROJECT_URL } from '../lib/project';
   import { applyStageTheme, stageLook } from '../lib/stageLook.svelte';
   import { panel } from '../lib/ui.svelte';
@@ -1001,7 +1001,7 @@
   {/if}
 
   {#if confirmRemove && selected}
-    <div class="confirm-backdrop" use:veil role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !removing) confirmRemove = false; }}>
+    <div class="confirm-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !removing) confirmRemove = false; }}>
       <div class="confirm-card" role="dialog" aria-modal="true" aria-labelledby="remove-device-title">
         <h2 id="remove-device-title">{t('移除设备')}</h2>
         <p>
@@ -1206,11 +1206,20 @@
     display: grid;
     place-items: center;
     padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  }
+  /* Faded out toward the top, the browser's bars keeping their colour: as the detail sheet's (BAR-DIM-3). */
+  .confirm-backdrop::before {
+    content: '';
+    position: absolute;
+    inset: 0;
     background: rgba(5, 10, 30, 0.56);
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
+    -webkit-mask-image: var(--top-fade);
+    mask-image: var(--top-fade);
   }
   .confirm-card {
+    position: relative;
     width: min(400px, 100%);
     box-sizing: border-box;
     padding: 22px 22px 18px;

@@ -4,7 +4,6 @@
   // all quota windows with reset time & linear pace, reserves, free resets, payback, named API keys, and reporting device(s).
   import { barColor, usageColor } from '../lib/colors';
   import { usageShare } from '../lib/detail';
-  import { veil } from '../lib/edges';
   import { language, t } from '../lib/i18n.svelte';
   import { panel } from '../lib/ui.svelte';
   import type { Entry } from '../lib/types';
@@ -116,7 +115,6 @@
 {#if entry}
   <div
     class="sheet-backdrop"
-    use:veil={'.sheet'}
     role="presentation"
     onclick={(e) => { if (e.target === e.currentTarget) onclose(); }}
   >
@@ -351,9 +349,20 @@
     display: flex;
     justify-content: flex-end;
     align-items: stretch;
+  }
+  /* The page dims under the sheet but not right under the browser's bars, which keep their colour: Safari changes them
+     a beat after the page, so dimmed with it they lagged on opening and on closing (BAR-DIM-3, 用户：用方案P吧). The dim
+     fades out toward the top instead, and the status bar meets an undimmed strip. A layer of its own, so the sheet is
+     not faded with it. */
+  .sheet-backdrop::before {
+    content: '';
+    position: absolute;
+    inset: 0;
     background: rgba(5, 10, 28, 0.48);
     backdrop-filter: blur(6px);
     -webkit-backdrop-filter: blur(6px);
+    -webkit-mask-image: var(--top-fade);
+    mask-image: var(--top-fade);
     animation: fade-in 0.18s ease-out;
   }
   @keyframes fade-in { from { opacity: 0; } }
@@ -365,9 +374,10 @@
     background: var(--sky-mid, #0e1d4c);
     color: var(--ink);
     box-shadow: -12px 0 40px rgba(0, 0, 0, 0.36), inset 1px 0 0 var(--glass-edge);
+    position: relative;
     animation: slide-in-right 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  @keyframes slide-in-right { from { transform: translateX(28px); } }
+  @keyframes slide-in-right { from { transform: translateX(28px); opacity: 0; } }
   .sheet-head {
     display: flex;
     align-items: center;
@@ -539,7 +549,7 @@
       box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.34), inset 0 1px 0 var(--glass-edge);
       animation: slide-in-up 0.22s cubic-bezier(0.22, 1, 0.36, 1);
     }
-    @keyframes slide-in-up { from { transform: translateY(24px); } }
+    @keyframes slide-in-up { from { transform: translateY(24px); opacity: 0; } }
     .sheet-body { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
   }
 </style>

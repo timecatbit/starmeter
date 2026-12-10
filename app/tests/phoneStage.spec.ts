@@ -799,25 +799,28 @@ test('in the bands Safari 26 keeps for its bars, the page\'s ground is the sky\'
   }
 });
 
-test('a sheet open while the computer turns light: the bottom bar takes the sheet\'s new colour, not the dark one it had (R15-21)', async ({ page }) => {
+test('a sheet open while the computer turns light: the bars take the page\'s new colours, not the sheet\'s (R15-21, BAR-DIM-3)', async ({ page }) => {
   await phone(page);
   await computerChose(page, { theme: 'dark' });
   await expect(page.locator('.stage:not(.light)')).toBeVisible();
+  const edges = () => page.locator('.stage').evaluate((s) => { const css = getComputedStyle(s); return { top: css.getPropertyValue('--edge-top').trim(), bottom: css.getPropertyValue('--edge-bottom').trim() }; });
+  const dark = await edges();
   await page.locator('.stage .services-band .plan').first().click();
   const sheet = page.locator('.sheet[role="dialog"]');
   await expect(sheet).toBeVisible();
-  const colour = () => sheet.evaluate((el) => getComputedStyle(el).backgroundColor);
-  const bottom = () => page.evaluate(() => document.documentElement.style.getPropertyValue('--bar-bottom'));
-  // On a phone the sheet reaches the bottom edge across the screen: the bottom bar is the sheet's own colour.
-  const dark = await colour();
-  await expect.poll(bottom).toBe(dark);
+  // Open, the bars stay the page's (the sheet's own colour is not the bottom bar's).
+  await page.waitForTimeout(300);
+  expect((await barSamples(page)).wanted).toEqual(dark);
   await computerChose(page, { theme: 'light' });
   await expect(page.locator('.stage.light')).toBeVisible();
   await expect(sheet).toBeVisible();
-  const light = await colour();
-  expect(light).not.toBe(dark);
-  await expect.poll(bottom).toBe(light);
-  expect((await barSamples(page)).bottom.colour).toBe(light);
+  const light = await edges();
+  expect(light.top).not.toBe(dark.top);
+  await expect.poll(async () => (await barSamples(page)).wanted).toEqual(light);
+  const sheetColour = await sheet.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const samples = await barSamples(page);
+  expect(samples.bottom.colour).not.toBe(sheetColour);
+  expect(samples.top.sampler).toContain('bar-tint');
 });
 
 test('Safari 26\'s bar samplers paint nothing: the page shows through them, whatever their colour', async ({ page, browser }) => {

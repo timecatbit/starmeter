@@ -5,6 +5,9 @@
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', system-ui, sans-serif;
   font-size: 12px;
   -webkit-font-smoothing: antialiased;
+  /* A dimming overlay's mask (the detail sheet's, the Hub's dialogs): clear right under the browser's bars, which keep
+     their colour while it is open, full a little further down (BAR-DIM-3). */
+  --top-fade: linear-gradient(transparent 0, transparent calc(env(safe-area-inset-top) + 4px), #000 calc(env(safe-area-inset-top) + 140px));
   --label: rgba(0, 0, 0, 0.85);
   --secondary: rgba(0, 0, 0, 0.5);
   --tertiary: rgba(0, 0, 0, 0.26);

@@ -4783,7 +4783,10 @@ test('scrolled, the bar\'s band runs from one edge of the window to the other, a
   expect(await page.locator('header.bar').evaluate((b) => getComputedStyle(b, '::before').right)).toBe(`${gutter}px`);
 });
 
-test('a detail sheet or dialog over the page dims the phone\'s status bar with it; a sheet from the bottom gives the bottom bar its colour', async ({ page }) => {
+test('a detail sheet over the page leaves the browser\'s bars as they are, its dim fading out toward the top, opening and closing (BAR-DIM-3, 用户：用方案P吧)', async ({ page }) => {
+  // Safari changes its bars a beat after the page, whatever the page does (tried on an iPhone: the page dimmed first and
+  // the status bar after, on opening and on closing): the bars keep the page's colours, and right under them the page is
+  // not dimmed either.
   await hub(page, {
     entriesOverride: (now) => [{
       label: 'Claude 订阅', module: 'claude-subscription', category: 'subscription', value: '本周已用 46%',
@@ -4796,76 +4799,54 @@ test('a detail sheet or dialog over the page dims the phone\'s status bar with i
     top: document.documentElement.style.getPropertyValue('--bar-top'),
     bottom: document.documentElement.style.getPropertyValue('--bar-bottom'),
     meta: document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content ?? '',
-    kept: JSON.parse(localStorage.getItem('starmeter.edges') ?? '{}').top as string,
+    ground: document.documentElement.style.backgroundImage,
   }));
-  const rgb = (c: string) => {
-    const hex = /^#([0-9a-f]{6})$/i.exec(c.trim());
-    if (hex) return [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16));
-    return (c.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
-  };
-  const through = (under: string, over: number[], a: number) => rgb(under).map((v, i) => Math.round(over[i] * a + v * (1 - a)));
-
-  for (const [width, phone] of [[390, true], [1280, false]] as const) {
+  for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 844 });
     await page.goto('about:blank');
     await page.goto('/#l=zh');
     await expect(page.locator('.services-band .plan')).toHaveCount(1);
     const before = await bars();
     expect(before.top).toBeTruthy();
-
-    // Frame by frame from the click: the bars follow the veil as it fades in, not the full veil at once (用户：打开的时候会闪一下).
-    // Each frame also notes which top sampler is there: Safari reads its bars again only when a fixed element comes or
-    // goes, so a new colour has to come with a new sampler, in the same frame (用户：背景模糊变化有时间差).
+    // Frame by frame from the click to past the fade: the same colours, the same samplers (none put in again).
     await page.evaluate(() => {
-      const frames: { opacity: number; top: string; sampler: number; samplerColour: string }[] = [];
-      (window as unknown as { barFrames: typeof frames }).barFrames = frames;
-      const ids = new WeakMap<Element, number>();
-      let start = 0;
-      const tick = (t: number) => {
-        const backdrop = document.querySelector<HTMLElement>('.sheet-backdrop');
-        if (backdrop) {
-          start ||= t;
-          const sampler = document.querySelector('.bar-tint.top')!;
-          if (!ids.has(sampler)) ids.set(sampler, frames.length + 1);
-          frames.push({
-            opacity: Number(getComputedStyle(backdrop).opacity),
-            top: document.documentElement.style.getPropertyValue('--bar-top'),
-            sampler: ids.get(sampler)!,
-            samplerColour: getComputedStyle(sampler).backgroundColor,
-          });
-        }
-        if (!start || t - start < 400) requestAnimationFrame(tick);
+      const seen = new Set<Element>();
+      const frames: string[] = [];
+      (window as unknown as { barLog: { frames: string[]; samplers: () => number } }).barLog = { frames, samplers: () => seen.size };
+      const start = performance.now();
+      const tick = () => {
+        for (const s of document.querySelectorAll('.bar-tint')) seen.add(s);
+        frames.push(document.documentElement.style.getPropertyValue('--bar-top') + '|' + document.documentElement.style.getPropertyValue('--bar-bottom'));
+        if (performance.now() - start < 500) requestAnimationFrame(tick);
       };
       requestAnimationFrame(tick);
     });
     await page.locator('.services-band .plan').first().click();
     const sheet = page.locator('.sheet[role="dialog"]');
     await expect(sheet).toBeVisible();
-    const full = through(before.top, [5, 10, 28], 0.48);
-    await expect.poll(async () => rgb((await bars()).top)).toEqual(full);
-    await expect.poll(() => page.evaluate(() => (window as unknown as { barFrames: unknown[] }).barFrames.length)).toBeGreaterThan(8);
-    const frames = await page.evaluate(() => (window as unknown as { barFrames: { opacity: number; top: string; sampler: number; samplerColour: string }[] }).barFrames);
-    const early = frames.filter((f) => f.opacity < 0.5);
-    expect(early.length).toBeGreaterThan(0);
-    for (const f of early) expect(rgb(f.top)).not.toEqual(full);
-    for (let i = 1; i < frames.length; i++) {
-      const [a, b] = [rgb(frames[i - 1].top), rgb(frames[i].top)];
-      for (let c = 0; c < 3; c++) expect(b[c]).toBeLessThanOrEqual(a[c]); // only ever darker: nothing flashes back
-      if (a.join() !== b.join()) expect(frames[i].sampler, `frame ${i}`).not.toBe(frames[i - 1].sampler);
-    }
-    for (const f of frames) expect(rgb(f.samplerColour)).toEqual(rgb(f.top));
-    expect(new Set(frames.map((f) => f.sampler)).size).toBeGreaterThan(4); // read again all through the fade
-    const open = await bars();
-    expect(open.meta).toBe(open.top);
-    expect(open.kept).toBe(before.kept); // a reload's first frame is still the page itself
-    const sheetColour = await sheet.evaluate((el) => getComputedStyle(el).backgroundColor);
-    if (phone) expect(rgb(open.bottom)).toEqual(rgb(sheetColour));
-    else expect(rgb(open.bottom)).toEqual(through(before.bottom, [5, 10, 28], 0.48));
-
+    await page.waitForTimeout(600);
+    const log = await page.evaluate(() => { const l = (window as unknown as { barLog: { frames: string[]; samplers: () => number } }).barLog; return { frames: l.frames, samplers: l.samplers() }; });
+    expect(log.frames.length).toBeGreaterThan(8);
+    expect(new Set(log.frames)).toEqual(new Set([`${before.top}|${before.bottom}`]));
+    expect(log.samplers).toBe(2);
+    expect(await bars()).toEqual(before);
+    // The dim is a layer of its own under the sheet, clear at the top and full further down; the sheet is not masked.
+    const dim = await page.evaluate(() => {
+      const backdrop = document.querySelector('.sheet-backdrop')!;
+      const layer = getComputedStyle(backdrop, '::before');
+      const sheet = getComputedStyle(document.querySelector('.sheet')!);
+      return { backdrop: getComputedStyle(backdrop).backgroundColor, colour: layer.backgroundColor, mask: layer.maskImage || layer.webkitMaskImage, blur: layer.backdropFilter || layer.webkitBackdropFilter, sheetMask: sheet.maskImage || sheet.webkitMaskImage, sheetOpacity: sheet.opacity };
+    });
+    expect(dim.backdrop).toBe('rgba(0, 0, 0, 0)');
+    expect(dim.colour).toBe('rgba(5, 10, 28, 0.48)');
+    expect(dim.blur).toContain('blur');
+    expect(dim.mask).toMatch(/^linear-gradient\(rgba\(0, 0, 0, 0\) 0px, rgba\(0, 0, 0, 0\) 4px, rgb\(0, 0, 0\) 140px\)$/);
+    expect(dim.sheetMask).toBe('none');
+    expect(dim.sheetOpacity).toBe('1');
+    // Closed: the bars as they were all along.
     await page.keyboard.press('Escape');
     await expect(sheet).toHaveCount(0);
-    await expect.poll(async () => (await bars()).top).toBe(before.top);
-    expect((await bars()).bottom).toBe(before.bottom);
+    expect(await bars()).toEqual(before);
   }
 });
 
@@ -5159,7 +5140,7 @@ test('a device\'s today curve takes an hour it couldn\'t count as nothing, never
   expect(new Set(curves.map((c) => c.id)).size).toBe(3);
 });
 
-test('a dialog over a sheet: the bars take the page through both, and a resize keeps them in their order (R15-29)', async ({ page }) => {
+test('a dialog over a sheet: the bars stay the page\'s, both dims fade out toward the top, the dialog\'s card unmasked (BAR-DIM-3)', async ({ page }) => {
   await hub(page, {
     entriesOverride: () => [{
       label: 'Claude 订阅', module: 'claude-subscription', category: 'subscription', value: '本周已用 46%', usageLevel: 'normal', share: 0.46,
@@ -5175,36 +5156,32 @@ test('a dialog over a sheet: the bars take the page through both, and a resize k
     bottom: document.documentElement.style.getPropertyValue('--bar-bottom'),
   }));
   const before = await bars();
-  const rgb = (c: string) => {
-    const hex = /^#([0-9a-f]{6})$/i.exec(c.trim());
-    if (hex) return [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16));
-    return (c.match(/[\d.]+/g) ?? []).map(Number);
-  };
-  const through = (under: number[], over: number[]) => {
-    const a = over[3] ?? 1;
-    return [0, 1, 2].map((i) => Math.round(over[i] * a + under[i] * (1 - a)));
-  };
   await page.locator('.services-band .plan').first().click();
   await expect(page.locator('.sheet[role="dialog"]')).toBeVisible();
-  // The dialog to remove the device, opened over the sheet (its menu is behind the sheet's veil, so by the page's own
+  // The dialog to remove the device, opened over the sheet (its menu is behind the sheet's dim, so by the page's own
   // hand rather than a pointer).
   await page.evaluate(() => document.querySelector<HTMLElement>('.more-btn')!.click());
   await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((m) => m.textContent?.includes('移除设备'))!.click());
   await expect(page.locator('.confirm-card[role="dialog"]')).toBeVisible();
-  const veils = await page.evaluate(() => ({
-    sheet: getComputedStyle(document.querySelector('.sheet-backdrop')!).backgroundColor,
-    cover: getComputedStyle(document.querySelector('.sheet')!).backgroundColor,
-    dialog: getComputedStyle(document.querySelector('.confirm-backdrop')!).backgroundColor,
-  }));
-  const top = through(through(rgb(before.top), rgb(veils.sheet)), rgb(veils.dialog));
-  const bottom = through(through(through(rgb(before.bottom), rgb(veils.sheet)), rgb(veils.cover)), rgb(veils.dialog));
-  await expect.poll(async () => rgb((await bars()).top)).toEqual(top);
-  expect(rgb((await bars()).bottom)).toEqual(bottom);
-  // A resize (the phone turned and back) reads them again where they are: the dialog stays over the sheet.
-  await page.setViewportSize({ width: 391, height: 844 });
-  await page.waitForTimeout(400);
-  expect(rgb((await bars()).top)).toEqual(top);
-  expect(rgb((await bars()).bottom)).toEqual(bottom);
+  await page.waitForTimeout(300);
+  expect(await bars()).toEqual(before);
+  const masks = await page.evaluate(() => {
+    const mask = (el: Element, pseudo?: string) => { const s = getComputedStyle(el, pseudo); return s.maskImage || s.webkitMaskImage; };
+    return {
+      sheet: mask(document.querySelector('.sheet-backdrop')!, '::before'),
+      dialog: mask(document.querySelector('.confirm-backdrop')!, '::before'),
+      dialogColour: getComputedStyle(document.querySelector('.confirm-backdrop')!, '::before').backgroundColor,
+      card: mask(document.querySelector('.confirm-card')!),
+    };
+  });
+  expect(masks.sheet).toContain('linear-gradient');
+  expect(masks.dialog).toBe(masks.sheet);
+  expect(masks.dialogColour).toBe('rgba(5, 10, 30, 0.56)');
+  expect(masks.card).toBe('none');
+  // The dialog's card still takes the pointer over its own dim.
+  await page.getByRole('button', { name: '取消' }).click();
+  await expect(page.locator('.confirm-card')).toHaveCount(0);
+  expect(await bars()).toEqual(before);
 });
 
 test('the Hub\'s login page is the night sky in every theme, and so are the phone\'s bars over it; signed in, they take the theme (R15-29)', async ({ page }) => {
