@@ -346,7 +346,8 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
   expect(h.calls.at(-1)?.has('device')).toBe(false);
   await expect(page.locator('.plot h2')).toHaveText('全部设备实时输出');
-  await expect(page.locator('.share-btn')).toHaveCount(0);
+  // 分享 in its place as on every page, reading nothing until pressed (用户：这实时页的分享按钮怎么又被吃了？).
+  await expect(page.locator('.share-btn')).toHaveCount(1);
   await expect(page.locator('.ranges')).toHaveCount(0);
   await expect(page.getByText('今日估算')).toHaveCount(0);
   await expect(page.getByText('今日 Token')).toHaveCount(0);
@@ -372,7 +373,7 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   await expect(page.locator('.hub-totals')).toHaveCount(0);
   await expect(page.locator('.stats')).toHaveCount(0);
   await expect(page.locator('.services-band')).toHaveCount(0);
-  await expect(page.locator('.share-btn')).toHaveCount(0);
+  await expect(page.locator('.share-btn')).toHaveCount(1);
   await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
   expect(h.calls.at(-1)?.get('device')).toBe('Desktop');
   expect(h.snapshots.length).toBe(snapCountBeforeLive);
@@ -571,6 +572,43 @@ test('all 11 device page states render accurately', async ({ page }) => {
   await expect(page.locator('.now-section')).toHaveCount(0);
   await expect(page.locator('.stats')).toHaveCount(0);
   await expect(page.locator('.share-btn')).toHaveCount(0);
+});
+
+test('the live pages share as the others do, the bar the same on every page: 实时 shares every device\'s usage, a device\'s live page that device\'s, read only once 分享 is pressed (用户：这实时页的分享按钮怎么又被吃了？)', async ({ page }) => {
+  const h = await hub(page);
+  h.live = true;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#l=zh');
+  await expect(page.locator('.device-row').first()).toBeVisible();
+  const share = page.locator('header.bar .share-btn');
+  const places = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('header.bar nav, header.bar .share-btn, header.bar .hub-icon-btn')]
+    .map((b) => Math.round(b.getBoundingClientRect().left)));
+  const onOverview = await places();
+  await page.locator('nav button').nth(1).click();
+  await expect(page.locator('.plot h2')).toHaveText('全部设备实时输出');
+  // No gap and nothing moved: the same buttons where they are on the overview.
+  await expect(page.locator('header.bar .share-slot')).toHaveCount(0);
+  expect(await places()).toEqual(onOverview);
+  const before = h.snapshots.length;
+  await page.waitForTimeout(2500);
+  expect(h.snapshots.length).toBe(before);
+  // Pressed: the overview's figures, every device's, shared; back, the live page again.
+  await share.click();
+  await expect(page.locator('.share-page img')).toBeVisible();
+  expect(h.snapshots.at(-1)?.device ?? null).toBeNull();
+  await expect(page.locator('.share-page .sheet')).not.toHaveAttribute('data-device', /./);
+  await page.locator('.share-page .back button').click();
+  await expect(page.locator('.plot h2')).toHaveText('全部设备实时输出');
+  await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
+  // A device's live page shares that device.
+  await page.locator('.details .list a.device-row', { hasText: 'Desktop' }).click();
+  await expect(page.locator('.now-section h2')).toHaveText('此刻');
+  await share.click();
+  await expect(page.locator('.share-page .sheet')).toHaveAttribute('data-device', 'Desktop');
+  expect(h.snapshots.at(-1)?.device).toBe('Desktop');
+  await page.locator('.share-page .back button').click();
+  await expect(page.locator('.now-section h2')).toHaveText('此刻');
+  await expect.poll(() => h.calls.at(-1)?.get('device')).toBe('Desktop');
 });
 
 test('Hub curve shares LiveFeed math with PhoneLive, handles legacy total-only devices, and obeys 5s speed rule (HUB-CURVE-1)', async ({ page }) => {

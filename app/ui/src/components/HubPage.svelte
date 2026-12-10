@@ -466,7 +466,10 @@
   });
 
   $effect(() => {
-    const [rt, dev, r, g, epoch, devLive] = [route, deviceId, range, group, resume, isDeviceLive] as const;
+    // Sharing from a live page reads the statistics it shares: 实时's are the overview's, a device's its own.
+    const [rt, dev, r, g, epoch, devLive] = [
+      shareFromLive && route === 'live' ? 'home' : route, deviceId, range, group, resume, isDeviceLive && !shareFromLive,
+    ] as const;
     void liveWake;
     if (!visible) return;
     const fresh = seenResume !== epoch;
@@ -648,13 +651,22 @@
   });
 
   const stageRoute = $derived(route === 'device' ? `device:${from}:${deviceId}` : route);
+  /** The live pages share too, as the overview and the device's page do: the bar's buttons in one place on every page
+   *  (用户：这实时页的分享按钮怎么又被吃了？). 实时 shares every device's usage, a device's live page that device's;
+   *  their statistics are read only once 分享 is pressed. */
   const canShare = $derived(
-    (route === 'home' && !!data) || (isDeviceStats && !!selected && !!data && !deviceUsageEmpty),
+    (route === 'home' && !!data) || (isDeviceStats && !!selected && !!data && !deviceUsageEmpty)
+      || (route === 'live' && !!status) || (isDeviceLive && !!selected && selected.lastUsage > 0),
   );
+  const shareFromLive = $derived(sharing && (route === 'live' || isDeviceLive));
+  // Only figures of the scope shared: just after 分享 on a live page the overview's (or another device's) may still be
+  // the ones read, until this scope's arrive.
   const shareDashboard = $derived(
-    isDeviceStats && data && selected && displayName
-      ? { ...data, deviceScope: selected.id, deviceName: displayName }
-      : data,
+    route === 'device'
+      ? data && selected && displayName && (data.deviceScope ?? 'all') === selected.id
+        ? { ...data, deviceScope: selected.id, deviceName: displayName }
+        : undefined
+      : data && (data.deviceScope ?? 'all') === 'all' ? data : undefined,
   );
   const showStatsTrouble = $derived(reader.statsTrouble && !reader.trouble && (route === 'home' || isDeviceStats));
   const hubStatusTone = $derived<'ok' | 'idle' | 'bad'>(
@@ -931,7 +943,7 @@
               adminRemembered,
               onleaveadmin: leaveAdmin,
               statusTone: hubStatusTone,
-              canShare: false,
+              canShare,
               showCollapsedBanner: !!status,
               onlanguage: lang,
               onhome: () => goTab('home'),
