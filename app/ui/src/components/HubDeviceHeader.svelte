@@ -65,24 +65,32 @@
   $effect(() => { if (!menuOpen && !adminBusy) forgetAdminForm(); });
 
   const working = $derived(device.online && device.state === 'working');
-  const readLine = $derived.by(() => {
+  /** What the device is, drawn on its card: a rack for a Linux machine (most often a server), a computer otherwise. */
+  const glyph = $derived(device.os === 'linux' ? 'server.rack' : 'desktopcomputer');
+  const pillKind = $derived<'working' | 'online' | 'offline'>(working ? 'working' : device.online ? 'online' : 'offline');
+  const pillText = $derived(pillKind === 'working' ? t('工作中') : pillKind === 'online' ? t('在线') : t('离线'));
+  /** Beside the state's pill: what it is doing, or when it was last seen. */
+  const detailLine = $derived.by(() => {
     if (!device.online) {
       const seen = formatOfflineTime(device.lastSeen, language.current);
-      return seen ? t('离线 · 上次在线 {time}', { time: seen }) : t('离线');
+      return seen ? t('上次在线 {time}', { time: seen }) : '';
     }
-    if (working) return workingSentence(device, t);
-    return t('在线 · 空闲');
+    return working ? workingSentence(device, t) : t('空闲');
   });
-  // With the Hub out of reach, what was last read is said as such rather than as now (UX-25).
-  const statusLine = $derived(stale ? t('连不上 Hub · 最后读到：{status}', { status: readLine }) : readLine);
-  const syncMeta = $derived.by(() => {
+  // With the Hub out of reach, what was last read is said as such rather than as now (UX-25), with no pill lit.
+  const statusLine = $derived(stale ? t('连不上 Hub · 最后读到：{status}', { status: [pillText, detailLine].filter(Boolean).join(' · ') }) : detailLine);
+  const syncValue = $derived.by(() => {
     if (device.lastUsage <= 0) return t('还没上传过用量');
     // The page's clock stops at the last good read; out of reach, "刚刚" would stay: the time itself instead.
-    const rel = stale ? formatOfflineTime(device.lastUsage, language.current) : relativeTime(device.lastUsage, now, t, language.current);
-    return rel ? t('上次同步 {time}', { time: rel }) : '';
+    return stale ? formatOfflineTime(device.lastUsage, language.current) : relativeTime(device.lastUsage, now, t, language.current);
   });
-  const metaLine = $derived(
-    [platformLabel(device, t), device.version ? `v${device.version}` : '', syncMeta].filter(Boolean).join(' · '),
+  /** The device's particulars, each under its name: the card reads as this one machine's, not as the overview's figures. */
+  const facts = $derived(
+    [
+      { label: t('系统'), value: platformLabel(device, t) },
+      { label: t('版本'), value: device.version ?? '' },
+      { label: t('上次同步'), value: syncValue },
+    ].filter((fact) => fact.value),
   );
   const offlineLong = $derived(!device.online && device.lastSeen > 0 && now - device.lastSeen > 30 * 86400);
 
@@ -235,21 +243,27 @@
     </div>
   </div>
 
-  <div class="device-card">
-    <div class="identity">
-      <div class="identity-top">
-        <h1 bind:this={heading} tabindex="-1">
-          <i class:on={device.online && !stale} class:working={working && !stale} aria-hidden="true"></i>
-          <span>{displayName}</span>
-        </h1>
-        <p class="status-line" class:working={working && !stale}>{statusLine}</p>
-      </div>
-      {#if metaLine || (admin && offlineLong)}
-        <p class="meta-line">
-          {metaLine}{#if admin && offlineLong}{#if metaLine} · {/if}<span class="warn-note">{t('已离线超过 30 天')}</span>{/if}
+  <!-- The device's own card, unlike anything on the overview (用户：主页和进入单个设备有点高度一致，会让人confuse): what it
+       is, what it is doing, its particulars. -->
+  <div class="device-card {stale ? 'quiet' : pillKind}">
+    <div class="who">
+      <span class="glyph" aria-hidden="true"><Icon name={glyph} size={26} /></span>
+      <div class="identity">
+        <h1 bind:this={heading} tabindex="-1">{displayName}</h1>
+        <p class="status">
+          {#if !stale}<span class="state-pill {pillKind}">{pillText}</span>{/if}
+          {#if statusLine}<span class="status-line" class:working={working && !stale}>{statusLine}</span>{/if}
         </p>
-      {/if}
+        {#if admin && offlineLong}<p class="warn-note">{t('已离线超过 30 天')}</p>{/if}
+      </div>
     </div>
+    {#if facts.length}
+      <dl class="facts meta-line">
+        {#each facts as fact (fact.label)}
+          <div class="fact"><dt>{fact.label}</dt><dd>{fact.value}</dd></div>
+        {/each}
+      </dl>
+    {/if}
   </div>
 </section>
 
@@ -270,14 +284,6 @@
     flex-wrap: wrap;
     min-height: 30px;
     margin: 0 0 10px;
-  }
-  /* The device's name is the page's title, as 统计 and 设备 are on the overview: on the page itself, not on a wide card
-     with little in it (用户：东一块西一块的). */
-  .device-card {
-    display: flex;
-    flex-direction: column;
-    padding: 2px 2px 0;
-    min-width: 0;
   }
   .back-btn {
     display: inline-flex;
@@ -326,19 +332,18 @@
   .switcher-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .caret { font-size: 11px; color: var(--ink-2); flex: none; }
 
-  .switcher-btn i, .menu-item i, h1 i {
+  .switcher-btn i, .menu-item i {
     width: 7px;
     height: 7px;
     border-radius: 50%;
     background: var(--ink-3);
     flex: none;
   }
-  h1 i { width: 9px; height: 9px; }
-  .switcher-btn i.on, .menu-item i.on, h1 i.on {
+  .switcher-btn i.on, .menu-item i.on {
     background: var(--good);
     box-shadow: 0 0 8px color-mix(in srgb, var(--good) 58%, transparent);
   }
-  h1 i.working, .switcher-btn i.working { animation: pulse 2s ease-in-out infinite; }
+  .switcher-btn i.working { animation: pulse 2s ease-in-out infinite; }
   @keyframes pulse {
     0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 65%, transparent); }
     50% { box-shadow: 0 0 0 5px transparent; }
@@ -401,20 +406,50 @@
   .item-check { width: 12px; flex: none; font-size: 11px; color: var(--star); text-align: center; }
   .item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-  .identity { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-  .identity-top {
+  /* The card: on a phone, who it is above its particulars; wide, side by side, the particulars past a rule. */
+  .device-header { container-type: inline-size; }
+  .device-card {
     display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 4px 12px;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px 18px;
+    border-radius: 22px;
+    background: var(--glass);
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge), var(--lift);
     min-width: 0;
   }
+  .who { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .glyph {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 52px;
+    height: 52px;
+    border-radius: 15px;
+    color: var(--ink-2);
+    background: color-mix(in srgb, var(--ink) 7%, transparent);
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge);
+  }
+  .online .glyph {
+    color: var(--ink);
+    background: color-mix(in srgb, var(--good) 14%, transparent);
+    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--good) 34%, transparent);
+  }
+  .working .glyph {
+    color: var(--ink);
+    background: linear-gradient(150deg, color-mix(in srgb, var(--star) 44%, transparent), color-mix(in srgb, var(--star) 14%, transparent));
+    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--star) 52%, transparent), 0 8px 22px -10px color-mix(in srgb, var(--star) 80%, transparent);
+    animation: glow 2.4s ease-in-out infinite;
+  }
+  @keyframes glow {
+    0%, 100% { box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--star) 52%, transparent), 0 8px 22px -10px color-mix(in srgb, var(--star) 80%, transparent); }
+    50% { box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--star) 70%, transparent), 0 8px 28px -6px color-mix(in srgb, var(--star) 95%, transparent); }
+  }
+  :global(.stage.still) .working .glyph { animation: none; }
+  .identity { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
   h1 {
     margin: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    font-size: clamp(19px, 2.4vw, 24px);
+    font-size: clamp(20px, 2.4vw, 26px);
     font-weight: 700;
     letter-spacing: -0.02em;
     line-height: 1.2;
@@ -422,20 +457,39 @@
     overflow-wrap: anywhere;
     outline: none;
   }
-  .status-line {
-    margin: 0;
-    font-size: 14px;
+  .status { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+  .state-pill {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.35;
+    white-space: nowrap;
     color: var(--ink-2);
-    line-height: 1.4;
-    overflow-wrap: anywhere;
+    background: color-mix(in srgb, var(--ink) 8%, transparent);
   }
+  .state-pill.working { color: var(--star); background: color-mix(in srgb, var(--star) 18%, transparent); }
+  .state-pill.online { color: var(--good); background: color-mix(in srgb, var(--good) 15%, transparent); }
+  .status-line { font-size: 13.5px; line-height: 1.4; color: var(--ink-2); overflow-wrap: anywhere; }
   .status-line.working { color: var(--ink); font-weight: 500; }
-  .meta-line {
+  .facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 26px;
     margin: 0;
-    font-size: 12px;
-    color: var(--ink-3);
-    line-height: 1.45;
-    overflow-wrap: anywhere;
+    padding-top: 12px;
+    border-top: 0.5px solid var(--line);
+    min-width: 0;
   }
-  .warn-note { color: var(--warn); }
+  .fact { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  dt { font-size: 11px; color: var(--ink-3); }
+  dd { margin: 0; font-size: 13px; font-weight: 500; color: var(--ink); white-space: nowrap; }
+  @container (min-width: 640px) {
+    .device-card { flex-direction: row; align-items: center; gap: 24px; padding: 18px 24px; }
+    .who { flex: 1 1 auto; }
+    .glyph { width: 56px; height: 56px; border-radius: 16px; }
+    .facts { flex: none; flex-wrap: nowrap; gap: 30px; padding: 2px 0 2px 26px; border-top: 0; border-left: 0.5px solid var(--line); }
+  }
+  .warn-note { margin: 0; font-size: 12px; color: var(--warn); }
 </style>

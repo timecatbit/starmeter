@@ -960,7 +960,7 @@
               restoreScroll: false,
               working: working > 0,
               statistics: isDeviceStats && !!status && !!selected && (!!data || selected.lastUsage <= 0),
-              statsTitle: t('用量'),
+              statsTitle: t('这台设备的用量'),
               plansTitle: t('这台设备的订阅与服务'),
               latestTitle: t('最新状态'),
               emptyUsage: emptyDeviceUsage,

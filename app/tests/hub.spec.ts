@@ -308,6 +308,11 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   await expect(page.locator('.device-header h1')).toContainText('Server');
   await expect(page.locator('.device-header .meta-line')).toContainText('x64');
   await expect(page.locator('.device-header .back-btn')).toContainText('总览');
+  // The device's own card, nothing like the overview's top (用户：主页和进入单个设备有点高度一致，会让人confuse): a glyph
+  // for what it is, its state's pill, its particulars under their names.
+  await expect(page.locator('.device-header .device-card .glyph')).toBeVisible();
+  await expect(page.locator('.device-header .state-pill')).toHaveText(/在线|工作中/);
+  expect(await page.locator('.device-header .facts dt').allTextContents()).toEqual(['系统', '版本', '上次同步']);
   // Device page purity: NO 查看实时, NO 查看统计, NO fleet list, NO device chips, top bar says Hub 已连接 (not X/Y 在线).
   await expect(page.locator('.device-row')).toHaveCount(0);
   await expect(page.locator('.device-chips')).toHaveCount(0);
@@ -317,7 +322,7 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   // Device stats page (entered from Overview) shows 用量, 这台设备的订阅 / API 服务, and Share button — NO live curve!
   await expect(page.locator('.now-section')).toHaveCount(0);
   await expect(page.locator('.hub-device-activity')).toHaveCount(0);
-  await expect(page.locator('.stats-title')).toHaveText('用量');
+  await expect(page.locator('.stats-title')).toHaveText('这台设备的用量');
   await expect(page.locator('.services-band .group-head').first()).toContainText('这台设备的订阅');
   await expect(page.locator('.share-btn')).toBeVisible();
   // Device stats page stays on watch=0 (no live stream) and fetches device snapshot.
@@ -328,6 +333,8 @@ test('two-layer / three-page navigation, purity rules, scroll restore, polling c
   // Return via ‹ 总览 -> restores Home scroll position!
   await page.locator('.device-header .back-btn').click();
   await expect(page.locator('.device-row')).toHaveCount(3);
+  await expect(page.locator('.device-card')).toHaveCount(0);
+  await expect(page.locator('.stats-title')).toHaveText('统计');
   await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('0');
   await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>('.stage .scroll')!.scrollTop))
     .toBeGreaterThanOrEqual(savedHomeScroll - 20);
@@ -470,13 +477,15 @@ test('all 11 device page states render accurately', async ({ page }) => {
   scenario.mode = 'idle';
   await page.goto('/#l=zh&device=dev-1&from=live');
   await page.reload();
-  await expect(page.locator('.device-header .status-line')).toContainText('在线 · 空闲');
+  await expect(page.locator('.device-header .state-pill')).toHaveText('在线');
+  await expect(page.locator('.device-header .status-line')).toHaveText('空闲');
   await expect(page.locator('.now-section canvas')).toBeVisible();
 
   // 3. Offline: NO chart
   scenario.mode = 'offline';
   await page.reload();
-  await expect(page.locator('.device-header .status-line')).toContainText('离线');
+  await expect(page.locator('.device-header .state-pill')).toHaveText('离线');
+  await expect(page.locator('.device-header .status-line')).toContainText('上次在线');
   await expect(page.locator('.now-section canvas')).toHaveCount(0);
   await expect(page.locator('.now-section .sub-state')).toContainText('上次在线');
 
@@ -518,7 +527,7 @@ test('all 11 device page states render accurately', async ({ page }) => {
   await page.goto('/#l=zh&device=dev-1&from=live');
   await expect(page).not.toHaveURL(/from=live/);
   await expect(page.locator('.now-section')).toHaveCount(0);
-  await expect(page.locator('.stats-title')).toHaveText('用量');
+  await expect(page.locator('.stats-title')).toHaveText('这台设备的用量');
 
   // 9. Never uploaded (`lastUsage = 0`, UX-25 & HUB-NAV-5: reason directly under 用量, no empty figures/trend/ranges/share)
   h.interval = 2;
@@ -735,7 +744,7 @@ test('switcher uses replaceState keeping range/group, legacy hash redirects, lan
   await page.locator('.lang-choices .look-choice', { hasText: '简体中文' }).click();
   await expect(page).toHaveURL(/device=linux-off/);
   await expect(page).toHaveURL(/l=zh/);
-  await expect(page.locator('.stats-title')).toHaveText('用量');
+  await expect(page.locator('.stats-title')).toHaveText('这台设备的用量');
   await page.keyboard.press('Escape');
 
   // Admin remove on ONLINE device shows online warning & 仍然移除.
