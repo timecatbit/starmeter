@@ -636,7 +636,7 @@
 
 <svelte:window bind:innerWidth={screenW} bind:innerHeight={screenH} />
 
-<div class="stage {layout} {pane}" class:hub-mode={!!sections} class:light={!panel.dark} class:sketch class:wide class:hub-stack={!!sections?.stack} class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
+<div class="stage {layout} {pane}" class:hub-mode={!!sections} class:touch={touchScreen} class:light={!panel.dark} class:sketch class:wide class:hub-stack={!!sections?.stack} class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
   style:--visible-h={visible ? `${visible}px` : null}
   style:--vp-top={effectiveTopInset ? `${effectiveTopInset}px` : null}
   style:--scrollbar-w={scrollbarW ? `${scrollbarW}px` : null}>
@@ -1883,8 +1883,11 @@
     height: 54px;
     margin: 0 -18px;
     padding: var(--safe-top) 18px 0;
-    transition: padding-top 0.15s;
   }
+  /* Eased only where the room above it changes under the pointer: a Mac's fullscreen toolbar sliding in. On a phone the
+     room is the status bar's, and it changes as the phone turns: eased, the bar slid down after the turn and settled
+     (用户：横屏再恢复竖屏的时候上面那一栏会有个向下再向上的动作). */
+  .desk:not(.touch) .bar { transition: padding-top 0.15s; }
   /* Scrolled, the bar is the status bar's own colour carried down: one band at the top of the screen. Solid: the
      status bar's own colour (Safari takes it from the samplers at the top edge, index.html) carried on down; see-through,
      what scrolled under it showed and the two read as different colours. Drawn under the bar from one edge of the window

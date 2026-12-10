@@ -131,6 +131,9 @@ test('turned on its side and back, the bar stays at the top of the page and the 
   await page.evaluate(() => window.visualViewport!.dispatchEvent(new Event('resize')));
   await page.waitForTimeout(500);
   expect(await bar()).toEqual(before);
+  // Upright or on its side, the room above the bar is the status bar's: it changes with the turn, and the bar takes it
+  // at once instead of sliding down after the turn (用户：横屏再恢复竖屏的时候上面那一栏会有个向下再向上的动作).
+  expect(await page.locator('.stage header.bar').evaluate((b) => getComputedStyle(b).transitionProperty)).not.toContain('padding');
   // The page sets its own text sizes: Safari does not enlarge long lines on its side and keep them so. (Only iOS's WebKit
   // has the property, so the test reads the page's styles as written.)
   expect(await page.evaluate(() => [...document.querySelectorAll('style')].some((s) => /html, body \{[^}]*-webkit-text-size-adjust: 100%/.test(s.textContent ?? '')))).toBe(true);
