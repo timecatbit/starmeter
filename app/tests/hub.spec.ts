@@ -2751,6 +2751,54 @@ test('TOP-ROOM-1 & R13-3/12/13/14/15: desktop top-bar room, coarse replay, stats
   expect(coarseRate).toBeLessThan(105);
 });
 
+/** Safari, turning the phone upright again, leaving the page as far down as its status bar: once the page is tall
+ *  enough to be scrolled. Returns where the page was left (before it is put back). */
+const leftDown = async () => {
+  for (let i = 0; i < 20 && document.documentElement.scrollHeight < window.innerHeight + 100; i++) await new Promise(requestAnimationFrame);
+  window.scrollTo(0, 59);
+  return Math.round(window.scrollY);
+};
+
+test('on a phone the Hub scrolls the screen itself: the bar held at the top, the sky still, a device and back where it was, the tab to the top, a turn put right (用户：C的旋转效果最好，不过转过来之后莫名其妙的向下了一点)', async ({ page }) => {
+  await page.addInitScript(() => { Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => 5 }); });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const h = await hub(page);
+  h.deviceCount = 24;
+  await page.goto('/#l=zh');
+  await expect(page.locator('.fleet-more')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.classList.contains('page-scroll'))).toBe(true);
+  await page.locator('.fleet-more').click();
+  await expect(page.locator('.device-row')).toHaveCount(24);
+  await page.evaluate(() => window.scrollTo(0, 1200));
+  const deep = await page.evaluate(() => Math.round(window.scrollY));
+  expect(deep).toBeGreaterThan(800);
+  expect(await page.evaluate(() => ({
+    bar: Math.round(document.querySelector('header.bar')!.getBoundingClientRect().top),
+    sky: Math.round(document.querySelector('.stage .sky')!.getBoundingClientRect().top),
+  }))).toEqual({ bar: 0, sky: 0 });
+  // A device's page opens at its top; back, the list is where it was left.
+  await page.locator('.device-row').last().click();
+  await expect(page.locator('.device-card')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBe(0);
+  await page.locator('.device-header .back-btn').click();
+  await expect(page.locator('.device-row')).toHaveCount(24);
+  await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBeGreaterThan(deep - 20);
+  // 总览 pressed on 总览: to the top.
+  await page.locator('header.bar nav button').first().click();
+  await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBe(0);
+  // On its side the Hub still scrolls the screen; upright again, Safari's little way down is put right.
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => document.documentElement.classList.contains('page-scroll'))).toBe(true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(leftDown)).toBe(59);
+  await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBe(0);
+  await page.waitForTimeout(500);
+  await page.evaluate(() => window.scrollTo(0, 300));
+  await page.waitForTimeout(450);
+  expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(300);
+});
+
 test('Hub services show rich gauges & per-key summaries inline, open read-only detail drawer, and reload without flashing empty device table', async ({ page }) => {
   let delaySnapshot = 0;
   await hub(page, {

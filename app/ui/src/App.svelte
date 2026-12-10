@@ -1140,6 +1140,9 @@
   }
   /* On a phone the page is the screen, under the browser's bars too (viewport-fit=cover): no edge, no shadow. */
   .window.phone { position: fixed; inset: 0; border-radius: 0; background: var(--solid); }
+  /* The page scrolls the screen itself (PhoneStage.svelte, flow): the window lies at the top of the page, the screen's
+     size, and lets the page run on below it. */
+  :global(:root.page-scroll) .window.phone { position: absolute; overflow: visible; }
   .phone-gate {
     position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
     padding: calc(20px + env(safe-area-inset-top)) max(32px, env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) max(32px, env(safe-area-inset-left));

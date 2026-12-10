@@ -98,6 +98,10 @@ html, body {
   cursor: default;
   overflow: hidden;
 }
+/* A phone's or a tablet's page scrolls the screen itself (PhoneStage.svelte, flow): the screen scrolls, with no rubber
+   band past the top (as the page's own scroller had none). */
+:root.page-scroll, :root.page-scroll body { overflow: visible; }
+:root.page-scroll { overscroll-behavior-y: none; }
 /* The browser preview has no window: a quiet desktop shows the panel's edge. */
 body.preview {
   background: linear-gradient(160deg, #c9d3df, #e9e4dc);

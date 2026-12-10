@@ -256,6 +256,8 @@
     if (route === target) {
       const scroller = document.querySelector<HTMLElement>('.stage .scroll');
       if (scroller) scroller.scrollTop = 0;
+      // A phone's page scrolls the screen itself (PhoneStage.svelte, flow).
+      if (document.documentElement.classList.contains('page-scroll')) window.scrollTo(0, 0);
       return;
     }
     history.pushState(null, '', buildHash(target));
@@ -1054,6 +1056,8 @@
     background: radial-gradient(ellipse at 86% 25%, #d7ebf2, transparent 62%), linear-gradient(#dce3ff, #f7f6ff);
     color: #17264e;
   }
+  /* The page scrolls the screen itself (PhoneStage.svelte, flow): at the top of the page, the screen's size. */
+  :global(:root.page-scroll) .hub { position: absolute; }
   .hub.night {
     color-scheme: dark;
     background: linear-gradient(var(--night-top), var(--night-low));

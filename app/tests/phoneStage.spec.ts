@@ -142,8 +142,56 @@ test('turned on its side and back, the bar stays at the top of the page and the 
   expect(await page.evaluate(() => [...document.querySelectorAll('link[rel="stylesheet"]')].some((l) => (l as HTMLLinkElement).href.endsWith('/first-frame.css')))).toBe(true);
 });
 
-test('turned on its side and back, a tap lands on what it touches: the view Safari leaves panned is put back at the top (用户：横屏再恢复竖屏之后，手指点击位置就不对了，需要往上点才能点到)', async ({ page }) => {
-  // A phone, and every scroll of the window written down: the page itself never scrolls the window.
+test('on a phone the page scrolls the screen itself, and turned upright again it is put back at the top when Safari leaves it a little way down (用户：C的旋转效果最好，不过转过来之后莫名其妙的向下了一点)', async ({ page }) => {
+  // A phone, and every scroll of the window written down.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => 5 });
+    const w = window as unknown as { scrolls: number[][] };
+    w.scrolls = [];
+    const original = window.scrollTo.bind(window);
+    window.scrollTo = ((x: number | ScrollToOptions, y?: number) => {
+      if (typeof x === 'number') w.scrolls.push([x, y ?? 0]);
+      original(x as number, y as number);
+    }) as typeof window.scrollTo;
+  });
+  await phone(page);
+  // Upright: the screen scrolls, not a scroller inside; the bar is held at the top and the sky stays on the screen.
+  expect(await page.evaluate(() => document.documentElement.classList.contains('page-scroll'))).toBe(true);
+  expect(await page.locator('.stage > .scroll').evaluate((s) => getComputedStyle(s).overflowY)).toBe('visible');
+  await page.evaluate(() => window.scrollTo(0, 400));
+  await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBe(400);
+  expect(await page.evaluate(() => ({
+    bar: Math.round(document.querySelector('header.bar')!.getBoundingClientRect().top),
+    sky: Math.round(document.querySelector('.stage .sky')!.getBoundingClientRect().top),
+    taps: Math.round(document.querySelector('.stage .taps')!.getBoundingClientRect().top),
+  }))).toEqual({ bar: 0, sky: 0, taps: 0 });
+  await expect(page.locator('header.bar.raised')).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  // On its side (the two columns held to the screen) the screen does not scroll.
+  await page.setViewportSize(LANDSCAPE);
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => document.documentElement.classList.contains('page-scroll'))).toBe(false);
+  // Upright again, Safari leaves the page as far down as its status bar: put back at the top at once.
+  const written = () => page.evaluate(() => (window as unknown as { scrolls: number[][] }).scrolls.slice());
+  await page.setViewportSize(PORTRAIT);
+  const left = await page.evaluate(async () => {
+    for (let i = 0; i < 20 && document.documentElement.scrollHeight < window.innerHeight + 100; i++) await new Promise(requestAnimationFrame);
+    window.scrollTo(0, 59);
+    return Math.round(window.scrollY);
+  });
+  expect(left).toBe(59);
+  await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBe(0);
+  expect((await written()).at(-1)).toEqual([0, 0]);
+  // Once the turn has settled, a scroll of the user's own stays where it is, near the top or not.
+  await page.waitForTimeout(500);
+  for (const y of [59, 300]) {
+    await page.evaluate((y) => window.scrollTo(0, y), y);
+    await page.waitForTimeout(450);
+    expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(y);
+  }
+});
+
+test('the phone on its side, its two columns held to the screen: a view Safari leaves panned is put back at the top, not while zoomed in or typing (用户：横屏再恢复竖屏之后，手指点击位置就不对了，需要往上点才能点到)', async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => 5 });
     const w = window as unknown as { scrolls: number[][] };
@@ -151,23 +199,19 @@ test('turned on its side and back, a tap lands on what it touches: the view Safa
     const original = window.scrollTo.bind(window);
     window.scrollTo = ((x: number, y: number) => { w.scrolls.push([x, y]); original(x, y); }) as typeof window.scrollTo;
   });
-  await phone(page);
+  await phone(page, LANDSCAPE);
+  expect(await page.evaluate(() => document.documentElement.classList.contains('page-scroll'))).toBe(false);
   const scrolls = () => page.evaluate(() => (window as unknown as { scrolls: number[][] }).scrolls.length);
   const panned = (offset: number, scale = 1) => page.evaluate(([offset, scale]) => {
     Object.defineProperty(window.visualViewport!, 'offsetTop', { configurable: true, get: () => offset });
     Object.defineProperty(window.visualViewport!, 'scale', { configurable: true, get: () => scale });
     window.visualViewport!.dispatchEvent(new Event('scroll'));
   }, [offset, scale]);
-  expect(await scrolls()).toBe(0);
-  // Turned on its side, Safari leaves the view panned 64 points down; turned back, the page puts it back at once and
-  // again once the turn has settled.
-  await page.setViewportSize(LANDSCAPE);
+  const start = await scrolls();
   await panned(64);
-  await page.setViewportSize(PORTRAIT);
-  await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')));
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(450);
   expect(await page.evaluate(() => (window as unknown as { scrolls: number[][] }).scrolls.every(([x, y]) => x === 0 && y === 0))).toBe(true);
-  expect(await scrolls()).toBeGreaterThan(0);
+  expect(await scrolls()).toBeGreaterThan(start);
   // Zoomed in by the user, the view is the user's: left where it is.
   const before = await scrolls();
   await panned(120, 2);

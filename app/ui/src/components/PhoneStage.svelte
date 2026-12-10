@@ -9,6 +9,11 @@
   const live = new PhoneLive();
   /** The last turn done said at the top: said once, not again each time 网页版 comes back (from the share page). */
   let doneSaid = 0;
+  /** Pages scrolling the screen itself (`flow`), counted: during a page's slide two can be on screen at once. */
+  let flowing = 0;
+  /** How far down Safari leaves a page after a turn (about the status bar's height): a page left no further than this is
+   *  put back at the top. */
+  const TURN_SLACK = 120;
 </script>
 
 <script lang="ts">
@@ -149,19 +154,19 @@
   const hubRestoreScroll = $derived(!!sections?.restoreScroll);
   let pendingRestore: { route: string; top: number; until: number } | null = null;
   $effect(() => {
-    if (!scroller || !hubRoute) return;
+    const box = scrollBox();
+    if (!box || !hubRoute) return;
     if (hubRoute === keptHubRoute) return;
     const prev = keptHubRoute;
-    // R13-13: save `Math.max(kept, scroller.scrollTop)` so deep scrolls clamped by the shorter destination page keep
+    // R13-13: save `Math.max(kept, box.scrollTop)` so deep scrolls clamped by the shorter destination page keep
     // `kept`, while a programmatic `scrollTop = X` immediately before navigation (before async `onscroll`) is also kept.
-    if (prev) savedHubScrolls.set(prev, Math.max(kept, scroller.scrollTop));
+    if (prev) savedHubScrolls.set(prev, Math.max(kept, box.scrollTop));
     keptHubRoute = hubRoute;
     const target = hubRestoreScroll ? (savedHubScrolls.get(hubRoute) ?? 0) : 0;
     pendingRestore = target > 0 ? { route: hubRoute, top: target, until: Date.now() + 600 } : null;
     kept = target;
-    scroller.scrollTop = target;
+    box.scrollTop = target;
     if (target > 0) {
-      const box = scroller;
       const frame = requestAnimationFrame(() => {
         if (keptHubRoute !== hubRoute) return;
         box.scrollTop = target;
@@ -175,13 +180,13 @@
   });
   $effect(() => {
     void data;
-    if (!scroller || !pendingRestore || pendingRestore.route !== keptHubRoute) return;
+    const box = scrollBox();
+    if (!box || !pendingRestore || pendingRestore.route !== keptHubRoute) return;
     if (Date.now() > pendingRestore.until) {
       pendingRestore = null;
       return;
     }
     const target = pendingRestore.top;
-    const box = scroller;
     box.scrollTop = target;
     if (Math.abs(box.scrollTop - target) <= 2) {
       kept = box.scrollTop;
@@ -206,6 +211,26 @@
   let displayFullscreen = $state(false);
   /** A phone or a tablet: Safari's leftovers after a turn are put right on it (realign), a Mac's fullscreen room is not. */
   const touchScreen = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
+  /** On a phone or a tablet the page scrolls the screen itself, as an ordinary page, rather than a window fixed to the
+   *  screen with a scroller inside: turned on its side and back, Safari moved that window and the taps landed above
+   *  what was touched; a page scrolling itself turned cleanly (用户在 iPhone 上试了三种写法：C的旋转效果最好). The
+   *  phone on its side (网页版's two columns held to the screen) keeps its window: nothing in it scrolls the page. */
+  const flow = $derived(touchScreen && layout !== 'side');
+  $effect(() => {
+    if (!flow) return;
+    const root = document.documentElement;
+    flowing++;
+    root.classList.add('page-scroll');
+    return () => {
+      flowing--;
+      if (!flowing) root.classList.remove('page-scroll');
+    };
+  });
+  /** What scrolls the page: the screen itself, or the page's own scroller. */
+  function scrollBox(): HTMLElement | undefined {
+    if (!flow) return scroller;
+    return (document.scrollingElement as HTMLElement | null) ?? undefined;
+  }
   /** In macOS native fullscreen, hovering at the top slides the menu bar + Safari's toolbar down ~28-32px over the
    *  viewport without updating env(safe-area-inset-top) or visualViewport. Reserve 32px above the desktop header so
    *  the title and action buttons stay completely unclipped when the menu bar reveals. */
@@ -243,7 +268,7 @@
        *  (用户：横屏再恢复竖屏之后，手指点击位置就不对了，需要往上点才能点到). Put the window back where it belongs; not
        *  while the user has zoomed in, nor while a field is being typed in (the keyboard pans the view to it). */
       const realign = () => {
-        if (!touchScreen || view.scale > 1.01) return;
+        if (!touchScreen || flow || view.scale > 1.01) return;
         const active = document.activeElement;
         if (active instanceof HTMLElement && active.matches('input, textarea, select, [contenteditable]')) return;
         if (Math.abs(window.scrollX) + Math.abs(window.scrollY) + Math.abs(view.offsetTop) + Math.abs(view.offsetLeft) > 0.5) window.scrollTo(0, 0);
@@ -256,10 +281,30 @@
       measure();
       view.addEventListener('resize', measure);
       view.addEventListener('scroll', measure);
-      window.addEventListener('scroll', realign);
+      /** A page scrolling itself, turned from its side back upright, was left by Safari about as far down as the status
+       *  bar, the top of the page under the bar (用户：转过来之后莫名其妙的向下了一点). A turn is a change between
+       *  upright and on its side; left that little way down, the page goes back to the top at once. Further down it is
+       *  where the user had scrolled to, and stays; so does a page a finger is on. */
+      let upright = window.innerHeight >= window.innerWidth;
+      let touching = false;
+      const touchDown = () => { touching = true; };
+      const touchUp = () => { touching = false; };
+      const putBack = () => {
+        if (!flow || touching || (window.innerHeight >= window.innerWidth) === upright) return;
+        if (window.scrollY > 0.5 && window.scrollY <= TURN_SLACK) window.scrollTo(0, 0);
+      };
+      const scrolled = () => { realign(); putBack(); };
+      window.addEventListener('scroll', scrolled, { passive: true });
+      window.addEventListener('touchstart', touchDown, { passive: true });
+      window.addEventListener('touchend', touchUp, { passive: true });
+      window.addEventListener('touchcancel', touchUp, { passive: true });
       // After a turn Safari settles the visual viewport a moment after its last event: read it again then.
       let settle: ReturnType<typeof setTimeout> | undefined;
-      const turned = () => { clearTimeout(settle); settle = setTimeout(measure, 350); };
+      const turned = () => {
+        putBack();
+        clearTimeout(settle);
+        settle = setTimeout(() => { putBack(); upright = window.innerHeight >= window.innerWidth; measure(); }, 350);
+      };
       window.addEventListener('orientationchange', turned);
       window.addEventListener('resize', turned);
       // The keyboard put away leaves the view where it had panned to: back once it has gone.
@@ -269,7 +314,10 @@
         clearTimeout(settle);
         view.removeEventListener('resize', measure);
         view.removeEventListener('scroll', measure);
-        window.removeEventListener('scroll', realign);
+        window.removeEventListener('scroll', scrolled);
+        window.removeEventListener('touchstart', touchDown);
+        window.removeEventListener('touchend', touchUp);
+        window.removeEventListener('touchcancel', touchUp);
         window.removeEventListener('orientationchange', turned);
         window.removeEventListener('resize', turned);
         document.removeEventListener('focusout', typed);
@@ -281,11 +329,12 @@
   /** The clock the turns' timers and "6 分钟前" read: each second while the page shows. */
   let now = $state(Date.now());
   onMount(() => {
-    if (scroller) {
+    const box = scrollBox();
+    if (box) {
       const restore = hubRoute && hubRoute === keptHubRoute ? (savedHubScrolls.get(hubRoute) ?? kept) : kept;
       if (restore > 0) {
         if (hubRoute) pendingRestore = { route: hubRoute, top: restore, until: Date.now() + 600 };
-        scroller.scrollTop = restore;
+        box.scrollTop = restore;
       }
     }
     // The sky stands still while the page is out of sight, and the clock with it.
@@ -309,7 +358,8 @@
     const next = top > Math.max(6, room);
     if (next !== raised) raised = next;
     if (scroller) {
-      const width = scroller.offsetWidth - scroller.clientWidth;
+      // The screen's own scroll bar, on a phone or a tablet, is drawn over the page and takes no room.
+      const width = flow ? 0 : scroller.offsetWidth - scroller.clientWidth;
       if (width !== scrollbarW) scrollbarW = width;
     }
   }
@@ -319,24 +369,31 @@
   $effect(() => {
     const box = scroller;
     if (!box || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => raise(box.scrollTop));
+    const observer = new ResizeObserver(() => raise(scrollBox()?.scrollTop ?? 0));
     observer.observe(box);
     if (box.firstElementChild) observer.observe(box.firstElementChild);
     return () => observer.disconnect();
   });
+  // The screen's own scrolling, when the page scrolls it.
+  $effect(() => {
+    if (!flow) return;
+    window.addEventListener('scroll', onscroll, { passive: true });
+    return () => window.removeEventListener('scroll', onscroll);
+  });
   function onscroll() {
-    if (!scroller) return;
+    const box = scrollBox();
+    if (!box) return;
     // Ignore shrink-clamped scroll events fired while switching routes or restoring a deeper saved scroll (`R13-13`).
     if (hubRoute && hubRoute !== keptHubRoute) return;
     if (pendingRestore && pendingRestore.route === keptHubRoute) {
-      if (Math.abs(scroller.scrollTop - pendingRestore.top) <= 2) {
-        kept = scroller.scrollTop;
+      if (Math.abs(box.scrollTop - pendingRestore.top) <= 2) {
+        kept = box.scrollTop;
         pendingRestore = null;
       }
-      raise(scroller.scrollTop);
+      raise(box.scrollTop);
       return;
     }
-    kept = scroller.scrollTop;
+    kept = box.scrollTop;
     if (hubRoute && hubRoute === keptHubRoute) savedHubScrolls.set(hubRoute, kept);
     raise(kept);
   }
@@ -573,7 +630,7 @@
     } else if (!sections && view !== 'cards') {
       onview('cards');
     }
-    scroller?.scrollTo({ top: 0, behavior: panel.reduceMotion ? 'auto' : 'smooth' });
+    scrollBox()?.scrollTo({ top: 0, behavior: panel.reduceMotion ? 'auto' : 'smooth' });
   }
   $effect(() => {
     void hubRoute;
@@ -669,7 +726,7 @@
 
 <svelte:window bind:innerWidth={screenW} bind:innerHeight={screenH} />
 
-<div class="stage {layout} {pane}" class:hub-mode={!!sections} class:touch={touchScreen} class:light={!panel.dark} class:sketch class:wide class:hub-stack={!!sections?.stack} class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
+<div class="stage {layout} {pane}" class:hub-mode={!!sections} class:touch={touchScreen} class:flow class:light={!panel.dark} class:sketch class:wide class:hub-stack={!!sections?.stack} class:still={panel.reduceMotion} class:asleep class:working class:waking bind:this={stageBox}
   style:--visible-h={visible ? `${visible}px` : null}
   style:--vp-top={effectiveTopInset ? `${effectiveTopInset}px` : null}
   style:--scrollbar-w={scrollbarW ? `${scrollbarW}px` : null}>
@@ -1506,6 +1563,12 @@
     /* No rubber band: pulled past its top the page used to drag the bar down with it (用户：在页面整体下拉的时候，fix住这里吧). */
     overscroll-behavior-y: none;
   }
+  /* On a phone or a tablet the page scrolls the screen itself (flow, see the script; app.css lets the screen scroll):
+     the page runs down past the stage, which is the screen's size, and what belongs to the screen (the sky, its edges,
+     the taps, a turn done) is fixed to it. Clipped across, as the scroller was. */
+  .stage.flow { overflow: visible; overflow-x: clip; }
+  .flow .scroll { position: relative; inset: auto; overflow: visible; }
+  .flow .sky, .flow .edge, .flow .taps, .flow .sweep, .flow .turn-done { position: fixed; }
   .frame {
     max-width: 600px;
     margin: 0 auto;
