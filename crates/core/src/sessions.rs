@@ -1223,7 +1223,9 @@ fn recent(root: &str, depth: usize, since: f64, matching: &dyn Fn(&str) -> bool)
         for name in names {
             let path = format!("{folder}/{name}");
             if level < depth {
-                if Path::new(&path).is_dir() {
+                // A linked folder is not gone into, as walk() doesn't for the usage: a project folder left as a link
+                // to its old name (the repository renamed) listed each of its sessions twice.
+                if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
                     visit(&path, level + 1, depth, since, matching, found);
                 }
             } else if matching(&name)
@@ -1672,6 +1674,38 @@ mod tests {
         format!(
             "{{\"type\":\"assistant\",\"timestamp\":\"2026-11-21T10:00:{output:02}Z\",\"message\":{{\"id\":\"{id}\",\"model\":\"m\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":{output}}}}}}}\n"
         )
+    }
+
+    /// A project folder left as a link to its old name (the repository renamed), and a second root that is the first
+    /// one by another name: each session is still listed once (用户：怎么有相同的了？).
+    #[cfg(unix)]
+    #[test]
+    fn a_session_reached_through_a_linked_folder_is_listed_once() {
+        let base = std::env::temp_dir().join(format!("starmeter-linked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let projects = base.join("claude").join("projects");
+        let real = projects.join("-Users-me-old-name");
+        std::fs::create_dir_all(&real).unwrap();
+        let mut file = std::fs::File::create(real.join("0b7c3e2a-0000-4000-8000-000000000001.jsonl")).unwrap();
+        file.write_all(
+            br#"{"type":"user","timestamp":"2026-11-21T10:00:00Z","sessionId":"0b7c3e2a-0000-4000-8000-000000000001","message":{"role":"user","content":"hello"}}
+"#,
+        )
+        .unwrap();
+        file.write_all(line("a", 5).as_bytes()).unwrap();
+        drop(file);
+        std::os::unix::fs::symlink(&real, projects.join("-Users-me-new-name")).unwrap();
+        std::os::unix::fs::symlink(base.join("claude"), base.join("claude-again")).unwrap();
+        let home = base.to_string_lossy().into_owned();
+        let environment: HashMap<String, String> =
+            [("CLAUDE_CONFIG_DIR".to_string(), format!("{home}/claude,{home}/claude-again"))].into();
+        let roots = crate::claude_app::project_roots(&home, &environment);
+        assert_eq!(roots.len(), 1, "{roots:?}");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+        let utc = jiff::tz::TimeZone::UTC;
+        let found = active(&roots, None, now, None, &HashMap::new(), None, super::Counting { ranges: &[], zone: &utc });
+        assert_eq!(found.len(), 1, "{found:?}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

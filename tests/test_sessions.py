@@ -41,6 +41,22 @@ class SessionReaderTests(unittest.TestCase):
         self.assertAlmostEqual(found[1]['context'], 0.25); self.assertAlmostEqual(found[0]['context'], 0.3, msg='Past 200K the window is 1M')
         self.assertNotIn('Users', json.dumps(found), 'Only the folder name of a project is kept')
 
+    def test_a_session_reached_through_a_linked_folder_is_listed_once(self):
+        """A project folder left as a link to its old name (the repository renamed): the session once, not twice
+        (用户：怎么有相同的了？). The usage reads past the link too, as the engine's walk does."""
+        import swiftbar_claude as claude_desktop
+        self.write(self.claude / '-Users-me-old-name' / 'done.jsonl', [assistant('end_turn')])
+        (self.claude / '-Users-me-new-name').symlink_to(self.claude / '-Users-me-old-name')
+        self.assertEqual(len(sessions.active([self.claude], None, time.time())), 1)
+        again = Path(self.temp.name) / 'again'
+        again.symlink_to(Path(self.temp.name))
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': f'{self.temp.name},{again}'}):
+            roots = claude_desktop.project_roots(self.temp.name)
+        self.assertEqual(roots, [self.claude], 'One folder by two names is one root')
+        with patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': self.temp.name}):
+            paths, _ = claude_desktop.transcript_files(Path(self.temp.name) / 'app', self.temp.name)
+        self.assertEqual([p.parent.name for p in paths], ['-Users-me-old-name'])
+
     def test_a_session_goes_by_the_title_its_client_gave_it(self):
         named = self.write(self.claude / 'p' / 'named.jsonl', [{'type': 'ai-title', 'aiTitle': 'Made up'}, {'type': 'custom-title', 'customTitle': '维护'},
                                                               assistant('end_turn'), {'type': 'custom-title', 'customTitle': ' token monitor维护 '}])

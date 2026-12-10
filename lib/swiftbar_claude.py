@@ -88,7 +88,23 @@ def project_roots(home):
         xdg=Path(os.environ.get('XDG_CONFIG_HOME') or home/'.config')
         roots=[home/'.claude',xdg/'claude']
     projects=[p if p.name=='projects' else p/'projects' for p in roots]
-    return list(dict.fromkeys(projects))
+    # One folder by two names (~/.config/claude a link to ~/.claude) is read once.
+    seen=set();result=[]
+    for path in projects:
+        key=os.path.realpath(path)
+        if key not in seen:seen.add(key);result.append(path)
+    return result
+
+
+def jsonl_under(base):
+    """Every .jsonl under base, not going into linked folders, as the engine's walk doesn't: a project folder left
+    as a link to its old name (the repository renamed) had each transcript read twice."""
+    found=[]
+    for folder,_,names in os.walk(base):
+        for name in names:
+            path=Path(folder)/name
+            if name.endswith('.jsonl') and path.is_file():found.append(path)
+    return found
 
 
 def transcript_files(root, home):
@@ -96,11 +112,11 @@ def transcript_files(root, home):
     their transcripts in the shared project folders. The App's own folder adds only sessions it registered."""
     root=Path(root);ids=registered_ids(root);paths=set()
     for base in project_roots(home):
-        if base.is_dir():paths.update(path for path in base.rglob('*.jsonl') if path.is_file())
+        if base.is_dir():paths.update(jsonl_under(base))
     app=root/'claude-code-sessions'
     if ids and app.is_dir():
-        for path in app.rglob('*.jsonl'):
-            if path.is_file() and (path.stem in ids or any(part in ids for part in path.relative_to(app).parts[:-1])):
+        for path in jsonl_under(app):
+            if (path.stem in ids or any(part in ids for part in path.relative_to(app).parts[:-1])):
                 paths.add(path)
     return sorted(paths),ids
 

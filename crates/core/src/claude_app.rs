@@ -143,7 +143,11 @@ pub fn project_roots(home: &str, environment: &HashMap<String, String>) -> Vec<S
     for root in roots {
         let last = root.rsplit('/').next().unwrap_or("");
         let projects = if last == "projects" { root.clone() } else { format!("{root}/projects") };
-        if seen.insert(projects.clone()) {
+        // One folder by two names (~/.config/claude a link to ~/.claude) is read once.
+        let key = std::fs::canonicalize(&projects)
+            .map(|real| real.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| projects.clone());
+        if seen.insert(key) {
             result.push(projects);
         }
     }

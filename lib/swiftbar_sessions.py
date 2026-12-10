@@ -491,7 +491,13 @@ def detail(session_path, tool, prices):
 
 
 def recent(root, pattern, since):
-    try:return [p for p in Path(root).glob(pattern) if p.is_file() and p.stat().st_mtime >= since]
+    """The files pattern finds under root changed since since, not through a linked folder (as the engine): a project
+    folder left as a link to its old name listed each of its sessions twice."""
+    root=Path(root)
+    def linked(path):
+        parts=path.relative_to(root).parts
+        return any(root.joinpath(*parts[:i]).is_symlink() for i in range(1,len(parts)))
+    try:return [p for p in root.glob(pattern) if p.is_file() and p.stat().st_mtime >= since and not linked(p)]
     except OSError:return []
 
 
