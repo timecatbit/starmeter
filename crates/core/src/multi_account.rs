@@ -303,7 +303,8 @@ pub fn claude_account_fingerprint(home: &str, config_dir: Option<&str>, device_i
     if let Some((id, _)) = claude_sign_in(home, config_dir) {
         return (hash_fingerprint("acct", "claude-subscription", &id), true);
     }
-    let scope_tail = config_dir.unwrap_or("default");
+    // An empty or blank folder is none, as claude_sign_in and own_config_dir read it (R17-15).
+    let scope_tail = config_dir.map(str::trim).filter(|dir| !dir.is_empty()).unwrap_or("default");
     (hash_fingerprint("dev", "claude-subscription", &format!("{device_id}\0{scope_tail}")), false)
 }
 
@@ -1605,7 +1606,22 @@ mod tests {
         assert!(cfp1.starts_with("acct:"));
         assert!(!cfp1.contains("alice"));
 
+        // R17-15: signed in nowhere, an empty or blank CLAUDE_CONFIG_DIR is the shared sign-in's, as without it, and a
+        // folder with spaces around is that folder.
+        let none = temp_dir("ids-none");
+        let home = none.to_str().unwrap();
+        let unset = claude_account_fingerprint(home, None, "dev1");
+        assert!(!unset.1 && unset.0.starts_with("dev:"));
+        assert_eq!(claude_account_fingerprint(home, Some(""), "dev1"), unset);
+        assert_eq!(claude_account_fingerprint(home, Some("   "), "dev1"), unset);
+        assert_eq!(
+            claude_account_fingerprint(home, Some(" /tmp/claude-work "), "dev1"),
+            claude_account_fingerprint(home, Some("/tmp/claude-work"), "dev1")
+        );
+        assert_ne!(claude_account_fingerprint(home, Some("/tmp/claude-work"), "dev1"), unset);
+
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&none);
     }
 
     #[test]
