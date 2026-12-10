@@ -14,7 +14,10 @@
   B: the same window placed in the page (absolute) instead of fixed to the screen.
   C: no window of its own: the page itself scrolls, the bar sticks at the top.
   D: C, and after a turn the page put back at the top at once when Safari left it a little way down (用户：C的旋转效果最好，
-     不过转过来之后莫名其妙的向下了一点).
+     不过转过来之后莫名其妙的向下了一点). As the real page (用户：D的iPhone状态栏会闪一下): two strips along the top and
+     bottom edges that Safari reads the bars' colour from (first-frame.css), put in again a moment after a turn
+     (edges.ts), and no scroll anchoring near the top (app.css). Without them Safari read the colour from the bar stuck
+     at the top while the page was left down, and from nothing once it was put back.
   E: C, put back the same way but with a smooth scroll.
 -->
 <style>
@@ -54,9 +57,19 @@
   .rows button.hit { background: #7c8cff; color: #fff; }
   .card { height: 120px; margin-top: 12px; border-radius: 16px; background: rgba(255,255,255,.06); }
   .debug { font: 11px ui-monospace, Menlo, monospace; color: rgba(214,222,255,.6); margin-top: 12px; white-space: pre-wrap; }
+  /* D, as the real page: what Safari 26 colours its bars from (first-frame.css), and no scroll anchoring near the top. */
+  .bar-tint { display: none; }
+  html.D .bar-tint {
+    display: block; position: fixed; left: 0; right: 0; height: 11px; z-index: 2147483647; pointer-events: none;
+    color: transparent; background-clip: text; -webkit-background-clip: text;
+  }
+  html.D .bar-tint.top { top: 0; background-color: #1F3A7A; }
+  html.D .bar-tint.bottom { bottom: 0; background-color: #050A24; }
+  html.D.near-top, html.D.near-top body { overflow-anchor: none; }
 </style>
 </head>
 <body class="sky">
+<div class="bar-tint top"></div><div class="bar-tint bottom"></div>
 <div id="root"></div>
 <script>
   const variant = (new URLSearchParams(location.search).get('v') || 'A').toUpperCase();
@@ -68,7 +81,7 @@
     A: 'A：现在 Hub 的做法。整页是一个固定在屏幕上的窗口，里面自己滚动。',
     B: 'B：同样的窗口，但放在页面里，不固定在屏幕上。',
     C: 'C：没有单独的窗口，整个页面自己滚动，顶栏贴在上面。',
-    D: 'D：同 C，转完后如果页面往下偏了一点，立刻放回顶部。',
+    D: 'D：同 C，转完后如果页面往下偏了一点，立刻放回顶部。状态栏的取色条和正式页面一样。',
     E: 'E：同 C，转完后如果页面往下偏了一点，平滑地滚回顶部。',
   }[variant] || '';
   const rows = Array.from({ length: 8 }, (_, i) => `<button data-row="${i + 1}"><span>第 ${i + 1} 行</span><span>点这里</span></button>`).join('');
@@ -138,9 +151,19 @@
     clearTimeout(settle);
     settle = setTimeout(() => { putBack(); portrait = innerHeight >= innerWidth; changed(); }, 350);
   };
-  addEventListener('resize', () => turned('resize'));
-  addEventListener('scroll', () => { if ((innerHeight >= innerWidth) !== portrait) { note('scroll'); if (variant === 'D') putBack(); } changed(); });
-  addEventListener('orientationchange', () => turned('orientationchange'));
+  // D, as the real page (edges.ts): Safari reads the strips again only when a fixed element comes or goes, so new ones
+  // are put in a moment after a turn; and no scroll anchoring while near the top.
+  let reread;
+  const rereadBars = () => {
+    if (variant !== 'D') return;
+    clearTimeout(reread);
+    reread = setTimeout(() => { for (const old of document.querySelectorAll('.bar-tint')) old.replaceWith(old.cloneNode(false)); }, 120);
+  };
+  const nearTop = () => doc.classList.toggle('near-top', scrollY <= 120);
+  nearTop();
+  addEventListener('resize', () => { turned('resize'); rereadBars(); });
+  addEventListener('scroll', () => { nearTop(); if ((innerHeight >= innerWidth) !== portrait) { note('scroll'); if (variant === 'D') putBack(); } changed(); });
+  addEventListener('orientationchange', () => { turned('orientationchange'); rereadBars(); });
   view?.addEventListener('resize', changed);
   view?.addEventListener('scroll', changed);
   show();
