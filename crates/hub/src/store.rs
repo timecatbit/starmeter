@@ -2252,16 +2252,17 @@ impl ExhaustionTracker {
                 *cleared = cleared.max(meta.as_of);
             }
         }
-        let eff_pct = meta.percent.or_else(|| parse_max_percent(meta.value));
-        if meta.level == "critical" && eff_pct.is_some_and(|p| p >= 100.0) {
+        if reads_used_up(meta.value, meta.percent, meta.level) {
             push_confirmation(&mut self.account, meta.device_id, meta.device_name, meta.as_of);
         } else {
             self.account_cleared = self.account_cleared.max(meta.as_of);
         }
     }
 
-    /// Who confirms the account used up, as of the reading shown: no one when that reading is stale or switched away
-    /// from, and none older than a later reading that showed it not used up (R15-13).
+    /// Who confirms the account used up, as of the reading shown: no one when that reading is stale, switched away
+    /// from or not used up itself, and none older than a later reading that showed it not used up (R15-13, R17-04).
+    /// A reading below the limit read in the same second as a used-up one is not later: when the used-up one is shown,
+    /// its own computer still confirms it.
     fn account_confirmed(&self, shown_live: bool) -> Json {
         let current: Vec<ExhaustionConfirmation> = if shown_live {
             self.account.iter().filter(|c| c.as_of >= self.account_cleared).cloned().collect()
@@ -2312,6 +2313,31 @@ struct MergedSubAccount {
     details: Vec<Json>,
     reporters: Vec<String>,
     confirmed: ExhaustionTracker,
+}
+
+/// A reading that says the account is used up, as a confirmation of it is counted: critical, at 100% or more.
+fn reads_used_up(value: &str, percent: Option<f64>, level: &str) -> bool {
+    level == "critical" && percent.or_else(|| parse_max_percent(value)).is_some_and(|p| p >= 100.0)
+}
+
+impl MergedSubAccount {
+    /// The reading shown is how the account reads now: not stale, not switched away from, and not a placeholder such
+    /// as 待同步 or 打开 Antigravity 后显示 that a computer sends without marking it stale. A placeholder newer than a
+    /// used-up reading carried that reading's confirmations, contradicting what it shows (R17-04).
+    fn shown_live(&self) -> bool {
+        !(self.stale || self.switched || is_stale_sub_value(&self.value))
+    }
+
+    /// Who confirms the account used up: only when the reading shown says so itself. One below the limit that won the
+    /// headline (newer, or as new and with more to show) has no confirmers (R17-04).
+    fn confirmed_by(&self) -> Json {
+        self.confirmed.account_confirmed(self.shown_live() && reads_used_up(&self.value, self.percent, &self.level))
+    }
+
+    /// The windows shown, each used up one with who confirms it, as of the reading shown.
+    fn annotated_gauges(&self) -> Vec<Json> {
+        self.confirmed.annotate_gauges(&self.gauges, self.shown_live())
+    }
 }
 
 #[derive(Default)]
@@ -2548,14 +2574,14 @@ fn finalize_sub_services(
 
             if accounts.len() == 1 {
                 let acc = accounts.remove(0);
-                let shown_live = !(acc.stale || acc.switched);
-                let annotated_gauges = acc.confirmed.annotate_gauges(&acc.gauges, shown_live);
+                let annotated_gauges = acc.annotated_gauges();
+                let confirmed_by = acc.confirmed_by();
                 let mut obj = object! {
                     "id" => id.as_str(),
                     "label" => svc.label.as_str(),
                     "value" => acc.value,
                     "level" => acc.level,
-                    "confirmedBy" => acc.confirmed.account_confirmed(shown_live),
+                    "confirmedBy" => confirmed_by,
                 };
                 if let Some(p) = acc.percent {
                     obj.insert("percent", p);
@@ -2622,8 +2648,7 @@ fn finalize_sub_services(
                 for rep in &acc.reporters {
                     push_unique_name(&mut adopted_reporters, rep);
                 }
-                let shown_live = !(acc.stale || acc.switched);
-                let annotated_gauges = acc.confirmed.annotate_gauges(&acc.gauges, shown_live);
+                let annotated_gauges = acc.annotated_gauges();
                 let mut aj = object! {
                     "fingerprint" => acc.fingerprint.as_str(),
                     "label" => acc.label.as_str(),
@@ -2633,7 +2658,7 @@ fn finalize_sub_services(
                     "switched" => acc.switched,
                     "asOf" => acc.at,
                     "reportedBy" => Json::Array(acc.reporters.iter().cloned().map(Json::from).collect()),
-                    "confirmedBy" => acc.confirmed.account_confirmed(shown_live),
+                    "confirmedBy" => acc.confirmed_by(),
                 };
                 if let Some(p) = acc.percent {
                     aj.insert("percent", p);
@@ -2668,8 +2693,7 @@ fn finalize_sub_services(
 
             // The headline's time is its own account's, so an old one says 截至.
             let latest_at = primary.at;
-            let primary_live = !(primary.stale || primary.switched);
-            let primary_gauges = primary.confirmed.annotate_gauges(&primary.gauges, primary_live);
+            let primary_gauges = primary.annotated_gauges();
             let mut obj = object! {
                 "id" => id.as_str(),
                 "label" => svc.label.as_str(),
@@ -2677,7 +2701,7 @@ fn finalize_sub_services(
                 "level" => primary.level.as_str(),
                 "accounts" => Json::Array(accounts_json),
                 "details" => Json::Array(fallback_details),
-                "confirmedBy" => primary.confirmed.account_confirmed(primary_live),
+                "confirmedBy" => primary.confirmed_by(),
             };
             if let Some(p) = primary.percent {
                 obj.insert("percent", p);
@@ -4011,6 +4035,72 @@ mod device_tests {
         assert!(confirmers(obj.get("confirmedBy")).is_empty());
         let gauge = obj.get("gauges").and_then(Json::as_array).unwrap()[0].clone();
         assert!(confirmers(gauge.get("confirmedBy")).is_empty());
+    }
+
+    /// Who confirms an account used up only goes with a shown reading that is itself used up (R17-04): a placeholder
+    /// sent without being marked stale (待同步 for an account just signed in to, 打开 Antigravity 后显示) newer than a
+    /// used-up reading has no confirmers, and neither has a reading below the limit that won a same-second tie for
+    /// having more to show. The used-up one winning such a tie keeps its own computer as confirmer.
+    #[test]
+    fn used_up_confirmations_follow_only_a_shown_reading_that_is_used_up() {
+        let now = 1_800_650_000.0;
+        let placeholder = |text: &str, at: f64| -> Json {
+            object! {
+                "fingerprint" => "shared", "label" => "shared", "value" => text, "level" => "normal", "asOf" => at,
+                "stale" => false, "switched" => false,
+            }
+            .into()
+        };
+        let richer = |reading: Json| -> Json {
+            let mut reading = reading.as_object().unwrap().clone();
+            reading.insert(
+                "details",
+                Json::Array(vec![
+                    object! { "label" => "重置", "value" => "明天 09:00", "children" => Json::Array(vec![]) }.into(),
+                ]),
+            );
+            reading.into()
+        };
+
+        for text in ["待同步", "打开 Antigravity 后显示"] {
+            let obj = merged(&[
+                ("mac", "Mac", vec![account("shared", 100.0, now - 120.0, false, false)]),
+                ("box", "Box", vec![placeholder(text, now - 60.0)]),
+            ]);
+            assert_eq!(obj.get("value").and_then(Json::as_str), Some(text));
+            assert!(confirmers(obj.get("confirmedBy")).is_empty(), "{text}");
+            // With another account beside it, in the list as in the headline.
+            let obj = merged(&[
+                ("mac", "Mac", vec![account("shared", 100.0, now - 120.0, false, false)]),
+                ("box", "Box", vec![placeholder(text, now - 60.0), account("other", 20.0, now - 60.0, false, false)]),
+            ]);
+            let accounts = obj.get("accounts").and_then(Json::as_array).unwrap();
+            let shared =
+                accounts.iter().find(|a| a.get("fingerprint").and_then(Json::as_str) == Some("shared")).unwrap();
+            assert_eq!(shared.get("value").and_then(Json::as_str), Some(text));
+            assert!(confirmers(shared.get("confirmedBy")).is_empty(), "{text}");
+            assert!(confirmers(obj.get("confirmedBy")).is_empty(), "{text}");
+        }
+
+        // Read in the same second: 30% with more to show wins, and no one confirms it used up.
+        let obj = merged(&[
+            ("mac", "Mac", vec![account("shared", 100.0, now - 60.0, false, false)]),
+            ("box", "Box", vec![richer(account("shared", 30.0, now - 60.0, false, false))]),
+        ]);
+        assert_eq!(obj.get("value").and_then(Json::as_str), Some("本周已用 30%"));
+        assert!(confirmers(obj.get("confirmedBy")).is_empty());
+        let gauge = obj.get("gauges").and_then(Json::as_array).unwrap()[0].clone();
+        assert!(gauge.get("confirmedBy").is_none(), "a window below the limit has no confirmers");
+
+        // The other way round: 100% wins the tie and its computer confirms it, the same-second 30% being no later.
+        let obj = merged(&[
+            ("box", "Box", vec![account("shared", 30.0, now - 60.0, false, false)]),
+            ("mac", "Mac", vec![richer(account("shared", 100.0, now - 60.0, false, false))]),
+        ]);
+        assert_eq!(obj.get("value").and_then(Json::as_str), Some("本周已用 100%"));
+        assert_eq!(confirmers(obj.get("confirmedBy")), vec!["Mac"]);
+        let gauge = obj.get("gauges").and_then(Json::as_array).unwrap()[0].clone();
+        assert_eq!(confirmers(gauge.get("confirmedBy")), vec!["Mac"]);
     }
 
     /// One spelling of a name everywhere: " mac" and "Mac" are told apart on the board as the reinstall check
