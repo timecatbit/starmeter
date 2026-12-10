@@ -534,8 +534,17 @@ impl Runtime {
     /// Detached from the menu run: one update at a time, then the panel and SwiftBar reload.
     pub fn self_update_worker(&self, version: &str) -> i32 {
         let _ = files::make_directory(Path::new(&self.state_dir), 0o700);
-        let Some(_lock) = platform::lock(&Path::new(&self.state_dir).join("self-update.lock"), false) else { return 0 };
-        self.set_self_update_state(object! { "status" => "running", "version" => version });
+        let Some(_lock) = platform::lock(&Path::new(&self.state_dir).join("self-update.lock"), false) else {
+            // Another update holds the lock (the app's own, sharing the settings folder, or another run of this one):
+            // the 正在更新 a click left for this version is taken back, not left for a quarter of an hour (R17-16).
+            self.let_go_of(version);
+            return 0;
+        };
+        // Under way from here, by this process: a run killed or crashed meanwhile is over as soon as it is gone, as
+        // the app's own is (self_update_state), not a quarter of an hour later.
+        self.set_self_update_state(
+            object! { "status" => "running", "version" => version, "pid" => i64::from(std::process::id()) },
+        );
         match self.install_release(version, &format!("{}/logs/self-update.log", self.state_dir)) {
             Ok(()) => {
                 self.set_self_update_state(object! { "status" => "done", "version" => version });
@@ -1076,6 +1085,29 @@ mod auto_update_tests {
         // Nor does the app's failure show on the plugin's row.
         app.write_self_update_state(object! { "status" => "failed", "version" => "99.0.1" });
         assert_eq!(plugin.self_update_state().get("status"), Some(&Json::from("done")));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// R17-16: the plugin's update run that finds another update holding the lock (the app's own, sharing the
+    /// settings folder) takes back the 正在更新 its click left, instead of leaving the row on it for a quarter of an
+    /// hour; a run under way with its own process keeps its mark.
+    #[test]
+    fn a_plugin_update_that_finds_the_lock_taken_leaves_no_running_mark() {
+        let folder = std::env::temp_dir().join(format!("starmeter-plugin-lock-{}", runtime::random_hex(8)));
+        let plugin = runtime(&folder);
+        let held = platform::lock(&Path::new(&plugin.state_dir).join("self-update.lock"), false).expect("the lock");
+        // A click's mark, left before the run started.
+        plugin.write_self_update_state(object! { "status" => "running", "version" => "99.0.0" });
+        assert_eq!(plugin.self_update_worker("99.0.0"), 0);
+        let state = plugin.self_update_state();
+        assert_eq!(state.get("status"), Some(&Json::from("waiting")));
+        assert_eq!(state.get("version"), Some(&Json::from("99.0.0")));
+        // The run holding the lock marked itself with its process: that mark stays.
+        let own = i64::from(std::process::id());
+        plugin.write_self_update_state(object! { "status" => "running", "version" => "99.0.0", "pid" => own });
+        assert_eq!(plugin.self_update_worker("99.0.0"), 0);
+        assert_eq!(plugin.self_update_state().get("status"), Some(&Json::from("running")));
+        drop(held);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

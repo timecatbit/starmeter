@@ -1649,8 +1649,11 @@ def self_update_state():
         with open(os.path.join(STATE_DIR,'self-update.json'),encoding='utf-8') as handle:state=json.load(handle)
     except (OSError,ValueError):return {}
     if not isinstance(state,dict) or not isinstance(state.get('at'),(int,float)):return {}
-    # A run that never reported back within 15 minutes is treated as over.
-    if state.get('status')=='running' and time.time()-state['at']>900:return {}
+    # A run that never reported back within 15 minutes is treated as over, and so is one whose process (when it says)
+    # is gone: it was killed or crashed with the update under way.
+    pid=state.get('pid')
+    gone=isinstance(pid,int) and not isinstance(pid,bool) and not antigravity.alive(pid)
+    if state.get('status')=='running' and (time.time()-state['at']>900 or gone):return {}
     return state
 
 
@@ -1777,8 +1780,14 @@ def self_update_worker(version):
     os.makedirs(STATE_DIR,mode=0o700,exist_ok=True)
     with open(os.path.join(STATE_DIR,'self-update.lock'),'a') as lock:
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:return 0
-        set_self_update_state(status='running',version=version)
+        except BlockingIOError:
+            # Another update holds the lock: the 正在更新 a click left for this version is taken back, not left for a
+            # quarter of an hour; a mark a run wrote itself (with its process) stays.
+            state=self_update_state()
+            if state.get('status')=='running' and state.get('version')==version and 'pid' not in state:
+                set_self_update_state(status='waiting',version=version)
+            return 0
+        set_self_update_state(status='running',version=version,pid=os.getpid())
         try:
             install_release(version,os.path.join(STATE_DIR,'logs','self-update.log'))
         except (SelfUpdateError,OSError,ValueError) as error:

@@ -318,11 +318,11 @@ fn discard(prepared: &Prepared) {
 }
 
 impl Runtime {
-    /// Another update holds the lock (on a Mac, the SwiftBar plugin's own, sharing the settings folder): the 正在更新
-    /// a click left for this version before asking, taken back, so the row isn't stuck on it for a quarter of an
-    /// hour with its button gone; the update can be asked again once the other is over. A mark an update under way
+    /// Another update holds the lock (on a Mac, the app's and the SwiftBar plugin's own share the settings folder): the
+    /// 正在更新 a click left for this version before asking, taken back, so the row isn't stuck on it for a quarter of
+    /// an hour with its button gone; the update can be asked again once the other is over. A mark an update under way
     /// wrote itself (with its process) stays.
-    fn let_go_of(&self, version: &str) {
+    pub(crate) fn let_go_of(&self, version: &str) {
         let state = self.self_update_state();
         if state.get("status") == Some(&Json::from("running"))
             && state.get("version") == Some(&Json::from(version))

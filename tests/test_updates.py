@@ -1,4 +1,4 @@
-import json,os,tempfile,time,types,unittest
+import json,os,subprocess,tempfile,time,types,unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 SOURCE=Path(__file__).resolve().parents[1]/'starmeter.30s.sh'
@@ -64,6 +64,28 @@ class UpdateTests(unittest.TestCase):
   with patch.object(self.m,'install_release',side_effect=self.m.SelfUpdateError('安装包校验失败')),patch.object(self.m,'notify') as notice,patch.object(self.m,'refresh_swiftbar'):
    self.m.self_update_worker('99.0.0')
   self.assertTrue(notice.call_args.args[0].startswith('插件更新失败'))
+ def test_a_plugin_update_marks_itself_with_its_process_and_lets_go_when_the_lock_is_taken(self):
+  # R17-16: the run under way marks itself with its process, so one killed or crashed is over at once; a run that
+  # finds another update holding the lock takes back the 正在更新 a click left instead of leaving it for 15 minutes.
+  seen=[]
+  with patch.object(self.m,'install_release',side_effect=lambda *_:seen.append(self.m.self_update_state())),\
+       patch.object(self.m,'notify'),patch.object(self.m.subprocess,'run'),patch.object(self.m,'refresh_swiftbar'):
+   self.m.self_update_worker('99.0.0')
+  self.assertEqual((seen[0]['status'],seen[0]['pid']),('running',os.getpid()))
+  gone=subprocess.Popen(['/bin/sleep','0']);gone.wait()
+  self.m.set_self_update_state(status='running',version='99.0.0',pid=gone.pid)
+  self.assertEqual(self.m.self_update_state(),{})
+  os.makedirs(self.m.STATE_DIR,exist_ok=True)
+  with open(os.path.join(self.m.STATE_DIR,'self-update.lock'),'a') as held:
+   self.m.fcntl.flock(held,self.m.fcntl.LOCK_EX|self.m.fcntl.LOCK_NB)
+   self.m.set_self_update_state(status='running',version='99.0.0')
+   with patch.object(self.m,'install_release') as install:
+    self.assertEqual(self.m.self_update_worker('99.0.0'),0)
+    install.assert_not_called()
+    self.assertEqual(self.m.self_update_state()['status'],'waiting')
+    self.m.set_self_update_state(status='running',version='99.0.0',pid=os.getpid())
+    self.m.self_update_worker('99.0.0')
+    self.assertEqual(self.m.self_update_state()['status'],'running')
  def test_plugin_release_row_appears_only_when_newer(self):
   import urllib.error
   def release(body=None,code=None):
