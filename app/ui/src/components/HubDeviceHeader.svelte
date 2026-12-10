@@ -30,7 +30,7 @@
     onremove: () => void;
     /** An upload key an admin typed, kept only once the Hub lets it manage devices (UX-10): 'wrong' when it doesn't,
      *  'unreachable' when the Hub didn't answer. */
-    onadmin: (key: string, remember: boolean) => Promise<'ok' | 'wrong' | 'unreachable'>;
+    onadmin: (key: string, remember: boolean) => Promise<'ok' | 'wrong' | 'unreachable' | 'dropped'>;
     focusVersion?: number;
   } = $props();
 
@@ -53,7 +53,7 @@
     adminProblem = '';
     const verdict = await onadmin(adminKey.trim(), adminRemember);
     adminBusy = false;
-    if (verdict === 'ok') forgetAdminForm();
+    if (verdict === 'ok' || verdict === 'dropped') forgetAdminForm();
     else adminProblem = verdict === 'wrong' ? t('这个 Key 不能管理设备') : t('连不上 Hub，没能核对这个 Key，稍后再试');
   }
   /** The menu put away keeps nothing typed in it: the key, the tick, the problem (R16-04). */

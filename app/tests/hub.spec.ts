@@ -977,6 +977,53 @@ test('an upload key is kept only once the Hub takes it, and never locks the boar
   await expect(page.locator('.login input[type="password"]')).toBeVisible();
 });
 
+test('a tab that only read the remembered key leaves admin mode with the tab that left it, and a key check still on its way when the board is left keeps nothing and signs nothing back in (R17-05, R17-12)', async ({ page }) => {
+  const h = await hub(page);
+  h.live = true;
+  h.password = true;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh&view=live&token=test-password');
+  const note = page.locator('.live-note');
+  const chip = page.locator('header.bar .admin-chip');
+  const stored = () => page.evaluate(() => [sessionStorage.getItem('starmeter.hub.admin'), localStorage.getItem('starmeter.hub.admin')]);
+  const giveKey = async () => {
+    await note.getByRole('button', { name: '填上报 Key，保持开启' }).click();
+    await note.getByRole('checkbox', { name: '在这台设备上记住' }).check();
+    await note.locator('input[type="password"]').fill('agent-key');
+    await note.getByRole('button', { name: '保持开启' }).click();
+  };
+  // Remembered here, then read by a tab opened afterwards, which has no key of its own: leaving admin mode here takes
+  // it from that tab as well.
+  await giveKey();
+  await expect(chip).toContainText('管理模式');
+  const other = await page.context().newPage();
+  const h2 = await hub(other);
+  h2.live = true;
+  h2.password = true;
+  await other.setViewportSize({ width: 1440, height: 900 });
+  await other.goto('/#l=zh&view=live');
+  const otherChip = other.locator('header.bar .admin-chip');
+  await expect(otherChip).toContainText('管理模式');
+  await page.getByRole('button', { name: '退出管理模式' }).click();
+  await expect(chip).toHaveCount(0);
+  await expect(otherChip).toHaveCount(0);
+  await other.close();
+  // The key's check held on its way while 退出登录 is pressed: the yes that comes after keeps nothing.
+  const held: (() => void)[] = [];
+  await page.route('**/api/v1/status**', async (route) => {
+    if (new URL(route.request().url()).searchParams.get('watch') === '0') await new Promise<void>((go) => held.push(go));
+    await route.fallback();
+  });
+  await giveKey();
+  await expect(note.getByRole('button', { name: '正在核对…' })).toBeVisible();
+  await page.getByRole('button', { name: '退出登录' }).click();
+  await expect(page.locator('.login input[type="password"]')).toBeVisible();
+  for (const go of held) go();
+  await page.waitForTimeout(800);
+  await expect(page.locator('.login input[type="password"]')).toBeVisible();
+  expect(await stored()).toEqual([null, null]);
+});
+
 test('a device on a newer Starmeter than the Hub: whoever manages it is told how to update it, a visitor is not, and closed it stays closed in that tab', async ({ page }) => {
   const h = await hub(page);
   h.hubVersion = '6.0.40';

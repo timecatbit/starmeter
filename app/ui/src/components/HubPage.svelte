@@ -307,10 +307,15 @@
    *  else dropped and the page reads on as before. */
   /** 退出管理模式: the key forgotten in this tab; the board reads on as a visitor's, its 实时 pausing again. */
   function leaveAdmin() {
+    adminRound++;
     setHubAdminKey('');
     adminRemembered = false;
+    adminPending = undefined;
     resume++;
   }
+  /** Each way out of admin mode (退出管理模式, 退出登录, another tab's) ends the key checks still on their way: one the
+   *  Hub then says yes to keeps nothing and signs nothing back in (R17-12). */
+  let adminRound = 0;
 
   /** Remembered on this device too when asked (用户：上报key可以记住吗？…加上，默认不勾). Read again with each status:
    *  the key can go on its own (the Hub turned it down, another tab left admin mode). */
@@ -324,8 +329,10 @@
   /** Checked with the key alone first, and kept only once the Hub says it can manage devices: a wrong key never stands
    *  in for the password, nor stays on this device (R16-02). 'unreachable' when the Hub didn't answer, so the page
    *  doesn't call a right key wrong (R16-07). */
-  async function becomeAdmin(key: string, remember = false): Promise<'ok' | 'wrong' | 'unreachable'> {
+  async function becomeAdmin(key: string, remember = false): Promise<'ok' | 'wrong' | 'unreachable' | 'dropped'> {
+    const round = adminRound;
     const verdict = await checkHubAdminKey(key);
+    if (round !== adminRound) return 'dropped';
     if (verdict !== 'ok') return verdict;
     setHubAdminKey(key, remember);
     adminRemembered = remember;
@@ -336,6 +343,7 @@
   onMount(() => {
     const elsewhere = (event: StorageEvent) => {
       if (!followHubAdminElsewhere(event)) return;
+      adminRound++;
       adminRemembered = false;
       adminPending = undefined;
       resume++;
@@ -345,9 +353,11 @@
   });
 
   function resetAuth(token: string) {
+    adminRound++;
     clearHubToken();
     if (token) setHubToken(token);
     adminRemembered = false;
+    adminPending = undefined;
     password = '';
     reader.status = null;
     reader.snapshot = null;

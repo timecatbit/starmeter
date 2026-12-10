@@ -33,7 +33,7 @@
     onselect?: (id: string) => void;
     /** Tries an upload key, kept in this tab (and on this device when asked) only once the Hub lets it manage devices
      *  (管理模式): 'wrong' when it doesn't, 'unreachable' when the Hub didn't answer. */
-    onadmin?: (key: string, remember: boolean) => Promise<'ok' | 'wrong' | 'unreachable'>;
+    onadmin?: (key: string, remember: boolean) => Promise<'ok' | 'wrong' | 'unreachable' | 'dropped'>;
     /** This tab manages the Hub (管理模式): the page's own answer, so this note and the bar's chip change together. */
     admin?: boolean;
   } = $props();
@@ -49,7 +49,10 @@
   let keyInput: HTMLInputElement | undefined = $state();
   let keyOpener: HTMLButtonElement | undefined = $state();
   $effect(() => { if (keyOpen) keyInput?.focus(); });
+  /** The form put away ends the check on its way: what it then says is for no one (R17-12). */
+  let keyRound = 0;
   function closeKey(back: boolean) {
+    keyRound++;
     keyOpen = false;
     keyValue = '';
     keyProblem = '';
@@ -61,8 +64,10 @@
     if (!key || keyBusy || !onadmin) return;
     keyBusy = true;
     keyProblem = '';
+    const round = keyRound;
     const verdict = await onadmin(key, keyRemember);
     keyBusy = false;
+    if (round !== keyRound || verdict === 'dropped') return;
     if (verdict === 'ok') {
       closeKey(false);
     } else {
