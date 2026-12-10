@@ -310,6 +310,15 @@ impl Files {
         self.wake_watcher();
     }
 
+    /// At the panel's start, before it is shown or a phone reads it: this process in panel-state.json, closed. One
+    /// started hidden (an update bringing 在手机上看 back, `--background`) wrote nothing until then, so the file still
+    /// named the panel the update had quit; the plugin's next update took the panel for gone, never looked at its
+    /// Cloudflare link, and quit it with the link open, a phone with its screen off left on the old address (R17-03).
+    pub fn announce(&self) {
+        let state = *self.state.lock().expect("the state lock");
+        self.publish_state(state);
+    }
+
     fn publish_state(&self, (visible, phone_until): (bool, f64)) {
         if self.folder.as_os_str().is_empty() {
             return;
@@ -594,6 +603,32 @@ mod tests {
         let files = Files::from_args(&args).expect("panel mode");
         assert_eq!(files.name, "starmeter");
         assert_eq!(files.folder, PathBuf::from("/c"));
+    }
+
+    /// R17-03: a panel started hidden names itself in panel-state.json at once, closed, in place of the panel an update
+    /// quit, so the plugin's next update sees it running (and its Cloudflare link open) instead of taking it for gone.
+    #[test]
+    fn a_panel_started_hidden_names_itself_in_its_state_at_once() {
+        let folder = folder().join("announce");
+        std::fs::create_dir_all(&folder).expect("a test folder");
+        let state = folder.join("panel-state.json");
+        std::fs::write(&state, r#"{"schema":1,"visible":true,"asks":true,"pid":1,"phoneUntil":9999999999}"#)
+            .expect("the old panel's state");
+        let snapshot = folder.join("panel-view.json").to_string_lossy().into_owned();
+        let args: Vec<String> = ["app", "--swiftbar-panel", "--background", "--plugin", "/x/starmeter.30s.sh"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain(["--snapshot".to_string(), snapshot])
+            .collect();
+        let files = Files::from_args(&args).expect("panel mode");
+        files.announce();
+        let written = read(&state).expect("the panel's state");
+        assert_eq!(written["pid"], json!(std::process::id()));
+        assert_eq!(written["visible"], json!(false));
+        assert_eq!(written["phoneUntil"], json!(0.0));
+        // Without the plugin's arguments there is nowhere to write it.
+        Files::empty().announce();
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

@@ -350,6 +350,7 @@ fn data_source(app: &AppHandle, args: &[String], mode: Mode) -> data::Data {
     // opened without the plugin's arguments it simply has nothing to show.
     if mode == Mode::SwiftBar {
         let files = std::sync::Arc::new(swiftbar::Files::from_args(args).unwrap_or_else(swiftbar::Files::empty));
+        files.announce();
         files.watch(app.clone());
         return data::Data::SwiftBar(files);
     }
