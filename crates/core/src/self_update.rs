@@ -697,14 +697,17 @@ impl Runtime {
     /// its own, once per version, while nobody is using the panel: the standalone app with its own package (checked,
     /// then opened again new), the SwiftBar plugin with its installer. A failure stays on its row, for a click to try
     /// again; an update already under way, a copy that can't be updated in place, or the command line does nothing.
-    pub fn auto_update_self(&self) {
-        self.settle_own_update();
-        let Some((latest, release)) = self.auto_update_target() else { return };
+    ///
+    /// True when it changed what the update's row says (a handover settled, a failure noted), for the panel to show
+    /// it even when nothing else was read this time (R17-09); an update started says so itself.
+    pub fn auto_update_self(&self) -> bool {
+        let settled = self.settle_own_update();
+        let Some((latest, release)) = self.auto_update_target() else { return settled };
         if self.mac_app || self.is_desktop() {
-            let Some(desktop) = self.desktop() else { return };
+            let Some(desktop) = self.desktop() else { return settled };
             let assets = release.get("assets").and_then(Json::as_array).cloned().unwrap_or_default();
             if !desktop.quiet() || self.app_package(&latest, &assets).is_none() {
-                return;
+                return settled;
             }
             // Marked under way by the update itself, once it holds the lock (update_app_in_place): a mark written
             // here first stayed a quarter of an hour when another update held the lock.
@@ -712,11 +715,13 @@ impl Runtime {
                 self.write_self_update_state(
                     object! { "status" => "failed", "version" => latest.as_str(), "reason" => "这个版本不能在应用内更新" },
                 );
+                return true;
             }
         } else if self.plugin_ready_to_update(&latest, &release, now()) {
             // The installer's run marks itself under way once it holds the lock (self_update_worker).
             shell::detach(&["/bin/bash", "-p", &self.plugin, "--self-update", &latest], None);
         }
+        settled
     }
 
     /// Whether 自动更新 Starmeter can do anything for this copy (R15-30): the SwiftBar plugin, or a standalone app
@@ -744,32 +749,33 @@ impl Runtime {
     /// first shows the row (R17-02: until then a failed handover still read 正在更新), and again after each read.
     /// Only by the app: a command line or another engine process reading in the moments between the old app
     /// quitting and the new one opening would take the update for one that failed.
-    pub fn settle_own_update(&self) {
-        if (self.mac_app || self.is_desktop()) && crate::app_update::this_app().is_some() {
-            self.settle_handover(std::process::id(), now());
-        }
+    pub fn settle_own_update(&self) -> bool {
+        (self.mac_app || self.is_desktop())
+            && crate::app_update::this_app().is_some()
+            && self.settle_handover(std::process::id(), now())
     }
 
     /// How an update handed to the helper went, said once by the copy that opens next (this one, `pid`): opened new,
     /// it is done; still the version before, once the app that handed it over has gone (or long after), the new copy
     /// never took its place (the app didn't quit in time, the move or the installer failed) and it is a failure, left
-    /// on the row for a click, not said `done` and skipped for good.
-    fn settle_handover(&self, pid: u32, moment: f64) {
+    /// on the row for a click, not said `done` and skipped for good. True when it said either.
+    fn settle_handover(&self, pid: u32, moment: f64) -> bool {
         let state = self.self_update_state();
         let status = state.get("status").and_then(Json::as_str).unwrap_or("");
         let version = py::str(state.get("version"));
         if matches!(status, "handed" | "done") && version == VERSION {
-            if !state.get("told").is_some_and(Json::is_truthy) {
-                self.write_self_update_state(object! { "status" => "done", "version" => VERSION, "told" => true });
-                self.notify(
-                    &self.in_panel_language(
-                        &format!("Starmeter 已更新到 {VERSION}"),
-                        &format!("Starmeter updated to {VERSION}"),
-                    ),
-                    &self.in_panel_language("Starmeter 更新", "Starmeter update"),
-                );
+            if state.get("told").is_some_and(Json::is_truthy) {
+                return false;
             }
-            return;
+            self.write_self_update_state(object! { "status" => "done", "version" => VERSION, "told" => true });
+            self.notify(
+                &self.in_panel_language(
+                    &format!("Starmeter 已更新到 {VERSION}"),
+                    &format!("Starmeter updated to {VERSION}"),
+                ),
+                &self.in_panel_language("Starmeter 更新", "Starmeter update"),
+            );
+            return true;
         }
         let handed_by = state.get("pid").and_then(Json::integer).and_then(|pid| u32::try_from(pid).ok());
         let at = state.get("at").and_then(Json::number).unwrap_or(0.0);
@@ -781,6 +787,9 @@ impl Runtime {
             self.write_self_update_state(
                 object! { "status" => "failed", "version" => version.as_str(), "reason" => reason },
             );
+            // An app that handed it over and never quit still holds the update lock: let go of it, or 重试更新到
+            // X… would find it taken, by this very app, for as long as it runs (R17-09).
+            crate::app_update::let_go_of_handover(&self.state_dir);
             self.notify(
                 &self.in_panel_language(
                     &format!("更新失败：{reason}"),
@@ -788,7 +797,9 @@ impl Runtime {
                 ),
                 &self.in_panel_language("Starmeter 更新", "Starmeter update"),
             );
+            return true;
         }
+        false
     }
 
     /// Words of Starmeter's own update, for a notice, in the language a panel chose on this computer, else the
@@ -845,7 +856,8 @@ impl Runtime {
     }
 
     /// What the background worker does once its reads are in: OpenCodex's own update, new-version notices, alerts.
-    pub fn after_reads(&self) {
+    /// True when Starmeter's own update changed what its row says (auto_update_self).
+    pub fn after_reads(&self) -> bool {
         if self.automatic_opencodex()
             && self.opencodex_configured()
             && (self.module_enabled("opencodex")
@@ -856,10 +868,11 @@ impl Runtime {
         if self.module_enabled("updates") {
             self.notify_app_updates(&self.update_rows(&Object::new()));
         }
-        self.auto_update_self();
+        let changed = self.auto_update_self();
         self.check_usage_alerts();
         // 多台电脑合并: this computer's figures, at most every ten minutes.
         self.publish_device(false);
+        changed
     }
 }
 
@@ -1214,6 +1227,33 @@ mod auto_update_tests {
         app.settle_handover(4343, moment);
         assert_eq!(app.self_update_state().get("status"), Some(&Json::from("done")));
         assert_eq!(host.notices.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// R17-09: settling a handover says whether it changed the row (for the panel to show it with nothing else read),
+    /// and an app that handed its update over and never quit lets go of the update lock once that handover is a
+    /// failure, so 重试更新到 X… can take it.
+    #[test]
+    fn a_handover_settled_says_so_and_a_failed_one_lets_go_of_the_update_lock() {
+        let folder = std::env::temp_dir().join(format!("starmeter-handover-lock-{}", runtime::random_hex(8)));
+        let (app, _) = app(&folder);
+        let path = Path::new(&app.state_dir).join("self-update.lock");
+        crate::app_update::keep_until_quit(path.clone(), platform::lock(&path, false).expect("the lock"));
+        let moment = now();
+        let own = std::process::id();
+        app.write_self_update_state(object! { "status" => "handed", "version" => "99.0.0", "pid" => i64::from(own) });
+        // Handed over by this very app moments ago: nothing said, the lock still held.
+        assert!(!app.settle_handover(own, moment));
+        assert!(platform::lock(&path, false).is_none());
+        // Still here long after: a failure, said, and the lock let go of.
+        assert!(app.settle_handover(own, moment + HANDOVER_TIME + 1.0));
+        assert_eq!(app.self_update_state().get("status"), Some(&Json::from("failed")));
+        assert!(platform::lock(&path, false).is_some());
+        assert!(!app.settle_handover(own, moment + HANDOVER_TIME + 1.0));
+        // Opened new: said once.
+        app.write_self_update_state(object! { "status" => "handed", "version" => VERSION, "pid" => 1 });
+        assert!(app.settle_handover(own, moment));
+        assert!(!app.settle_handover(own, moment));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

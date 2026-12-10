@@ -876,7 +876,9 @@ impl Runtime {
         Some(result)
     }
 
-    /// One worker at a time, however often the menu is refreshed. Returns true if any source was due and ran.
+    /// One worker at a time, however often the menu is refreshed. Returns true if any source was due and ran, or what
+    /// follows the reads changed what the panel shows with nothing due (the app's own update settled, R17-09): the
+    /// app redraws an open panel on true.
     pub fn background_refresh(&self, wait: bool) -> bool {
         let started = self
             .with_lock("refresh.lock", wait, || {
@@ -894,9 +896,9 @@ impl Runtime {
                 if self.pricing_due(now()) {
                     work.push(Box::new(|| self.refresh_pricing(now())));
                 }
-                let started = !work.is_empty();
+                let mut started = !work.is_empty();
                 run_concurrently(work, 4);
-                self.after_reads();
+                started |= self.after_reads();
                 let _ = crate::history::sync_and_archive(
                     Path::new(&self.state_dir),
                     Path::new(&self.cache_dir),

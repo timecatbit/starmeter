@@ -22,6 +22,22 @@ use crate::{files, object, platform, shell, updates};
 const PACKAGE_LIMIT: usize = 300 * 1024 * 1024;
 const PACKAGE_TIME: f64 = 600.0;
 
+/// The update locks this process holds after handing its update over, by their file: kept until it quits (two
+/// helpers moving the same app about otherwise), not forgotten, so an app that never quit lets go of its lock once
+/// its handover is settled as failed and 重试更新到 X… can take it (R17-09).
+static HANDED: std::sync::Mutex<Vec<(PathBuf, platform::Lock)>> = std::sync::Mutex::new(Vec::new());
+
+/// Keeps `lock` (on `path`) until this process quits or its handover is settled as failed.
+pub(crate) fn keep_until_quit(path: PathBuf, lock: platform::Lock) {
+    HANDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((path, lock));
+}
+
+/// Lets go of the update lock this process kept for the settings folder `state_dir`, if it kept one.
+pub(crate) fn let_go_of_handover(state_dir: &str) {
+    let path = Path::new(state_dir).join("self-update.lock");
+    HANDED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(kept, _)| *kept != path);
+}
+
 /// What replaces the running app: the installed copy (`target`) and what takes its place.
 #[derive(Debug, PartialEq)]
 pub enum Prepared {
@@ -228,7 +244,8 @@ impl Runtime {
     pub fn update_app_in_place(&self, version: &str, pid: u32, ready: &dyn Fn() -> bool) -> Result<bool, String> {
         let _ = files::make_directory(Path::new(&self.state_dir), 0o700);
         // Held until this process quits: two updates at once would start two helpers moving the same app about.
-        let Some(lock) = platform::lock(&Path::new(&self.state_dir).join("self-update.lock"), false) else {
+        let path = Path::new(&self.state_dir).join("self-update.lock");
+        let Some(lock) = platform::lock(&path, false) else {
             self.let_go_of(version);
             return Ok(false);
         };
@@ -241,8 +258,9 @@ impl Runtime {
         };
         let handed = self.hand_over(version, pid, prepared, ready, None);
         if handed == Ok(true) {
-            // The lock goes with this process, after the helper has the update in hand.
-            std::mem::forget(lock);
+            // The lock goes with this process, after the helper has the update in hand; or, should it never quit,
+            // once the handover is settled as failed.
+            keep_until_quit(path, lock);
         }
         handed
     }
