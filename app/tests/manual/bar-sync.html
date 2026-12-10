@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1F3A7A">
+<title>状态栏同步测试</title>
+<style>
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { font: 15px -apple-system, system-ui, sans-serif; color: #eef2ff; -webkit-user-select: none; user-select: none; }
+  /* Safari 26 reads these two for its bars, as Starmeter's first-frame.css */
+  .bar-tint {
+    display: block; position: fixed; left: 0; right: 0; height: 11px; z-index: 2147483647; pointer-events: none;
+    border: 0; outline: 0; box-shadow: none; transition: none; color: transparent;
+    background-clip: text; -webkit-background-clip: text;
+  }
+  .bar-tint.top { top: 0; background-color: var(--bar-top, transparent); }
+  .bar-tint.bottom { bottom: 0; background-color: var(--bar-bottom, transparent); }
+  .window { position: fixed; inset: 0; overflow-y: auto; overscroll-behavior: none;
+    background: linear-gradient(#1F3A7A 0, #1F3A7A 72px, #0E1D4C 48%, #050A24 calc(100% - 90px), #050A24 100%); }
+  .frame { padding: calc(env(safe-area-inset-top) + 8px) 18px calc(env(safe-area-inset-bottom) + 24px); max-width: 520px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 6px 0 4px; }
+  p.note { margin: 0 0 14px; color: #b9c4ee; font-size: 13px; line-height: 1.5; }
+  .ua { font-size: 11px; color: #8c98c8; margin-bottom: 14px; word-break: break-all; }
+  button.try {
+    display: block; width: 100%; text-align: left; margin: 0 0 10px; padding: 14px 16px; border: 0; border-radius: 14px;
+    background: rgba(255, 255, 255, 0.09); color: inherit; font: inherit; box-shadow: inset 0 0 0 0.5px rgba(255,255,255,0.18);
+  }
+  button.try b { display: block; font-size: 16px; margin-bottom: 3px; }
+  button.try span { font-size: 12.5px; color: #b9c4ee; line-height: 1.45; }
+  .filler { height: 120px; border-radius: 14px; margin: 10px 0; background: rgba(255,255,255,0.05); }
+  .backdrop {
+    position: fixed; inset: 0; z-index: 60; display: flex; align-items: flex-end; justify-content: center;
+    background: rgba(5, 10, 28, 0.48); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  }
+  .backdrop.fade { animation: fade-in 0.18s ease-out; }
+  .backdrop.quick { animation: fade-in 0.1s linear; }
+  @keyframes fade-in { from { opacity: 0; } }
+  .sheet {
+    width: 100%; max-height: 82dvh; border-radius: 22px 22px 0 0; background: #0E1D4C;
+    box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255,255,255,0.18);
+    animation: slide-in-up 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    padding: 18px 18px calc(16px + env(safe-area-inset-bottom));
+  }
+  @keyframes slide-in-up { from { transform: translateY(24px); } }
+  dialog.sheet { position: fixed; inset: auto 0 0 0; margin: 0; max-width: none; border: 0; color: inherit; }
+  dialog.sheet::backdrop { background: rgba(5, 10, 28, 0.48); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); animation: fade-in 0.18s ease-out; }
+  .sheet h2 { margin: 0 0 6px; font-size: 18px; }
+  .sheet p { margin: 0 0 14px; color: #b9c4ee; font-size: 13.5px; line-height: 1.5; }
+  .sheet button { width: 100%; padding: 12px; border: 0; border-radius: 12px; background: rgba(255,255,255,0.14); color: inherit; font: inherit; }
+</style>
+</head>
+<body>
+<div class="bar-tint top"></div>
+<div class="bar-tint bottom"></div>
+<div class="window"><div class="frame">
+  <h1>状态栏同步测试</h1>
+  <p class="note">逐个点开下面六种，看弹层出现时最上面的状态栏（时间、电量那一条）是不是和页面一起变暗。点弹层外面或“关闭”收起。</p>
+  <div class="ua" id="ua"></div>
+  <button class="try" data-v="A"><b>A · 现在的做法（6.0.55）</b><span>跟着淡入逐帧换颜色，每帧换新取色条</span></button>
+  <button class="try" data-v="B"><b>B · 6.0.54 的做法</b><span>逐帧换颜色，取色条不换</span></button>
+  <button class="try" data-v="C"><b>C · 一步到位</b><span>打开那一刻直接换成最终颜色，页面照常 0.18 秒淡入</span></button>
+  <button class="try" data-v="D"><b>D · 一步到位 + 0.1 秒淡入</b><span>同 C，页面淡入改成 0.1 秒（Safari 换状态栏颜色也是 0.1 秒）</span></button>
+  <button class="try" data-v="E"><b>E · 不淡入</b><span>页面变暗和状态栏都一下到位</span></button>
+  <button class="try" data-v="F"><b>F · 状态栏不变</b><span>状态栏保持页面原色，对照用</span></button>
+  <button class="try" data-v="G"><b>G · 系统弹窗</b><span>用浏览器自带的 dialog 遮罩，状态栏交给 Safari 自己处理</span></button>
+  <div class="filler"></div><div class="filler"></div><div class="filler"></div><div class="filler"></div>
+</div></div>
+<script>
+  const base = { top: '#1F3A7A', mid: '#0E1D4C', bottom: '#050A24' };
+  const DIM = 'rgba(5, 10, 28, 0.48)';
+  const SHEET = '#0E1D4C';
+  document.getElementById('ua').textContent = navigator.userAgent;
+
+  function channels(c) {
+    const s = c.trim();
+    const hex = /^#([0-9a-f]{6})$/i.exec(s);
+    if (hex) return [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16)).concat(1);
+    const m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+))?\s*\)$/i.exec(s);
+    return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null;
+  }
+  function through(under, over) {
+    const u = channels(under), o = channels(over);
+    if (!u || !o) return under;
+    const a = Math.min(1, Math.max(0, o[3]));
+    const mix = (i) => Math.round(o[i] * a + u[i] * (1 - a));
+    return `rgb(${mix(0)}, ${mix(1)}, ${mix(2)})`;
+  }
+  function faded(c, f) { const x = channels(c); return x ? `rgba(${x[0]}, ${x[1]}, ${x[2]}, ${x[3] * f})` : c; }
+  function ground(top, mid, bottom) {
+    return `linear-gradient(${top} 0, ${top} calc(100% / 3 + 72px), ${mid} calc(100% / 3 + 16%), ${bottom} calc(200% / 3 - 90px), ${bottom} 100%)`;
+  }
+  function reread() {
+    for (const old of document.querySelectorAll('.bar-tint')) old.replaceWith(old.cloneNode(false));
+  }
+  let painted = '';
+  function paint(shown, replace) {
+    const dim = faded(DIM, shown), sheet = faded(SHEET, shown);
+    const top = through(base.top, dim), mid = through(base.mid, dim), bottom = through(through(base.bottom, dim), sheet);
+    const key = top + bottom;
+    if (key === painted) return;
+    painted = key;
+    const r = document.documentElement.style;
+    r.setProperty('--bar-top', top);
+    r.setProperty('--bar-bottom', bottom);
+    r.backgroundColor = bottom;
+    r.backgroundImage = ground(top, mid, bottom);
+    r.backgroundSize = '100% 300%';
+    r.backgroundPosition = 'center';
+    r.backgroundRepeat = 'no-repeat';
+    document.querySelector('meta[name="theme-color"]').content = top;
+    if (replace) reread();
+  }
+  paint(0, true);
+
+  let open = null, frame = 0;
+  function close() {
+    if (!open) return;
+    cancelAnimationFrame(frame);
+    open.remove();
+    open = null;
+    paint(0, true);
+  }
+  function show(v) {
+    close();
+    if (v === 'G') {
+      const d = document.createElement('dialog');
+      d.className = 'sheet';
+      d.innerHTML = `<h2>方案 G</h2><p>看最上面的状态栏：打开时它和页面一起变暗、没有先后，就是对的。</p><button type="button">关闭</button>`;
+      d.addEventListener('click', (e) => { if (e.target === d || e.target.tagName === 'BUTTON') d.close(); });
+      d.addEventListener('close', () => d.remove());
+      document.body.append(d);
+      d.showModal();
+      return;
+    }
+    const backdrop = document.createElement('div');
+    backdrop.className = 'backdrop' + (v === 'D' ? ' quick' : v === 'E' ? '' : ' fade');
+    backdrop.innerHTML = `<div class="sheet"><h2>方案 ${v}</h2><p>看最上面的状态栏：打开时它和页面一起变暗、没有先后，就是对的。</p><button type="button">关闭</button></div>`;
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop || e.target.tagName === 'BUTTON') close(); });
+    document.body.append(backdrop);
+    open = backdrop;
+    if (v === 'A' || v === 'B') {
+      const follow = () => {
+        const o = Number(getComputedStyle(backdrop).opacity);
+        paint(Number.isFinite(o) ? o : 1, v === 'A');
+        if (o < 1 || backdrop.getAnimations().some((a) => a.playState === 'running')) frame = requestAnimationFrame(follow);
+      };
+      follow();
+    } else if (v !== 'F') {
+      paint(1, true);
+    }
+  }
+  for (const b of document.querySelectorAll('button.try')) b.addEventListener('click', () => show(b.dataset.v));
+</script>
+</body>
+</html>
