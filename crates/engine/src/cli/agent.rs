@@ -218,7 +218,7 @@ fn cmd_status(runtime: &Runtime) -> i32 {
         return 1;
     };
     let sync = hub_sync::load_sync_state(cache);
-    let pacing = runtime.read_cache("hub-pacing");
+    let pacing = hub_sync::hub_pacing(cache, &cfg);
     if let (Some(mode), Some(next)) =
         (pacing.get("mode").and_then(Json::as_str), pacing.get("next").and_then(Json::integer))
     {
@@ -231,7 +231,7 @@ fn cmd_status(runtime: &Runtime) -> i32 {
     // A failed heartbeat is the error to show, and an agent that stopped says so: the sync's state kept saying
     // "ok (last synced …)" after the Hub went away or its Key changed (UX-3).
     let now = starmeter_core::runtime::now();
-    let (beat_at, beat_err) = hub_sync::beat_state(cache);
+    let (beat_at, beat_err) = hub_sync::beat_state(cache, &cfg);
     let pace = pacing.get("next").and_then(Json::integer).unwrap_or(10).max(1) as f64;
     // SwiftBar beats only when its plugin refreshes, minutes apart.
     let quiet = if pace >= 60.0 { 420.0 } else { pace * 3.0 + 30.0 };
@@ -349,15 +349,10 @@ fn cmd_run(runtime: &Runtime, args: &[String]) -> i32 {
             }
             waiting_said = false;
             let tick = Instant::now();
+            // The heartbeat notes its own outcome, for the Hub it went to (R17-01).
             let beat_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 reporter.beat(runtime, heartbeat_secs, no_live, false)
             }));
-            if let Ok(outcome) = &beat_result {
-                hub_sync::record_beat(
-                    Path::new(&runtime.cache_dir),
-                    outcome.as_ref().map(|_| ()).map_err(String::as_str),
-                );
-            }
             let next = match beat_result {
                 Ok(Ok(reply)) => {
                     let force_sync = reply.send_usage || needs_initial_sync;

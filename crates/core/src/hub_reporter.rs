@@ -14,6 +14,10 @@ use crate::{
 /// background every three to five minutes, on battery about six (R13-6).
 const SWIFTBAR_BASELINE_SECS: f64 = 600.0;
 
+/// A heartbeat sent or answered while the connection was being changed or removed: not the Hub's error, and nothing
+/// of it is kept.
+const CONFIGURATION_CHANGED: &str = "Hub configuration changed";
+
 #[derive(Default)]
 pub struct Reporter {
     window: RateWindow,
@@ -201,37 +205,39 @@ impl Reporter {
         if swiftbar {
             packet.insert("liveReason", "swiftbar");
         }
-        let reply = runtime
+        let cache = Path::new(&runtime.cache_dir);
+        let last_lease_write = &mut self.last_lease_write;
+        // What the Hub answered is kept under hub-beat.lock, and only while it is still the Hub configured: the
+        // heartbeat may be held up to 19 s for 实时, and a connection changed or removed meanwhile (`configure-hub`,
+        // `disconnect`) had its files cleared before the answer came back, which then put the old Hub's version, lease
+        // and outcome back (R17-01). `disconnect` clears them under the same lock.
+        let (live_mode, next, send_usage) = runtime
             .with_lock("hub-beat.lock", true, || {
-                if hub_sync::load_config(state).as_ref() != Some(&cfg) {
-                    return Err("Hub configuration changed".into());
+                let current = || hub_sync::load_config(state).as_ref() == Some(&cfg);
+                if !current() {
+                    return Err(String::from(CONFIGURATION_CHANGED));
                 }
-                hub_sync::heartbeat(&cfg, packet)
+                let reply = hub_sync::heartbeat(&cfg, packet);
+                if !current() {
+                    return Err(String::from(CONFIGURATION_CHANGED));
+                }
+                hub_sync::record_beat(cache, &cfg, reply.as_ref().map(|_| ()).map_err(String::as_str));
+                let reply = reply?;
+                let live_mode = live && reply.get("mode").and_then(Json::as_str) == Some("live");
+                if !swiftbar && last_lease_write.is_none_or(|at| !(0.0..15.0).contains(&(moment - at))) {
+                    hub_sync::touch_primary_lease(state, &cfg, moment);
+                    *last_lease_write = Some(moment);
+                }
+                let next = reply.get("next").and_then(Json::integer).map(|v| v.clamp(1, 60) as u64).unwrap_or(fallback);
+                // Kept beside the pacing for the panel: only a Hub that says its version opens its board with the key.
+                let hub_version = reply.get("hubVersion").and_then(Json::as_str).unwrap_or("");
+                hub_sync::note_pacing(cache, &cfg, if live_mode { "live" } else { "normal" }, next, hub_version);
+                Ok((live_mode, next, reply.get("sendUsage").and_then(Json::as_bool).unwrap_or(false)))
             })
             .ok_or("Hub heartbeat lock unavailable")??;
-        self.live_mode = live && reply.get("mode").and_then(Json::as_str) == Some("live");
+        self.live_mode = live_mode;
         self.failures = 0;
-        if !swiftbar && self.last_lease_write.is_none_or(|at| !(0.0..15.0).contains(&(moment - at))) {
-            hub_sync::touch_primary_lease(state, &cfg, moment);
-            self.last_lease_write = Some(moment);
-        }
-        let next = reply.get("next").and_then(Json::integer).map(|v| v.clamp(1, 60) as u64).unwrap_or(fallback);
-        let mode = if self.live_mode { "live" } else { "normal" };
-        // Kept beside the pacing for the panel: only a Hub that says its version opens its board with the key.
-        let hub_version = reply.get("hubVersion").and_then(Json::as_str).unwrap_or("");
-        let previous = runtime.read_cache("hub-pacing");
-        if previous.get("mode").and_then(Json::as_str) != Some(mode)
-            || previous.get("next").and_then(Json::integer) != Some(next as i64)
-            || previous.get("hubVersion").and_then(Json::as_str).unwrap_or("") != hub_version
-        {
-            runtime.write_json_cache(
-                &runtime.cache_path("hub-pacing"),
-                &Json::Object(
-                    object! { "schema" => 1, "mode" => mode, "next" => next as i64, "hubVersion" => hub_version },
-                ),
-            );
-        }
-        Ok(Instruction { next, send_usage: reply.get("sendUsage").and_then(Json::as_bool).unwrap_or(false) })
+        Ok(Instruction { next, send_usage })
     }
 }
 
@@ -350,6 +356,160 @@ mod tests {
         assert!(!daemon.asks_to_wait(true), "already live");
         // `agent run --once` and a SwiftBar run send one heartbeat: nothing to hold it for.
         assert!(!Reporter::default().asks_to_wait(true));
+    }
+
+    /// A heartbeat held by the Hub it went to (for 实时) and answered after the connection was changed or removed
+    /// leaves nothing of that Hub behind: not its version, which would put the upload key on the next Hub's board link,
+    /// not its lease, not its outcome (R17-01).
+    #[test]
+    fn a_heartbeat_answered_after_the_hub_was_changed_or_left_keeps_nothing_of_it() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::time::{Duration, Instant};
+
+        // A Hub that holds each heartbeat until it is let go (or the device removed, as the Hub does), then answers it
+        // with its version.
+        #[derive(Default)]
+        struct Fake {
+            state: Mutex<(bool, bool)>,
+            wake: Condvar,
+        }
+        impl Fake {
+            fn set(&self, heard: bool, go: bool) {
+                let mut state = self.state.lock().unwrap();
+                state.0 |= heard;
+                state.1 |= go;
+                self.wake.notify_all();
+            }
+            fn wait(&self, done: impl Fn(&(bool, bool)) -> bool) {
+                let until = Instant::now() + Duration::from_secs(20);
+                let mut state = self.state.lock().unwrap();
+                while !done(&state) && Instant::now() < until {
+                    state = self.wake.wait_timeout(state, Duration::from_millis(100)).unwrap().0;
+                }
+                assert!(done(&state), "the fake Hub waited in vain");
+            }
+        }
+        fn serve(fake: &Fake, mut stream: TcpStream) {
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            let head_end = loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                request.extend_from_slice(&buf[..n]);
+                if let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break at + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            while request.len() < head_end + length {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+            }
+            let body = if head.starts_with("delete ") {
+                fake.set(false, true);
+                r#"{"deleted":true}"#
+            } else {
+                fake.set(true, false);
+                fake.wait(|go| go.1);
+                r#"{"ok":true,"next":10,"mode":"normal","sendUsage":false,"hubVersion":"6.0.99"}"#
+            };
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+        let hub = || {
+            let fake = Arc::new(Fake::default());
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            std::thread::spawn({
+                let fake = fake.clone();
+                move || {
+                    for stream in listener.incoming().flatten() {
+                        let fake = fake.clone();
+                        std::thread::spawn(move || serve(&fake, stream));
+                    }
+                }
+            });
+            (fake, url)
+        };
+        let computer = |name: &str, url: &str| {
+            let base = std::env::temp_dir().join(format!("starmeter-hub-{name}-{}", crate::runtime::random_hex(8)));
+            let (state, cache) = (base.join("state"), base.join("cache"));
+            std::fs::create_dir_all(&state).unwrap();
+            std::fs::create_dir_all(&cache).unwrap();
+            let cfg = hub_sync::HubConfig { url: url.into(), token: "test-token".into(), pull: true, live: true };
+            hub_sync::save_config(&state, &cfg).unwrap();
+            let mut env = std::collections::HashMap::new();
+            env.insert("OCX_STATE_DIR".into(), state.to_string_lossy().into_owned());
+            env.insert("OCX_CACHE_DIR".into(), cache.to_string_lossy().into_owned());
+            let runtime = Runtime::new(env, "starmeter");
+            // The runtime keeps its caches in a folder of its own under the one given.
+            (base, state, std::path::PathBuf::from(&runtime.cache_dir), cfg, runtime)
+        };
+        let nothing_kept = |state: &Path, cache: &Path| {
+            assert!(!cache.join("hub-pacing.json").exists(), "the old Hub's version came back");
+            assert!(!cache.join("hub-beat.json").exists(), "the old Hub's heartbeat was noted");
+            assert!(!hub_sync::primary_lease_path(state).exists(), "the old Hub's lease came back");
+        };
+
+        // Connected to another Hub while the heartbeat was out, as `configure-hub` does it.
+        let (fake, url) = hub();
+        let (base, state, cache, old, rt) = computer("change", &url);
+        let mut reporter = Reporter::daemon();
+        std::thread::scope(|scope| {
+            let beat = scope.spawn(|| reporter.beat(&rt, 10, false, false));
+            fake.wait(|heard| heard.0);
+            let next = hub_sync::HubConfig { url: "http://127.0.0.1:9".into(), ..old.clone() };
+            hub_sync::save_config(&state, &next).unwrap();
+            hub_sync::clear_sync_state(&cache);
+            hub_sync::forget_hub_replies(&cache);
+            fake.set(false, true);
+            assert_eq!(beat.join().unwrap().err().as_deref(), Some(CONFIGURATION_CHANGED));
+            nothing_kept(&state, &cache);
+            assert!(hub_sync::hub_pacing(&cache, &next).is_empty());
+            assert_eq!(hub_sync::beat_state(&cache, &next), (None, None));
+        });
+        let _ = std::fs::remove_dir_all(&base);
+
+        // Left the Hub while the heartbeat was out: the removal answers it, and nothing comes back after.
+        let (fake, url) = hub();
+        let (base, state, cache, _, rt) = computer("leave", &url);
+        let mut reporter = Reporter::daemon();
+        std::thread::scope(|scope| {
+            let beat = scope.spawn(|| reporter.beat(&rt, 10, false, false));
+            fake.wait(|heard| heard.0);
+            hub_sync::disconnect(&rt).expect("left the Hub");
+            assert_eq!(beat.join().unwrap().err().as_deref(), Some(CONFIGURATION_CHANGED));
+            assert!(hub_sync::load_config(&state).is_none());
+            nothing_kept(&state, &cache);
+        });
+        let _ = std::fs::remove_dir_all(&base);
+
+        // The Hub still configured: what it said is kept, for it.
+        let (fake, url) = hub();
+        let (base, state, cache, cfg, rt) = computer("stay", &url);
+        fake.set(false, true);
+        Reporter::daemon().beat(&rt, 10, false, false).expect("the heartbeat went through");
+        assert_eq!(hub_sync::hub_pacing(&cache, &cfg).get("hubVersion").and_then(Json::as_str), Some("6.0.99"));
+        assert!(hub_sync::beat_state(&cache, &cfg).0.is_some());
+        assert!(hub_sync::primary_lease_active(&state, now()));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

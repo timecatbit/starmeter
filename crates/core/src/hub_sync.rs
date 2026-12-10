@@ -68,13 +68,17 @@ fn beat_path(cache_root: &Path) -> PathBuf {
 
 /// Notes a heartbeat's outcome. A failed one was only printed (or dropped, on the desktop), and since usage goes up
 /// only after a good heartbeat the sync's state kept saying when it last went through: a Key changed on the Hub, or a
-/// Hub gone, read as 已连接 for as long (UX-3).
-pub fn record_beat(cache_root: &Path, outcome: Result<(), &str>) {
+/// Hub gone, read as 已连接 for as long (UX-3). The Hub's address goes with it: a heartbeat answered by a Hub left while
+/// it was out says nothing of the next one (R17-01).
+pub fn record_beat(cache_root: &Path, cfg: &HubConfig, outcome: Result<(), &str>) {
+    let url = cfg.base_url();
     let mut state = std::fs::read(beat_path(cache_root))
         .ok()
         .and_then(|data| Json::parse(&data).ok())
         .and_then(|value| value.as_object().cloned())
+        .filter(|state| state.get("url").and_then(Json::as_str).is_none_or(|was| was == url))
         .unwrap_or_default();
+    state.insert("url", url);
     let at = now();
     match outcome {
         Ok(()) => {
@@ -95,12 +99,15 @@ pub fn record_beat(cache_root: &Path, outcome: Result<(), &str>) {
     );
 }
 
-/// The last heartbeat's outcome: when it went through, and the error of one that failed since.
-pub fn beat_state(cache_root: &Path) -> (Option<f64>, Option<String>) {
+/// The last heartbeat's outcome with the Hub configured: when it went through, and the error of one that failed since.
+/// One noted for another Hub is not this one's (R17-01); one noted before the address was kept with it still is.
+pub fn beat_state(cache_root: &Path, cfg: &HubConfig) -> (Option<f64>, Option<String>) {
+    let url = cfg.base_url();
     let state = std::fs::read(beat_path(cache_root))
         .ok()
         .and_then(|data| Json::parse(&data).ok())
         .and_then(|value| value.as_object().cloned())
+        .filter(|state| state.get("url").and_then(Json::as_str).is_none_or(|was| was == url))
         .unwrap_or_default();
     let ok_at = state.get("lastBeatAt").and_then(Json::number);
     let failed = state
@@ -112,8 +119,8 @@ pub fn beat_state(cache_root: &Path) -> (Option<f64>, Option<String>) {
 }
 
 /// What is wrong with the Hub now: a heartbeat that failed since the last good one, else the last sync's error.
-pub fn hub_error(cache_root: &Path) -> Option<String> {
-    beat_state(cache_root)
+pub fn hub_error(cache_root: &Path, cfg: &HubConfig) -> Option<String> {
+    beat_state(cache_root, cfg)
         .1
         .or_else(|| load_sync_state(cache_root).get("lastError").and_then(Json::as_str).map(str::to_string))
 }
@@ -198,11 +205,42 @@ pub fn clear_sync_state(cache_root: &Path) {
     let _ = std::fs::remove_file(state_cache_path(cache_root));
 }
 
+fn pacing_path(cache_root: &Path) -> PathBuf {
+    cache_root.join("hub-pacing.json")
+}
+
+/// Keeps the pace and the version a Hub answered a heartbeat with, for the panel and `agent status`, with the Hub's
+/// address: the version decides whether the board link carries the upload key, and a Hub left while its heartbeat was
+/// out (held up to 19 s for 实时) must not speak for the next one (R17-01).
+pub(crate) fn note_pacing(cache_root: &Path, cfg: &HubConfig, mode: &str, next: u64, hub_version: &str) {
+    let record = Json::Object(object! {
+        "schema" => 1, "url" => cfg.base_url(), "mode" => mode, "next" => next as i64, "hubVersion" => hub_version,
+    });
+    let path = pacing_path(cache_root);
+    if std::fs::read(&path).ok().and_then(|data| Json::parse(&data).ok()).is_some_and(|kept| kept == record) {
+        return;
+    }
+    let _ = files::make_directory(cache_root, 0o700);
+    let _ = files::replace_atomically(&path, record.serialized().as_bytes(), ".hub-pacing-", || Ok(()));
+}
+
+/// What the Hub configured said of its pace and version at its last heartbeat: nothing when the record is another
+/// Hub's, or from before the address was kept with it (the next heartbeat writes it again).
+pub fn hub_pacing(cache_root: &Path, cfg: &HubConfig) -> Object {
+    std::fs::read(pacing_path(cache_root))
+        .ok()
+        .and_then(|data| Json::parse(&data).ok())
+        .and_then(|value| value.as_object().cloned())
+        .filter(|kept| kept.get("schema") == Some(&Json::Int(1)))
+        .filter(|kept| kept.get("url").and_then(Json::as_str) == Some(cfg.base_url().as_str()))
+        .unwrap_or_default()
+}
+
 /// Forgets what the last Hub's heartbeats said (its version and pace, and a heartbeat that failed): after the
 /// connection is changed, another Hub's version would put the upload key on the board link of one that may leave it in
 /// the address bar, and its error would show until the first heartbeat (R15-18).
 pub fn forget_hub_replies(cache_root: &Path) {
-    let _ = std::fs::remove_file(cache_root.join("hub-pacing.json"));
+    let _ = std::fs::remove_file(pacing_path(cache_root));
     let _ = std::fs::remove_file(beat_path(cache_root));
 }
 
@@ -249,7 +287,7 @@ pub fn clear_config(state_dir: &Path, cache_root: &Path) {
     let _ = std::fs::remove_file(primary_lease_path(state_dir));
     let _ = std::fs::remove_dir_all(cache_dir(cache_root));
     let _ = std::fs::remove_file(state_cache_path(cache_root));
-    let _ = std::fs::remove_file(cache_root.join("hub-pacing.json"));
+    let _ = std::fs::remove_file(pacing_path(cache_root));
     let _ = std::fs::remove_file(beat_path(cache_root));
 }
 
@@ -1559,12 +1597,18 @@ mod tests {
         let mut state = Object::new();
         state.insert("lastOkAt", now());
         save_sync_state(&cache, &state);
-        assert_eq!(hub_error(&cache), None, "the last sync went through");
-        record_beat(&cache, Err("心跳上报失败（HTTP 401）"));
-        assert_eq!(hub_error(&cache).as_deref(), Some("心跳上报失败（HTTP 401）"));
-        record_beat(&cache, Ok(()));
-        assert_eq!(hub_error(&cache), None);
-        assert!(beat_state(&cache).0.is_some());
+        let cfg = HubConfig { url: "https://hub.example/".into(), token: "key".into(), pull: true, live: true };
+        assert_eq!(hub_error(&cache, &cfg), None, "the last sync went through");
+        record_beat(&cache, &cfg, Err("心跳上报失败（HTTP 401）"));
+        assert_eq!(hub_error(&cache, &cfg).as_deref(), Some("心跳上报失败（HTTP 401）"));
+        record_beat(&cache, &cfg, Ok(()));
+        assert_eq!(hub_error(&cache, &cfg), None);
+        assert!(beat_state(&cache, &cfg).0.is_some());
+        // Another Hub's heartbeat is not this one's: neither its error nor when it went through (R17-01).
+        let other = HubConfig { url: "https://other.example".into(), ..cfg.clone() };
+        record_beat(&cache, &other, Err("心跳上报失败（HTTP 401）"));
+        assert_eq!(beat_state(&cache, &cfg), (None, None));
+        assert!(beat_state(&cache, &other).1.is_some());
         let _ = std::fs::remove_dir_all(&cache);
     }
 

@@ -654,9 +654,8 @@ impl Runtime {
             && !crate::hub_sync::primary_lease_active(Path::new(&self.state_dir), now())
         {
             let mut reporter = crate::hub_reporter::Reporter::default();
-            let beat = reporter.beat(self, 60, true, true);
-            crate::hub_sync::record_beat(Path::new(&self.cache_dir), beat.as_ref().map(|_| ()).map_err(String::as_str));
-            if let Ok(reply) = beat {
+            // The heartbeat notes its own outcome, for the Hub it went to (R17-01).
+            if let Ok(reply) = reporter.beat(self, 60, true, true) {
                 published |= crate::hub_sync::sync_report(self, force || reply.send_usage).is_ok();
             }
         }

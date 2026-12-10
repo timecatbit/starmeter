@@ -1429,7 +1429,7 @@ impl Runtime {
         if let Some(cfg) = &hub_cfg {
             let sync_state = crate::hub_sync::load_sync_state(Path::new(&self.cache_dir));
             // A heartbeat failing since the last good one is the Hub's error too (UX-3).
-            let hub_err = crate::hub_sync::hub_error(Path::new(&self.cache_dir));
+            let hub_err = crate::hub_sync::hub_error(Path::new(&self.cache_dir), cfg);
             let last_err = hub_err.as_deref();
             let last_ok = sync_state.get("lastOkAt").and_then(Json::number);
             if last_err.is_some() {
@@ -1445,9 +1445,13 @@ impl Runtime {
             };
             // One link, the Hub's own address. From this computer it carries the upload key, which the board keeps for
             // its tab only to manage devices (UX-10), once the Hub has said it takes it off the address: an older Hub
-            // would leave the key showing in the address bar.
-            let hub_version =
-                self.read_cache("hub-pacing").get("hubVersion").and_then(Json::as_str).unwrap_or("").to_string();
+            // would leave the key showing in the address bar. Only this Hub's word counts: another's, answered while the
+            // connection was being changed, would put the key on a Hub that may leave it there (R17-01).
+            let hub_version = crate::hub_sync::hub_pacing(Path::new(&self.cache_dir), cfg)
+                .get("hubVersion")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string();
             let takes_key = !hub_version.is_empty();
             // The Hub behind the newest release this computer knows of (its own update check, or this computer's own
             // version when the check hasn't said a newer one: turned off, not run yet; R15-18): said here, with the
@@ -1892,8 +1896,7 @@ mod tests {
         assert!(!swiftbar.contains("#admin="));
         assert!(swiftbar.contains("打开网页看板") && !swiftbar.contains("以管理模式"));
         let hub_at = |version: &str| {
-            let pacing = object! { "schema" => 1, "mode" => "normal", "next" => 10, "hubVersion" => version };
-            runtime.write_json_cache(&runtime.cache_path("hub-pacing"), &Json::Object(pacing));
+            crate::hub_sync::note_pacing(Path::new(&runtime.cache_dir), &cfg, "normal", 10, version);
         };
         // A Hub as new as this computer.
         let own = crate::VERSION;
@@ -1929,12 +1932,27 @@ mod tests {
         // Connected to another Hub: the last one's version and its failed heartbeat are forgotten, so the board link
         // carries no key and no error shows until the new Hub answers.
         let cache = Path::new(&runtime.cache_dir);
-        crate::hub_sync::record_beat(cache, Err("心跳上报失败（HTTP 401）"));
+        crate::hub_sync::record_beat(cache, &cfg, Err("心跳上报失败（HTTP 401）"));
         assert!(runtime.devices_row().serialized().contains("心跳上报失败"));
         crate::hub_sync::forget_hub_replies(cache);
         let fresh = runtime.devices_row().serialized();
         assert!(!fresh.contains("#admin=") && !fresh.contains("以管理模式") && !fresh.contains("Hub 可更新"));
         assert!(!fresh.contains("心跳上报失败"));
+        // R17-01: what another Hub answered (a heartbeat out to the one left, come back after the connection changed)
+        // says nothing of this one: no key on its link, no error, no update to it.
+        let left = HubConfig { url: "https://old-hub.example".into(), ..cfg.clone() };
+        crate::hub_sync::note_pacing(cache, &left, "normal", 10, "0.0.1");
+        crate::hub_sync::record_beat(cache, &left, Err("心跳上报失败（HTTP 401）"));
+        let other = runtime.devices_row().serialized();
+        assert!(!other.contains("#admin=") && !other.contains("Hub 可更新") && !other.contains("心跳上报失败"));
+        // A record from before the address was kept with it is not this Hub's word either: the next heartbeat says it.
+        runtime.write_json_cache(
+            &runtime.cache_path("hub-pacing"),
+            &Json::Object(object! { "schema" => 1, "mode" => "normal", "next" => 10, "hubVersion" => own }),
+        );
+        assert!(!runtime.devices_row().serialized().contains("#admin="));
+        hub_at(own);
+        assert!(runtime.devices_row().serialized().contains("https://hub.example/#admin=fixture"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
