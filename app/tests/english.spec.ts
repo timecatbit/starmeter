@@ -365,3 +365,12 @@ test('a key counted with another names it as its row does, a name with " · " of
     'Same organization as “公司”: counted once on the homepage',
   ]);
 });
+
+test('OpenCodex\'s accounts the engine named by their place read in English, alone, on their alias rows and in “Used: …” (R17-08)', async ({ page }) => {
+  await english(page);
+  const said = await page.evaluate(async () => {
+    const { translate } = await import('/src/lib/i18n.svelte.ts');
+    return ['账号 2', '账号 2 · 别名…', 'Work · 别名…', '已用 账号 1 76% · 账号 2 20%'].map(translate);
+  });
+  expect(said).toEqual(['Account 2', 'Account 2 · Alias…', 'Work · Alias…', 'Used: account 1 76% · account 2 20%']);
+});

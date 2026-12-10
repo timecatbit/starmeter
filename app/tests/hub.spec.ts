@@ -5048,6 +5048,41 @@ test('in English and 繁體 the accounts the engine named (账号, 账号 2, 历
   expect(await names()).toEqual(['账号', '账号 2', '历史账号 #2', '个人']);
 });
 
+test('in English and 繁體 MiniMax\'s accounts named for the default key (默认, 默认 #2) are in that language, a name of the user\'s stays (R17-08)', async ({ page }) => {
+  const nowSec = () => Date.now() / 1000;
+  await hub(page, {
+    entriesOverride: () => [
+      {
+        label: 'MiniMax', module: 'minimax', category: 'subscription', value: '已用 30%', usageLevel: 'normal', share: 0.3,
+        asOf: nowSec() - 30, reportedBy: ['Desktop'], children: [],
+        accounts: [
+          { fingerprint: 'key:mm-1', label: '默认', value: '已用 30%', percent: 30, usageLevel: 'normal', asOf: nowSec() - 30, reportedBy: ['Desktop'], children: [] },
+          { fingerprint: 'key:mm-2', label: '默认 #2', value: '已用 10%', percent: 10, usageLevel: 'normal', asOf: nowSec() - 30, reportedBy: ['Laptop'], children: [] },
+          { fingerprint: 'key:mm-3', label: '工作', value: '已用 5%', percent: 5, usageLevel: 'normal', asOf: nowSec() - 30, children: [] },
+        ],
+      },
+    ],
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const names = async () => {
+    await page.locator('.services-band .plan').first().click();
+    const sheet = page.locator('.sheet[role="dialog"]');
+    await expect(sheet.locator('.account-card')).toHaveCount(3);
+    const all = await sheet.locator('.account-name').evaluateAll((els) => els.map((el) => el.firstChild?.textContent?.trim() ?? ''));
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+    return all;
+  };
+  await page.goto('/#l=en');
+  expect(await names()).toEqual(['Default', 'Default #2', '工作']);
+  await page.goto('about:blank');
+  await page.goto('/#l=zh-Hant');
+  expect(await names()).toEqual(['默認', '默認 #2', '工作']);
+  await page.goto('about:blank');
+  await page.goto('/#l=zh');
+  expect(await names()).toEqual(['默认', '默认 #2', '工作']);
+});
+
 test('the Hub update notice closed for a version stays closed when the device on it goes, and comes back for a newer one (R15-29)', async ({ page }) => {
   const versions: Record<string, string> = { a: '6.0.42', b: '6.0.45' };
   const h = await hub(page, {

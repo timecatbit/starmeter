@@ -178,7 +178,7 @@ pub static WHOLE: [Rule; 4] = [
 ];
 
 /// One part of the engine's text.
-pub static RULES: [Rule; 109] = [
+pub static RULES: [Rule; 110] = [
     rule!(r"^已用 (\d+(?:\.\d+)?%)$", |m| format!("{} used", group(m, 1))),
     rule!(r"^已用 (\d+(?:\.\d+)?%) 截至 (.+)$", |m| format!("{} used as of {}", group(m, 1), group(m, 2))),
     rule!(r"^已用 (.+)$", |m| format!("Used: {}", translate(group(m, 1)))),
@@ -200,6 +200,8 @@ pub static RULES: [Rule; 109] = [
         translate(group(m, 1))
     )),
     rule!(r"^(\d+) 个账户$", |m| format!("{} accounts", group(m, 1))),
+    // An account the engine named by its place (账号 2): one of OpenCodex's in a row or in “Used: …” (R17-08).
+    rule!(r"^账号 (\d+)$", |m| format!("Account {}", group(m, 1))),
     rule!(r"^(\d+) 个 Key$", |m| format!("{} {}", group(m, 1), plural(group(m, 1), "key", "keys"))),
     rule!(r"^(\d+) 台电脑$", |m| format!("{} {}", group(m, 1), plural(group(m, 1), "computer", "computers"))),
     rule!(r"^全部 (\d+) 台电脑（合并）$", |m| format!("All {} computers (combined)", group(m, 1))),
@@ -581,5 +583,14 @@ mod tests {
         assert_eq!(parts("a · 「b · c」 · d"), ["a", "「b · c」", "d"]);
         // A 「 left open: split as before.
         assert_eq!(parts("「a · b"), ["「a", "b"]);
+    }
+
+    /// R17-08: OpenCodex's accounts the engine named by their place, alone, in “Used: …” and on their alias rows.
+    #[test]
+    fn an_account_named_by_its_place_reads_in_english() {
+        assert_eq!(translate("账号 2"), "Account 2");
+        assert_eq!(translate("账号 2 · 别名…"), "Account 2 · Alias…");
+        assert_eq!(translate("Work · 别名…"), "Work · Alias…");
+        assert_eq!(translate("已用 账号 1 76% · 账号 2 20%"), "Used: account 1 76% · account 2 20%");
     }
 }

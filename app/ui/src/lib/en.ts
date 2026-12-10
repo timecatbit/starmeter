@@ -564,7 +564,7 @@ export const phrases: Record<string, string> = {
   '暂无更多明细（升级客户端同步后将显示完整窗口与 Key 信息）': 'No additional details yet (update client to sync full windows and key details)',
   '{n} 个账号': '{n} accounts', '还有 {n} 个账号 · 点击查看全部': '+{n} more · click to view all',
   '还有 {n} 个账号 · 点击查看全部|1': '+1 more · click to view all',
-  已切换: 'Switched', 账号明细: 'Accounts', '账号别名…': 'Account alias…', '添加账号目录…': 'Add account folder…',
+  已切换: 'Switched', 账号明细: 'Accounts', '账号别名…': 'Account alias…', '别名…': 'Alias…', '添加账号目录…': 'Add account folder…',
   'Claude Code 的登录账号在来回变': "Claude Code's sign-in keeps changing",
   近几天它在两个账号之间来回切换: 'It has gone back and forth between two accounts lately',
   'Claude App 的 Code 标签和终端共用这份登录': "The Claude App's Code tab shares this sign-in with the terminal",
@@ -624,6 +624,8 @@ export const rules: Rule[] = [
   [/^与「(.+)」同一(Team|组织)，主页合计只算一次$/, (m, tr) => `Same ${m[2] === '组织' ? 'organization' : 'Team'} as “${tr(m[1])}”: counted once on the homepage`],
   [/^与「(.+)」同一账号（读数相同），合计只算一次$/, (m, tr) => `Same account as “${tr(m[1])}” (same reading): counted once in the total`],
   [/^(\d+) 个账户$/, (m) => `${m[1]} accounts`],
+  // An account the engine named by its place (账号 2): one of OpenCodex's in a row or in “Used: …” (R17-08).
+  [/^账号 (\d+)$/, (m) => `Account ${m[1]}`],
   [/^(\d+) 个 Key$/, (m) => `${m[1]} ${plural(m[1], 'key', 'keys')}`],
   [/^(\d+) 台电脑$/, (m) => `${m[1]} ${plural(m[1], 'computer', 'computers')}`],
   [/^全部 (\d+) 台电脑（合并）$/, (m) => `All ${m[1]} computers (combined)`],
