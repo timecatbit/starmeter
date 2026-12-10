@@ -154,33 +154,42 @@ pub fn opencodex_current_fingerprint(runtime: &Runtime) -> Option<String> {
     Some(opencodex_account_fingerprint(runtime, row.get("id").and_then(Json::as_str).unwrap_or(""), idx))
 }
 
-/// The fingerprint the cached OpenCodex row now going by `fingerprint` had before (R14-14), if one does.
-fn opencodex_legacy_of(runtime: &Runtime, fingerprint: &str) -> Option<String> {
+/// The fingerprints the cached OpenCodex rows now going by `fingerprint` had before (R14-14), in OpenCodex's order:
+/// two rows can be one ChatGPT account (the Codex App's sign-in and a pooled login of it), each with a name of its own
+/// from then (R17-14).
+fn opencodex_legacy_of(runtime: &Runtime, fingerprint: &str) -> Vec<String> {
     let device_id = runtime.device_id();
-    opencodex_cached_accounts(runtime).iter().enumerate().find_map(|(idx, row)| {
+    let mut legacy: Vec<String> = Vec::new();
+    for (idx, row) in opencodex_cached_accounts(runtime).iter().enumerate() {
         let raw_id = row.get("id").and_then(Json::as_str).unwrap_or("");
-        (opencodex_account_fingerprint(runtime, raw_id, idx) == fingerprint)
-            .then(|| opencodex_legacy_fingerprint(raw_id, idx, &device_id))
-            .filter(|legacy| legacy != fingerprint)
-    })
+        if opencodex_account_fingerprint(runtime, raw_id, idx) != fingerprint {
+            continue;
+        }
+        let old = opencodex_legacy_fingerprint(raw_id, idx, &device_id);
+        if old != fingerprint && !legacy.contains(&old) {
+            legacy.push(old);
+        }
+    }
+    legacy
 }
 
-/// An OpenCodex row's alias: its own, else the one given it before it went by ChatGPT account.
+/// An OpenCodex row's alias: its own, else the first one given a row of its account before rows went by ChatGPT
+/// account.
 pub fn opencodex_alias(runtime: &Runtime, fingerprint: &str) -> Option<String> {
     let state = Path::new(&runtime.state_dir);
     alias(state, "chatgpt", fingerprint)
-        .or_else(|| opencodex_legacy_of(runtime, fingerprint).and_then(|legacy| alias(state, "chatgpt", &legacy)))
+        .or_else(|| opencodex_legacy_of(runtime, fingerprint).iter().find_map(|legacy| alias(state, "chatgpt", legacy)))
 }
 
-/// Names (or, with an empty or no label, unnames) an OpenCodex row, dropping the name it had before it went by ChatGPT
-/// account: that one would otherwise show again once this one is cleared (R15-07).
+/// Names (or, with an empty or no label, unnames) an OpenCodex row, dropping the names its account's rows had before
+/// they went by ChatGPT account: those would otherwise show again once this one is cleared (R15-07, R17-14).
 pub fn set_opencodex_alias(runtime: &Runtime, fingerprint: &str, label: Option<&str>) -> Result<(), String> {
     let state = Path::new(&runtime.state_dir);
     set_alias(state, "chatgpt", fingerprint, label)?;
-    if let Some(legacy) =
-        opencodex_legacy_of(runtime, fingerprint).filter(|legacy| alias(state, "chatgpt", legacy).is_some())
-    {
-        set_alias(state, "chatgpt", &legacy, None)?;
+    for legacy in opencodex_legacy_of(runtime, fingerprint) {
+        if alias(state, "chatgpt", &legacy).is_some() {
+            set_alias(state, "chatgpt", &legacy, None)?;
+        }
     }
     Ok(())
 }
@@ -1456,6 +1465,62 @@ mod tests {
         set_opencodex_alias(&runtime, &pooled, Some("")).unwrap();
         assert_eq!(opencodex_alias(&runtime, &pooled), None, "cleared, the old name doesn't come back");
         assert_eq!(alias(state, "chatgpt", &legacy), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R17-14: two OpenCodex rows of one ChatGPT account (the Codex App's sign-in and a pooled login of it), the name
+    /// from before rows went by ChatGPT account given to the second: the alias dialog starts from it, and clearing or
+    /// renaming drops every row's old name, not only the first's.
+    #[test]
+    fn an_old_name_on_either_row_of_one_account_is_found_and_dropped() {
+        let dir = temp_dir("ocx-shared");
+        let (codex, ocx) = (dir.join("codex"), dir.join("ocx"));
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::create_dir_all(&ocx).unwrap();
+        std::fs::write(codex.join("auth.json"), r#"{"tokens":{"account_id":"acc-shared"}}"#).unwrap();
+        std::fs::write(
+            ocx.join("codex-accounts.json"),
+            r#"{"chatgpt-1789000000001":{"credential":{"chatgptAccountId":"acc-shared"}}}"#,
+        )
+        .unwrap();
+        let runtime = Runtime::new(
+            HashMap::from([
+                ("OCX_STATE_DIR".to_string(), dir.join("state").to_string_lossy().into_owned()),
+                ("OCX_CACHE_DIR".to_string(), dir.join("cache").to_string_lossy().into_owned()),
+                ("CODEX_HOME".to_string(), codex.to_string_lossy().into_owned()),
+                ("OCX_HOME".to_string(), ocx.to_string_lossy().into_owned()),
+            ]),
+            "starmeter-test",
+        );
+        let _ = std::fs::create_dir_all(&runtime.cache_dir);
+        let rows = Json::Array(vec![
+            object! { "id" => "__main__", "logLabel" => "App" }.into(),
+            object! { "id" => "chatgpt-1789000000001", "logLabel" => "Pooled" }.into(),
+        ]);
+        runtime.write_json_cache(
+            &runtime.cache_path("accounts"),
+            &Json::Object(object! {
+                "schema" => 1, "fetchedAt" => crate::runtime::now(), "payload" => object! { "accounts" => rows },
+            }),
+        );
+        let shared = hash_fingerprint("acct", "chatgpt", "acc-shared");
+        assert_eq!(opencodex_account_fingerprint(&runtime, "__main__", 0), shared);
+        assert_eq!(opencodex_account_fingerprint(&runtime, "chatgpt-1789000000001", 1), shared);
+        let state = Path::new(&runtime.state_dir);
+        let first = opencodex_legacy_fingerprint("__main__", 0, &runtime.device_id());
+        let second = opencodex_legacy_fingerprint("chatgpt-1789000000001", 1, &runtime.device_id());
+        set_alias(state, "chatgpt", &second, Some("旧名")).unwrap();
+        assert_eq!(opencodex_alias(&runtime, &shared).as_deref(), Some("旧名"), "the dialog starts from the old name");
+        set_opencodex_alias(&runtime, &shared, Some("")).unwrap();
+        assert_eq!(opencodex_alias(&runtime, &shared), None, "cleared, the old name doesn't come back");
+        assert_eq!(alias(state, "chatgpt", &second), None);
+        // Both rows named before: renaming drops both.
+        set_alias(state, "chatgpt", &first, Some("甲")).unwrap();
+        set_alias(state, "chatgpt", &second, Some("乙")).unwrap();
+        assert_eq!(opencodex_alias(&runtime, &shared).as_deref(), Some("甲"));
+        set_opencodex_alias(&runtime, &shared, Some("工作")).unwrap();
+        assert_eq!(opencodex_alias(&runtime, &shared).as_deref(), Some("工作"));
+        assert_eq!((alias(state, "chatgpt", &first), alias(state, "chatgpt", &second)), (None, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
