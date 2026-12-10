@@ -48,13 +48,18 @@ export function hubAdminRemembered(): boolean {
 }
 
 /** Another tab left admin mode (it forgot the key on this device): this tab forgets the same key too, so no tab goes
- *  on managing with a key the user took back (R16-06). True when this tab's key changed. */
+ *  on managing with a key the user took back (R16-06). A tab that only read the remembered key (opened after it was
+ *  remembered) has none of its own and goes with it as well; a key of this tab's own, a different one, stays (R17-05).
+ *  The site's storage cleared from another tab comes without a key. True when this tab's key changed. */
 export function followHubAdminElsewhere(event: StorageEvent): boolean {
-  if (event.key !== ADMIN_KEY || event.newValue) return false;
+  const cleared = event.key === null;
+  if (!cleared && (event.key !== ADMIN_KEY || event.newValue)) return false;
+  const forgotten = cleared ? '' : (event.oldValue?.trim() ?? '');
   try {
-    if (!event.oldValue || sessionStorage.getItem(ADMIN_KEY)?.trim() !== event.oldValue.trim()) return false;
-    sessionStorage.removeItem(ADMIN_KEY);
-  } catch { return false; }
+    const own = sessionStorage.getItem(ADMIN_KEY)?.trim() ?? '';
+    if (own && own !== forgotten) return false;
+    if (own) sessionStorage.removeItem(ADMIN_KEY);
+  } catch { /* a tab that can't read its own storage manages with the remembered key alone */ }
   snapshots.clear();
   return true;
 }
