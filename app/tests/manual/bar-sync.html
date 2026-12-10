@@ -65,7 +65,14 @@
   <button class="try" data-v="E"><b>E · 不淡入</b><span>页面变暗和状态栏都一下到位</span></button>
   <button class="try" data-v="F"><b>F · 状态栏不变</b><span>状态栏保持页面原色，对照用</span></button>
   <button class="try" data-v="G"><b>G · 系统弹窗</b><span>用浏览器自带的 dialog 遮罩，状态栏交给 Safari 自己处理</span></button>
-  <div class="filler"></div><div class="filler"></div><div class="filler"></div><div class="filler"></div>
+  <h1 style="margin-top:22px">第二轮：每次只改一样</h1>
+  <p class="note">A 到 E 都同时改了三样：取色条的颜色、页面底色、theme-color。下面每个只改其中一样，看哪个会闪。</p>
+  <button class="try" data-v="H"><b>H · 只改取色条，逐帧</b><span>跟着淡入逐帧换颜色、换新取色条，不改页面底色和 theme-color</span></button>
+  <button class="try" data-v="I"><b>I · 只改取色条，一步</b><span>打开时一步换成最终颜色，换新取色条</span></button>
+  <button class="try" data-v="J"><b>J · 只改取色条颜色，不换元素</b><span>一步换颜色，取色条还是原来那两个</span></button>
+  <button class="try" data-v="K"><b>K · 只改页面底色</b><span>只改 html 的背景，取色条和 theme-color 不动</span></button>
+  <button class="try" data-v="L"><b>L · 只改 theme-color</b><span>只改 theme-color，其余不动</span></button>
+  <div class="filler"></div><div class="filler"></div>
 </div></div>
 <script>
   const base = { top: '#1F3A7A', mid: '#0E1D4C', bottom: '#050A24' };
@@ -94,61 +101,72 @@
   function reread() {
     for (const old of document.querySelectorAll('.bar-tint')) old.replaceWith(old.cloneNode(false));
   }
-  let painted = '';
-  function paint(shown, replace) {
+  const ALL = { bars: true, replace: true, ground: true, meta: true };
+  const PARTS = {
+    A: { ...ALL, follow: true }, B: { ...ALL, replace: false, follow: true }, C: ALL, D: ALL, E: ALL, F: null,
+    H: { bars: true, replace: true, follow: true }, I: { bars: true, replace: true }, J: { bars: true, replace: false },
+    K: { ground: true }, L: { meta: true },
+  };
+  function paint(shown, parts) {
     const dim = faded(DIM, shown), sheet = faded(SHEET, shown);
     const top = through(base.top, dim), mid = through(base.mid, dim), bottom = through(through(base.bottom, dim), sheet);
-    const key = top + bottom;
-    if (key === painted) return;
-    painted = key;
     const r = document.documentElement.style;
-    r.setProperty('--bar-top', top);
-    r.setProperty('--bar-bottom', bottom);
-    r.backgroundColor = bottom;
-    r.backgroundImage = ground(top, mid, bottom);
-    r.backgroundSize = '100% 300%';
-    r.backgroundPosition = 'center';
-    r.backgroundRepeat = 'no-repeat';
-    document.querySelector('meta[name="theme-color"]').content = top;
-    if (replace) reread();
+    if (parts.bars) {
+      const changed = r.getPropertyValue('--bar-top') !== top || r.getPropertyValue('--bar-bottom') !== bottom;
+      r.setProperty('--bar-top', top);
+      r.setProperty('--bar-bottom', bottom);
+      if (changed && parts.replace) reread();
+    }
+    if (parts.ground) {
+      r.backgroundColor = bottom;
+      r.backgroundImage = ground(top, mid, bottom);
+      r.backgroundSize = '100% 300%';
+      r.backgroundPosition = 'center';
+      r.backgroundRepeat = 'no-repeat';
+    }
+    if (parts.meta) document.querySelector('meta[name="theme-color"]').content = top;
   }
-  paint(0, true);
+  paint(0, ALL);
 
-  let open = null, frame = 0;
+  let open = null, openParts = null, frame = 0;
   function close() {
     if (!open) return;
     cancelAnimationFrame(frame);
     open.remove();
     open = null;
-    paint(0, true);
+    if (openParts) paint(0, openParts);
+    openParts = null;
   }
   function show(v) {
     close();
     if (v === 'G') {
       const d = document.createElement('dialog');
       d.className = 'sheet';
-      d.innerHTML = `<h2>方案 G</h2><p>看最上面的状态栏：打开时它和页面一起变暗、没有先后，就是对的。</p><button type="button">关闭</button>`;
+      d.innerHTML = `<h2>方案 G</h2><p>看最上面的状态栏有没有闪。</p><button type="button">关闭</button>`;
       d.addEventListener('click', (e) => { if (e.target === d || e.target.tagName === 'BUTTON') d.close(); });
       d.addEventListener('close', () => d.remove());
       document.body.append(d);
       d.showModal();
       return;
     }
+    const parts = PARTS[v];
     const backdrop = document.createElement('div');
     backdrop.className = 'backdrop' + (v === 'D' ? ' quick' : v === 'E' ? '' : ' fade');
-    backdrop.innerHTML = `<div class="sheet"><h2>方案 ${v}</h2><p>看最上面的状态栏：打开时它和页面一起变暗、没有先后，就是对的。</p><button type="button">关闭</button></div>`;
+    backdrop.innerHTML = `<div class="sheet"><h2>方案 ${v}</h2><p>看最上面的状态栏有没有闪。</p><button type="button">关闭</button></div>`;
     backdrop.addEventListener('click', (e) => { if (e.target === backdrop || e.target.tagName === 'BUTTON') close(); });
     document.body.append(backdrop);
     open = backdrop;
-    if (v === 'A' || v === 'B') {
+    openParts = parts;
+    if (!parts) return;
+    if (parts.follow) {
       const follow = () => {
         const o = Number(getComputedStyle(backdrop).opacity);
-        paint(Number.isFinite(o) ? o : 1, v === 'A');
+        paint(Number.isFinite(o) ? o : 1, parts);
         if (o < 1 || backdrop.getAnimations().some((a) => a.playState === 'running')) frame = requestAnimationFrame(follow);
       };
       follow();
-    } else if (v !== 'F') {
-      paint(1, true);
+    } else {
+      paint(1, parts);
     }
   }
   for (const b of document.querySelectorAll('button.try')) b.addEventListener('click', () => show(b.dataset.v));
