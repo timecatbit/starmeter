@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#1F3A7A">
+<title>转屏测试</title>
+<!--
+  Three ways to lay out a page like the Hub's, to turn on a real iPhone (用户：横屏转回竖屏的时候会猛的有跳变；
+  横屏再恢复竖屏之后，手指点击位置就不对了). Serve this folder from the Mac and open it on the phone:
+    python3 -m http.server 8765 --bind 0.0.0.0 --directory app/tests/manual
+  then http://<the Mac's address>:8765/turn.html
+  A: as the Hub page is now: a window fixed to the screen, its own scroller inside, the window put back at the top.
+  B: the same window placed in the page (absolute) instead of fixed to the screen.
+  C: no window of its own: the page itself scrolls, the bar sticks at the top.
+-->
+<style>
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; background: #1F3A7A; }
+  body { margin: 0; color: #eef1ff; font: 15px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+  .sky { background: linear-gradient(#1F3A7A 0, #1F3A7A 72px, #0E1D4C 55%, #050A24 100%); }
+  /* A and B: the page never scrolls; a window covers the screen and scrolls inside. */
+  html.windowed, html.windowed body { height: 100%; overflow: hidden; }
+  .window { inset: 0; }
+  html.A .window { position: fixed; }
+  html.B .window { position: absolute; }
+  .scroll { position: absolute; inset: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: none; }
+  /* C: the page itself scrolls. */
+  html.C body { min-height: 100vh; }
+  .bar {
+    position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px;
+    padding: env(safe-area-inset-top) max(18px, env(safe-area-inset-right)) 0 max(18px, env(safe-area-inset-left));
+    height: calc(54px + env(safe-area-inset-top)); box-sizing: border-box; background: #1F3A7A;
+  }
+  .logo { width: 28px; height: 28px; border-radius: 8px; background: #0a1230; display: grid; place-items: center; font-weight: 700; }
+  .brand { font-weight: 600; font-size: 17px; }
+  .tabs { margin-left: auto; display: flex; background: rgba(255,255,255,.12); border-radius: 999px; padding: 3px; }
+  .tabs span { padding: 5px 12px; border-radius: 999px; font-size: 14px; }
+  .tabs span.on { background: rgba(255,255,255,.2); }
+  .frame { padding: 0 max(18px, env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left)); }
+  .pick { display: flex; gap: 8px; margin: 14px 0 6px; }
+  .pick a { flex: 1; text-align: center; padding: 10px 0; border-radius: 12px; background: rgba(255,255,255,.1); color: inherit; text-decoration: none; font-weight: 600; }
+  .pick a.on { background: #7c8cff; color: #fff; }
+  .what { font-size: 13px; color: rgba(214,222,255,.75); line-height: 1.5; margin: 6px 2px 12px; }
+  .big { font-size: 44px; font-weight: 700; margin: 4px 0 12px; }
+  .said { position: sticky; top: calc(54px + env(safe-area-inset-top)); z-index: 4; padding: 10px 12px; margin: 0 -4px 10px; border-radius: 12px; background: #2a3f86; font-weight: 600; }
+  .rows { display: flex; flex-direction: column; gap: 0; border-radius: 16px; overflow: hidden; background: rgba(255,255,255,.07); }
+  .rows button {
+    all: unset; display: flex; align-items: center; justify-content: space-between; height: 52px; padding: 0 16px;
+    border-bottom: 1px solid rgba(255,255,255,.08); font-size: 16px; -webkit-tap-highlight-color: transparent;
+  }
+  .rows button.hit { background: #7c8cff; color: #fff; }
+  .card { height: 120px; margin-top: 12px; border-radius: 16px; background: rgba(255,255,255,.06); }
+  .debug { font: 11px ui-monospace, Menlo, monospace; color: rgba(214,222,255,.6); margin-top: 12px; white-space: pre-wrap; }
+</style>
+</head>
+<body class="sky">
+<div id="root"></div>
+<script>
+  const variant = (new URLSearchParams(location.search).get('v') || 'A').toUpperCase();
+  const doc = document.documentElement;
+  doc.classList.add(variant);
+  if (variant !== 'C') doc.classList.add('windowed');
+  const about = {
+    A: 'A：现在 Hub 的做法。整页是一个固定在屏幕上的窗口，里面自己滚动。',
+    B: 'B：同样的窗口，但放在页面里，不固定在屏幕上。',
+    C: 'C：没有单独的窗口，整个页面自己滚动，顶栏贴在上面。',
+  }[variant] || '';
+  const rows = Array.from({ length: 8 }, (_, i) => `<button data-row="${i + 1}"><span>第 ${i + 1} 行</span><span>点这里</span></button>`).join('');
+  const cards = Array.from({ length: 6 }, () => '<div class="card"></div>').join('');
+  const inner = `
+    <header class="bar"><div class="logo">✦</div><div class="brand">Starmeter</div>
+      <div class="tabs"><span class="on">总览</span><span>实时</span></div></header>
+    <div class="frame">
+      <div class="pick">${['A', 'B', 'C'].map((v) => `<a href="?v=${v}" class="${v === variant ? 'on' : ''}">${v}</a>`).join('')}</div>
+      <p class="what">${about}<br>竖屏、横屏来回转几次：看转回来时页面有没有往下偏再弹回；转完马上点「第 4 行」，看亮的是不是第 4 行。</p>
+      <div class="big">$184.50</div>
+      <div class="said" id="said">还没点</div>
+      <div class="rows">${rows}</div>
+      ${cards}
+      <div class="debug" id="debug"></div>
+    </div>`;
+  const root = document.getElementById('root');
+  root.innerHTML = variant === 'C' ? inner : `<div class="window sky"><div class="scroll">${inner}</div></div>`;
+
+  let lit;
+  root.addEventListener('click', (event) => {
+    const row = event.target.closest('[data-row]');
+    if (!row) return;
+    document.getElementById('said').textContent = `点中了第 ${row.dataset.row} 行`;
+    if (lit) lit.classList.remove('hit');
+    lit = row; row.classList.add('hit');
+    setTimeout(() => row.classList.remove('hit'), 700);
+  });
+
+  // A and B: as the Hub page does now, a window left scrolled or a view left panned is put back at the top (not when
+  // zoomed in). C scrolls the page itself, so it is left alone.
+  const view = window.visualViewport;
+  const realign = () => {
+    if (variant === 'C' || !view || view.scale > 1.01) return;
+    if (Math.abs(scrollX) + Math.abs(scrollY) + Math.abs(view.offsetTop) + Math.abs(view.offsetLeft) > 0.5) scrollTo(0, 0);
+  };
+  const show = () => {
+    document.getElementById('debug').textContent =
+      `${variant} · ${innerWidth}×${innerHeight} · scrollY ${Math.round(scrollY)} · view ${view ? `${Math.round(view.width)}×${Math.round(view.height)} offsetTop ${Math.round(view.offsetTop)} scale ${view.scale.toFixed(2)}` : '—'}`;
+  };
+  const changed = () => { realign(); show(); };
+  addEventListener('resize', changed);
+  addEventListener('scroll', changed);
+  addEventListener('orientationchange', () => setTimeout(changed, 350));
+  view?.addEventListener('resize', changed);
+  view?.addEventListener('scroll', changed);
+  show();
+</script>
+</body>
+</html>
