@@ -13,6 +13,9 @@
   A: as the Hub page is now: a window fixed to the screen, its own scroller inside, the window put back at the top.
   B: the same window placed in the page (absolute) instead of fixed to the screen.
   C: no window of its own: the page itself scrolls, the bar sticks at the top.
+  D: C, and after a turn the page put back at the top at once when Safari left it a little way down (用户：C的旋转效果最好，
+     不过转过来之后莫名其妙的向下了一点).
+  E: C, put back the same way but with a smooth scroll.
 -->
 <style>
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; background: #1F3A7A; }
@@ -25,7 +28,7 @@
   html.B .window { position: absolute; }
   .scroll { position: absolute; inset: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: none; }
   /* C: the page itself scrolls. */
-  html.C body { min-height: 100vh; }
+  html.C body, html.D body, html.E body { min-height: 100vh; }
   .bar {
     position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px;
     padding: env(safe-area-inset-top) max(18px, env(safe-area-inset-right)) 0 max(18px, env(safe-area-inset-left));
@@ -57,13 +60,16 @@
 <div id="root"></div>
 <script>
   const variant = (new URLSearchParams(location.search).get('v') || 'A').toUpperCase();
+  const paged = ['C', 'D', 'E'].includes(variant);
   const doc = document.documentElement;
   doc.classList.add(variant);
-  if (variant !== 'C') doc.classList.add('windowed');
+  if (!paged) doc.classList.add('windowed');
   const about = {
     A: 'A：现在 Hub 的做法。整页是一个固定在屏幕上的窗口，里面自己滚动。',
     B: 'B：同样的窗口，但放在页面里，不固定在屏幕上。',
     C: 'C：没有单独的窗口，整个页面自己滚动，顶栏贴在上面。',
+    D: 'D：同 C，转完后如果页面往下偏了一点，立刻放回顶部。',
+    E: 'E：同 C，转完后如果页面往下偏了一点，平滑地滚回顶部。',
   }[variant] || '';
   const rows = Array.from({ length: 8 }, (_, i) => `<button data-row="${i + 1}"><span>第 ${i + 1} 行</span><span>点这里</span></button>`).join('');
   const cards = Array.from({ length: 6 }, () => '<div class="card"></div>').join('');
@@ -71,7 +77,7 @@
     <header class="bar"><div class="logo">✦</div><div class="brand">Starmeter</div>
       <div class="tabs"><span class="on">总览</span><span>实时</span></div></header>
     <div class="frame">
-      <div class="pick">${['A', 'B', 'C'].map((v) => `<a href="?v=${v}" class="${v === variant ? 'on' : ''}">${v}</a>`).join('')}</div>
+      <div class="pick">${['A', 'B', 'C', 'D', 'E'].map((v) => `<a href="?v=${v}" class="${v === variant ? 'on' : ''}">${v}</a>`).join('')}</div>
       <p class="what">${about}<br>竖屏、横屏来回转几次：看转回来时页面有没有往下偏再弹回；转完马上点「第 4 行」，看亮的是不是第 4 行。</p>
       <div class="big">$184.50</div>
       <div class="said" id="said">还没点</div>
@@ -80,7 +86,7 @@
       <div class="debug" id="debug"></div>
     </div>`;
   const root = document.getElementById('root');
-  root.innerHTML = variant === 'C' ? inner : `<div class="window sky"><div class="scroll">${inner}</div></div>`;
+  root.innerHTML = paged ? inner : `<div class="window sky"><div class="scroll">${inner}</div></div>`;
 
   let lit;
   root.addEventListener('click', (event) => {
@@ -96,17 +102,45 @@
   // zoomed in). C scrolls the page itself, so it is left alone.
   const view = window.visualViewport;
   const realign = () => {
-    if (variant === 'C' || !view || view.scale > 1.01) return;
+    if (paged || !view || view.scale > 1.01) return;
     if (Math.abs(scrollX) + Math.abs(scrollY) + Math.abs(view.offsetTop) + Math.abs(view.offsetLeft) > 0.5) scrollTo(0, 0);
+  };
+  // D and E: a turn is a change between portrait and landscape; if Safari leaves the page a little way down (as far as
+  // the status bar, give or take), it goes back to the top. Further down it was the user's own scroll: left alone.
+  const turnFix = variant === 'D' || variant === 'E';
+  let portrait = innerHeight >= innerWidth;
+  let settle, fixes = 0, leftAt = 0, t0 = 0;
+  const events = [];
+  const note = (what) => {
+    const now = performance.now();
+    if (!t0 || now - t0 > 3000) { t0 = now; events.length = 0; }
+    events.push(`${Math.round(now - t0)}ms ${what} ${innerWidth}×${innerHeight} y${Math.round(scrollY)}`);
+    if (events.length > 10) events.shift();
+  };
+  const putBack = () => {
+    if (!turnFix || (innerHeight >= innerWidth) === portrait) return;
+    if (scrollY > 0.5 && scrollY <= 120) {
+      leftAt = Math.round(scrollY);
+      fixes++;
+      if (variant === 'E') scrollTo({ top: 0, behavior: 'smooth' }); else scrollTo(0, 0);
+    }
   };
   const show = () => {
     document.getElementById('debug').textContent =
-      `${variant} · ${innerWidth}×${innerHeight} · scrollY ${Math.round(scrollY)} · view ${view ? `${Math.round(view.width)}×${Math.round(view.height)} offsetTop ${Math.round(view.offsetTop)} scale ${view.scale.toFixed(2)}` : '—'}`;
+      `${variant} · ${innerWidth}×${innerHeight} · scrollY ${Math.round(scrollY)} · view ${view ? `${Math.round(view.width)}×${Math.round(view.height)} offsetTop ${Math.round(view.offsetTop)} scale ${view.scale.toFixed(2)}` : '—'}`
+      + (turnFix ? `\n放回顶部 ${fixes} 次，上次 Safari 留在 ${leftAt}` : '') + `\n${events.join('\n')}`;
   };
   const changed = () => { realign(); show(); };
-  addEventListener('resize', changed);
-  addEventListener('scroll', changed);
-  addEventListener('orientationchange', () => setTimeout(changed, 350));
+  const turned = (what) => {
+    note(what);
+    putBack();
+    changed();
+    clearTimeout(settle);
+    settle = setTimeout(() => { putBack(); portrait = innerHeight >= innerWidth; changed(); }, 350);
+  };
+  addEventListener('resize', () => turned('resize'));
+  addEventListener('scroll', () => { if ((innerHeight >= innerWidth) !== portrait) { note('scroll'); if (variant === 'D') putBack(); } changed(); });
+  addEventListener('orientationchange', () => turned('orientationchange'));
   view?.addEventListener('resize', changed);
   view?.addEventListener('scroll', changed);
   show();
