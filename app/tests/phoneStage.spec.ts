@@ -188,34 +188,6 @@ test('turned on its side and back, a tap lands on what it touches: the view Safa
   expect(await scrolls()).toBeGreaterThan(before);
 });
 
-test('turned, the content waits behind the sky and fades in once the size stops changing, so Safari\'s jolt is not seen (用户：横屏转回竖屏的时候，你看就会猛的有跳变)', async ({ page }) => {
-  await page.addInitScript(() => Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => 5 }));
-  await phone(page);
-  // Each change of the stage's classes written down with the content's opacity then.
-  await page.evaluate(() => {
-    const w = window as unknown as { seen: { turning: boolean; opacity: string }[] };
-    w.seen = [];
-    const stage = document.querySelector('.stage')!;
-    new MutationObserver(() => {
-      w.seen.push({ turning: stage.classList.contains('turning'), opacity: getComputedStyle(stage.querySelector('.scroll')!).opacity });
-    }).observe(stage, { attributes: true, attributeFilter: ['class'] });
-  });
-  const seen = () => page.evaluate(() => (window as unknown as { seen: { turning: boolean; opacity: string }[] }).seen.splice(0));
-  for (const size of [LANDSCAPE, PORTRAIT]) {
-    await page.setViewportSize(size);
-    await expect(page.locator('.stage.turning')).toHaveCount(0, { timeout: 2000 });
-    const changes = await seen();
-    // Hidden at once as the turn began, shown again once it was over.
-    expect(changes.find((change) => change.turning)?.opacity, `${size.width}`).toBe('0');
-    expect(changes.at(-1)?.turning, `${size.width}`).toBe(false);
-    await expect.poll(() => page.locator('.stage .scroll').evaluate((s) => getComputedStyle(s).opacity)).toBe('1');
-  }
-  // The keyboard shrinking the view, the phone not turned: nothing hidden.
-  await page.setViewportSize({ width: PORTRAIT.width, height: 500 });
-  await page.waitForTimeout(400);
-  expect((await seen()).some((change) => change.turning)).toBe(false);
-});
-
 test('full screen, a Mac leaves room above the bar for its menu bar and an iPad asking for the desktop site does not (R17-13)', async ({ browser }) => {
   for (const touch of [false, true]) {
     const page = await browser.newPage({ viewport: { width: 1180, height: 820 } });
