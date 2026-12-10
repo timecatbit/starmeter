@@ -4781,6 +4781,14 @@ test('scrolled, the bar\'s band runs from one edge of the window to the other, a
   await scroller.evaluate((s) => { s.scrollTop = 400; });
   await expect(page.locator('header.bar.raised')).toHaveCount(1);
   expect(await page.locator('header.bar').evaluate((b) => getComputedStyle(b, '::before').right)).toBe(`${gutter}px`);
+  // Made wider past the desk's width while scrolled a little, the room above the bar grows: the band waits again until
+  // the bar is held at the top, with no scroll needed to notice (R17-06).
+  await scroller.evaluate((s) => { s.scrollTop = 0; });
+  await page.setViewportSize({ width: 900, height: 900 });
+  await scroller.evaluate((s) => { s.scrollTop = 10; });
+  await expect(page.locator('header.bar.raised')).toHaveCount(1);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.locator('header.bar.raised')).toHaveCount(0);
 });
 
 test('a detail sheet over the page leaves the browser\'s bars as they are, its dim fading out toward the top, opening and closing (BAR-DIM-3, 用户：用方案P吧)', async ({ page }) => {

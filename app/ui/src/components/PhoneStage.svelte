@@ -313,6 +313,17 @@
       if (width !== scrollbarW) scrollbarW = width;
     }
   }
+  // Not only on a scroll: the room above the bar changes when the window is made wider or narrower past the desk's width,
+  // and the scroll bar's width with the zoom or the page growing past the window; the band then cut across the bar or
+  // the scroll bar until the next scroll (R17-06).
+  $effect(() => {
+    const box = scroller;
+    if (!box || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => raise(box.scrollTop));
+    observer.observe(box);
+    if (box.firstElementChild) observer.observe(box.firstElementChild);
+    return () => observer.disconnect();
+  });
   function onscroll() {
     if (!scroller) return;
     // Ignore shrink-clamped scroll events fired while switching routes or restoring a deeper saved scroll (`R13-13`).
