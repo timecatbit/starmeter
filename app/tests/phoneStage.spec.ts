@@ -142,6 +142,52 @@ test('turned on its side and back, the bar stays at the top of the page and the 
   expect(await page.evaluate(() => [...document.querySelectorAll('link[rel="stylesheet"]')].some((l) => (l as HTMLLinkElement).href.endsWith('/first-frame.css')))).toBe(true);
 });
 
+test('turned on its side and back, a tap lands on what it touches: the view Safari leaves panned is put back at the top (用户：横屏再恢复竖屏之后，手指点击位置就不对了，需要往上点才能点到)', async ({ page }) => {
+  // A phone, and every scroll of the window written down: the page itself never scrolls the window.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => 5 });
+    const w = window as unknown as { scrolls: number[][] };
+    w.scrolls = [];
+    const original = window.scrollTo.bind(window);
+    window.scrollTo = ((x: number, y: number) => { w.scrolls.push([x, y]); original(x, y); }) as typeof window.scrollTo;
+  });
+  await phone(page);
+  const scrolls = () => page.evaluate(() => (window as unknown as { scrolls: number[][] }).scrolls.length);
+  const panned = (offset: number, scale = 1) => page.evaluate(([offset, scale]) => {
+    Object.defineProperty(window.visualViewport!, 'offsetTop', { configurable: true, get: () => offset });
+    Object.defineProperty(window.visualViewport!, 'scale', { configurable: true, get: () => scale });
+    window.visualViewport!.dispatchEvent(new Event('scroll'));
+  }, [offset, scale]);
+  expect(await scrolls()).toBe(0);
+  // Turned on its side, Safari leaves the view panned 64 points down; turned back, the page puts it back at once and
+  // again once the turn has settled.
+  await page.setViewportSize(LANDSCAPE);
+  await panned(64);
+  await page.setViewportSize(PORTRAIT);
+  await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')));
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => (window as unknown as { scrolls: number[][] }).scrolls.every(([x, y]) => x === 0 && y === 0))).toBe(true);
+  expect(await scrolls()).toBeGreaterThan(0);
+  // Zoomed in by the user, the view is the user's: left where it is.
+  const before = await scrolls();
+  await panned(120, 2);
+  await page.waitForTimeout(450);
+  expect(await scrolls()).toBe(before);
+  // Typing in a field, the keyboard pans the view to it: left too; put back once the field is let go.
+  await page.evaluate(() => {
+    const field = document.createElement('input');
+    field.id = 'typed';
+    document.querySelector('.stage')!.append(field);
+    field.focus();
+  });
+  await panned(80);
+  await page.waitForTimeout(450);
+  expect(await scrolls()).toBe(before);
+  await page.evaluate(() => (document.getElementById('typed') as HTMLInputElement).blur());
+  await page.waitForTimeout(450);
+  expect(await scrolls()).toBeGreaterThan(before);
+});
+
 test('网页版 on its side: a monitor by the desk, the live view still on the left, the rest scrolling on the right', async ({ page: first }) => {
   // Each size in a page of its own: going to the page again while a reading is on its way aborts that reading, and
   // WebKit reports it as an error (on a busy machine, now and then).

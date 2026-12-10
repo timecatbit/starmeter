@@ -233,24 +233,42 @@
     }
     const view = window.visualViewport;
     if (view) {
+      /** The page never scrolls the window (its own scroller does), so on a phone a window left scrolled, or a visual
+       *  viewport left panned, is Safari's leftover from a turn or the keyboard: the page is drawn where it was, but taps
+       *  land as if it had moved, and the buttons answered only higher up after turning the phone on its side and back
+       *  (用户：横屏再恢复竖屏之后，手指点击位置就不对了，需要往上点才能点到). Put the window back where it belongs; not
+       *  while the user has zoomed in, nor while a field is being typed in (the keyboard pans the view to it). */
+      const realign = () => {
+        if (!touchScreen || view.scale > 1.01) return;
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && active.matches('input, textarea, select, [contenteditable]')) return;
+        if (Math.abs(window.scrollX) + Math.abs(window.scrollY) + Math.abs(view.offsetTop) + Math.abs(view.offsetLeft) > 0.5) window.scrollTo(0, 0);
+      };
       const measure = () => {
+        realign();
         visible = view.height;
         topInset = Math.max(0, Math.round(view.offsetTop));
       };
       measure();
       view.addEventListener('resize', measure);
       view.addEventListener('scroll', measure);
+      window.addEventListener('scroll', realign);
       // After a turn Safari settles the visual viewport a moment after its last event: read it again then.
       let settle: ReturnType<typeof setTimeout> | undefined;
       const turned = () => { clearTimeout(settle); settle = setTimeout(measure, 350); };
       window.addEventListener('orientationchange', turned);
       window.addEventListener('resize', turned);
+      // The keyboard put away leaves the view where it had panned to: back once it has gone.
+      const typed = () => { clearTimeout(settle); settle = setTimeout(measure, 300); };
+      document.addEventListener('focusout', typed);
       cleanups.push(() => {
         clearTimeout(settle);
         view.removeEventListener('resize', measure);
         view.removeEventListener('scroll', measure);
+        window.removeEventListener('scroll', realign);
         window.removeEventListener('orientationchange', turned);
         window.removeEventListener('resize', turned);
+        document.removeEventListener('focusout', typed);
       });
     }
     return () => { for (const fn of cleanups) fn(); };
