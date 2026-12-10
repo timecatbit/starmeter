@@ -134,9 +134,12 @@ test('turned on its side and back, the bar stays at the top of the page and the 
   // Upright or on its side, the room above the bar is the status bar's: it changes with the turn, and the bar takes it
   // at once instead of sliding down after the turn (用户：横屏再恢复竖屏的时候上面那一栏会有个向下再向上的动作).
   expect(await page.locator('.stage header.bar').evaluate((b) => getComputedStyle(b).transitionProperty)).not.toContain('padding');
-  // The page sets its own text sizes: Safari does not enlarge long lines on its side and keep them so. (Only iOS's WebKit
-  // has the property, so the test reads the page's styles as written.)
-  expect(await page.evaluate(() => [...document.querySelectorAll('style')].some((s) => /html, body \{[^}]*-webkit-text-size-adjust: 100%/.test(s.textContent ?? '')))).toBe(true);
+  // The page sets its own text sizes: Safari does not enlarge long lines on its side. Only iOS's WebKit has the property,
+  // and only with its prefix, so the test reads the sheet as written: first-frame.css, which the build copies as it is
+  // (the minifier dropped it from the page's own styles, 用户：横屏的时候还有很多字变大了).
+  const sheet = await page.evaluate(() => fetch('/first-frame.css').then((r) => r.text()));
+  expect(sheet).toMatch(/html \{[^}]*-webkit-text-size-adjust: 100%/);
+  expect(await page.evaluate(() => [...document.querySelectorAll('link[rel="stylesheet"]')].some((l) => (l as HTMLLinkElement).href.endsWith('/first-frame.css')))).toBe(true);
 });
 
 test('网页版 on its side: a monitor by the desk, the live view still on the left, the rest scrolling on the right', async ({ page: first }) => {

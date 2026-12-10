@@ -1,5 +1,11 @@
 /* Before anything else, for every page (index.html links it; never inline: see there). */
 
+/* iOS Safari enlarges long runs of text when the phone is on its side, and keeps them so a while after it is turned
+   back (用户：横屏的时候还有很多字变大了). The page sets its own sizes. Here, not in app.css: WebKit knows the property only
+   with its prefix, and the build's minifier, taking the unprefixed one for enough, dropped the prefixed one from the
+   page's styles (6.0.55 shipped without it). scripts/check.py looks for it in the build. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
 /* The hand's filters (sketch.css) out of the flow: an SVG in the body, it would stand as a line over the panel. */
 .filters { position: absolute; width: 0; height: 0; overflow: hidden; }
 

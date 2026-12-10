@@ -87,10 +87,7 @@
 html, body {
   margin: 0;
   height: 100%;
-  /* iOS Safari enlarges long runs of text when the phone is turned on its side, and keeps them enlarged after it is
-     turned back (用户：横屏再竖屏之后……有的字还变得特别大): the page sets its own sizes. */
-  -webkit-text-size-adjust: 100%;
-  text-size-adjust: 100%;
+  /* Text size held against iOS Safari's enlarging: in first-frame.css, which the build leaves as written. */
   background: transparent;
   color: var(--label);
   user-select: none;

@@ -7,6 +7,7 @@ import argparse
 import ast
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -74,6 +75,12 @@ def ui():
         subprocess.run([npm, 'ci'], cwd=app, check=True)
     subprocess.run([npm, 'run', 'check'], cwd=app, check=True)
     subprocess.run([npm, 'run', 'build'], cwd=app, check=True)
+    # WebKit knows text-size-adjust only with its prefix, and the minifier drops the prefixed form beside the unprefixed
+    # one: without it iOS Safari enlarges the page's text on its side (6.0.55 shipped so).
+    dist = app / 'ui' / 'dist'
+    styles = ''.join(p.read_text(encoding='utf-8') for p in [dist / 'first-frame.css', *(dist / 'assets').glob('*.css')])
+    if not re.search(r'-webkit-text-size-adjust:\s*100%', styles):
+        sys.exit('The built page lost -webkit-text-size-adjust: keep it in app/ui/public/first-frame.css.')
     if playwright_webkit():
         env = dict(os.environ)
         existing = [h.strip() for h in (env.get('NO_PROXY') or env.get('no_proxy') or '').split(',') if h.strip()]
