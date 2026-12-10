@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "951413888d4be744b6aeb1db8338eabc617de18d",
-  "committedAt": "2026-12-08T09:37:39Z",
+  "commit": "862b4ba960e23f65a7c425dfc10b0ee49b547f00",
+  "committedAt": "2026-12-09T11:58:44Z",
   "license": "MIT"
  },
  "models": {
@@ -960,6 +960,12 @@
    "output": 0.8,
    "cacheRead": 0.08,
    "cacheWrite": 0.22
+  },
+  "glm-5.3-flash-cybersecurity": {
+   "input": 0.1,
+   "output": 0.3,
+   "cacheRead": 0.01,
+   "cacheWrite": 0.125
   },
   "glm-5.3-flash-flex": {
    "input": 0.0975,
@@ -2198,15 +2204,15 @@
    "cacheWrite": 2.25
   },
   "qwen3.7-plus": {
-   "input": 0.4,
-   "output": 1.6,
-   "cacheRead": 0.08,
-   "cacheWrite": 0.5,
+   "input": 0.276,
+   "output": 1.101,
+   "cacheRead": 0.056,
+   "cacheWrite": 0.344,
    "longContext": {
-    "input": 1.2,
-    "output": 4.8,
-    "cacheRead": 0.24,
-    "cacheWrite": 1.5,
+    "input": 0.826,
+    "output": 3.301,
+    "cacheRead": 0.166,
+    "cacheWrite": 1.032,
     "threshold": 256000
    }
   },
@@ -2229,10 +2235,10 @@
    "cacheWrite": 0.625
   },
   "qwen3.8-flash": {
-   "input": 0.15,
-   "output": 0.47,
-   "cacheRead": 0.016,
-   "cacheWrite": 0.2
+   "input": 0.113,
+   "output": 0.382,
+   "cacheRead": 0.014,
+   "cacheWrite": 0.177
   },
   "qwen3.8-flash-next": {
    "input": 0.2,
