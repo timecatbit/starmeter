@@ -1,5 +1,6 @@
 //! SQLite persistence and multi-machine aggregation for Starmeter Hub (`hub.sqlite3`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -601,39 +602,69 @@ impl HubStore {
         Ok(out)
     }
 
-    /// The devices whose uploads a desktop pulls: each one that uploaded, but the caller (`exclude_id`) and any a
-    /// reinstall replaced, whose history is the newer one's again: a reinstalled computer pulling its own old row
-    /// would count its history twice (R15-06).
-    fn pulled_rows(
-        &self,
-        exclude_id: Option<&str>,
-        now: f64,
-        overlay: Option<&OnlineOverlay>,
-    ) -> Result<Vec<Vec<Value>>, String> {
-        let rows = self.device_rows()?;
-        let replaced = replaced_devices(&rows, now, overlay);
-        Ok(rows
-            .into_iter()
-            .filter(|row| {
-                let id = database::text(&row[0]).unwrap_or("");
-                database::text(&row[10]).is_some_and(|usage| usage != "{}")
-                    && exclude_id.is_none_or(|ex| ex != id)
-                    && !replaced.contains_key(id)
-            })
-            .collect())
+    /// The devices as a desktop's pull reads them, in `device_rows`' order and places, without the balances and
+    /// subscriptions it doesn't take, and at index 14 whether each has uploaded at all. `with_usage` reads the uploads
+    /// too (index 10); without, the rows are only what the pull's tag needs, read on every poll: one upload can be
+    /// megabytes of history (R17-11).
+    fn pull_rows(&self, db: &Database, with_usage: bool) -> Result<Vec<Vec<Value>>, String> {
+        let usage = if with_usage { "usage_json" } else { "NULL" };
+        db.rows(
+            &format!(
+                "SELECT device_id, name, os, arch, version, last_heartbeat, last_usage_at,
+                        running_sessions, output_rate, active_tools, {usage}, NULL, NULL, first_seen,
+                        usage_json != '{{}}'
+                 FROM devices ORDER BY LOWER(name) ASC, device_id ASC"
+            ),
+            &[],
+        )
+        .map_err(|e| e.to_string())
     }
 
-    /// Returns raw `devices.rs` `schema: 1` payloads for the devices a desktop pulls (`pulled_rows`), newest first.
-    pub fn device_payloads(
+    /// Which of `rows` (`pull_rows`) a desktop pulls: each one that uploaded, but the caller (`exclude_id`) and any a
+    /// reinstall replaced, whose history is the newer one's again: a reinstalled computer pulling its own old row
+    /// would count its history twice (R15-06).
+    fn pulled<'a>(
+        rows: &'a [Vec<Value>],
+        exclude_id: Option<&str>,
+        replaced: &HashMap<String, String>,
+    ) -> impl Iterator<Item = &'a Vec<Value>> {
+        rows.iter().filter(move |row| {
+            let id = database::text(&row[0]).unwrap_or("");
+            database::int(&row[14]) == Some(1) && exclude_id.is_none_or(|ex| ex != id) && !replaced.contains_key(id)
+        })
+    }
+
+    /// The tag of the pulled rows: each one's id and when it last uploaded.
+    fn pull_tag<'a>(rows: impl Iterator<Item = &'a Vec<Value>>) -> String {
+        let mut ids: Vec<(&str, f64)> =
+            rows.map(|row| (database::text(&row[0]).unwrap_or(""), database::double(&row[6]).unwrap_or(0.0))).collect();
+        ids.sort_by(|a, b| a.0.cmp(b.0));
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for (id, at) in ids {
+            for byte in format!("{id}={at};").bytes() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        format!("\"d-{hash:016x}\"")
+    }
+
+    /// Raw `devices.rs` `schema: 1` payloads for the devices a desktop pulls (`pulled`), newest first, with their tag,
+    /// from one reading: the tag sent with them is theirs, not one read a moment before while another computer
+    /// uploaded (R17-11).
+    pub fn device_payloads_tagged(
         &self,
         exclude_id: Option<&str>,
         now: f64,
         overlay: Option<&OnlineOverlay>,
-    ) -> Result<Vec<Json>, String> {
-        let mut rows = self.pulled_rows(exclude_id, now, overlay)?;
-        rows.sort_by(|a, b| database::double(&b[6]).unwrap_or(0.0).total_cmp(&database::double(&a[6]).unwrap_or(0.0)));
+    ) -> Result<(String, Vec<Json>), String> {
+        let rows = self.pull_rows(&self.db()?, true)?;
+        let replaced = replaced_devices(&rows, now, overlay);
+        let tag = Self::pull_tag(Self::pulled(&rows, exclude_id, &replaced));
+        let mut pulled: Vec<&Vec<Value>> = Self::pulled(&rows, exclude_id, &replaced).collect();
+        pulled
+            .sort_by(|a, b| database::double(&b[6]).unwrap_or(0.0).total_cmp(&database::double(&a[6]).unwrap_or(0.0)));
         let mut out = Vec::new();
-        for row in rows {
+        for row in pulled {
             let Some(raw) = database::text(&row[10]) else { continue };
             if let Ok(Json::Object(obj)) = Json::parse_str(raw)
                 && obj.get("schema") == Some(&Json::Int(1))
@@ -642,28 +673,29 @@ impl HubStore {
                 out.push(Json::Object(obj));
             }
         }
-        Ok(out)
+        Ok((tag, out))
     }
 
     /// A tag of the other computers' payloads, changing when any of them uploads, joins, is removed or is found
-    /// replaced by a reinstall, so a desktop that already has them is answered 304 (UX-6, R15-06).
+    /// replaced by a reinstall, so a desktop that already has them is answered 304 (UX-6, R15-06). Read without the
+    /// uploads, but the few a reinstall check needs, as every desktop asks every minute (R17-11).
     pub fn device_payloads_tag(
         &self,
         exclude_id: Option<&str>,
         now: f64,
         overlay: Option<&OnlineOverlay>,
     ) -> Result<String, String> {
-        let mut rows = self.pulled_rows(exclude_id, now, overlay)?;
-        rows.sort_by(|a, b| database::text(&a[0]).cmp(&database::text(&b[0])));
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for row in rows {
-            let id = database::text(&row[0]).unwrap_or("");
-            let at = database::double(&row[6]).unwrap_or(0.0);
-            for byte in format!("{id}={at};").bytes() {
-                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        let db = self.db()?;
+        let rows = self.pull_rows(&db, false)?;
+        let replaced = replaced_among(&rows, now, overlay, |row: &[Value]| {
+            let id = database::text(&row[0])?;
+            let found = db.first("SELECT usage_json FROM devices WHERE device_id = ?", &[Value::Text(id.into())]);
+            match found.ok()??.into_iter().next()? {
+                Value::Text(usage) => Some(Cow::Owned(usage)),
+                _ => None,
             }
-        }
-        Ok(format!("\"d-{hash:016x}\""))
+        });
+        Ok(Self::pull_tag(Self::pulled(&rows, exclude_id, &replaced)))
     }
 
     /// Full multi-machine overview for scripting / overview API consumers.
@@ -1527,12 +1559,24 @@ const REINSTALL_OVERLAP_SECS: f64 = 300.0;
 /// (R15-12): a lightly used second computer is not swallowed by a busy one. One still in use after its logs were
 /// copied to a new one has days of its own too. None of these is taken. {old: its replacement}.
 fn replaced_devices(rows: &[Vec<Value>], now: f64, overlay: Option<&OnlineOverlay>) -> HashMap<String, String> {
+    replaced_among(rows, now, overlay, |row: &[Value]| database::text(&row[10]).map(Cow::Borrowed))
+}
+
+/// `replaced_devices` over rows that may leave the uploads out (`device_heads`): `history` gives a device's upload,
+/// read only for a device that may have been replaced (gone quiet, its name shared) and for the ones that may have
+/// replaced it.
+fn replaced_among<'a>(
+    rows: &'a [Vec<Value>],
+    now: f64,
+    overlay: Option<&OnlineOverlay>,
+    history: impl Fn(&'a [Value]) -> Option<Cow<'a, str>>,
+) -> HashMap<String, String> {
     struct Seen<'a> {
         id: String,
         online: bool,
         first: f64,
         last: f64,
-        usage: Option<&'a str>,
+        row: &'a [Value],
     }
     let mut groups: HashMap<(String, String, String), Vec<Seen>> = HashMap::new();
     for row in rows {
@@ -1554,29 +1598,31 @@ fn replaced_devices(rows: &[Vec<Value>], now: f64, overlay: Option<&OnlineOverla
             online,
             first: row.get(13).and_then(database::double).unwrap_or(0.0),
             last: heartbeat.max(usage_at).max(seen),
-            usage: database::text(&row[10]),
+            row,
         });
     }
     let mut replaced = HashMap::new();
-    for group in groups.values().filter(|group| group.len() > 1) {
-        // Each history read once, only for names more than one device goes by.
-        let days: Vec<BTreeMap<String, BTreeMap<String, f64>>> = group
-            .iter()
-            .map(|d| {
-                d.usage
-                    .and_then(|s| Json::parse_str(s).ok())
+    // Only names more than one device goes by, one of them quiet: a device still heard from replaced nothing.
+    for group in groups.values().filter(|group| group.len() > 1 && group.iter().any(|d| !d.online)) {
+        // Each history read once, when needed.
+        let days: Vec<std::cell::OnceCell<BTreeMap<String, BTreeMap<String, f64>>>> =
+            group.iter().map(|_| std::cell::OnceCell::new()).collect();
+        let days_of = |i: usize| {
+            days[i].get_or_init(|| {
+                history(group[i].row)
+                    .and_then(|s| Json::parse_str(&s).ok())
                     .and_then(|v| v.as_object().map(all_days))
                     .unwrap_or_default()
             })
-            .collect();
+        };
         for (o, old) in group.iter().enumerate().filter(|(_, d)| !d.online) {
-            let Some(last_day) = days[o].keys().next_back().and_then(|date| day_number(date)) else { continue };
+            let Some(last_day) = days_of(o).keys().next_back().and_then(|date| day_number(date)) else { continue };
             let newer = group
                 .iter()
                 .enumerate()
                 .filter(|(n, d)| *n != o && d.last > old.last)
                 .filter(|(_, d)| d.first <= 0.0 || d.first + REINSTALL_OVERLAP_SECS >= old.last)
-                .filter(|(n, _)| same_logs(&days[o], &days[*n], last_day))
+                .filter(|(n, _)| same_logs(days_of(o), days_of(*n), last_day))
                 .max_by(|a, b| a.1.last.total_cmp(&b.1.last));
             if let Some((_, newer)) = newer {
                 replaced.insert(old.id.clone(), newer.id.clone());
@@ -3919,17 +3965,31 @@ mod device_tests {
             payloads.iter().filter_map(|p| p.get("device").and_then(Json::as_str).map(String::from)).collect()
         };
 
-        assert_eq!(ids(store.device_payloads(Some("stu-new"), now, None).unwrap()), vec!["box".to_string()]);
-        assert_eq!(ids(store.device_payloads(Some("box"), now, None).unwrap()), vec!["stu-new".to_string()]);
+        let payloads = |exclude, overlay| store.device_payloads_tagged(exclude, now, overlay).unwrap().1;
+        assert_eq!(ids(payloads(Some("stu-new"), None)), vec!["box".to_string()]);
+        assert_eq!(ids(payloads(Some("box"), None)), vec!["stu-new".to_string()]);
 
         // While the old row was still heard from it was another computer, and pulled; once it is found replaced the
         // tag moves on.
         let still_on: OnlineOverlay = HashMap::from([("stu-old".to_string(), (true, now - 30.0, 0, 0.0))]);
-        assert_eq!(store.device_payloads(Some("box"), now, Some(&still_on)).unwrap().len(), 2);
+        assert_eq!(payloads(Some("box"), Some(&still_on)).len(), 2);
         assert_ne!(
             store.device_payloads_tag(Some("box"), now, Some(&still_on)).unwrap(),
             store.device_payloads_tag(Some("box"), now, None).unwrap()
         );
+
+        // R17-11: the tag every desktop polls with is read without the uploads, reading only the histories a reinstall
+        // check needs, and is the tag the payloads are sent with, read with them.
+        for overlay in [None, Some(&still_on)] {
+            for exclude in [None, Some("box"), Some("stu-new"), Some("stu-old")] {
+                let (tag, _) = store.device_payloads_tagged(exclude, now, overlay).unwrap();
+                assert_eq!(store.device_payloads_tag(exclude, now, overlay).unwrap(), tag, "{exclude:?}");
+            }
+        }
+        let heads = store.pull_rows(&store.db().unwrap(), false).unwrap();
+        assert_eq!(heads.len(), 3);
+        assert!(heads.iter().all(|row| row[10] == Value::Null && row[11] == Value::Null && row[12] == Value::Null));
+        assert!(heads.iter().all(|row| database::int(&row[14]) == Some(1)));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

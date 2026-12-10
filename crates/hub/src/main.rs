@@ -904,21 +904,19 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             // Who is online tells which quiet rows a reinstall replaced; those are left out (R15-06).
             let ts = now();
             let overlay = state.live.lock().expect("the live lock").online_overlay(ts);
-            // The other computers' payloads only when one of them uploaded since the caller last read them (UX-6).
-            let tag = state.store.device_payloads_tag(exclude, ts, Some(&overlay)).ok();
-            if let (Some(tag), Some(given)) = (tag.as_deref(), head.if_none_match.as_deref())
+            // The other computers' payloads only when one of them uploaded since the caller last read them (UX-6). The
+            // tag alone is read without the uploads; the payloads are sent with the tag read with them (R17-11).
+            if let Some(given) = head.if_none_match.as_deref()
+                && let Ok(tag) = state.store.device_payloads_tag(exclude, ts, Some(&overlay))
                 && given == tag
             {
-                write_not_modified(&mut stream, tag);
+                write_not_modified(&mut stream, &tag);
                 return;
             }
-            match state.store.device_payloads(exclude, ts, Some(&overlay)) {
-                Ok(devices) => {
+            match state.store.device_payloads_tagged(exclude, ts, Some(&overlay)) {
+                Ok((tag, devices)) => {
                     let body = Json::Object(object! { "devices" => Json::Array(devices) });
-                    match tag.as_deref() {
-                        Some(tag) => write_json_etag(&mut stream, tag, &body),
-                        None => write_json(&mut stream, 200, "OK", &body),
-                    }
+                    write_json_etag(&mut stream, &tag, &body);
                 }
                 Err(err) => {
                     write_json(&mut stream, 500, "Internal Server Error", &Json::Object(object! { "error" => err }))
