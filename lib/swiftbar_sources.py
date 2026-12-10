@@ -307,7 +307,13 @@ def codex_cost(event):
             found = (matched, base, base)
             break
     if not found:
-        return None
+        # Codex pointed at another provider's model (WorkBuddy's DeepSeek, as workbuddy/deepseek-v4.1-flash): the
+        # shared table has its price. An OpenAI model the Codex table doesn't list stays unpriced.
+        if normalize_model(raw).startswith(OPENAI_FAMILIES):
+            return None
+        shared = pricing('model-pricing.json').get('models', {})
+        key = lookup_model_key(shared, raw)
+        return priced(shared[key], event) if key and shared.get(key) else None
     matched, resolved, base = found
     price = models.get(matched)
     if not price:
@@ -325,9 +331,13 @@ def model_cost(event):
     if matched and models.get(matched):
         return priced(models[matched], event)
     norm = normalize_model(raw)
-    if norm.startswith(('gpt-', 'o1', 'o3', 'o4', 'codex-')):
+    if norm.startswith(OPENAI_FAMILIES):
         return codex_cost(event)
     return None
+
+
+# Names that are OpenAI's (and Codex's own reviewer): priced from the Codex table.
+OPENAI_FAMILIES = ('gpt-', 'o1', 'o3', 'o4', 'codex-')
 
 
 def identity(*values):

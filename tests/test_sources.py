@@ -234,6 +234,13 @@ class SourceTests(unittest.TestCase):
         self.assertIsNone(sources.model_cost({'model':'deepseek-r1-distill-qwen-1.5b','input':100000,'cached':0,'output':0,'writes':0}))
         self.assertIsNone(sources.model_cost({'model':'deepseek-r1-distill-llama-8b-us-east-1','input':100000,'cached':0,'output':0,'writes':0}))
         self.assertIsNone(cost('private-gateway-model'))
+        # Codex pointed at another provider's model (WorkBuddy's DeepSeek): the shared table's price, as for the other
+        # tools; an OpenAI model the Codex table doesn't list stays unpriced (用户：怎么还有未定价？).
+        event = {'model':'workbuddy/deepseek-v4.1-flash','input':100000,'cached':50000,'output':10000,'writes':0,'timestamp':1793000000}
+        self.assertIsNotNone(sources.codex_cost(event))
+        self.assertAlmostEqual(sources.codex_cost(event), sources.model_cost(event))
+        self.assertIsNone(cost('gpt-99-unlisted'))
+        self.assertIsNone(cost('workbuddy/gpt-99-unlisted'))
     def test_codex_usage_is_priced_with_recorded_service_tier(self):
         rows=[{'type':'session_meta','payload':{'id':'s','model_provider':'openai'}},{'type':'turn_context','payload':{'model':'gpt-5.3-codex'}},
               {'type':'event_msg','payload':{'type':'thread_settings_applied','thread_settings':{'service_tier':'priority'}}},self.codex(150,150,100)]

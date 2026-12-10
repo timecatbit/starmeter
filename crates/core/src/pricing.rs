@@ -512,7 +512,18 @@ pub fn codex_cost(event: &Object) -> Option<f64> {
             break;
         }
     }
-    let (matched, resolved, base) = found?;
+    let Some((matched, resolved, base)) = found else {
+        // Codex pointed at another provider's model (WorkBuddy's DeepSeek, as `workbuddy/deepseek-v4.1-flash`): the
+        // shared table has its price. An OpenAI model the Codex table doesn't list stays unpriced (用户：怎么还有未定价？).
+        let norm = normalize_model(&raw);
+        if OPENAI_FAMILIES.iter().any(|prefix| norm.starts_with(prefix)) {
+            return None;
+        }
+        let shared =
+            self::table("model-pricing.json").get("models").and_then(Json::as_object).cloned().unwrap_or_default();
+        let matched = lookup_key(&shared, &raw)?;
+        return nonempty_object(shared.get(&matched)).map(|price| priced(price, event, 1.0));
+    };
     let price = nonempty_object(models.get(&matched))?;
     let tier = py::or(event.get("tier"), Json::from("standard"));
     let rates = tier
@@ -541,11 +552,14 @@ pub fn model_cost(event: &Object) -> Option<f64> {
         return Some(priced(price, event, 1.0));
     }
     let norm = normalize_model(&raw);
-    if ["gpt-", "o1", "o3", "o4", "codex-"].iter().any(|prefix| norm.starts_with(prefix)) {
+    if OPENAI_FAMILIES.iter().any(|prefix| norm.starts_with(prefix)) {
         return codex_cost(event);
     }
     None
 }
+
+/// Names that are OpenAI's (and Codex's own reviewer): priced from the Codex table.
+const OPENAI_FAMILIES: [&str; 5] = ["gpt-", "o1", "o3", "o4", "codex-"];
 
 fn now() -> f64 {
     crate::files::time_nanoseconds() as f64 / 1e9
@@ -613,6 +627,11 @@ mod tests {
     use super::*;
     use crate::object;
 
+    /// The repository's own tables, for a test run on its own (else they come from a Runtime another test made).
+    fn repo_tables() {
+        ensure_folders(vec![PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib"))]);
+    }
+
     #[test]
     fn normalizes_wrapped_model_names_without_crossing_pricing_tiers() {
         assert_eq!(normalize_model("cn:deepseek-v4.1-flash-1017"), "deepseek-v4.1-flash-1017");
@@ -671,6 +690,7 @@ mod tests {
 
     #[test]
     fn codex_aliases_and_auto_review_keep_pricing_with_region_and_gateway_wrappers() {
+        repo_tables();
         let req = |model: &str, when: f64| {
             object! {
                 "model" => model,
@@ -708,5 +728,28 @@ mod tests {
         // Unknown distilled sizes stay unpriced.
         assert_eq!(model_cost(&req("deepseek-r1-distill-qwen-1.5b", aug_2026)), None);
         assert_eq!(model_cost(&req("deepseek-r1-distill-llama-8b-us-east-1", aug_2026)), None);
+    }
+
+    #[test]
+    fn codex_pointed_at_another_providers_model_takes_the_shared_tables_price() {
+        repo_tables();
+        // WorkBuddy's DeepSeek through Codex (用户：怎么还有未定价？): the shared table's price, as for the other tools.
+        let event = object! {
+            "model" => "workbuddy/deepseek-v4.1-flash",
+            "input" => 100_000.0,
+            "cached" => 50_000.0,
+            "output" => 10_000.0,
+            "writes" => 0.0,
+            "timestamp" => 1_793_000_000.0,
+        };
+        let cost = codex_cost(&event).expect("priced from the shared table");
+        assert!((cost - model_cost(&event).unwrap()).abs() < 1e-12);
+        assert!(cost > 0.0);
+        // An OpenAI model the Codex table doesn't list stays unpriced, wrapped or not.
+        for model in ["gpt-99-unlisted", "workbuddy/gpt-99-unlisted", "private-gateway-model"] {
+            let mut unknown = event.clone();
+            unknown.insert("model", model);
+            assert_eq!(codex_cost(&unknown), None, "{model}");
+        }
     }
 }
