@@ -326,12 +326,24 @@ impl HubStore {
                 .map_err(|e| e.to_string())?;
         }
         // When the Hub first heard from a device, to tell a reinstall (the old one stopped before the new one began)
-        // from two computers of one name reporting side by side (R15-12). Rows from before it take the time of their
-        // next report.
+        // from two computers of one name reporting side by side (R15-12).
         if !cols.iter().any(|r| database::text(&r[1]) == Some("first_seen")) {
             db.execute("ALTER TABLE devices ADD COLUMN first_seen REAL NOT NULL DEFAULT 0;")
                 .map_err(|e| e.to_string())?;
         }
+        // A row from before it was first heard from by the earliest time it keeps: the last of its usage and of its
+        // heartbeats, whichever came first. Taking the time of its next report instead lost what showed two computers
+        // of one name side by side, a busy one's usage kept from before the other went quiet (R17-10). It is never
+        // earlier than when the row was truly first heard from, so a reinstall that time would tell is still told. A
+        // Hub that already has the column fills the rows that haven't reported since.
+        db.execute(
+            "UPDATE devices SET first_seen = CASE
+                 WHEN last_heartbeat > 0 AND last_usage_at > 0 THEN MIN(last_heartbeat, last_usage_at)
+                 ELSE MAX(last_heartbeat, last_usage_at)
+             END
+             WHERE first_seen <= 0 AND (last_heartbeat > 0 OR last_usage_at > 0);",
+        )
+        .map_err(|e| e.to_string())?;
         let salt = account_salt(data_dir)?;
         Ok(Self { path, write_lock: Mutex::new(()), salt })
     }
@@ -3826,6 +3838,61 @@ mod device_tests {
         let old = devices.iter().find(|d| d.get("id").and_then(Json::as_str) == Some("re-old")).unwrap();
         assert!(old.get("replacedBy").and_then(Json::as_str).is_some_and(|s| s.starts_with("Mini")));
         assert_eq!(old.get("fresh"), Some(&Json::Bool(false)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Hub from before it kept when it first heard from a device: its rows are given the earliest time they keep, so
+    /// two computers of one name that reported side by side before the upgrade are still told apart once the busy one
+    /// reports again, and a reinstall from before the upgrade is still one (R17-10).
+    #[test]
+    fn rows_from_before_first_seen_was_kept_keep_two_computers_of_one_name_apart() {
+        let (store, dir) = open("first-seen");
+        let now = 1_800_250_000.0;
+        let lab = [("codex", "2026-11-01", 500.0), ("codex", "2026-11-02", 700.0)];
+        // Two computers named ubuntu with the same logs: lab-b's usage went up two hours ago, and it is still heard
+        // from; lab-a went quiet an hour ago, after it.
+        upload(&store, "lab-b", "ubuntu", "linux", now - 7000.0, &lab);
+        upload(&store, "lab-a", "ubuntu", "linux", now - 3600.0, &lab);
+        // A reinstall: re-old stopped an hour ago, re-new began after it.
+        let mini = [("claude", "2026-11-01", 100.0), ("claude", "2026-11-02", 200.0), ("claude", "2026-11-03", 300.0)];
+        upload(&store, "re-old", "Mini", "macos", now - 3600.0, &mini);
+        upload(&store, "re-new", "Mini", "macos", now - 3000.0, &mini);
+        // As a Hub before the column kept them: no first_seen, the busy ones' heartbeats a minute ago.
+        let db = store.db().unwrap();
+        db.run(
+            "UPDATE devices SET last_heartbeat = ? WHERE device_id IN ('lab-b', 're-new')",
+            &[Value::Real(now - 60.0)],
+        )
+        .unwrap();
+        db.execute("ALTER TABLE devices DROP COLUMN first_seen;").unwrap();
+        drop(db);
+        drop(store);
+
+        let store = HubStore::open(&dir).unwrap();
+        fn first(store: &HubStore, id: &str) -> f64 {
+            store
+                .db()
+                .unwrap()
+                .first("SELECT first_seen FROM devices WHERE device_id = ?", &[Value::Text(id.into())])
+                .unwrap()
+                .and_then(|row| database::double(&row[0]))
+                .unwrap()
+        }
+        assert_eq!(first(&store, "lab-b"), now - 7000.0, "its usage, older than its heartbeat");
+        assert_eq!(first(&store, "lab-a"), now - 3600.0);
+        // lab-b reports again: it keeps the time it was first heard from, from before lab-a went quiet.
+        upload(&store, "lab-b", "ubuntu", "linux", now, &lab);
+        assert_eq!(first(&store, "lab-b"), now - 7000.0);
+        assert_eq!(replaced_by(&store, now, "lab-a"), None, "two computers, not a reinstall");
+        assert!(replaced_by(&store, now, "re-old").is_some_and(|by| by.starts_with("Mini")), "still a reinstall");
+
+        // A Hub that already had the column fills the rows that haven't reported since, and keeps the others.
+        store.db().unwrap().run("UPDATE devices SET first_seen = 0 WHERE device_id = 'lab-a'", &[]).unwrap();
+        drop(store);
+        let store = HubStore::open(&dir).unwrap();
+        assert_eq!(first(&store, "lab-a"), now - 3600.0);
+        assert_eq!(first(&store, "lab-b"), now - 7000.0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
