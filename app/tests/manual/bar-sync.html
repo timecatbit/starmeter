@@ -44,6 +44,13 @@
     padding: 18px 18px calc(16px + env(safe-area-inset-bottom));
   }
   @keyframes slide-in-up { from { transform: translateY(24px); } }
+  .dim { position: fixed; inset: 0; z-index: 60; background: rgba(5, 10, 28, 0.48); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    animation: fade-in 0.18s ease-out backwards; }
+  .dim.out { animation: fade-out 0.18s ease-in forwards; }
+  @keyframes fade-out { to { opacity: 0; } }
+  .dim.soft { -webkit-mask-image: linear-gradient(transparent 0, transparent calc(env(safe-area-inset-top) + 4px), #000 calc(env(safe-area-inset-top) + 140px));
+    mask-image: linear-gradient(transparent 0, transparent calc(env(safe-area-inset-top) + 4px), #000 calc(env(safe-area-inset-top) + 140px)); }
+  .wrap { position: fixed; inset: 0; z-index: 61; display: flex; align-items: flex-end; justify-content: center; }
   dialog.sheet { position: fixed; inset: auto 0 0 0; margin: 0; max-width: none; border: 0; color: inherit; }
   dialog.sheet::backdrop { background: rgba(5, 10, 28, 0.48); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); animation: fade-in 0.18s ease-out; }
   .sheet h2 { margin: 0 0 6px; font-size: 18px; }
@@ -72,6 +79,12 @@
   <button class="try" data-v="J"><b>J · 只改取色条颜色，不换元素</b><span>一步换颜色，取色条还是原来那两个</span></button>
   <button class="try" data-v="K"><b>K · 只改页面底色</b><span>只改 html 的背景，取色条和 theme-color 不动</span></button>
   <button class="try" data-v="L"><b>L · 只改 theme-color</b><span>只改 theme-color，其余不动</span></button>
+  <h1 style="margin-top:22px">第三轮：两边对齐</h1>
+  <p class="note">Safari 换状态栏颜色比页面慢半拍。M、N、O 先换状态栏，等一会儿再让页面变暗（关的时候也是先换状态栏，等一会儿页面再变亮），看哪个两边刚好一起。P 是状态栏不变、遮罩在顶部渐隐。</p>
+  <button class="try" data-v="M"><b>M · 页面晚 0.1 秒</b><span>先换状态栏，0.1 秒后页面开始变暗</span></button>
+  <button class="try" data-v="N"><b>N · 页面晚 0.2 秒</b><span>先换状态栏，0.2 秒后页面开始变暗</span></button>
+  <button class="try" data-v="O"><b>O · 页面晚 0.3 秒</b><span>先换状态栏，0.3 秒后页面开始变暗</span></button>
+  <button class="try" data-v="P"><b>P · 状态栏不变，顶部渐隐</b><span>状态栏保持原色，遮罩越往上越淡，紧挨状态栏的地方不变暗</span></button>
   <div class="filler"></div><div class="filler"></div>
 </div></div>
 <script>
@@ -137,8 +150,33 @@
     if (openParts) paint(0, openParts);
     openParts = null;
   }
+  let later = 0;
+  function delayed(v) {
+    const wait = { M: 100, N: 200, O: 300, P: 0 }[v];
+    const dim = document.createElement('div');
+    dim.className = 'dim' + (v === 'P' ? ' soft' : '');
+    dim.style.animationDelay = `${wait}ms`;
+    const wrap = document.createElement('div');
+    wrap.className = 'wrap';
+    wrap.innerHTML = `<div class="sheet"><h2>方案 ${v}</h2><p>看最上面的状态栏和页面是不是一起变。</p><button type="button">关闭</button></div>`;
+    document.body.append(dim, wrap);
+    if (v !== 'P') paint(1, ALL);
+    const shut = () => {
+      wrap.remove();
+      if (v !== 'P') paint(0, ALL);
+      clearTimeout(later);
+      dim.style.animationDelay = `${wait}ms`;
+      dim.classList.add('out');
+      later = setTimeout(() => dim.remove(), wait + 200);
+      open = null;
+    };
+    wrap.addEventListener('click', (e) => { if (e.target === wrap || e.target.tagName === 'BUTTON') shut(); });
+    open = { remove: () => { wrap.remove(); dim.remove(); } };
+    openParts = null;
+  }
   function show(v) {
     close();
+    for (const d of document.querySelectorAll('.dim')) d.remove();
     if (v === 'G') {
       const d = document.createElement('dialog');
       d.className = 'sheet';
@@ -149,6 +187,7 @@
       d.showModal();
       return;
     }
+    if (v === 'M' || v === 'N' || v === 'O' || v === 'P') { delayed(v); return; }
     const parts = PARTS[v];
     const backdrop = document.createElement('div');
     backdrop.className = 'backdrop' + (v === 'D' ? ' quick' : v === 'E' ? '' : ' fade');
