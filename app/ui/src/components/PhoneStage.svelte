@@ -204,12 +204,17 @@
   let visible = $state<number | null>(null);
   let topInset = $state(0);
   let displayFullscreen = $state(false);
+  /** A phone or a tablet: Safari's leftovers after a turn are put right on it (realign), a Mac's fullscreen room is not. */
+  const touchScreen = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
   /** In macOS native fullscreen, hovering at the top slides the menu bar + Safari's toolbar down ~28-32px over the
    *  viewport without updating env(safe-area-inset-top) or visualViewport. Reserve 32px above the desktop header so
    *  the title and action buttons stay completely unclipped when the menu bar reveals. */
   const macFullscreen = $derived.by(() => {
     void screenW; void screenH;
     if (typeof window === 'undefined' || !desk) return false;
+    // An iPad asking for the desktop site says it is a Mac (MacIntel) too; its full screen has no menu bar to slide down
+    // (R17-13).
+    if (touchScreen) return false;
     if (!/Mac/i.test(navigator.platform || navigator.userAgent)) return false;
     if (displayFullscreen) return true;
     const sw = window.screen.width, sh = window.screen.height;
@@ -220,7 +225,6 @@
   /** The visual viewport's offset is a Mac's (its fullscreen toolbar). On a phone it is where Safari left the view after
    *  a turn or a zoom, not room the page must leave: added to the top, it opened a band above the bar after turning the
    *  phone on its side and back (用户：iphone上横屏再竖屏之后，上面空出好大一块). */
-  const touchScreen = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
   const effectiveTopInset = $derived(Math.max(desk && !touchScreen ? topInset : 0, macFullscreen ? 32 : 0));
   onMount(() => {
     const cleanups: (() => void)[] = [];

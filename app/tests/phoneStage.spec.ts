@@ -188,6 +188,24 @@ test('turned on its side and back, a tap lands on what it touches: the view Safa
   expect(await scrolls()).toBeGreaterThan(before);
 });
 
+test('full screen, a Mac leaves room above the bar for its menu bar and an iPad asking for the desktop site does not (R17-13)', async ({ browser }) => {
+  for (const touch of [false, true]) {
+    const page = await browser.newPage({ viewport: { width: 1180, height: 820 } });
+    await page.addInitScript((touch) => {
+      Object.defineProperty(navigator, 'platform', { configurable: true, get: () => 'MacIntel' });
+      Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => (touch ? 5 : 0) });
+      const original = window.matchMedia.bind(window);
+      window.matchMedia = ((query: string) => {
+        const answer = original(query);
+        return query.includes('display-mode: fullscreen') ? ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList) : answer;
+      }) as typeof window.matchMedia;
+    }, touch);
+    await phone(page, { width: 1180, height: 820 });
+    expect(await page.locator('.stage').evaluate((s) => s.style.getPropertyValue('--vp-top'))).toBe(touch ? '' : '32px');
+    await page.close();
+  }
+});
+
 test('网页版 on its side: a monitor by the desk, the live view still on the left, the rest scrolling on the right', async ({ page: first }) => {
   // Each size in a page of its own: going to the page again while a reading is on its way aborts that reading, and
   // WebKit reports it as an error (on a busy machine, now and then).
