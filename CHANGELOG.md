@@ -1,5 +1,9 @@
 # 更新记录
 
+## 6.0.57
+
+- 经 Codex 用其他服务商的模型（例如 WorkBuddy 的 DeepSeek，workbuddy/deepseek-v4.1-flash）时按通用价格表计价，ChatGPT 卡片上不再显示未定价；Codex 价格表里没有的 OpenAI 模型仍算未定价。
+
 ## 6.0.56
 
 - 网页版和 Hub 网页在 iPhone 上：横屏再转回竖屏时，顶栏直接停在原位，不再先往下滑一下再回来。
