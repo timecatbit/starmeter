@@ -282,9 +282,16 @@
       view.addEventListener('resize', measure);
       view.addEventListener('scroll', measure);
       /** A page scrolling itself, turned from its side back upright, was left by Safari about as far down as the status
-       *  bar, the top of the page under the bar (用户：转过来之后莫名其妙的向下了一点). A turn is a change between
-       *  upright and on its side; left that little way down, the page goes back to the top at once. Further down it is
-       *  where the user had scrolled to, and stays; so does a page a finger is on. */
+       *  bar, the top of the page under the bar (用户：转过来之后莫名其妙的向下了一点): the bar grows by the status bar's
+       *  height, and scroll anchoring keeps what was under it where it was, under the bar now. Near the top there is
+       *  nothing to keep in place, so anchoring is off there (app.css, near-top); further down it keeps the place read.
+       *  Put back at once as well, should Safari still leave it so: that put back made the status bar flash once
+       *  (用户：D的iPhone状态栏会闪一下). A turn is a change between upright and on its side; left that little way down,
+       *  the page goes back to the top at once. Further down it is where the user had scrolled to, and stays; so does a
+       *  page a finger is on. */
+      const root = document.documentElement;
+      const nearTop = () => root.classList.toggle('near-top', window.scrollY <= TURN_SLACK);
+      nearTop();
       let upright = window.innerHeight >= window.innerWidth;
       let touching = false;
       const touchDown = () => { touching = true; };
@@ -293,7 +300,7 @@
         if (!flow || touching || (window.innerHeight >= window.innerWidth) === upright) return;
         if (window.scrollY > 0.5 && window.scrollY <= TURN_SLACK) window.scrollTo(0, 0);
       };
-      const scrolled = () => { realign(); putBack(); };
+      const scrolled = () => { nearTop(); realign(); putBack(); };
       window.addEventListener('scroll', scrolled, { passive: true });
       window.addEventListener('touchstart', touchDown, { passive: true });
       window.addEventListener('touchend', touchUp, { passive: true });
@@ -312,6 +319,7 @@
       document.addEventListener('focusout', typed);
       cleanups.push(() => {
         clearTimeout(settle);
+        root.classList.remove('near-top');
         view.removeEventListener('resize', measure);
         view.removeEventListener('scroll', measure);
         window.removeEventListener('scroll', scrolled);

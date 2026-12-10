@@ -158,8 +158,13 @@ test('on a phone the page scrolls the screen itself, and turned upright again it
   // Upright: the screen scrolls, not a scroller inside; the bar is held at the top and the sky stays on the screen.
   expect(await page.evaluate(() => document.documentElement.classList.contains('page-scroll'))).toBe(true);
   expect(await page.locator('.stage > .scroll').evaluate((s) => getComputedStyle(s).overflowY)).toBe('visible');
+  // Near the top no scroll anchoring (it moved the page down as the bar grew on turning upright); further down it keeps
+  // the place read.
+  const anchoring = () => page.evaluate(() => [getComputedStyle(document.documentElement).overflowAnchor, getComputedStyle(document.body).overflowAnchor]);
+  expect(await anchoring()).toEqual(['none', 'none']);
   await page.evaluate(() => window.scrollTo(0, 400));
   await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBe(400);
+  await expect.poll(anchoring).toEqual(['auto', 'auto']);
   expect(await page.evaluate(() => ({
     bar: Math.round(document.querySelector('header.bar')!.getBoundingClientRect().top),
     sky: Math.round(document.querySelector('.stage .sky')!.getBoundingClientRect().top),

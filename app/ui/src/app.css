@@ -102,6 +102,10 @@ html, body {
    band past the top (as the page's own scroller had none). */
 :root.page-scroll, :root.page-scroll body { overflow: visible; }
 :root.page-scroll { overscroll-behavior-y: none; }
+/* Near the top nothing is kept in place by scroll anchoring: turned upright, the bar grows by the status bar's height,
+   and anchoring moved the page down as far, the top under the bar (PhoneStage.svelte). Further down it keeps the place
+   read. On the root and the body: the first opts the screen out, the second all the page in it. */
+:root.page-scroll.near-top, :root.page-scroll.near-top body { overflow-anchor: none; }
 /* The browser preview has no window: a quiet desktop shows the panel's edge. */
 body.preview {
   background: linear-gradient(160deg, #c9d3df, #e9e4dc);
