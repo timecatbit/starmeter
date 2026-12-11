@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "68eb2c87a91332b850421b7e9df93cb80647ebc8",
-  "committedAt": "2026-12-10T03:33:14Z",
+  "commit": "1fb2a4815f98eaaec99e080271cc881367eeb4a5",
+  "committedAt": "2026-12-11T20:49:34Z",
   "license": "MIT"
  },
  "models": {
@@ -384,6 +384,12 @@
    "output": 1,
    "cacheRead": 0.007,
    "cacheWrite": 0.375
+  },
+  "deepseek-v4.1-flash-economy": {
+   "input": 0.119661,
+   "output": 0.478644,
+   "cacheRead": 0.002393,
+   "cacheWrite": 0.149576
   },
   "deepseek-v4.1-flash-fast": {
    "input": 0.45,
@@ -961,11 +967,11 @@
    "cacheRead": 0.08,
    "cacheWrite": 0.22
   },
-  "glm-5.3-flash-cybersecurity": {
-   "input": 0.1,
-   "output": 0.3,
-   "cacheRead": 0.01,
-   "cacheWrite": 0.125
+  "glm-5.3-flash-economy": {
+   "input": 0.065,
+   "output": 0.21,
+   "cacheRead": 0.0125,
+   "cacheWrite": 0.08125
   },
   "glm-5.3-flash-flex": {
    "input": 0.0975,
@@ -1448,6 +1454,12 @@
    "output": 10,
    "cacheRead": 0.2,
    "cacheWrite": 2.5
+  },
+  "kimi-k3.1-pro-economy": {
+   "input": 1.5,
+   "output": 7.5,
+   "cacheRead": 0.15,
+   "cacheWrite": 1.875
   },
   "kimi-k3.1-pro-flex": {
    "input": 1.3,
@@ -2307,10 +2319,10 @@
    "cacheWrite": 0.075
   },
   "qwen4-35b-a3b-uncensored": {
-   "input": 0.0943,
-   "output": 0.4857,
-   "cacheRead": 0.0191,
-   "cacheWrite": 0.117875
+   "input": 0.0917,
+   "output": 0.4722,
+   "cacheRead": 0.0186,
+   "cacheWrite": 0.114625
   },
   "qwen4-max": {
    "input": 1.413,
