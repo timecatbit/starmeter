@@ -55,7 +55,8 @@ function draw() {
   if (!meta) { meta = document.createElement('meta'); meta.name = 'theme-color'; document.head.append(meta); }
   meta.content = top;
   const root = document.documentElement.style;
-  root.backgroundColor = bottom;
+  // A Home Screen web app: the page's own colour is the sky's top (app.css), the inline one too.
+  root.backgroundColor = document.documentElement.classList.contains('web-app') ? top : bottom;
   root.backgroundImage = skyGround(top, mid, bottom);
   root.backgroundSize = '100% 300%';
   root.backgroundPosition = 'center';

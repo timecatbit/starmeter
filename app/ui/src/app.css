@@ -106,6 +106,11 @@ html, body {
    and anchoring moved the page down as far, the top under the bar (PhoneStage.svelte). Further down it keeps the place
    read. On the root and the body: the first opts the screen out, the second all the page in it. */
 :root.page-scroll.near-top, :root.page-scroll.near-top body { overflow-anchor: none; }
+/* A Home Screen web app stays under the status bar (first-frame.js), and iOS fills what is outside the page (the status
+   bar's band upright, the notch's sides on its side) with the page's background colour, read once and not again as
+   the screen turns (on its side the sides kept the colour read upright): one colour then, the sky's top, which the page's
+   top is too, and on its side the whole sky (PhoneStage.svelte). */
+:root.web-app { background-color: var(--bar-top, #1F3A7A) !important; background-image: none !important; }
 /* The browser preview has no window: a quiet desktop shows the panel's edge. */
 body.preview {
   background: linear-gradient(160deg, #c9d3df, #e9e4dc);

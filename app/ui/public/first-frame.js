@@ -1,3 +1,17 @@
+// A Home Screen web app stays under the status bar from the start: covering it at launch, iOS moves the page under it
+// ~0.3 s after turning back upright and scrolls it 62 points as it does (recorded on an iPhone), and the page jumped.
+(function () {
+  try {
+    var standalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    if (!standalone) return;
+    document.documentElement.classList.add('web-app');
+    var meta = document.querySelector('meta[name="viewport"]');
+    if (!meta) return;
+    // Upright or on its side alike: covering the screen on its side brought back the page laid out covering it and then
+    // moved, on turning upright (recorded on an iPhone).
+    meta.setAttribute('content', meta.getAttribute('content').replace(/,\s*viewport-fit=cover/, ''));
+  } catch (e) {}
+})();
 // 在手机上看, opened (again): the page's ground, the browser's bars and the computer's theme painted before anything is
 // drawn. iOS Safari takes its bars' colours from the first frame and keeps them, so that frame must be in the
 // computer's look as it is now: the phone server writes it into the page (window.STARMETER_LOOK, phone.rs), and these

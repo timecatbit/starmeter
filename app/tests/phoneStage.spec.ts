@@ -210,6 +210,51 @@ test('on a phone the page scrolls the screen itself, and turned upright again it
   }
 });
 
+test('added to the Home Screen, the page stays under the status bar, and its colour fills what iOS leaves outside it, the whole sky on its side (用户：这个是在我保存成网页app的时候出现的)', async ({ page }) => {
+  // A Home Screen web app, as iOS 26 opens one: covering the status bar at launch, iOS moved the page under it after
+  // turning back upright and scrolled it 62 points (recorded on an iPhone). Safari's page keeps covering the screen.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => 5 });
+    const original = window.matchMedia.bind(window);
+    window.matchMedia = ((query: string) => {
+      const answer = original(query);
+      return query.includes('display-mode: standalone') ? ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList) : answer;
+    }) as typeof window.matchMedia;
+  });
+  await phone(page);
+  const read = () => page.evaluate(() => ({
+    app: document.documentElement.classList.contains('web-app'),
+    fit: document.querySelector('meta[name="viewport"]')!.getAttribute('content'),
+    ground: getComputedStyle(document.documentElement).backgroundColor,
+    image: getComputedStyle(document.documentElement).backgroundImage,
+    top: getComputedStyle(document.documentElement).getPropertyValue('--bar-top').trim(),
+    sky: getComputedStyle(document.querySelector('.stage .sky')!).backgroundImage,
+    sides: getComputedStyle(document.querySelector('.stage .sky')!, '::after').backgroundImage,
+  }));
+  const hex = (colour: string) => colour.replace(/^#/, '').match(/../g)!.map((part) => parseInt(part, 16));
+  const upright = await read();
+  expect(upright.app).toBe(true);
+  expect(upright.fit).not.toContain('viewport-fit=cover');
+  // Upright: the status bar's band is the sky's top, as the page's top is; the sky keeps its night.
+  expect(upright.ground).toBe(`rgb(${hex(upright.top).join(', ')})`);
+  expect(upright.image).toBe('none');
+  expect(upright.sky).toContain('linear-gradient');
+  // On its side: the whole sky that one colour, its lights fading out at the sides, so no line shows at the notch's.
+  await page.setViewportSize(LANDSCAPE);
+  await page.waitForTimeout(500);
+  const turned = await read();
+  expect(turned.ground).toBe(upright.ground);
+  expect(turned.sky).toBe('none');
+  expect(turned.sides).toContain('linear-gradient(90deg');
+});
+
+test('in Safari the page still covers the screen, the status bar\'s and the notch\'s too', async ({ page }) => {
+  await page.addInitScript(() => { Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => 5 }); });
+  await phone(page);
+  expect(await page.evaluate(() => document.documentElement.classList.contains('web-app'))).toBe(false);
+  expect(await page.evaluate(() => document.querySelector('meta[name="viewport"]')!.getAttribute('content'))).toContain('viewport-fit=cover');
+});
+
 test('full screen, a Mac leaves room above the bar for its menu bar and an iPad asking for the desktop site does not (R17-13)', async ({ browser }) => {
   for (const touch of [false, true]) {
     const page = await browser.newPage({ viewport: { width: 1180, height: 820 } });

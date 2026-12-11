@@ -1464,6 +1464,21 @@
   }
   .edge { position: absolute; left: 0; right: 0; z-index: 6; pointer-events: none; }
   .taps { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 35; pointer-events: none; }
+  /* A Home Screen web app on its side: iOS fills the notch's sides with one colour, the sky's top (app.css), and the sky
+     is that one colour too (its stars and lights as ever), so page and sides are one (用户：横屏的时候，左右两侧颜色还是
+     不好，没有原来的一体性强). */
+  @media (orientation: landscape) {
+    :global(:root.web-app) .sky { background: var(--bar-top, var(--edge-top)); }
+    :global(:root.web-app) .edge { background: var(--bar-top, var(--edge-top)); }
+    /* The lights over it fade out towards the sides, so the page's edges are that colour as the sides are, and no line
+       shows where they meet (用户：还是有两根线). */
+    :global(:root.web-app) .sky::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, var(--bar-top, var(--edge-top)) 0, var(--bar-top, var(--edge-top)) 8px, transparent 96px, transparent calc(100% - 96px), var(--bar-top, var(--edge-top)) calc(100% - 8px), var(--bar-top, var(--edge-top)) 100%);
+    }
+  }
   .edge.top { top: 0; height: max(1px, env(safe-area-inset-top)); background: var(--edge-top); }
   /* Safari 26 bottom bar tinting uses the invisible .bar-tint.bottom sampler (first-frame.css).
      Keep height: 0 here so scrolling content uses 100% of the screen down through the iOS home-indicator zone
