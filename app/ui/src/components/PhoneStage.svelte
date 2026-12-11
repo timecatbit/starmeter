@@ -282,11 +282,14 @@
       const nearTop = () => root.classList.toggle('near-top', window.scrollY <= TURN_SLACK);
       nearTop();
       let upright = window.innerHeight >= window.innerWidth;
-      let touching = false;
-      const touchDown = () => { touching = true; };
-      const touchUp = () => { touching = false; };
+      // A finger on the page, for a second and a half at most: a touch whose end never came (the screen turned under
+      // it) left the page where Safari had put it (recorded on an iPhone).
+      let touchedAt = 0;
+      const touchDown = () => { touchedAt = performance.now(); };
+      const touchUp = () => { touchedAt = 0; };
+      const touching = () => touchedAt > 0 && performance.now() - touchedAt < 1500;
       const putBack = () => {
-        if (!flow || touching || (window.innerHeight >= window.innerWidth) === upright) return;
+        if (!flow || touching() || (window.innerHeight >= window.innerWidth) === upright) return;
         if (window.scrollY > 0.5 && window.scrollY <= TURN_SLACK) window.scrollTo(0, 0);
       };
       const scrolled = () => { nearTop(); putBack(); };
