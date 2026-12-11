@@ -172,10 +172,24 @@ test('on a phone the page scrolls the screen itself, and turned upright again it
   }))).toEqual({ bar: 0, sky: 0, taps: 0 });
   await expect(page.locator('header.bar.raised')).toBeVisible();
   await page.evaluate(() => window.scrollTo(0, 0));
-  // On its side (the two columns held to the screen) the screen does not scroll.
+  // On its side the screen scrolls too (switched to a window fixed to the screen and back, the page moved down and back
+  // on turning: 用户：闪来闪去，主要就是会向下): the bar and the monitor held on the left, the rest scrolling by.
   await page.setViewportSize(LANDSCAPE);
   await page.waitForTimeout(500);
-  expect(await page.evaluate(() => document.documentElement.classList.contains('page-scroll'))).toBe(false);
+  expect(await page.evaluate(() => document.documentElement.classList.contains('page-scroll'))).toBe(true);
+  const side = () => page.evaluate(() => ({
+    bar: Math.round(document.querySelector('header.bar')!.getBoundingClientRect().top),
+    lead: Math.round(document.querySelector('.lead')!.getBoundingClientRect().top),
+    rest: Math.round(document.querySelector('.rest')!.getBoundingClientRect().top),
+  }));
+  const still = await side();
+  await page.evaluate(() => window.scrollTo(0, 300));
+  await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBe(300);
+  const scrolled = await side();
+  expect({ bar: scrolled.bar, lead: scrolled.lead }).toEqual({ bar: still.bar, lead: still.lead });
+  expect(scrolled.rest).toBe(still.rest - 300);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.waitForTimeout(450);
   // Upright again, Safari leaves the page as far down as its status bar: put back at the top at once.
   const written = () => page.evaluate(() => (window as unknown as { scrolls: number[][] }).scrolls.slice());
   await page.setViewportSize(PORTRAIT);
@@ -194,47 +208,6 @@ test('on a phone the page scrolls the screen itself, and turned upright again it
     await page.waitForTimeout(450);
     expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(y);
   }
-});
-
-test('the phone on its side, its two columns held to the screen: a view Safari leaves panned is put back at the top, not while zoomed in or typing (用户：横屏再恢复竖屏之后，手指点击位置就不对了，需要往上点才能点到)', async ({ page }) => {
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => 5 });
-    const w = window as unknown as { scrolls: number[][] };
-    w.scrolls = [];
-    const original = window.scrollTo.bind(window);
-    window.scrollTo = ((x: number, y: number) => { w.scrolls.push([x, y]); original(x, y); }) as typeof window.scrollTo;
-  });
-  await phone(page, LANDSCAPE);
-  expect(await page.evaluate(() => document.documentElement.classList.contains('page-scroll'))).toBe(false);
-  const scrolls = () => page.evaluate(() => (window as unknown as { scrolls: number[][] }).scrolls.length);
-  const panned = (offset: number, scale = 1) => page.evaluate(([offset, scale]) => {
-    Object.defineProperty(window.visualViewport!, 'offsetTop', { configurable: true, get: () => offset });
-    Object.defineProperty(window.visualViewport!, 'scale', { configurable: true, get: () => scale });
-    window.visualViewport!.dispatchEvent(new Event('scroll'));
-  }, [offset, scale]);
-  const start = await scrolls();
-  await panned(64);
-  await page.waitForTimeout(450);
-  expect(await page.evaluate(() => (window as unknown as { scrolls: number[][] }).scrolls.every(([x, y]) => x === 0 && y === 0))).toBe(true);
-  expect(await scrolls()).toBeGreaterThan(start);
-  // Zoomed in by the user, the view is the user's: left where it is.
-  const before = await scrolls();
-  await panned(120, 2);
-  await page.waitForTimeout(450);
-  expect(await scrolls()).toBe(before);
-  // Typing in a field, the keyboard pans the view to it: left too; put back once the field is let go.
-  await page.evaluate(() => {
-    const field = document.createElement('input');
-    field.id = 'typed';
-    document.querySelector('.stage')!.append(field);
-    field.focus();
-  });
-  await panned(80);
-  await page.waitForTimeout(450);
-  expect(await scrolls()).toBe(before);
-  await page.evaluate(() => (document.getElementById('typed') as HTMLInputElement).blur());
-  await page.waitForTimeout(450);
-  expect(await scrolls()).toBeGreaterThan(before);
 });
 
 test('full screen, a Mac leaves room above the bar for its menu bar and an iPad asking for the desktop site does not (R17-13)', async ({ browser }) => {

@@ -209,13 +209,14 @@
   let visible = $state<number | null>(null);
   let topInset = $state(0);
   let displayFullscreen = $state(false);
-  /** A phone or a tablet: Safari's leftovers after a turn are put right on it (realign), a Mac's fullscreen room is not. */
+  /** A phone or a tablet: the page scrolls the screen (flow), and a Mac's fullscreen room is not left on it. */
   const touchScreen = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
   /** On a phone or a tablet the page scrolls the screen itself, as an ordinary page, rather than a window fixed to the
    *  screen with a scroller inside: turned on its side and back, Safari moved that window and the taps landed above
-   *  what was touched; a page scrolling itself turned cleanly (用户在 iPhone 上试了三种写法：C的旋转效果最好). The
-   *  phone on its side (网页版's two columns held to the screen) keeps its window: nothing in it scrolls the page. */
-  const flow = $derived(touchScreen && layout !== 'side');
+   *  what was touched; a page scrolling itself turned cleanly (用户在 iPhone 上试了三种写法：C的旋转效果最好). On its
+   *  side too (网页版's two columns, the left one held with sticky): switched there to a window fixed to the screen and
+   *  back on turning upright, the page moved down and back (用户：闪来闪去，主要就是会向下). */
+  const flow = $derived(touchScreen);
   $effect(() => {
     if (!flow) return;
     const root = document.documentElement;
@@ -262,19 +263,7 @@
     }
     const view = window.visualViewport;
     if (view) {
-      /** The page never scrolls the window (its own scroller does), so on a phone a window left scrolled, or a visual
-       *  viewport left panned, is Safari's leftover from a turn or the keyboard: the page is drawn where it was, but taps
-       *  land as if it had moved, and the buttons answered only higher up after turning the phone on its side and back
-       *  (用户：横屏再恢复竖屏之后，手指点击位置就不对了，需要往上点才能点到). Put the window back where it belongs; not
-       *  while the user has zoomed in, nor while a field is being typed in (the keyboard pans the view to it). */
-      const realign = () => {
-        if (!touchScreen || flow || view.scale > 1.01) return;
-        const active = document.activeElement;
-        if (active instanceof HTMLElement && active.matches('input, textarea, select, [contenteditable]')) return;
-        if (Math.abs(window.scrollX) + Math.abs(window.scrollY) + Math.abs(view.offsetTop) + Math.abs(view.offsetLeft) > 0.5) window.scrollTo(0, 0);
-      };
       const measure = () => {
-        realign();
         visible = view.height;
         topInset = Math.max(0, Math.round(view.offsetTop));
       };
@@ -300,7 +289,7 @@
         if (!flow || touching || (window.innerHeight >= window.innerWidth) === upright) return;
         if (window.scrollY > 0.5 && window.scrollY <= TURN_SLACK) window.scrollTo(0, 0);
       };
-      const scrolled = () => { nearTop(); realign(); putBack(); };
+      const scrolled = () => { nearTop(); putBack(); };
       window.addEventListener('scroll', scrolled, { passive: true });
       window.addEventListener('touchstart', touchDown, { passive: true });
       window.addEventListener('touchend', touchUp, { passive: true });
@@ -314,7 +303,7 @@
       };
       window.addEventListener('orientationchange', turned);
       window.addEventListener('resize', turned);
-      // The keyboard put away leaves the view where it had panned to: back once it has gone.
+      // The keyboard put away changes what is seen of the page: measured again once it has gone.
       const typed = () => { clearTimeout(settle); settle = setTimeout(measure, 300); };
       document.addEventListener('focusout', typed);
       cleanups.push(() => {
@@ -1634,6 +1623,22 @@
     scrollbar-width: none;
   }
   .side .rest::-webkit-scrollbar { display: none; }
+  /* On a phone or a tablet, on its side as upright, the page scrolls the screen (flow): turning it changes only the
+     columns, never the kind of page. The bar and the monitor stay put on the left (sticky, over the whole page, so
+     they span both rows); the rest runs down the right. */
+  .flow.side .scroll { overflow: visible; height: auto; }
+  .flow.side .frame { height: auto; min-height: var(--visible-h, 100svh); }
+  .flow.side .bar { grid-row: 1 / span 2; align-self: start; position: sticky; top: var(--safe-top); z-index: 5; }
+  .flow.side .lead {
+    grid-row: 1 / span 2;
+    align-self: start;
+    position: sticky;
+    top: calc(var(--safe-top) + 50px);
+    margin-top: 50px;
+    box-sizing: border-box;
+    height: calc(var(--visible-h, 100svh) - var(--safe-top) - 50px);
+  }
+  .flow.side .rest { overflow: visible; }
 
   /* A computer's or a tablet's window: a page, the monitor large beside what is happening, the figures under both. */
   .desk .frame {
