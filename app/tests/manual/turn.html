@@ -19,6 +19,9 @@
      (edges.ts), and no scroll anchoring near the top (app.css). Without them Safari read the colour from the bar stuck
      at the top while the page was left down, and from nothing once it was put back.
   E: C, put back the same way but with a smooth scroll.
+  D still showed a flash in the status bar (用户：Still flashes). To find the step that does it, D keeps a record of every
+  frame for 2.5 s after a turn (scroll position, window and visual viewport, the safe area, where the bar is, the put-back
+  and the strips put in again), shown under the description; ?v=D&back=0 is D without the put-back, only to compare.
 -->
 <style>
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; background: #1F3A7A; }
@@ -56,7 +59,11 @@
   }
   .rows button.hit { background: #7c8cff; color: #fff; }
   .card { height: 120px; margin-top: 12px; border-radius: 16px; background: rgba(255,255,255,.06); }
-  .debug { font: 11px ui-monospace, Menlo, monospace; color: rgba(214,222,255,.6); margin-top: 12px; white-space: pre-wrap; }
+  .debug { font: 11px/1.35 ui-monospace, Menlo, monospace; color: rgba(214,222,255,.75); margin: 0 0 12px; white-space: pre-wrap; }
+  /* A fixed height, so the record's own lines never change the page's length (Safari keeps a scroll position per length). */
+  html.D .debug { height: 26.5em; overflow: hidden; padding: 8px 10px; border-radius: 12px; background: rgba(0,0,0,.25); }
+  .what a { color: #b8c2ff; }
+  .probe { position: fixed; top: 0; left: 0; width: 1px; height: env(safe-area-inset-top); visibility: hidden; pointer-events: none; }
   /* D, as the real page: what Safari 26 colours its bars from (first-frame.css), and no scroll anchoring near the top. */
   .bar-tint { display: none; }
   html.D .bar-tint {
@@ -69,10 +76,13 @@
 </style>
 </head>
 <body class="sky">
-<div class="bar-tint top"></div><div class="bar-tint bottom"></div>
+<div class="bar-tint top"></div><div class="bar-tint bottom"></div><div class="probe" id="probe"></div>
 <div id="root"></div>
 <script>
-  const variant = (new URLSearchParams(location.search).get('v') || 'A').toUpperCase();
+  const query = new URLSearchParams(location.search);
+  const variant = (query.get('v') || 'A').toUpperCase();
+  // D without the put-back, only to compare (?v=D&back=0).
+  const back = !(variant === 'D' && query.get('back') === '0');
   const paged = ['C', 'D', 'E'].includes(variant);
   const doc = document.documentElement;
   doc.classList.add(variant);
@@ -81,7 +91,9 @@
     A: 'A：现在 Hub 的做法。整页是一个固定在屏幕上的窗口，里面自己滚动。',
     B: 'B：同样的窗口，但放在页面里，不固定在屏幕上。',
     C: 'C：没有单独的窗口，整个页面自己滚动，顶栏贴在上面。',
-    D: 'D：同 C，转完后如果页面往下偏了一点，立刻放回顶部。状态栏的取色条和正式页面一样。',
+    D: back
+      ? 'D：同 C，转完后如果页面往下偏了一点，立刻放回顶部。状态栏的取色条和正式页面一样。<a href="?v=D&back=0">对照：D 不放回</a>'
+      : 'D 不放回（只为找原因）：同 D，但转完不把页面放回顶部。<a href="?v=D">回到 D</a>',
     E: 'E：同 C，转完后如果页面往下偏了一点，平滑地滚回顶部。',
   }[variant] || '';
   const rows = Array.from({ length: 8 }, (_, i) => `<button data-row="${i + 1}"><span>第 ${i + 1} 行</span><span>点这里</span></button>`).join('');
@@ -91,12 +103,15 @@
       <div class="tabs"><span class="on">总览</span><span>实时</span></div></header>
     <div class="frame">
       <div class="pick">${['A', 'B', 'C', 'D', 'E'].map((v) => `<a href="?v=${v}" class="${v === variant ? 'on' : ''}">${v}</a>`).join('')}</div>
-      <p class="what">${about}<br>竖屏、横屏来回转几次：看转回来时页面有没有往下偏再弹回；转完马上点「第 4 行」，看亮的是不是第 4 行。</p>
+      <p class="what">${about}<br>${variant === 'D'
+        ? '在页面最上面，从横屏转回竖屏一次，等 3 秒，截图下面的记录发我。'
+        : '竖屏、横屏来回转几次：看转回来时页面有没有往下偏再弹回；转完马上点「第 4 行」，看亮的是不是第 4 行。'}</p>
+      ${variant === 'D' ? '<div class="debug" id="debug"></div>' : ''}
       <div class="big">$184.50</div>
       <div class="said" id="said">还没点</div>
       <div class="rows">${rows}</div>
       ${cards}
-      <div class="debug" id="debug"></div>
+      ${variant === 'D' ? '' : '<div class="debug" id="debug"></div>'}
     </div>`;
   const root = document.getElementById('root');
   root.innerHTML = paged ? inner : `<div class="window sky"><div class="scroll">${inner}</div></div>`;
@@ -131,17 +146,54 @@
     if (events.length > 10) events.shift();
   };
   const putBack = () => {
-    if (!turnFix || (innerHeight >= innerWidth) === portrait) return;
+    if (!turnFix || !back || (innerHeight >= innerWidth) === portrait) return;
     if (scrollY > 0.5 && scrollY <= 120) {
       leftAt = Math.round(scrollY);
       fixes++;
+      mark(`放回 ${leftAt}→0`);
       if (variant === 'E') scrollTo({ top: 0, behavior: 'smooth' }); else scrollTo(0, 0);
     }
   };
+  // D: every frame for 2.5 s after a turn, what changed since the frame before (y the scroll position, h × w the window,
+  // vt and vh the visual viewport's top and height, safe the safe area at the top, bar where the bar's top is on screen).
+  const probe = document.getElementById('probe');
+  const reading = () => ({
+    y: Math.round(scrollY), h: innerHeight, w: innerWidth,
+    vt: view ? Math.round(view.offsetTop) : 0, vh: view ? Math.round(view.height) : 0,
+    safe: Math.round(probe.getBoundingClientRect().height),
+    bar: Math.round(document.querySelector('.bar').getBoundingClientRect().top),
+  });
+  let record = [], since = 0, until = 0, before = null, sampling = false, frames = 0;
+  function mark(what) {
+    if (variant !== 'D') return;
+    record.push(`${String(Math.round(performance.now() - since)).padStart(4)}ms ${what}`);
+    if (record.length > 18) record.splice(1, 1);
+  }
+  const sample = () => {
+    frames++;
+    const now = reading();
+    const changed = Object.keys(now).filter((k) => now[k] !== before[k]);
+    if (changed.length) mark(changed.map((k) => `${k} ${before[k]}→${now[k]}`).join(' '));
+    before = now;
+    show();
+    if (performance.now() < until) requestAnimationFrame(sample); else sampling = false;
+  };
+  const watch = (what) => {
+    if (variant !== 'D') return;
+    const now = performance.now();
+    if (now > until) {
+      since = now; frames = 0; before = reading();
+      record = [`   0ms ${Object.entries(before).map(([k, v]) => `${k} ${v}`).join(' ')}`];
+    }
+    until = now + 2500;
+    mark(what);
+    if (!sampling) { sampling = true; requestAnimationFrame(sample); }
+  };
   const show = () => {
-    document.getElementById('debug').textContent =
-      `${variant} · ${innerWidth}×${innerHeight} · scrollY ${Math.round(scrollY)} · view ${view ? `${Math.round(view.width)}×${Math.round(view.height)} offsetTop ${Math.round(view.offsetTop)} scale ${view.scale.toFixed(2)}` : '—'}`
-      + (turnFix ? `\n放回顶部 ${fixes} 次，上次 Safari 留在 ${leftAt}` : '') + `\n${events.join('\n')}`;
+    const head = `${variant}${back ? '' : ' 不放回'} · ${innerWidth}×${innerHeight} · scrollY ${Math.round(scrollY)} · view ${view ? `${Math.round(view.width)}×${Math.round(view.height)} offsetTop ${Math.round(view.offsetTop)} scale ${view.scale.toFixed(2)}` : '—'}`;
+    document.getElementById('debug').textContent = variant === 'D'
+      ? `${head}\n放回顶部 ${fixes} 次，上次 Safari 留在 ${leftAt} · 记录 ${frames} 帧\n${record.join('\n')}`
+      : head + (turnFix ? `\n放回顶部 ${fixes} 次，上次 Safari 留在 ${leftAt}` : '') + `\n${events.join('\n')}`;
   };
   const changed = () => { realign(); show(); };
   const turned = (what) => {
@@ -157,13 +209,13 @@
   const rereadBars = () => {
     if (variant !== 'D') return;
     clearTimeout(reread);
-    reread = setTimeout(() => { for (const old of document.querySelectorAll('.bar-tint')) old.replaceWith(old.cloneNode(false)); }, 120);
+    reread = setTimeout(() => { for (const old of document.querySelectorAll('.bar-tint')) old.replaceWith(old.cloneNode(false)); mark('取色条重放'); }, 120);
   };
   const nearTop = () => doc.classList.toggle('near-top', scrollY <= 120);
   nearTop();
-  addEventListener('resize', () => { turned('resize'); rereadBars(); });
+  addEventListener('resize', () => { watch('resize'); turned('resize'); rereadBars(); });
   addEventListener('scroll', () => { nearTop(); if ((innerHeight >= innerWidth) !== portrait) { note('scroll'); if (variant === 'D') putBack(); } changed(); });
-  addEventListener('orientationchange', () => { turned('orientationchange'); rereadBars(); });
+  addEventListener('orientationchange', () => { watch('orientationchange'); turned('orientationchange'); rereadBars(); });
   view?.addEventListener('resize', changed);
   view?.addEventListener('scroll', changed);
   show();
