@@ -61,6 +61,15 @@ pub fn load(state: &Path) -> Object {
     object! { "schema" => 1, "providers" => clean, "labels" => labels }
 }
 
+// All providers share one index. Atomic replacement alone can lose a concurrent change
+// between load and save. Lock a stable sibling so renaming the index never releases it.
+fn lock_index(state: &Path) -> Result<crate::platform::Lock, Error> {
+    let directory = root(state);
+    files::make_directory(&directory, 0o700).map_err(Error::Write)?;
+    crate::platform::lock(&directory.join("index.lock"), true)
+        .ok_or_else(|| Error::Write(files::Failure("cannot lock key index".into())))
+}
+
 fn save(state: &Path, data: Object) -> Result<(), Error> {
     let index = root(state).join("index.json");
     // load() reads a damaged index as empty; keep the original names and options before replacing it.
@@ -118,6 +127,7 @@ pub fn add(state: &Path, provider: &str, name: &str, value: &str, options: Objec
     // The name checked before anything is written, and the key's file taken back when the index can't be saved: a
     // file the index doesn't list can't be seen or removed from the panel (SECRET-1).
     let label = label(Some(name))?;
+    let _lock = lock_index(state)?;
     let mut data = load(state);
     let id = crate::runtime::random_hex(8);
     let path = secret_path(state, provider, &id)?;
@@ -136,6 +146,7 @@ pub fn add(state: &Path, provider: &str, name: &str, value: &str, options: Objec
 
 /// The classic single connection is "default"; its name lives in the index too.
 pub fn rename(state: &Path, provider: &str, id: &str, name: &str) -> Result<(), Error> {
+    let _lock = lock_index(state)?;
     let mut data = load(state);
     if id == "default" {
         let mut labels = data.get("labels").and_then(Json::as_object).cloned().unwrap_or_default();
@@ -157,6 +168,7 @@ pub fn rename(state: &Path, provider: &str, id: &str, name: &str) -> Result<(), 
 }
 
 pub fn remove(state: &Path, provider: &str, id: &str) -> Result<(), Error> {
+    let _lock = lock_index(state)?;
     let mut data = load(state);
     let mut providers = data.get("providers").and_then(Json::as_object).cloned().unwrap_or_default();
     let rows = providers.get(provider).and_then(Json::as_array).cloned().unwrap_or_default();
@@ -192,6 +204,24 @@ mod tests {
                 entries.flatten().filter(|entry| entry.path().extension().is_some_and(|ext| ext == "key")).count()
             })
             .unwrap_or(0)
+    }
+
+    #[test]
+    fn simultaneous_adds_keep_every_file_reachable_from_the_index() {
+        let state = std::env::temp_dir().join(format!("starmeter-keys-{}", crate::runtime::random_hex(8)));
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let (state, start) = (&state, &start);
+            for n in 0..8 {
+                scope.spawn(move || {
+                    start.wait();
+                    add(state, "kimi-api", &format!("key-{n}"), "test-value", Object::new()).unwrap();
+                });
+            }
+        });
+        let counts = (keys_in(&state, "kimi-api"), entries(&state, "kimi-api").len());
+        let _ = std::fs::remove_dir_all(&state);
+        assert_eq!(counts, (8, 8));
     }
 
     #[test]

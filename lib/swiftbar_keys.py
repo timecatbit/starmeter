@@ -1,4 +1,5 @@
 """Several named keys per API. Secrets stay in private files; the index holds names and options only."""
+from functools import wraps
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import tempfile
 
 from swiftbar_config import KEY_FORMAT
 import swiftbar_files as files
+import swiftbar_lock as fcntl
 
 LABEL = re.compile(r'[^\x00-\x1f\x7f|]{1,24}')
 EMPTY = {'schema': 1, 'providers': {}, 'labels': {}}
@@ -44,6 +46,19 @@ def load(state):
     return {'schema': 1, 'providers': clean, 'labels': {k: v for k, v in labels.items() if isinstance(v, str) and LABEL.fullmatch(v)}}
 
 
+def locked_index(change):
+    """Serialize the entire read/modify/write with the Rust engine, across all providers."""
+    @wraps(change)
+    def locked(state, *args, **kwargs):
+        directory = root(state)
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(directory / 'index.lock', os.O_RDWR | os.O_CREAT, 0o600)
+        with os.fdopen(fd, 'r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return change(state, *args, **kwargs)
+    return locked
+
+
 def save(state, data):
     # load() reads a damaged index as empty; keep the original names and options before replacing it.
     files.keep_unreadable(root(state) / 'index.json')
@@ -75,6 +90,11 @@ def add(state, provider, name, value, options=None):
     # The name checked before anything is written, and the key's file taken back when the index can't be saved: a file
     # the index doesn't list can't be seen or removed from the panel (SECRET-1).
     name = label(name)
+    return _add(state, provider, name, value, options)
+
+
+@locked_index
+def _add(state, provider, name, value, options):
     data = load(state); key_id = secrets.token_hex(4); path = secret_path(state, provider, key_id)
     write_private(path, value + '\n')
     data['providers'].setdefault(provider, []).append({'id': key_id, 'label': name, 'options': dict(options or {})})
@@ -86,6 +106,7 @@ def add(state, provider, name, value, options=None):
     return key_id
 
 
+@locked_index
 def rename(state, provider, key_id, name):
     """The classic single connection is 'default'; its name lives in the index too."""
     data = load(state)
@@ -98,6 +119,7 @@ def rename(state, provider, key_id, name):
     save(state, data)
 
 
+@locked_index
 def remove(state, provider, key_id):
     data = load(state)
     rows = data['providers'].get(provider, [])
