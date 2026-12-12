@@ -574,8 +574,9 @@
   }
   const wantedGrouping = $derived(grouping ?? data.grouping ?? 'tool');
   const showingHistory = $derived(view === 'history');
+  const fullHistory = $derived(desk && showingHistory);
   /** Show the shared totals band (STYLE-1) on Web Page, Hub Home, and Hub Device Page whenever normal stats are shown. */
-  const showTotals = $derived((!sections || !!sections.statistics) && !sections?.emptyUsageOnly && !(desk && showingHistory));
+  const showTotals = $derived((!sections || !!sections.statistics) && !sections?.emptyUsageOnly && !fullHistory);
   const webTrouble = $derived(live.trouble || !!problem);
   const webTone = $derived<'ok' | 'idle' | 'bad'>(webTrouble ? 'bad' : working ? 'ok' : 'idle');
   const webShortStatus = $derived(live.trouble ? t('连不上电脑') : working ? t('实时') : lastRead);
@@ -1265,16 +1266,8 @@
         {/if}
 
         {#if !sections || sections.statistics}
-        <div class="stats" class:hub-breakdown={hubBreakdown} class:stale={!!sections?.stale} class:history-full={desk && showingHistory} class:empty-only={!!sections?.emptyUsageOnly}>
-          {#if desk && showingHistory}
-            <div class="history-full-pane">
-              <div class="history-full-bar">
-                <div class="stats-head">{t('请求记录')}</div>
-                <div class="history-tabs"><StagePills options={tabs} chosen="history" label={t('卡片分组')} onpick={pickTab} small /></div>
-              </div>
-              <StageHistory desk={true} liveVersion={live.version} />
-            </div>
-          {:else if sections?.emptyUsageOnly}
+        <div class="stats" class:hub-breakdown={hubBreakdown} class:stale={!!sections?.stale} class:history-full={fullHistory} class:empty-only={!!sections?.emptyUsageOnly}>
+          {#if sections?.emptyUsageOnly}
             <div class="usage-empty-pane">
               <div class="stats-head">
                 <span class="stats-title">{sections.statsTitle ?? t('统计')}</span>
@@ -1286,30 +1279,37 @@
             </div>
           {:else}
             {@const sharing = summary && (hubBreakdown ? countedWithTokens >= 1 : countedWithTokens >= 2)}
-            <div class="stats-a" class:paired={sharing}>
-              {#if summary}
-                <div class="part figures-part">
-                  <div class="trend" class:reading>
-                    <div class="trend-head"><span>{t('{unit} Token', { unit: data.chartUnit })}</span><span class="span num">{data.chartSpan}</span></div>
-                    <div class="trend-chart" bind:clientHeight={trendRoom}>
-                      <div class="trend-fill">
-                        <StageChart {data} height={desk ? Math.max(210, trendRoom) : 156} draw={intro} />
+            {#if !fullHistory}
+              <div class="stats-a" class:paired={sharing}>
+                {#if summary}
+                  <div class="part figures-part">
+                    <div class="trend" class:reading>
+                      <div class="trend-head"><span>{t('{unit} Token', { unit: data.chartUnit })}</span><span class="span num">{data.chartSpan}</span></div>
+                      <div class="trend-chart" bind:clientHeight={trendRoom}>
+                        <div class="trend-fill">
+                          <StageChart {data} height={desk ? Math.max(210, trendRoom) : 156} draw={intro} />
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
-                {#if sharing}
-                  <div class="panel shares" class:reading>
-                    <div class="panel-head"><span>{t('工具占比')}</span><span class="quiet">{t('按 Token')}</span></div>
-                    <div class="shares-ring"><StageRing {data} draw={intro} size={desk ? 148 : 128} /></div>
-                  </div>
+                  {#if sharing}
+                    <div class="panel shares" class:reading>
+                      <div class="panel-head"><span>{t('工具占比')}</span><span class="quiet">{t('按 Token')}</span></div>
+                      <div class="shares-ring"><StageRing {data} draw={intro} size={desk ? 148 : 128} /></div>
+                    </div>
+                  {/if}
                 {/if}
-              {/if}
-            </div>
-
-            <div class="stats-b">
-              <div class="part cards">
-                {#if hubBreakdown || desk}
+              </div>
+            {/if}
+            <!-- Keep one history instance across breakpoints so rotating retains its query and cursor. -->
+            <div class:stats-b={!fullHistory}>
+              <div class={fullHistory ? 'history-full-pane' : 'part cards'}>
+                {#if fullHistory}
+                  <div class="history-full-bar">
+                    <div class="stats-head">{t('请求记录')}</div>
+                    <div class="history-tabs"><StagePills options={tabs} chosen="history" label={t('卡片分组')} onpick={pickTab} small /></div>
+                  </div>
+                {:else if hubBreakdown || desk}
                   <div class="details-head">
                     <h3 class="details-title">{t('用量明细')}</h3>
                     {#if tabs.length > 1}
@@ -1321,7 +1321,7 @@
                 {/if}
 
                 {#if showingHistory}
-                  <StageHistory desk={false} liveVersion={live.version} />
+                  <StageHistory {desk} liveVersion={live.version} />
                 {:else if showingSessions && sessions}
                   <div class="list">
                     {#each sessionsListed as s, i (sessionKey(s, i))}
@@ -1340,7 +1340,7 @@
             </div>
           {/if}
         </div>
-        {#if shownRows.length && !(desk && showingHistory)}
+        {#if shownRows.length && !fullHistory}
           <section class="services-band" class:stale={!!sections?.stale}>
             <StagePlans {entries} enter={intro} devicePrefix={!!sections?.deviceHeader} sectionTitle={sections?.latestTitle} onselect={openDetail} />
           </section>

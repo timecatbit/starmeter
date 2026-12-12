@@ -1,7 +1,7 @@
 // Shared formatting and pagination merge helpers for per-request History views (PanelHistory & StageHistory).
 import { currency } from './format';
 import { t } from './i18n.svelte';
-import type { HistoryItem } from './types';
+import type { HistoryItem, HistoryPage } from './types';
 
 /** Append older cursor-paged rows while strictly deduplicating by id (never trigger Svelte duplicate-key errors). */
 export function mergeHistoryTail(existing: HistoryItem[], older: HistoryItem[]): HistoryItem[] {
@@ -16,21 +16,18 @@ export function mergeHistoryTail(existing: HistoryItem[], older: HistoryItem[]):
   return extra.length ? [...existing, ...extra] : existing;
 }
 
-/** Prepend newly arrived head rows (newest first) while preserving already-loaded older pages and unique ids. */
-export function mergeHistoryHead(existing: HistoryItem[], fresh: HistoryItem[]): HistoryItem[] {
-  const seen = new Set<string>();
-  const merged: HistoryItem[] = [];
-  for (const row of fresh) {
-    if (seen.has(row.id)) continue;
-    seen.add(row.id);
-    merged.push(row);
+/** The new first page replaces everything through its last row, including client rows
+ * removed by gateway deduplication. Only a contiguous, still plausible older tail survives. */
+export function refreshedHistory(existing: HistoryItem[], page: HistoryPage) {
+  const head = mergeHistoryTail([], page.items);
+  if (page.hasMore && head.length) {
+    const boundary = existing.findIndex(row => row.id === head[head.length - 1].id);
+    if (boundary >= 0) {
+      const items = mergeHistoryTail(head, existing.slice(boundary + 1));
+      if (items.length <= page.total) return { items, hasMore: items.length < page.total };
+    }
   }
-  for (const row of existing) {
-    if (seen.has(row.id)) continue;
-    seen.add(row.id);
-    merged.push(row);
-  }
-  return merged;
+  return { items: head, hasMore: page.hasMore };
 }
 
 const zonePartsCache = new Map<string, Intl.DateTimeFormat>();

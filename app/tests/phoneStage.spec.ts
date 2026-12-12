@@ -484,6 +484,11 @@ test('网页版 历史: full-width request log table starts with 时间, hides e
   await page.locator('.stage .stage-history').getByRole('button', { name: '全部记录', exact: true }).click();
   await page.locator('.stage .stage-history .search').fill('gpt-6.1-terra');
   await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(1);
+  await page.setViewportSize(PORTRAIT);
+  await expect(page.locator('.stage-history .c-model')).toHaveCount(1);
+  await expect(page.locator('.stage-history .search')).toHaveValue('gpt-6.1-terra');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(1);
   // Switch back to 工具 restores two-column dashboard cleanly
   await page.getByRole('radiogroup', { name: '卡片分组' }).getByRole('radio', { name: '工具' }).click();
   await expect(page.locator('.stage .stats-a')).toBeVisible();
@@ -545,6 +550,14 @@ test('网页版 历史: 加载更多 stays working via cursor pagination when ne
   // Wait for the next live poll (>2.5s throttle): newly landed requests prepend cleanly at the top while keeping loaded older pages.
   await expect(page.locator('.stage .history-table tbody tr').first()).toContainText('claude-live-new-2', { timeout: 10_000 });
   await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(6);
+
+  // A delayed gateway report replaces a client row that was already on screen.
+  // A first-page refresh should also reconcile the mobile cards after rotation.
+  await page.setViewportSize(PORTRAIT);
+  extraRows = extraRows.slice(1);
+  await expect(page.locator('.stage-history .summary')).toContainText('共 5 条', { timeout: 10_000 });
+  await expect(page.locator('.stage-history .c-model')).toHaveCount(5);
+  await expect(page.locator('.stage-history .c-model').first()).toContainText('claude-live-new-1');
 });
 
 test('网页版 in English and in 繁體中文: laid out within the screen, both ways up', async ({ context }) => {

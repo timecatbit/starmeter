@@ -8,7 +8,7 @@
   import { toolColour } from '../lib/colors';
   import {
     historyCacheRate, historyCost, historySec, historySpeed, historyStatusKind, historyTime, historyTokens,
-    mergeHistoryHead, mergeHistoryTail,
+    refreshedHistory, mergeHistoryTail,
   } from '../lib/historyFormat';
   import { t } from '../lib/i18n.svelte';
   import { panel } from '../lib/ui.svelte';
@@ -56,7 +56,7 @@
         scope,
       });
       if (turn !== seq) return;
-      items = append ? mergeHistoryTail(items, page.items) : mergeHistoryHead([], page.items);
+      items = mergeHistoryTail(append ? items : [], page.items);
       total = page.total;
       archivedCount = page.archivedCount;
       hasMore = page.hasMore;
@@ -70,8 +70,6 @@
       if (turn === seq) {
         loading = false;
         loadingMore = false;
-      } else if (append) {
-        loadingMore = false;
       }
     }
   }
@@ -82,7 +80,6 @@
     const now = Date.now();
     if (now - lastHeadAt < HEAD_MIN_MS) return;
     const snapSeq = seq;
-    const wasEmpty = items.length === 0;
     const limit = expandedAll || source !== 'all' || scope !== 'all' ? PAGE : SHOWN;
     headInFlight = true;
     lastHeadAt = now;
@@ -93,15 +90,7 @@
         scope,
       });
       if (snapSeq !== seq) return;
-      if (!expandedAll && !filtering) {
-        items = mergeHistoryHead([], page.items);
-        hasMore = page.hasMore;
-      } else {
-        const existingIds = new Set(items.map((row) => row.id));
-        const overlaps = items.length === 0 || page.items.some((row) => existingIds.has(row.id));
-        items = overlaps ? mergeHistoryHead(items, page.items) : mergeHistoryHead([], page.items);
-        if (wasEmpty || !overlaps) hasMore = page.hasMore;
-      }
+      ({ items, hasMore } = refreshedHistory(expandedAll || filtering ? items : [], page));
       total = page.total;
       archivedCount = page.archivedCount;
       sources = page.sources;
@@ -136,10 +125,10 @@
   }
 
   function showMore() {
-    if (!expandedAll) {
+    if (loading || loadingMore) return;
+    if (!expandedAll && !filtering) {
       expandedAll = true;
-      if (items.length < Math.min(total, PAGE)) { void load(true); }
-      return;
+      if (items.length > SHOWN) return;
     }
     if (hasMore) { void load(true); }
   }
@@ -255,7 +244,7 @@
         </div>
       {/each}
     </div>
-    {#if remaining > 0}
+    {#if remaining > 0 && (hasMore || shown.length < items.length)}
       <MoreButton open={false} label={loadingMore ? t('正在读取…') : t('查看更多 {n} 条记录', { n: remaining })} onclick={showMore} />
     {:else if expandedAll && !filtering && total > SHOWN}
       <MoreButton open={true} label={t('收起')} onclick={foldBack} />

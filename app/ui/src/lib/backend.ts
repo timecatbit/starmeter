@@ -57,10 +57,9 @@ export const backend = {
       const stop = listen('snapshot-changed', changed);
       return () => void stop.then((f) => f());
     }
-    let off = () => {};
-    // Outside the app with nothing behind the page (a release build opened elsewhere), there is nothing to hear.
-    void browser().then((f) => (off = f.onChange(changed))).catch(() => {});
-    return () => off();
+    // The user can leave the tab before the dynamic import finishes.
+    const stop = browser().then((f) => f.onChange(changed)).catch(() => undefined);
+    return () => void stop.then((off) => off?.());
   },
 };
 

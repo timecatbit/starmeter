@@ -326,6 +326,35 @@ test('pinned, the live line\'s end keeps its halo and ring inside the canvas, na
   }
 });
 
+test('filtered history loads on the first click and retires a duplicate when gateway data arrives', async ({ page }) => {
+  await open(page);
+  await page.evaluate(async () => {
+    const path = '/src/lib/backend.ts';
+    const { backend } = await import(/* @vite-ignore */ path);
+    const sample = await backend.history({ limit: 1 });
+    const rows = Array.from({ length: 23 }, (_, i) => ({
+      ...sample.items[0], id: 'r' + i, source: 'claude', model: 'test-model-' + i, effort: null, ts: 500 - i,
+    }));
+    backend.history = async ({ limit, beforeTs }: { limit: number; beforeTs?: number }) => {
+      const all = rows.slice(document.body.dataset.dedup ? 1 : 0);
+      const rest = beforeTs == null ? all : all.filter(r => r.ts < beforeTs);
+      return { ...sample, items: rest.slice(0, limit), total: all.length, hasMore: rest.length > limit };
+    };
+  });
+  await radio(page, '历史').click();
+  const history = page.locator('.panel-history');
+  await history.getByRole('button', { name: 'Claude', exact: true }).click();
+  await expect(history.locator('.row')).toHaveCount(20);
+  await history.getByRole('button', { name: /^查看更多/ }).click();
+  await expect(history.locator('.row')).toHaveCount(23);
+  await history.locator('.row .head').last().click();
+  await page.evaluate(() => { document.body.dataset.dedup = 'yes'; });
+  await expect(history.locator('.meta')).toContainText('共 22 条', { timeout: 9500 });
+  await expect(history.locator('.row')).toHaveCount(22);
+  await expect(history.locator('.row .model').first()).toHaveText('test-model-1');
+  await expect(history.locator('.row .head').last()).toHaveAttribute('aria-expanded', 'true');
+});
+
 test('历史 tab in desktop panel shows 5 rows by default, expands details, filters archive, and loads more', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 960 });
   await open(page);

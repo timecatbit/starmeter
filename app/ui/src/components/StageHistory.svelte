@@ -9,7 +9,7 @@
   import { toolColour } from '../lib/colors';
   import {
     historyCacheRate, historyCost, historySec, historySpeed, historyStatusKind, historyTime, historyTokens,
-    mergeHistoryHead, mergeHistoryTail,
+    refreshedHistory, mergeHistoryTail,
   } from '../lib/historyFormat';
   import { t } from '../lib/i18n.svelte';
   import { panel } from '../lib/ui.svelte';
@@ -65,7 +65,7 @@
         scope,
       });
       if (turn !== seq) return;
-      items = append ? mergeHistoryTail(items, page.items) : mergeHistoryHead([], page.items);
+      items = mergeHistoryTail(append ? items : [], page.items);
       total = page.total;
       archivedCount = page.archivedCount;
       hasMore = page.hasMore;
@@ -79,8 +79,6 @@
       if (turn === seq) {
         loading = false;
         loadingMore = false;
-      } else if (append) {
-        loadingMore = false;
       }
     }
   }
@@ -91,7 +89,6 @@
     const now = Date.now();
     if (now - lastHeadAt < HEAD_MIN_MS) return;
     const snapSeq = seq;
-    const wasEmpty = items.length === 0;
     headInFlight = true;
     lastHeadAt = now;
     try {
@@ -102,14 +99,11 @@
         scope,
       });
       if (snapSeq !== seq) return;
-      const existingIds = new Set(items.map((row) => row.id));
-      const overlaps = items.length === 0 || page.items.some((row) => existingIds.has(row.id));
-      items = overlaps ? mergeHistoryHead(items, page.items) : mergeHistoryHead([], page.items);
+      ({ items, hasMore } = refreshedHistory(items, page));
       total = page.total;
       archivedCount = page.archivedCount;
       sources = page.sources;
       if (page.timeZone) timeZone = page.timeZone;
-      if (wasEmpty || !overlaps) hasMore = page.hasMore;
     } catch { /* keep current rows on transient poll failure */ } finally {
       headInFlight = false;
     }
