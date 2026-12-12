@@ -90,6 +90,20 @@ export function workingDetail(
   return '';
 }
 
+/** Changing cards to rows changes the height of the observed container. Do that outside
+ *  ResizeObserver delivery so rotating a phone cannot cause a layout feedback loop. */
+export function fleetLayout(box: HTMLElement, setCompact: (compact: boolean) => void) {
+  const measure = () => setCompact(box.clientWidth > 0 && box.clientWidth < 640);
+  let frame = 0;
+  const observer = new ResizeObserver(() => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(measure);
+  });
+  measure();
+  observer.observe(box);
+  return { destroy() { observer.disconnect(); cancelAnimationFrame(frame); } };
+}
+
 /** Canonical href for opening a device page in the same tab or a new tab (`HUB-ROW-1`). */
 export function deviceHref(id: string, fromLive = false): string {
   const encoded = encodeURIComponent(id);
@@ -157,7 +171,7 @@ export interface Point {
 }
 export interface Activity { seq: number; t: number; device: string; name: string; kind: 'online' | 'offline' | 'working' | 'idle'; tools: string[] }
 export interface HubStatus {
-  now: number; today?: string; usageVersion: number; heartbeat: number; liveInterval: number; devices: Device[];
+  now: number; today?: string; usageVersion: number; hubBoot?: string; heartbeat: number; liveInterval: number; devices: Device[];
   hubCanDelete: boolean; hubAuthProtected: boolean; samples?: { epoch?: string; seq: number; points: Point[] }; events?: Activity[];
   /** The Hub's own Starmeter version (older Hubs leave it out). */
   hubVersion?: string;
@@ -748,17 +762,27 @@ export class HubReader {
       return true;
     };
 
-    const statistics = async (stamp: string) => {
+    // Initial reads race each other. Tag the figures with the version they actually contain, so the next
+    // status poll catches an intervening upload, an hour boundary or a restart with the same counter.
+    const stamp = (status: HubStatus, snapshot?: Snapshot) => {
+      const data = snapshot?.dashboard;
+      return JSON.stringify([statsRoute, data?.hubBoot ?? status.hubBoot, data?.usageVersion ?? status.usageVersion,
+        Math.floor(((data?.hubBoot && data.fetchedAt) || status.now) / 3600)]);
+    };
+    const accept = (value: Snapshot, status: HubStatus) => {
+      this.snapshot = value;
+      this.lastSnapshots.delete(statsRoute);
+      if (this.lastSnapshots.size >= 32) this.lastSnapshots.delete(this.lastSnapshots.keys().next().value!);
+      this.lastSnapshots.set(statsRoute, value);
+      this.rangeOptions = value.rangeOptions ?? [];
+      this.snapshotKey = stamp(status, value);
+      this.statsTrouble = false;
+    };
+    const statistics = async (status: HubStatus) => {
       loading = true;
       try {
         const value = await readSnapshot(range, group, statsDevice, abort.signal);
-        if (!abort.signal.aborted) {
-          this.snapshot = value;
-          this.lastSnapshots.set(statsRoute, value);
-          this.rangeOptions = value.rangeOptions ?? [];
-          this.snapshotKey = stamp;
-          this.statsTrouble = false;
-        }
+        if (!abort.signal.aborted) accept(value, status);
       } catch (e) {
         if (!abort.signal.aborted && !denied(e)) this.statsTrouble = true;
       } finally {
@@ -789,15 +813,12 @@ export class HubReader {
         this.trouble = false;
         this.auth = null;
         const initial = this.status?.now ?? value.now;
-        const stamp = [statsRoute, value.usageVersion, Math.floor(value.now / 3600)].join('/');
         if (initialSnap) {
           if (initialSnap.ok) {
-            this.snapshot = initialSnap.value;
-            this.lastSnapshots.set(statsRoute, initialSnap.value);
-            this.rangeOptions = initialSnap.value.rangeOptions ?? [];
-            this.snapshotKey = stamp;
-            this.statsTrouble = false;
-          } else if (!denied(initialSnap.error)) {
+            accept(initialSnap.value, value);
+          } else if (denied(initialSnap.error)) {
+            return;
+          } else {
             this.statsTrouble = true;
           }
         }
@@ -841,8 +862,8 @@ export class HubReader {
           this.ingestLive(value, route, watchDevice, receivedAt, reset, wasInitialReplay || reset);
         }
 
-        if (!initialSnap && wantStats && !loading && (!this.snapshot || stamp !== this.snapshotKey || justOpened)) {
-          void statistics(stamp);
+        if (!initialSnap && wantStats && !loading && (!this.snapshot || stamp(value) !== this.snapshotKey || justOpened || this.statsTrouble)) {
+          void statistics(value);
         }
       } catch (e) {
         if (abort.signal.aborted || denied(e)) return;

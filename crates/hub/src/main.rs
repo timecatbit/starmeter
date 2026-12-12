@@ -993,6 +993,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                         dash.insert("hubCanDelete", can_delete);
                         dash.insert("hubAuthProtected", state.view_token.is_some());
                         dash.insert("usageVersion", usage_ver as i64);
+                        dash.insert("hubBoot", boot_id());
                     }
                     write_json_etag(&mut stream, &etag, &Json::Object(snap));
                 }
@@ -1015,9 +1016,10 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             let mut guard = state.live.lock().expect("the live lock");
             let effective_since =
                 if client_epoch.is_some_and(|e| !e.is_empty() && e != guard.epoch()) { None } else { since };
-            let status =
+            let mut status =
                 guard.status(watch, fresh, effective_since, device, can_delete, state.view_token.is_some(), now());
             drop(guard);
+            status.insert("hubBoot", boot_id());
             if watch {
                 state.live_wake.notify_all();
             }
@@ -1535,6 +1537,8 @@ mod tests {
         assert_eq!(st0_resp.status, 200);
         let st0 = Json::parse(&st0_resp.body).unwrap();
         assert!(st0.get("samples").is_none());
+        assert_eq!(st0.get("hubBoot").and_then(Json::as_str), Some(boot_id()));
+        assert_eq!(snap.get("dashboard").unwrap().get("hubBoot"), st0.get("hubBoot"));
         let st1_resp = get("/api/v1/status?watch=1&since=0", Some("secret-view-tok"));
         assert_eq!(st1_resp.status, 200);
         let st1 = Json::parse(&st1_resp.body).unwrap();

@@ -28,7 +28,7 @@ function consumeHashToken(): string {
   params.delete('token');
   params.delete('admin');
   const rest = params.toString();
-  try { window.history.replaceState(null, '', location.pathname + location.search + (rest ? '#' + rest : '')); } catch { /* ignore */ }
+  try { window.history.replaceState(history.state, '', location.pathname + location.search + (rest ? '#' + rest : '')); } catch { /* ignore */ }
   return hashToken;
 }
 
@@ -220,13 +220,14 @@ async function request<T>(
   const timer = setTimeout(abort, 12_000);
   try {
     const response = await fetch(path, { method, headers, cache: 'no-store', signal: controller.signal });
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     if ([401, 403].includes(response.status)) {
       if (only !== undefined) throw new HubAuthError('', true);
       // An admin's key the Hub no longer takes (it was changed): forgotten here and on this device, and the request asked
       // again with the password, so the board never stays locked behind it (R16-01).
       if (admin) {
-        setHubAdminKey('');
-        if (token) return await request(method, path, signal, read, etag);
+        if (admin === adminKey()) setHubAdminKey('');
+        if (method === 'GET' && token) return await request(method, path, signal, read, etag);
         throw new HubAuthError('上报 Key 已失效，已退出管理模式', true);
       }
       throw new HubAuthError(token ? '访问密码无效或已过期，请重新输入' : '', !!token);

@@ -205,7 +205,7 @@
     // Legacy URL compatibility (`DESIGN.md` §3.1): `#view=live&device=<id>` redirects to `#device=<id>&from=live`.
     if (viewParam === 'live' && devParam) {
       const canonical = buildHash('device', devParam, 'live');
-      history.replaceState(null, '', canonical);
+      history.replaceState(history.state, '', canonical);
       lastHash = location.hash;
       route = 'device';
       deviceId = devParam;
@@ -260,7 +260,7 @@
       if (document.documentElement.classList.contains('page-scroll')) window.scrollTo(0, 0);
       return;
     }
-    history.pushState(null, '', buildHash(target));
+    history.pushState({ homeRange, homeGroup }, '', buildHash(target));
     fromHash();
   }
 
@@ -294,7 +294,7 @@
       return;
     }
     pushedFrom = null;
-    history.replaceState(null, '', buildHash(from));
+    history.replaceState({ homeRange, homeGroup }, '', buildHash(from));
     fromHash();
   }
 
@@ -361,6 +361,7 @@
     adminRemembered = false;
     adminPending = undefined;
     password = '';
+    reader.clearCache();
     reader.status = null;
     reader.snapshot = null;
     reader.auth = null;
@@ -371,24 +372,31 @@
     if (!selected || removing) return;
     const removedName = displayName || selected.name;
     const targetFrom = from;
+    const targetPage = focusVersion;
+    const round = adminRound;
     removing = true;
     problem = '';
     try {
       await deleteHubDevice(selected.id);
       reader.clearCache();
-      confirmRemove = false;
-      const canPopBack = pushedFrom === targetFrom;
-      pushedFrom = null;
-      restoreScroll = false;
-      if (canPopBack) {
-        history.back();
-      } else {
-        history.replaceState(null, '', buildHash(targetFrom));
-        fromHash();
+      if (round !== adminRound) return;
+      // Browser Back and a switch to another device can both win the race with the delete.
+      if (targetPage === focusVersion) {
+        confirmRemove = false;
+        const canPopBack = pushedFrom === targetFrom;
+        pushedFrom = null;
+        restoreScroll = false;
+        if (canPopBack) {
+          history.back();
+        } else {
+          history.replaceState({ homeRange, homeGroup }, '', buildHash(targetFrom));
+          fromHash();
+        }
       }
       resume++;
       showNotice(t('已移除 {name}', { name: removedName }));
     } catch {
+      if (round !== adminRound || targetPage !== focusVersion) return;
       confirmRemove = false;
       problem = t('删除设备失败，请确认使用的是上报 Key');
     } finally {
@@ -482,10 +490,10 @@
   $effect(() => {
     if (status?.liveInterval === 0) {
       if (route === 'live') {
-        history.replaceState(null, '', buildHash('home'));
+        history.replaceState({ homeRange, homeGroup }, '', buildHash('home'));
         fromHash();
       } else if (route === 'device' && from === 'live') {
-        history.replaceState(null, '', buildHash('device', deviceId, 'home'));
+        history.replaceState({ homeRange, homeGroup }, '', buildHash('device', deviceId, 'home'));
         fromHash();
       }
     }

@@ -169,6 +169,7 @@ async function hub(page: Page, options?: {
           heartbeat: state.heartbeat,
           liveInterval: state.interval,
           usageVersion: state.version,
+          hubBoot: state.epoch,
           ...(watch ? { samples: { epoch: state.epoch, seq: state.seq, points }, events } : {}),
           hubCanDelete: state.canDelete || headers['x-starmeter-token'] === state.agentKey,
           hubAuthProtected: state.password,
@@ -177,7 +178,7 @@ async function hub(page: Page, options?: {
       });
     }
     if (url.pathname.endsWith('/snapshot')) {
-      const etag = `"${state.version}-${url.searchParams.get('device') ?? 'all'}-${url.searchParams.get('range') ?? 'today'}-${url.searchParams.get('group') ?? 'tool'}"`;
+      const etag = `"${state.epoch}-${state.version}-${url.searchParams.get('device') ?? 'all'}-${url.searchParams.get('range') ?? 'today'}-${url.searchParams.get('group') ?? 'tool'}"`;
       state.snapshots.push({
         range: url.searchParams.get('range'),
         group: url.searchParams.get('group'),
@@ -244,6 +245,9 @@ async function hub(page: Page, options?: {
           appearance: 'frosted',
           dashboard: {
             ...demo.dashboards.today,
+            usageVersion: state.version,
+            hubBoot: state.epoch,
+            fetchedAt: now,
             rangeLabel: RANGE_LABELS[reqRange] ?? demo.dashboards.today.rangeLabel,
             ...noUsage,
             ...(deviceList ? { deviceList } : {}),
@@ -269,6 +273,46 @@ async function hub(page: Page, options?: {
 
   return state;
 }
+
+test('an upload between the initial reads and a restart with the same counter both refresh statistics', async ({ page }) => {
+  const h = await hub(page);
+  h.version = 2;
+  // The snapshot was generated just before the status read observed the upload.
+  await page.route('**/api/v1/snapshot**', route => route.fulfill({
+    headers: { etag: '"before-upload"' },
+    json: { ...demo.snapshot, dashboard: { ...demo.dashboards.today, usageVersion: 1, hubBoot: h.epoch } },
+  }), { times: 1 });
+  await page.clock.install();
+  await page.goto('/#l=zh');
+  await expect(page.locator('.device-row')).toHaveCount(3);
+  await page.clock.fastForward(5500);
+  await expect.poll(() => h.snapshots.length).toBe(1);
+  await expect.poll(() => h.calls.length).toBe(2);
+  await page.clock.fastForward(5500);
+  await expect.poll(() => h.calls.length).toBe(3);
+  expect(h.snapshots.length).toBe(1);
+  h.epoch = 'boot-2';
+  await page.clock.fastForward(5500);
+  await expect.poll(() => h.snapshots.length).toBe(2);
+});
+
+test('the overview keeps filters after a round trip through Live and a reload', async ({ page }) => {
+  const h = await hub(page);
+  h.live = true;
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh');
+  const week = page.locator('.hub-totals .ranges').getByRole('radio', { name: '近 7 天', exact: true });
+  const models = page.locator('.stats-b .details-head .pills').getByRole('radio', { name: '模型', exact: true });
+  await week.click();
+  await models.click();
+  await expect.poll(() => h.snapshots.at(-1)?.group).toBe('model');
+  await page.locator('.hub-nav button').nth(1).click();
+  await expect(page).toHaveURL(/view=live/);
+  await page.reload();
+  await page.locator('.hub-nav button').first().click();
+  await expect(week).toHaveAttribute('aria-checked', 'true');
+  await expect(models).toHaveAttribute('aria-checked', 'true');
+});
 
 test('two-layer / three-page navigation, purity rules, scroll restore, polling cadence, and background pause', async ({ page }) => {
   const h = await hub(page);
@@ -708,6 +752,29 @@ test('Hub curve shares LiveFeed math with PhoneLive, handles legacy total-only d
   expect(parity.afterSixSecs).toBe(0);
   expect(parity.afterMidnight).toBe(0);
   expect(parity.afterNextDayOutput).toBeCloseTo(220 / 5.5, 1);
+});
+
+test('leaving a device while removal is pending never takes the next page away', async ({ page }) => {
+  const h = await hub(page);
+  h.canDelete = true;
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  await page.route('**/api/v1/devices/Desktop', async route => {
+    await pending;
+    await route.fallback();
+  });
+  await page.goto('/#l=zh');
+  await page.locator('.device-row').first().click();
+  await page.locator('.more-btn').click();
+  await page.getByRole('menuitem', { name: '移除设备' }).click();
+  await page.locator('.confirm-card .btn-danger').click();
+  await page.goBack();
+  await page.locator('.device-row').nth(1).click();
+  await expect(page.locator('.device-header h1')).toContainText('Legacy');
+  finish();
+  await expect(page.locator('.hub-notice')).toContainText('已移除 Desktop');
+  await expect(page.locator('.device-header h1')).toContainText('Legacy');
+  expect(h.deletes).toEqual(['Desktop']);
 });
 
 test('switcher uses replaceState keeping range/group, legacy hash redirects, language stays on page, and admin remove confirms online vs offline', async ({ page }) => {
@@ -2760,6 +2827,8 @@ const leftDown = async () => {
 };
 
 test('on a phone the Hub scrolls the screen itself: the bar held at the top, the sky still, a device and back where it was, the tab to the top, a turn put right (用户：C的旋转效果最好，不过转过来之后莫名其妙的向下了一点)', async ({ page }) => {
+  const resizeErrors: string[] = [];
+  page.on('pageerror', error => { if (error.message.includes('ResizeObserver')) resizeErrors.push(error.message); });
   await page.addInitScript(() => { Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => 5 }); });
   await page.setViewportSize({ width: 390, height: 844 });
   const h = await hub(page);
@@ -2797,6 +2866,7 @@ test('on a phone the Hub scrolls the screen itself: the bar held at the top, the
   await page.evaluate(() => window.scrollTo(0, 300));
   await page.waitForTimeout(450);
   expect(await page.evaluate(() => Math.round(window.scrollY))).toBe(300);
+  expect(resizeErrors).toEqual([]);
 });
 
 test('Hub services show rich gauges & per-key summaries inline, open read-only detail drawer, and reload without flashing empty device table', async ({ page }) => {

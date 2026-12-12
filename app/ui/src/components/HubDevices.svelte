@@ -1,7 +1,7 @@
 <script lang="ts">
   import { closeList, listOpen, openList } from '../lib/expanded.svelte';
   import { t } from '../lib/i18n.svelte';
-  import { deviceHref, newestVersion, olderVersion, type Device } from '../lib/hubStatus.svelte';
+  import { deviceHref, fleetLayout, newestVersion, olderVersion, type Device } from '../lib/hubStatus.svelte';
   import type { Dashboard } from '../lib/types';
   import HubDeviceRow from './HubDeviceRow.svelte';
 
@@ -14,8 +14,7 @@
     choose: (id: string) => void;
   } = $props();
 
-  let boxWidth = $state(typeof window === 'undefined' ? 1200 : window.innerWidth);
-  const compact = $derived(boxWidth > 0 && boxWidth < 640);
+  let compact = $state(typeof window !== 'undefined' && window.innerWidth < 640);
   const limit = $derived(compact ? 5 : 10);
   const isOpen = $derived(listOpen('hub-fleet'));
   const needsFold = $derived(devices.length > limit);
@@ -66,7 +65,7 @@
   const isOlder = (d: Device) => !!d.version && !!newest && olderVersion(d.version, newest);
 </script>
 
-<div class="fleet-wrap" class:stale bind:clientWidth={boxWidth}>
+<div class="fleet-wrap" class:stale use:fleetLayout={value => compact = value}>
   {#if devices.length === 0}
     <div class="fleet-empty">
       <b>{t('还没有设备连上这个 Hub')}</b>

@@ -5,6 +5,7 @@
   import { rateText } from '../lib/live';
   import {
     deviceHref,
+    fleetLayout,
     toolName,
     type Activity,
     type Device,
@@ -77,8 +78,7 @@
   }
 
   let clock = $state(Date.now());
-  let boxWidth = $state(typeof window === 'undefined' ? 1200 : window.innerWidth);
-  const compact = $derived(boxWidth > 0 && boxWidth < 640);
+  let compact = $state(typeof window !== 'undefined' && window.innerWidth < 640);
 
   onMount(() => {
     const timer = setInterval(() => {
@@ -260,7 +260,7 @@
             : t('{on}/{total} 在线', { on: onlineCount, total: devices.length })}
         </span>
       </header>
-      <div class="live-fleet-wrap" bind:clientWidth={boxWidth}>
+      <div class="live-fleet-wrap" use:fleetLayout={value => compact = value}>
         {#if compact}
           <div class="fleet-cards">
             {#each orderedDevices as d (d.id)}

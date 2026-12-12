@@ -186,6 +186,9 @@ export interface Dashboard {
   updated?: string;
   /** When the range's figures were read (seconds): a range picked shows once its reading is this fresh. */
   fetchedAt?: number | null;
+  /** Hub statistics version, scoped to one server process. */
+  usageVersion?: number;
+  hubBoot?: string;
   chartPositions?: number[] | null;
   /** Today: how many seconds the last point's hour has run (it is still under way); null when it is a whole hour. */
   chartPartial?: number | null;
