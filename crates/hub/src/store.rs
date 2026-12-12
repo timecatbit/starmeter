@@ -8,7 +8,9 @@ use std::sync::Mutex;
 use starmeter_core::catalog;
 use starmeter_core::dashboard::{self, base64_encode, brand_logo, model_title};
 use starmeter_core::database::{self, Database, Mode, Value};
-use starmeter_core::devices::{behind_entry_by_window, merge_usage, range_is_fresh, today_window_end};
+use starmeter_core::devices::{
+    behind_entry_by_window, fresh_range_entry, merge_usage, range_is_fresh, today_window_end,
+};
 use starmeter_core::files;
 use starmeter_core::json::{Json, Object};
 use starmeter_core::object;
@@ -90,8 +92,8 @@ fn pick_range(usage_obj: &Object, range: &str, written: f64, now: f64) -> (Optio
     {
         return (Some(entry.clone()), true);
     }
-    if own.is_some_and(|ro| range_is_fresh_in_payload(usage_obj, ro, range, written, now)) {
-        return (own.cloned(), true);
+    if let Some(entry) = own.filter(|ro| range_is_fresh_in_payload(usage_obj, ro, range, written, now)) {
+        return (Some(fresh_range_entry(entry, range, now - 86_400.0)), true);
     }
     match ranges.and_then(|r| behind_entry_by_window(r, range, written, now)) {
         Some(entry) => (Some(entry), true),
@@ -3013,6 +3015,26 @@ fn build_series(merged_tools: &HashMap<String, Object>, range: &str, hourly: boo
 #[cfg(test)]
 mod chart_tests {
     use super::*;
+
+    #[test]
+    fn a_recent_report_drops_full_hours_outside_the_rolling_window() {
+        let usage = object! { "ranges" => object! { "24h" => object! {
+            "start" => 36_200,
+            "sources" => object! { "claude" => object! {
+                "summary" => object! { "totalTokens" => 70, "requests" => 3 },
+                "hours" => Json::Array(vec![
+                    object! { "timestamp" => 36_000, "totalTokens" => 10, "requests" => 1 }.into(),
+                    object! { "timestamp" => 39_600, "totalTokens" => 60, "requests" => 2 }.into(),
+                ]),
+            } },
+        } } };
+        let (entry, fresh) = pick_range(&usage, "24h", 36_200.0 + 86_400.0, 39_600.0 + 86_400.0);
+        assert!(fresh);
+        let entry = entry.unwrap();
+        let tool = entry.get("sources").unwrap().get("claude").unwrap();
+        assert_eq!(tool.get("summary").unwrap().get("totalTokens"), Some(&Json::Int(60)));
+        assert_eq!(tool.get("hours").unwrap().as_array().unwrap().len(), 1);
+    }
 
     #[test]
     fn today_uses_homepage_positions_and_counts_multi_tool_buckets_once() {

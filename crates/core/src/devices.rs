@@ -160,7 +160,7 @@ fn previous_day(day: &str) -> Option<String> {
 }
 
 /// A range's record without its first day: that day's row comes off each source's summary, days and hours (before
-/// `cut`). Its models aren't kept by day and stay whole. None when a source that was used keeps no days, so its first
+/// `cut`). Its models aren't kept by day (see take_off). None when a source that was used keeps no days, so its first
 /// day can't come off and would be counted twice.
 fn without_first_day(entry: &Object, first: &str, cut: f64) -> Option<Object> {
     let mut entry = entry.clone();
@@ -196,16 +196,21 @@ fn without_first_day(entry: &Object, first: &str, cut: f64) -> Option<Object> {
 
 /// Whether a source's record of a range counts any use.
 fn was_used(usage: &Object) -> bool {
-    usage
-        .get("summary")
-        .and_then(|summary| summary.get("requests").or_else(|| summary.get("totalTokens")))
-        .and_then(Json::number)
-        .is_some_and(|count| count > 0.0)
+    usage.get("summary").is_some_and(|summary| {
+        ["requests", "totalTokens"]
+            .iter()
+            .any(|field| summary.get(field).and_then(Json::number).is_some_and(|count| count > 0.0))
+    })
 }
 
 /// Each row's counts off a source's summary (its date, hour, coverage and sessions aren't counts).
 fn take_off(usage: &mut Object, rows: &[Json]) {
+    if rows.is_empty() {
+        return;
+    }
     let Some(mut summary) = usage.get("summary").and_then(Json::as_object).cloned() else { return };
+    let total = summary.get("totalTokens").and_then(Json::number);
+    let requests = summary.get("requests").and_then(Json::number);
     for row in rows.iter().filter_map(Json::as_object) {
         for (field, value) in row.iter() {
             if matches!(field.as_str(), "date" | "timestamp" | "coverageRatio" | "sessions") {
@@ -222,12 +227,36 @@ fn take_off(usage: &mut Object, rows: &[Json]) {
             summary.insert(field.clone(), left);
         }
     }
+    // Device files have totals by model, but no model-by-hour/day cross-tab. Once the
+    // window shrinks, only a sole model covering the whole tool can still be named.
+    // Keep the remainder in the existing unknown bucket rather than overcounting or
+    // guessing the split. This adjusts the view only; the device file stays intact.
+    let left = summary.get("totalTokens").and_then(Json::number);
+    let remaining_requests = summary.get("requests").and_then(Json::number);
+    if (left != total || remaining_requests != requests)
+        && let Some(models) = usage.get("models").and_then(Json::as_array).filter(|m| !m.is_empty())
+    {
+        let mut adjusted = Vec::new();
+        if left.unwrap_or_default() > 0.0 || remaining_requests.unwrap_or_default() > 0.0 {
+            let name = match models.as_slice() {
+                [only] if only.get("totalTokens").and_then(Json::number) == total => {
+                    only.get("model").and_then(Json::as_str)
+                }
+                _ => None,
+            };
+            let mut model = summary.clone();
+            model.remove("sessions");
+            model.insert("model", name.unwrap_or("未知模型"));
+            adjusted.push(Json::Object(model));
+        }
+        usage.insert("models", Json::Array(adjusted));
+    }
     usage.insert("summary", Json::Object(summary));
 }
 
 /// A last-24-hours record without its hours before `cut`: their rows come off each source's summary. Its models aren't
-/// kept by hour and stay whole. None when a source that was used keeps no hours.
-fn without_hours_before(entry: &Object, cut: f64) -> Option<Object> {
+/// kept by hour (see take_off). Only fresh reports may include sources without an hourly breakdown.
+fn without_hours_before(entry: &Object, cut: f64, require_hours: bool) -> Option<Object> {
     let mut entry = entry.clone();
     let Some(sources) = entry.get("sources").and_then(Json::as_object).cloned() else { return Some(entry) };
     let mut trimmed = Object::new();
@@ -238,18 +267,33 @@ fn without_hours_before(entry: &Object, cut: f64) -> Option<Object> {
         };
         let mut usage = usage.clone();
         let hours = usage.get("hours").and_then(Json::as_array).cloned().unwrap_or_default();
-        if was_used(&usage) && hours.is_empty() {
+        if require_hours && was_used(&usage) && hours.is_empty() {
             return None;
         }
         let (gone, kept): (Vec<Json>, Vec<Json>) = hours
             .into_iter()
             .partition(|row| row.get("timestamp").and_then(Json::number).is_some_and(|at| at + 3600.0 <= cut));
-        take_off(&mut usage, &gone);
-        usage.insert("hours", Json::Array(kept));
+        if !gone.is_empty() {
+            take_off(&mut usage, &gone);
+            usage.insert("hours", Json::Array(kept));
+        }
         trimmed.insert(source.clone(), Json::Object(usage));
     }
     entry.insert("sources", Json::Object(trimmed));
     Some(entry)
+}
+
+/// Even a recent report may have crossed a whole-hour boundary since it was written.
+/// Keep sources without an hourly breakdown during the existing two-hour grace period.
+pub fn fresh_range_entry(entry: &Object, key: &str, start: f64) -> Object {
+    if key == "24h"
+        && let Some(theirs) = entry.get("start").and_then(Json::number)
+        && (theirs / 3600.0).floor() < (start / 3600.0).floor()
+        && let Some(trimmed) = without_hours_before(entry, start, false)
+    {
+        return trimmed;
+    }
+    entry.clone()
 }
 
 /// Another computer's last 24 hours written a while ago (asleep since, or not yet synced again): the hours from before
@@ -258,7 +302,7 @@ fn without_hours_before(entry: &Object, cut: f64) -> Option<Object> {
 fn last_day_behind(ranges: &Object, start: f64) -> Option<Object> {
     let entry = ranges.get("24h").and_then(Json::as_object)?;
     let theirs = entry.get("start").and_then(Json::number).filter(|theirs| theirs.is_finite() && *theirs > 0.0)?;
-    if theirs < start && start - theirs < 86_400.0 { without_hours_before(entry, start) } else { None }
+    if theirs < start && start - theirs < 86_400.0 { without_hours_before(entry, start, true) } else { None }
 }
 
 /// Another computer's record of a range when its days are one behind this computer's: asleep since before midnight,
@@ -293,7 +337,7 @@ fn behind_entry(ranges: &Object, key: &str, start: f64, day: Option<&str>, writt
 fn entry_for(device: &Object, key: &str, start: f64, day: Option<&str>, written: f64, now: f64) -> Option<Object> {
     let ranges = device.get("ranges").and_then(Json::as_object)?;
     match ranges.get(key).and_then(Json::as_object) {
-        Some(entry) if usable(entry, key, start, day, written, now) => Some(entry.clone()),
+        Some(entry) if usable(entry, key, start, day, written, now) => Some(fresh_range_entry(entry, key, start)),
         _ => behind_entry(ranges, key, start, day, written, now),
     }
 }
@@ -576,10 +620,7 @@ impl Runtime {
                 else {
                     continue;
                 };
-                let summary = part.get("summary").and_then(Json::as_object).cloned().unwrap_or_default();
-                let used = summary.get("requests").and_then(Json::number).unwrap_or(0.0) > 0.0
-                    || summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0) > 0.0;
-                if !used {
+                if !was_used(part) {
                     continue;
                 }
                 let kept: Object = KEPT
@@ -765,24 +806,27 @@ impl Runtime {
         let my_id = self.device_id();
         let my_name = self.device_name();
 
-        // Explicit local-only view: keep local counts untouched and tag metadata for UI/CLI display.
-        if wanted == "local" || wanted == my_id || wanted.eq_ignore_ascii_case(&my_name) {
-            bundle.insert("deviceScope", "local");
-            bundle.insert("deviceName", my_name);
-            record.insert("payload", Json::Object(bundle));
-            return record;
-        }
-
-        // Explicit single remote device view (matched by id or case-insensitive device name).
-        // Ignore expired (> 2d) devices so selecting one that later goes stale falls back to "all" instead of
-        // freezing the homepage at 0 with no device switcher (`DEV-5`).
-        if !wanted.is_empty() && wanted != "all" {
-            let found = devices.iter().find(|device| {
-                let id = device.get("device").and_then(Json::as_str).unwrap_or("");
-                let name = device.get("name").and_then(Json::as_str).unwrap_or("");
+        // As in the CLI, reserved scopes and exact IDs take precedence over display names.
+        if !wanted.is_empty() && !wanted.eq_ignore_ascii_case("all") {
+            // Ignore expired devices so a stale selection falls back to "all" (DEV-5).
+            let mut fresh = devices.iter().filter(|device| {
                 let written = device.get("updatedAt").and_then(Json::number).unwrap_or(0.0);
-                let fresh = now - written <= STALE && written - now <= 600.0;
-                fresh && (id == wanted || (!name.is_empty() && name.eq_ignore_ascii_case(wanted)))
+                now - written <= STALE && written - now <= 600.0
+            });
+            let by_id = fresh.clone().find(|device| device.get("device").and_then(Json::as_str) == Some(wanted));
+            if wanted.eq_ignore_ascii_case("local")
+                || wanted == my_id
+                || (by_id.is_none() && wanted.eq_ignore_ascii_case(&my_name))
+            {
+                bundle.insert("deviceScope", "local");
+                bundle.insert("deviceName", my_name);
+                record.insert("payload", Json::Object(bundle));
+                return record;
+            }
+            let found = by_id.or_else(|| {
+                fresh.find(|device| {
+                    device.get("name").and_then(Json::as_str).is_some_and(|name| name.eq_ignore_ascii_case(wanted))
+                })
             });
             if let Some(device) = found {
                 let dev_id = device.get("device").and_then(Json::as_str).unwrap_or(wanted).to_string();
@@ -1237,6 +1281,9 @@ mod tests {
             entry.get("sources").and_then(|s| s.get("claude")).and_then(|c| c.get("summary")).cloned().unwrap()
         };
         let desk = summary(entry_for(&device, "24h", start, None, written, now).expect("counted"));
+        // The two-hour freshness tolerance is not an extension of the counting window.
+        let earlier = summary(entry_for(&device, "24h", theirs + 3700.0, None, written, written + 3700.0).unwrap());
+        assert_eq!(earlier.get("totalTokens"), Some(&Json::Int(500)));
         assert_eq!(desk.get("totalTokens"), Some(&Json::Int(300)));
         assert_eq!(desk.get("requests"), Some(&Json::Int(3)));
         assert!((desk.get("estimatedCostUsd").and_then(Json::number).unwrap() - 1.5).abs() < 1e-9);
@@ -1270,6 +1317,43 @@ mod tests {
             .and_then(|s| s.get("totalTokens"));
         assert_eq!(total, Some(&Json::Int(700)));
         assert!(behind_entry_by_window(&ranges, "today", 80_000.0, 90_000.0).is_none());
+    }
+
+    #[test]
+    fn trimming_a_window_does_not_leave_more_tokens_in_models_than_in_the_tool() {
+        let removed = [Json::from(object! { "totalTokens" => 40, "requests" => 1, "estimatedCostUsd" => 0.5 })];
+        for (models, name) in [
+            (vec![object! { "model" => "one", "totalTokens" => 100 }.into()], "one"),
+            (
+                vec![
+                    object! { "model" => "one", "totalTokens" => 60 }.into(),
+                    object! { "model" => "two", "totalTokens" => 40 }.into(),
+                ],
+                "未知模型",
+            ),
+        ] {
+            let mut usage = object! {
+                "summary" => object! { "totalTokens" => 100, "requests" => 2, "estimatedCostUsd" => 1.5 },
+                "models" => Json::Array(models),
+            };
+            take_off(&mut usage, &removed);
+            let rows = usage.get("models").unwrap().as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].get("model").and_then(Json::as_str), Some(name));
+            assert_eq!(rows[0].get("totalTokens"), Some(&Json::Int(60)));
+            assert_eq!(rows[0].get("estimatedCostUsd").and_then(Json::number), Some(1.0));
+            take_off(&mut usage, &[object! { "totalTokens" => 60, "requests" => 1, "estimatedCostUsd" => 1.0 }.into()]);
+            assert!(usage.get("models").unwrap().as_array().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn token_only_usage_is_not_empty_when_request_counts_are_zero() {
+        let entry = object! { "sources" => object! {
+            "codex" => object! { "summary" => object! { "requests" => 0, "totalTokens" => 120 } }
+        } };
+        assert!(without_first_day(&entry, "2026-11-15", 90_000.0).is_none());
+        assert!(without_hours_before(&entry, 90_000.0, true).is_none());
     }
 
     #[test]
@@ -1362,6 +1446,12 @@ mod tests {
         assert_eq!(list[0].get("tokens").and_then(Json::integer), Some(100));
         assert_eq!(list[1].get("name").and_then(Json::as_str), Some("Mac Studio"));
         assert_eq!(list[1].get("tokens").and_then(Json::integer), Some(650));
+
+        // A display name cannot shadow "all" or a different machine's stable id.
+        let renamed = make("a", "All");
+        assert_eq!(tok(&renamed.with_devices_scope("today", raw_a.clone(), "all"), "claude"), Some(500));
+        let renamed = make("a", &b.device_id());
+        assert_eq!(tok(&renamed.with_devices_scope("today", raw_a, &b.device_id()), "claude"), Some(400));
 
         let _ = std::fs::remove_dir_all(&base);
     }
