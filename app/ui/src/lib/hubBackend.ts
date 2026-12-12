@@ -258,10 +258,17 @@ export async function readSnapshot(range: string, group: string, device: string,
   const path = '/api/v1/snapshot?'+q;
   const saved = snapshots.get(path);
   return request('GET', path, signal, async result => {
-    if (result.status === 304 && saved) return saved.value;
+    if (result.status === 304 && saved) {
+      if (snapshots.get(path) === saved) {
+        snapshots.delete(path);
+        snapshots.set(path, saved);
+      }
+      return saved.value;
+    }
     const raw: Snapshot = await result.json();
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     const value = { ...raw, dashboard: localizeHubDashboard(raw.dashboard) };
+    snapshots.delete(path);
     if (snapshots.size >= 32) snapshots.delete(snapshots.keys().next().value!);
     snapshots.set(path,{etag: result.headers.get('etag') ?? '', value});
     return value;

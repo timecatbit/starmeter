@@ -74,6 +74,7 @@ async function hub(page: Page, options?: {
     deviceCount: 3,
     seq: 1,
     epoch: 'boot-1',
+    statsTag: 'window-1',
     calls: [] as URLSearchParams[],
     snapshots: [] as { range: string | null; group: string | null; device: string | null; etag: string | null }[],
     deletes: [] as string[],
@@ -170,6 +171,7 @@ async function hub(page: Page, options?: {
           liveInterval: state.interval,
           usageVersion: state.version,
           hubBoot: state.epoch,
+          statsTag: state.statsTag,
           ...(watch ? { samples: { epoch: state.epoch, seq: state.seq, points }, events } : {}),
           hubCanDelete: state.canDelete || headers['x-starmeter-token'] === state.agentKey,
           hubAuthProtected: state.password,
@@ -178,7 +180,7 @@ async function hub(page: Page, options?: {
       });
     }
     if (url.pathname.endsWith('/snapshot')) {
-      const etag = `"${state.epoch}-${state.version}-${url.searchParams.get('device') ?? 'all'}-${url.searchParams.get('range') ?? 'today'}-${url.searchParams.get('group') ?? 'tool'}"`;
+      const etag = `"${state.epoch}-${state.version}-${state.statsTag}-${url.searchParams.get('device') ?? 'all'}-${url.searchParams.get('range') ?? 'today'}-${url.searchParams.get('group') ?? 'tool'}"`;
       state.snapshots.push({
         range: url.searchParams.get('range'),
         group: url.searchParams.get('group'),
@@ -247,6 +249,7 @@ async function hub(page: Page, options?: {
             ...demo.dashboards.today,
             usageVersion: state.version,
             hubBoot: state.epoch,
+            statsTag: state.statsTag,
             fetchedAt: now,
             rangeLabel: RANGE_LABELS[reqRange] ?? demo.dashboards.today.rangeLabel,
             ...noUsage,
@@ -294,6 +297,49 @@ test('an upload between the initial reads and a restart with the same counter bo
   h.epoch = 'boot-2';
   await page.clock.fastForward(5500);
   await expect.poll(() => h.snapshots.length).toBe(2);
+});
+
+test('a device-local midnight invalidates cached figures even without a new report', async ({ page }) => {
+  const h = await hub(page);
+  await page.clock.install();
+  await page.goto('/#l=zh');
+  await expect(page.locator('.device-row')).toHaveCount(3);
+  expect(h.snapshots).toHaveLength(1);
+  h.statsTag = 'window-2';
+  await page.clock.fastForward(5500);
+  await expect.poll(() => h.snapshots.length).toBe(2);
+  await page.clock.fastForward(5500);
+  await expect.poll(() => h.calls.length).toBe(3);
+  expect(h.snapshots).toHaveLength(2);
+});
+
+test('switching periods requests uncached figures immediately and reuses verified figures on return', async ({ page }) => {
+  const h = await hub(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/#l=zh');
+  const current = page.locator('.hub-totals .hero-label .range');
+  await expect(current).toHaveText('今天');
+  const select = (name: string) => page.locator('.hub-totals .ranges').getByRole('radio', { name, exact: true }).click();
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/v1/status**', async route => { await wait; await route.fallback(); }, { times: 1 });
+  try {
+    await select('近 7 天');
+    await expect.poll(() => h.snapshots.at(-1)?.range, { timeout: 2500 }).toBe('7d');
+  } finally {
+    release();
+  }
+  await expect(current).toHaveText('近 7 天');
+  await select('今天');
+  await expect(current).toHaveText('今天');
+  await expect.poll(() => h.calls.length).toBeGreaterThanOrEqual(3);
+  await select('近 7 天');
+  await expect(current).toHaveText('近 7 天');
+  expect(h.snapshots.map(s => s.range)).toEqual(['today', '7d']);
+  h.version++;
+  await select('今天');
+  await expect.poll(() => h.snapshots.length).toBe(3);
+  expect(h.snapshots[2].range).toBe('today');
 });
 
 test('the overview keeps filters after a round trip through Live and a reload', async ({ page }) => {

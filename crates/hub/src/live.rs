@@ -441,6 +441,46 @@ impl LiveState {
         self.usage_version
     }
 
+    /// A device can cross midnight partway through a UTC hour without uploading again.
+    /// Also recheck reinstall deduplication when one of a pair sharing name/OS/arch
+    /// changes connectivity. Ordinary online transitions only need the small status poll.
+    pub fn statistics_tag(&self, now: f64) -> String {
+        let second = now as i64;
+        let mut boundary = second.div_euclid(3600) * 3600;
+        let mut first = HashMap::new();
+        let mut shared = Vec::new();
+        for d in self.devices.values().filter(|d| d.last_usage > 0.0) {
+            if let Some(end) = d.usage_today_end.or(d.usage_today_start).filter(|end| *end > 0.0) {
+                // Use the actual reported end (including DST); keep subsequent day
+                // boundaries for yesterday and rolling windows on a sleeping device.
+                let midnight = second - (second - end as i64).rem_euclid(86_400);
+                boundary = boundary.max(midnight);
+            }
+            let key = (crate::store::name_key(&d.name), &d.os, &d.arch);
+            use std::collections::hash_map::Entry;
+            let previous = match first.entry(key) {
+                Entry::Vacant(slot) => {
+                    slot.insert(Some(d));
+                    continue;
+                }
+                Entry::Occupied(mut slot) => slot.get_mut().take(),
+            };
+            if let Some(p) = previous
+                && Self::is_online(p, now)
+            {
+                shared.push(p.id.as_str());
+            }
+            if Self::is_online(d, now) {
+                shared.push(d.id.as_str());
+            }
+        }
+        if shared.is_empty() {
+            boundary.to_string()
+        } else {
+            format!("{boundary}-{}", crate::store::online_ids_tag(shared))
+        }
+    }
+
     /// Returns heartbeat-owned live fields for atomic merge into SQLite `devices.live_json` (`HUB-LIVE-WRITE-1`).
     pub fn heartbeat_persist(&self, device_id: &str) -> HeartbeatPersist {
         let Some(d) = self.devices.get(device_id) else {
@@ -1253,23 +1293,16 @@ impl LiveState {
         self.sweep_offline_events(now);
 
         // Deterministic sort by LOWER(name), device_id (`HUB-19`) with short-id disambiguation (`HUB-21`).
-        let mut sorted: Vec<&DeviceLive> = self.devices.values().collect();
-        sorted.sort_by(|a, b| {
-            a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()).then_with(|| a.id.cmp(&b.id))
-        });
-
-        let mut name_counts: HashMap<String, usize> = HashMap::new();
-        for d in &sorted {
-            *name_counts.entry(d.name.to_ascii_lowercase()).or_default() += 1;
-        }
+        let mut sorted: Vec<_> = self.devices.values().map(|d| (crate::store::name_key(&d.name), d)).collect();
+        sorted.sort_unstable_by(|(name_a, a), (name_b, b)| name_a.cmp(name_b).then_with(|| a.id.cmp(&b.id)));
 
         let zone = jiff::tz::TimeZone::system();
         let hub_today = local_day(now, &zone);
 
         let mut devices_json: Vec<Json> = Vec::with_capacity(sorted.len());
-        for d in &sorted {
+        for (i, (name, d)) in sorted.iter().enumerate() {
             let online = Self::is_online(d, now);
-            let dup = name_counts.get(&d.name.to_ascii_lowercase()).copied().unwrap_or(0) > 1;
+            let dup = (i > 0 && sorted[i - 1].0 == *name) || sorted.get(i + 1).is_some_and(|(next, _)| next == name);
             let display_name = if dup {
                 let short_id: String = d.id.chars().take(6).collect();
                 format!("{} ({short_id})", d.name)
@@ -1369,6 +1402,7 @@ impl LiveState {
             "now" => now,
             "today" => hub_today,
             "usageVersion" => self.usage_version as i64,
+            "statsTag" => self.statistics_tag(now),
             "heartbeat" => self.heartbeat_secs as i64,
             "liveInterval" => self.live_interval_secs as i64,
             "hubCanDelete" => can_delete,
@@ -1506,6 +1540,23 @@ mod tests {
             live: Some(true),
             live_reason: None,
         }
+    }
+
+    #[test]
+    fn statistics_change_at_device_midnight_and_only_relevant_online_transitions() {
+        let mut live = LiveState::new(10, 2, Vec::new());
+        let midnight = 1_765_000_000_i64.div_euclid(3600) as f64 * 3600.0 + 1800.0;
+        let t = midnight - 600.0;
+        let window =
+            UsageTodayWindow { start: Some(midnight - 86400.0), day_end: Some(midnight), ..Default::default() };
+        live.on_usage("id1", "Laptop", "macos", "arm64", "6", None, Some(window), t);
+        let initial = live.statistics_tag(t);
+        assert_eq!(initial, live.statistics_tag(midnight - 1.0));
+        assert_ne!(initial, live.statistics_tag(midnight));
+        assert_ne!(live.statistics_tag(midnight + 86399.0), live.statistics_tag(midnight + 86400.0));
+        live.on_usage("id2", " laptop ", "macos", "arm64", "6", None, None, t);
+        assert_ne!(live.statistics_tag(t), live.statistics_tag(midnight - 1.0));
+        assert_eq!(live.statistics_tag(t + 0.1), live.statistics_tag(t + 1.0));
     }
 
     #[test]

@@ -189,6 +189,7 @@ export interface Dashboard {
   /** Hub statistics version, scoped to one server process. */
   usageVersion?: number;
   hubBoot?: string;
+  statsTag?: string;
   chartPositions?: number[] | null;
   /** Today: how many seconds the last point's hour has run (it is still under way); null when it is a whole hour. */
   chartPartial?: number | null;

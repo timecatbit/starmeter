@@ -971,15 +971,14 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
             let device = query_param(&head.query, "device");
             let can_delete = has_agent_auth(state, &head);
             let ts = now();
-            let (usage_ver, overlay) = {
+            let (usage_ver, overlay, stats_tag) = {
                 let live = state.live.lock().expect("the live lock");
-                (live.usage_version(), live.online_overlay(ts))
+                (live.usage_version(), live.online_overlay(ts), live.statistics_tag(ts))
             };
-            let hour = (ts as i64) / 3600;
             let dev_tag = device.unwrap_or("all");
             let online = store::online_tag(&overlay);
             let etag = format!(
-                "\"{}-v{usage_ver}-{range}-{group}-{dev_tag}-h{hour}-o{online}-{}\"",
+                "\"{}-v{usage_ver}-{range}-{group}-{dev_tag}-h{stats_tag}-o{online}-{}\"",
                 boot_id(),
                 if can_delete { 1 } else { 0 }
             );
@@ -993,6 +992,7 @@ fn handle(state: &ServerState, mut stream: TcpStream) {
                         dash.insert("hubCanDelete", can_delete);
                         dash.insert("hubAuthProtected", state.view_token.is_some());
                         dash.insert("usageVersion", usage_ver as i64);
+                        dash.insert("statsTag", stats_tag);
                         dash.insert("hubBoot", boot_id());
                     }
                     write_json_etag(&mut stream, &etag, &Json::Object(snap));
@@ -1539,6 +1539,8 @@ mod tests {
         assert!(st0.get("samples").is_none());
         assert_eq!(st0.get("hubBoot").and_then(Json::as_str), Some(boot_id()));
         assert_eq!(snap.get("dashboard").unwrap().get("hubBoot"), st0.get("hubBoot"));
+        assert!(st0.get("statsTag").and_then(Json::as_str).is_some());
+        assert_eq!(snap.get("dashboard").unwrap().get("statsTag"), st0.get("statsTag"));
         let st1_resp = get("/api/v1/status?watch=1&since=0", Some("secret-view-tok"));
         assert_eq!(st1_resp.status, 200);
         let st1 = Json::parse(&st1_resp.body).unwrap();

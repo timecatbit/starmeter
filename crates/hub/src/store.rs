@@ -26,8 +26,11 @@ pub type OnlineOverlay = HashMap<String, (bool, f64, i64, f64)>;
 /// (a quiet one a reinstall replaced does not) and how the board shows each, and a device going quiet uploads
 /// nothing, so the usage version alone would answer 304 with the old board for up to an hour (R15-11).
 pub fn online_tag(overlay: &OnlineOverlay) -> String {
-    let mut online: Vec<&String> = overlay.iter().filter(|(_, state)| state.0).map(|(id, _)| id).collect();
-    online.sort();
+    online_ids_tag(overlay.iter().filter(|(_, state)| state.0).map(|(id, _)| id.as_str()).collect())
+}
+
+pub fn online_ids_tag(mut online: Vec<&str>) -> String {
+    online.sort_unstable();
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for id in online {
         for byte in id.bytes().chain(std::iter::once(b';')) {
@@ -1546,7 +1549,7 @@ fn all_days(usage_obj: &Object) -> BTreeMap<String, BTreeMap<String, f64>> {
 
 /// A device name as the board compares names: two devices of one name told apart, one filtered by name, a reinstall
 /// grouped with its old row all go by the same spelling, spaces around it and case aside (R15-27).
-fn name_key(name: &str) -> String {
+pub fn name_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 

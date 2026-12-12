@@ -171,6 +171,7 @@ export interface Point {
 }
 export interface Activity { seq: number; t: number; device: string; name: string; kind: 'online' | 'offline' | 'working' | 'idle'; tools: string[] }
 export interface HubStatus {
+  statsTag?: string;
   now: number; today?: string; usageVersion: number; hubBoot?: string; heartbeat: number; liveInterval: number; devices: Device[];
   hubCanDelete: boolean; hubAuthProtected: boolean; samples?: { epoch?: string; seq: number; points: Point[] }; events?: Activity[];
   /** The Hub's own Starmeter version (older Hubs leave it out). */
@@ -240,7 +241,7 @@ export class HubReader {
   private sampleEpoch = '';
   private viewKey = '';
   private snapshotKey = '';
-  private lastSnapshots = new Map<string, Snapshot>();
+  private lastSnapshots = new Map<string, { value: Snapshot; key: string }>();
   private freshUntil = 0;
   private skew = 0;
   private hasSkew = false;
@@ -741,13 +742,6 @@ export class HubReader {
       this.resetFeed();
     }
     const statsRoute = [range, group, statsDevice].join('/');
-    // Keep the labelled statistics and their picker in place while switching time ranges.
-    // A different device has a different owner, so restore its cached snapshot (if any) or clear immediately.
-    if (this.snapshot?.dashboard && (this.snapshot.dashboard.deviceScope ?? 'all') !== (statsDevice || 'all')) {
-      this.snapshot = wantStats ? (this.lastSnapshots.get(statsRoute) ?? null) : null;
-    } else if (!this.snapshot && wantStats) {
-      this.snapshot = this.lastSnapshots.get(statsRoute) ?? null;
-    }
 
     const denied = (e: unknown) => {
       if (!(e instanceof HubAuthError)) return false;
@@ -767,15 +761,31 @@ export class HubReader {
     const stamp = (status: HubStatus, snapshot?: Snapshot) => {
       const data = snapshot?.dashboard;
       return JSON.stringify([statsRoute, data?.hubBoot ?? status.hubBoot, data?.usageVersion ?? status.usageVersion,
-        Math.floor(((data?.hubBoot && data.fetchedAt) || status.now) / 3600)]);
+        data?.hubCanDelete ?? status.hubCanDelete, data?.statsTag ?? status.statsTag
+          ?? Math.floor(((data?.hubBoot && data.fetchedAt) || status.now) / 3600)]);
     };
+    // Repeat visits can render the whole range immediately. Validate its original stamp
+    // again on the status response, even when the user's last action was a very fast switch.
+    const cached = wantStats ? this.lastSnapshots.get(statsRoute) : undefined;
+    const reusable = cached && this.status && cached.key === stamp(this.status);
+    if (cached && reusable && !fresh) {
+      this.snapshot = cached.value;
+      this.snapshotKey = cached.key;
+      this.rangeOptions = cached.value.rangeOptions ?? [];
+      this.lastSnapshots.delete(statsRoute);
+      this.lastSnapshots.set(statsRoute, cached);
+    } else if (this.snapshot?.dashboard && (this.snapshot.dashboard.deviceScope ?? 'all') !== (statsDevice || 'all')) {
+      // Never show the previous device's data under another device's name.
+      this.snapshot = null;
+      this.snapshotKey = '';
+    }
     const accept = (value: Snapshot, status: HubStatus) => {
       this.snapshot = value;
+      this.snapshotKey = stamp(status, value);
       this.lastSnapshots.delete(statsRoute);
       if (this.lastSnapshots.size >= 32) this.lastSnapshots.delete(this.lastSnapshots.keys().next().value!);
-      this.lastSnapshots.set(statsRoute, value);
+      this.lastSnapshots.set(statsRoute, { value, key: this.snapshotKey });
       this.rangeOptions = value.rangeOptions ?? [];
-      this.snapshotKey = stamp(status, value);
       this.statsTrouble = false;
     };
     const statistics = async (status: HubStatus) => {
@@ -797,7 +807,7 @@ export class HubReader {
         const justOpened = isFirst && fresh;
         // On initial open of a stats route without a cached snapshot, fetch status and snapshot in parallel so the
         // page paints complete figures in a single tick instead of flashing an empty device table with `—`.
-        const parallelSnap = isFirst && wantStats && !this.snapshot
+        const parallelSnap = isFirst && wantStats && (!this.snapshot || !reusable)
           ? (loading = true, readSnapshot(range, group, statsDevice, abort.signal).then(
               (value) => ({ ok: true as const, value }),
               (error) => ({ ok: false as const, error }),
