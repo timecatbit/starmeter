@@ -236,6 +236,15 @@ impl Runtime {
         Path::new(&self.cache_dir).join(format!("{name}.json")).to_string_lossy().into_owned()
     }
 
+    // Usage rolls over in the counting zone, which can be different from the machine's.
+    fn cache_day(&self, name: &str) -> String {
+        if name.starts_with("range_usage_") || name.starts_with(crate::range_usage::PAYBACK_MONTH) {
+            crate::tally::local_day(now(), &self.local_zone())
+        } else {
+            today()
+        }
+    }
+
     pub fn read_cache(&self, name: &str) -> Object {
         let Some(record) = std::fs::read(self.cache_path(name))
             .ok()
@@ -265,9 +274,19 @@ impl Runtime {
             return Object::new();
         }
         if (name.starts_with("usage_") || name.starts_with("range_usage_") || name == "claude_usage")
-            && record.get("day") != Some(&Json::from(today()))
+            && record.get("day") != Some(&Json::from(self.cache_day(name)))
         {
             return Object::new();
+        }
+        // Older standalone payback records have fetchedAt but no day. Keep them through
+        // the month, never showing last month's spend against this month's subscription.
+        if name.starts_with(crate::range_usage::PAYBACK_MONTH)
+            && let Some(at) = record.get("fetchedAt").and_then(Json::number)
+        {
+            let zone = self.local_zone();
+            if crate::tally::local_day(at, &zone).get(..7) != crate::tally::local_day(now(), &zone).get(..7) {
+                return Object::new();
+            }
         }
         record
     }
@@ -329,12 +348,19 @@ impl Runtime {
         if !self.cache_due(&record, ttl) {
             return self.cache_result(&record, ttl);
         }
+        let day = self.cache_day(name);
         let (payload, mut failure) = match loader() {
             Ok(loaded) => loaded,
             Err(Thrown::File(error)) => (None, Some(error.kind.to_string())),
             Err(Thrown::Line) => (None, Some("TypeError".into())),
             Err(Thrown::Other(kind)) => (None, Some(kind)),
         };
+        // A slow request crossing midnight must not republish yesterday's figures as today's.
+        if (name.starts_with("range_usage_") || name.starts_with(crate::range_usage::PAYBACK_MONTH))
+            && day != self.cache_day(name)
+        {
+            return (None, Some(PENDING_READ.into()));
+        }
         if failure.is_none()
             && let Some(message) = payload.as_ref().and_then(|payload| payload.get("error")).filter(|m| m.is_truthy())
         {
@@ -392,14 +418,14 @@ impl Runtime {
                         payload.insert("_accountFp", acct_fp);
                     }
                 }
-                record = object! { "schema" => 1, "payload" => payload, "fetchedAt" => now(), "day" => today() };
+                record = object! { "schema" => 1, "payload" => payload, "fetchedAt" => now(), "day" => day };
             }
             (failure, _) => {
                 // Failed requests retry after a minute, retaining the last successful data.
                 record.insert("schema", 1);
                 record.insert("error", failure.unwrap_or_else(|| "数据格式异常".into()));
                 record.insert("retryAt", now() + retry);
-                record.insert("day", today());
+                record.insert("day", day);
             }
         }
         record.insert("connection", fingerprint);

@@ -938,6 +938,9 @@ class RangeParityTests(unittest.TestCase):
         def at(zone, *wall):return datetime(*wall, tzinfo=ZoneInfo(zone)).timestamp()
         utc = lambda *wall: datetime(*wall, tzinfo=timezone.utc).timestamp()
         cases = [
+            # A 24 h window starting at 12:30 spans two partial hours and 23 full ones.
+            ('UTC', '24h', utc(2026, 11, 24, 12, 30),
+             [(utc(2026, 11, 23, 12), 10), (utc(2026, 11, 23, 13), 20), (utc(2026, 11, 24, 12), 40)], {0: 10, 1: 20, 24: 40}),
             # Yesterday in Kolkata (+05:30) is 11-23 00:00 to 11-24 00:00, 18:30 to 18:30 UTC. The hour from 18:00 UTC on
             # the 22nd holds its first half hour (00:00); the one from 18:00 UTC on the 23rd its last (23:30–24:00).
             ('Asia/Kolkata', 'yesterday', at('Asia/Kolkata', 2026, 11, 24, 12),
@@ -974,7 +977,10 @@ class RangeParityTests(unittest.TestCase):
                 same(self, expected, answer['result'])
                 tokens = answer['result']['heatmap']['tokens']
                 self.assertEqual({hour: n for hour, n in enumerate(tokens) if n}, squares)
-                self.assertEqual(answer['result']['heatmap']['labels'][0][-5:], '00:00')
+                heat = answer['result']['heatmap']
+                self.assertEqual(heat['labels'][0][-5:], '12:30' if key == '24h' else '00:00')
+                self.assertEqual(heat['columns'], len(heat['tokens']))
+                self.assertEqual(sum(heat['requests']), len(hours))
 
     def test_todays_chart_starts_at_the_other_computers_first_call(self):
         # This computer's ChatGPT records defer to OpenCodex; the other computer's (多台电脑合并) count, and today's chart

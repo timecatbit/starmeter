@@ -48,6 +48,15 @@ class PaybackTests(unittest.TestCase):
         record = {'schema': 1, 'fetchedAt': time.time(), 'payload': {'range': 'month', 'claude': usage}}
         self.m.write_json_cache(self.m.cache_path(self.m.PAYBACK_MONTH + 'claude'), record)
 
+    def test_a_standalone_month_cannot_carry_over_into_a_new_month(self):
+        self.alone({'summary': {'estimatedCostUsd': 500, 'requests': 9}})
+        key = self.m.PAYBACK_MONTH + 'claude'
+        record = self.m.read_cache(key)
+        self.assertIn('payload', record)
+        record['fetchedAt'] -= 32 * 86400
+        self.m.write_json_cache(self.m.cache_path(key), record)
+        self.assertEqual(self.m.read_cache(key), {})
+
     def test_a_tool_off_the_homepage_is_weighed_from_its_own_month(self):
         # 本月回本 doesn't ask for the tool on the homepage: its month is read on its own, in the background.
         preferences.update(self.m.STATE_DIR, 'subscription-price', 'claude-subscription', '200')

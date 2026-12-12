@@ -680,6 +680,11 @@ def cache_path(name):
     return os.path.join(CACHE_DIR, name + ".json")
 
 
+def cache_day(name):
+    zone = local_zone() if name.startswith(('range_usage_', PAYBACK_MONTH)) else None
+    return datetime.now(zone).strftime('%Y-%m-%d')
+
+
 def read_cache(name):
     try:
         with open(cache_path(name), encoding="utf-8") as handle:
@@ -691,10 +696,14 @@ def read_cache(name):
             return {}
         if record.get("payload") is not None and not isinstance(record["payload"], dict):
             return {}
-        if (name.startswith(("usage_","range_usage_")) or name == "claude_usage") and record.get("day") != datetime.now().strftime("%Y-%m-%d"):
+        if (name.startswith(("usage_", "range_usage_")) or name == "claude_usage") and record.get("day") != cache_day(name):
             return {}
+        if name.startswith(PAYBACK_MONTH) and 'fetchedAt' in record:
+            zone = local_zone()
+            if datetime.fromtimestamp(record['fetchedAt'], zone).strftime('%Y-%m') != datetime.now(zone).strftime('%Y-%m'):
+                return {}
         return record
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, OverflowError):
         return {}
 
 
@@ -747,20 +756,23 @@ def cached_fetch(name, loader, ttl, retry=60):
     record = read_cache(name)
     if not cache_due(record, ttl):
         return cache_result(record, ttl)
+    day = cache_day(name)
     try:
         payload, error = loader()
     except Exception as exc:
         payload, error = None, (0, type(exc).__name__, None)
+    if name.startswith(('range_usage_', PAYBACK_MONTH)) and day != cache_day(name):
+        return cache_result({}, ttl)
     if not error and isinstance(payload, dict) and payload.get("error"):
         error = (0, str(payload["error"]), None)
     if not error and isinstance(payload, dict):
         record = {"schema": 1, "payload": payload, "fetchedAt": time.time(),
-                  "day": datetime.now().strftime("%Y-%m-%d")}
+                  "day": day}
     else:
         record = dict(record)
         # Failed requests retry after a minute, retaining the last successful data.
         record.update(schema=1, error=str((error or (0, "数据格式异常", None))[1]),
-                      retryAt=time.time() + retry, day=datetime.now().strftime("%Y-%m-%d"))
+                      retryAt=time.time() + retry, day=day)
     record["connection"]=fingerprint
     write_json_cache(cache_path(name), record)
     return cache_result(record, ttl)
@@ -4499,11 +4511,11 @@ def heatmap_cells(key, now, used):
     def name(d):return '%d月%d日 %s'%(d.month,d.day,WEEKDAYS[d.weekday()])
     if key in HOURLY_RANGES:
         if key=='24h':
-            # The last 24 hours are 24 real hours, the rows' own (keyed by the hour they begin), labelled with the zone's
-            # clock where each begins (23:30 where the zone is half an hour off).
-            base=int(now.timestamp())//3600*3600-23*3600
-            moments=[datetime.fromtimestamp(base+3600*i,zone) for i in range(24)]
-            return [(base+3600*i,name(m)+' %02d:%02d'%(m.hour,m.minute),m>now) for i,m in enumerate(moments)],24,['24小时']
+            # The trend and heatmap include both partial hours and the 23 whole ones between them.
+            start=now.timestamp()-86400
+            base=math.floor(start/3600)*3600
+            moments=[datetime.fromtimestamp(max(start,base+3600*i),zone) for i in range(25)]
+            return [(base+3600*i,name(m)+' %02d:%02d'%(m.hour,m.minute),False) for i,m in enumerate(moments)],25,['24小时']
         first=day-timedelta(days={'today':0,'yesterday':1,'7d':6,'week':day.weekday()}[key])
         # A row is one of the zone's days of its wall-clock hours, each square keyed by that day and hour (as
         # heatmap_payload files the rows): on the day the clocks go forward its 02:00 is empty, on the day they go back
@@ -4569,7 +4581,8 @@ def heatmap_payload(bundle, key, now, selected, error=None, start=None, end=None
             t[0]+=max(0.0,float(row.get('totalTokens') or 0));t[1]+=int(row.get('requests') or 0)
             t[2]+=max(0.0,float(row.get('estimatedCostUsd') or 0));t[3]+=int(row.get('unpricedRequests') or 0)
     used=[slot for slot,t in totals.items() if t[0]>0 or t[1]>0] if not hourly else []
-    cells,columns,names=heatmap_cells(key,now,used)
+    anchor=datetime.fromtimestamp(end,now.tzinfo) if key=='24h' else now
+    cells,columns,names=heatmap_cells(key,anchor,used)
     values=[totals.get(slot,[0.0,0,0.0,0]) for slot,_,_ in cells]
     status='' if bundle else ('数据暂不可用' if refresh_failed(error) else '待同步')
     return {'columns':columns,'rowLabels':names,'labels':[label for _,label,_ in cells],'tokens':[t[0] for t in values],'requests':[t[1] for t in values],

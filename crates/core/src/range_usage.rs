@@ -682,6 +682,55 @@ mod tests {
     }
 
     #[test]
+    fn range_caches_expire_at_midnight_in_the_counting_zone() {
+        let home = std::env::temp_dir().join(format!("starmeter-zone-{}", runtime::random_hex(6)));
+        let system_day = runtime::today();
+        // These two dates always differ, regardless of the test machine's clock and zone.
+        for zone_name in ["Pacific/Kiritimati", "Pacific/Honolulu"] {
+            let env = HashMap::from([
+                ("HOME".into(), home.to_string_lossy().into_owned()),
+                ("OCX_CACHE_DIR".into(), home.to_string_lossy().into_owned()),
+                ("OCX_TIMEZONE".into(), zone_name.to_string()),
+            ]);
+            let rt = Runtime::new(env, "starmeter");
+            let date = local_day(now(), &rt.local_zone());
+            if date == system_day {
+                continue;
+            }
+            let key = rt.range_cache_name(Some("today"));
+            let old = object! {
+                "schema" => 1, "day" => system_day.clone(), "fetchedAt" => now(),
+                "payload" => object! { "range" => "today" },
+            };
+            rt.write_json_cache(&rt.cache_path(&key), &Json::Object(old));
+            assert!(rt.read_cache(&key).is_empty());
+            rt.cached_fetch(&key, 60.0, 60.0, || Ok((Some(object! { "range" => "today" }), None)));
+            assert_eq!(rt.read_cache(&key).get("day"), Some(&Json::from(date)));
+        }
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn standalone_payback_uses_the_fetch_month_even_without_a_day_field() {
+        let home = std::env::temp_dir().join(format!("starmeter-payback-{}", runtime::random_hex(6)));
+        let rt = Runtime::new(
+            HashMap::from([
+                ("HOME".into(), home.to_string_lossy().into_owned()),
+                ("OCX_CACHE_DIR".into(), home.to_string_lossy().into_owned()),
+                ("OCX_TIMEZONE".into(), "Pacific/Kiritimati".into()),
+            ]),
+            "starmeter",
+        );
+        let key = format!("{PAYBACK_MONTH}claude");
+        for (at, valid) in [(now(), true), (now() - 32.0 * 86_400.0, false)] {
+            let record = object! { "schema" => 1, "fetchedAt" => at, "payload" => object! { "range" => "month" } };
+            rt.write_json_cache(&rt.cache_path(&key), &Json::Object(record));
+            assert_eq!(!rt.read_cache(&key).is_empty(), valid);
+        }
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
     fn the_last_microsecond_of_a_day_rounds_to_the_next_days_midnight() {
         // 2026-11-24 00:00 UTC less 0.4 µs: rounded to the microsecond it is the 24th's midnight, not 24:00 of the 23rd.
         let utc = zone("UTC");

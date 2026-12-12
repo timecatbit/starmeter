@@ -821,11 +821,12 @@ impl Runtime {
         if HOURLY_RANGES.contains(&key) {
             let mut cells: Vec<Cell> = Vec::new();
             let names: Vec<String> = if key == "24h" {
-                // The last 24 hours are 24 real hours, the rows' own (keyed by the hour they begin), labelled with the
-                // zone's clock where each begins (23:30 where the zone is half an hour off).
-                let base = now.floor() as i64 / 3600 * 3600 - 23 * 3600;
-                for i in 0..24 {
-                    let moment = (base + 3600 * i) as f64;
+                // Like the trend, the inclusive window spans two partial buckets and 23 whole hours.
+                // Keep the UTC keys distinct even when two hours have the same local clock reading.
+                let start = now - 86_400.0;
+                let base = (start / 3600.0).floor() as i64 * 3600;
+                for i in 0..=24 {
+                    let moment = start.max((base + 3600 * i) as f64);
                     let local = Wall::at(moment, zone);
                     let day = days_from_civil(local.year, local.month, local.day);
                     cells.push(Cell {
@@ -834,7 +835,7 @@ impl Runtime {
                         later: moment > now,
                     });
                 }
-                vec!["24小时".into()]
+                return (cells, 25, vec!["24小时".into()]);
             } else {
                 let weekday = ((today % 7) + 7 + 3) % 7;
                 let (back, rows) = match key {
@@ -968,7 +969,8 @@ impl Runtime {
         } else {
             totals.iter().filter(|(_, t)| t.0 > 0.0 || t.1 > 0).map(|(slot, _)| slot.clone()).collect()
         };
-        let (cells, columns, names) = self.heatmap_cells(key, now, zone, &used);
+        let anchor = if key == "24h" { end } else { now };
+        let (cells, columns, names) = self.heatmap_cells(key, anchor, zone, &used);
         let values: Vec<(f64, i64, f64, i64)> =
             cells.iter().map(|cell| totals.get(&cell.slot).copied().unwrap_or_default()).collect();
         let status = if !bundle.is_empty() {

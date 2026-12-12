@@ -9,6 +9,13 @@ class RangeTests(unittest.TestCase):
  row=fixture.ClaudeTests.row
  write=fixture.ClaudeTests.write
  stats=fixture.ClaudeTests.stats
+ def test_a_fetch_crossing_midnight_never_relabels_the_old_day(self):
+  key=self.m.range_cache_name('today')
+  with patch.object(self.m,'cache_day',side_effect=['2026-11-30','2026-12-01']):
+   payload,error=self.m.cached_fetch(key,lambda:({'range':'today'},None),60)
+  self.assertIsNone(payload)
+  self.assertEqual(error[1],self.m.PENDING_READ)
+  self.assertFalse(Path(self.m.cache_path(key)).exists())
  def test_today_default_and_precise_rolling_window(self):
   self.assertEqual(self.m.selected_range(),'today')
   start,end=self.m.range_bounds('24h',self.now)
@@ -199,7 +206,7 @@ class RangeTests(unittest.TestCase):
   self.assertEqual((h['columns'],len(h['tokens']),h['future'],h['hint']),(24,24,11,'每格 1 小时'))
   self.assertEqual(h['tokens'][9:12],[200,500,100]);self.assertEqual((h['requests'][10],h['costs'][10],h['unpriced'][10]),(2,1.5,1))
   self.assertEqual((h['labels'][0],h['notice'],h['rowLabels']),('11月4日 Wed 00:00','',['今天']))
-  h=heat('24h');self.assertEqual((h['labels'][0],h['labels'][-1],h['future'],h['rowLabels']),('11月3日 Tue 13:00','11月4日 Wed 12:00',0,['24小时']))
+  h=heat('24h');self.assertEqual((h['labels'][0],h['labels'][-1],h['future'],h['rowLabels']),('11月3日 Tue 12:00','11月4日 Wed 12:00',0,['24小时']))
   # A week: a row of hours per day.
   h=heat('7d');self.assertEqual((h['columns'],len(h['tokens']),h['future'],h['labels'][0],h['hint']),(24,168,11,'10月29日 Thu 00:00','每格 1 小时'))
   self.assertEqual(h['tokens'][6*24+10],500);self.assertEqual(h['rowLabels'],['Thu','Fri','Sat','Sun','Mon','Tue','Wed'])
