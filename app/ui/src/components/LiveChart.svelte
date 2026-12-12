@@ -31,8 +31,10 @@
    *  margin) aren't cut off. */
   const PAD = 16;
   // Read by the drawing each frame: a pinned panel's edges change it.
-  let W = 320;
-  $effect(() => { W = wide; });
+  // An outgoing chart can still paint after its parent's derived label column
+  // has been destroyed. Capture both dimensions while the dashboard is mounted.
+  let W = 320, axisLeft = 0;
+  $effect(() => { W = wide; axisLeft = column; });
   let canvas: HTMLCanvasElement | undefined = $state();
   const born = Date.now();
   const MODE = 'starmeter.liveMode';
@@ -84,8 +86,9 @@
 
   // The drawing runs for as long as the canvas is there; it reads the feed each frame, never the props reactively.
   $effect(() => {
-    if (!canvas) return;
-    return untrack(() => start(canvas!));
+    if (!canvas || !panel.shown) return;
+    const current = feed;
+    return untrack(() => start(canvas!, current));
   });
 
   const clamp = (t: number) => Math.min(1, Math.max(0, t));
@@ -94,7 +97,7 @@
   /** Quick to start, gentle to land: the chart answers the click at once. */
   const easeOut = (t: number) => 1 - Math.pow(1 - clamp(t), 3);
 
-  function start(canvas: HTMLCanvasElement) {
+  function start(canvas: HTMLCanvasElement, feed: LiveFeed) {
     const ctx = canvas.getContext('2d')!;
     const scale = window.devicePixelRatio || 1;
     canvas.height = H * scale;
@@ -134,12 +137,19 @@
       }
       const p = progress, trend = zoom?.trend ?? null;
       const span = feed.span(), start = now - span;
-      const plot = { x: column, y: 23, w: W - column, h: 78 }, bottom = plot.y + plot.h;
+      const plot = { x: axisLeft, y: 23, w: W - axisLeft, h: 78 }, bottom = plot.y + plot.h;
       const samples = feed.samples;
       const newest = samples.at(-1)?.at ?? null;
       if (newest !== null && newest !== seen) { if (seen !== null) ripple = now; seen = newest; }
-      const base: Sample | undefined = [...samples].reverse().find((s) => s.at <= start) ?? samples[0];
-      const points = samples.filter((s) => s.at > start);
+      // LiveFeed keeps samples in time order. Locate the first visible sample
+      // without copying and reversing the entire history on every frame.
+      let first = 0, end = samples.length;
+      while (first < end) {
+        const mid = Math.floor((first + end) / 2);
+        if (samples[mid].at <= start) first = mid + 1;
+        else end = mid;
+      }
+      const base: Sample | undefined = samples[Math.max(0, first - 1)];
       const from = base ? feed.value(base) : 0;
       // Token/s: the last minute's output rate as it stood at each whole second, so a point once drawn keeps its value
       // as the window flows past it (sampling moving instants made the drawn line jump); 0 until there is a rate.
@@ -163,8 +173,13 @@
         else lowStreakMs = 0;
         ratePeakCeiling = stickyRateCeiling(ratePeakCeiling, peak, 5, activeNow, lowStreakMs, frameDt);
       }
-      const target = rating ? { lo: 0, height: ratePeakCeiling }
-        : { lo: 0, height: nice(Math.max(2000, ...points.map((s) => (feed.value(s) - from) * LINE.headroom))) };
+      let addedPeak = 2000;
+      if (!rating) {
+        for (let i = first; i < samples.length; i++) {
+          addedPeak = Math.max(addedPeak, (feed.value(samples[i]) - from) * LINE.headroom);
+        }
+      }
+      const target = { lo: 0, height: rating ? ratePeakCeiling : nice(addedPeak) };
       // While zooming the live scale stands still; afterwards it eases to each new window (frame-rate independent for 60/120Hz).
       const easeK = shown && target.height < shown.height ? 1 - Math.exp(-frameDt / 600) : 1 - Math.exp(-frameDt / 250);
       const range: Scale = zoom || !shown ? target

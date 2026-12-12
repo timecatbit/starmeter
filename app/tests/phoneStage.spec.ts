@@ -2161,6 +2161,23 @@ test('保持亮屏 says what it did: on, off, or why the browser would not (the 
   await expect(notice).toHaveCount(0, { timeout: 5000 });
 });
 
+test('changing from a narrow monitor to a wide one repeatedly settles the legend and the plot', async ({ page }) => {
+  await phone(page, PORTRAIT, '', { live: resting() });
+  for (let i = 0; i < 6; i++) {
+    await page.getByRole('button', { name: '显示', exact: true }).click();
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await expect(page.locator('.stage header.bar')).toHaveAttribute('data-tier', 'wide');
+    await expect.poll(() => page.locator('.monitor .curve').evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const canvas = element.querySelector('canvas')!.getBoundingClientRect();
+      return Math.abs(rect.bottom - canvas.bottom);
+    })).toBeLessThanOrEqual(1);
+    await page.setViewportSize(PORTRAIT);
+    await expect(page.locator('.stage header.bar')).toHaveAttribute('data-tier', 'narrow');
+  }
+});
+
 test('保持亮屏 on an http page (the same network, Tailscale): explains it needs https in narrow Display menu and wide sun button', async ({ page }) => {
   // An http page: no secure context, so no wake lock in the browser.
   await page.addInitScript(() => {

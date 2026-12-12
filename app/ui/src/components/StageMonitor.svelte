@@ -32,6 +32,14 @@
   /** The live chart's legend, over its curve: the curve gets its least under it (on its side, two rows of legend left the
    *  curve 10 points and its end's dot was cut). */
   let legend = $state(0);
+  let measuredLegend = $state(0);
+  // A wrapped legend changes the minimum height of the parent being measured.
+  // Apply that change outside ResizeObserver delivery, cancelling superseded sizes.
+  $effect(() => {
+    const next = measuredLegend;
+    const frame = requestAnimationFrame(() => { legend = next; });
+    return () => cancelAnimationFrame(frame);
+  });
   /** Filling, the least the curve takes: the live chart's legend and its plot of at least 40 points between its 18
    *  over and 20 under (its scale's words, its time line), working or resting alike. */
   const leastNow = $derived(legend + Math.max(least, 78));
@@ -99,7 +107,7 @@
     {/if}
   </div>
   <div class="curve" class:resting={!working} bind:clientHeight={room}>
-    <StageLiveChart {live} height={curveHeight} bind:legendHeight={legend} />
+    <StageLiveChart {live} height={curveHeight} bind:legendHeight={measuredLegend} />
   </div>
   </div>
 </div>

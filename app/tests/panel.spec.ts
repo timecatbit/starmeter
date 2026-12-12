@@ -8,7 +8,9 @@ const errors: string[] = [];
 test.beforeEach(({ page }) => {
   errors.length = 0;
   page.on('pageerror', (error) => errors.push(String(error)));
-  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  page.on('console', (message) => {
+    if (message.type() === 'error' || message.text().includes('[svelte] derived_inert')) errors.push(message.text());
+  });
 });
 test.afterEach(() => expect(errors).toEqual([]));
 
