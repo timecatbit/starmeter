@@ -157,6 +157,12 @@ fn open_rw(state_dir: &Path) -> Fallible<Database> {
     db.execute(SCHEMA)?;
     ensure_column(&db, "requests", "via_gateway", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(&db, "archived_requests", "via_gateway", "INTEGER NOT NULL DEFAULT 0")?;
+    // Keep the common case (no gateway) cheap even for large archives. Old schemas need
+    // the column migration above before these small, duplicate-only indexes can be built.
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS requests_hidden ON requests(via_gateway) WHERE via_gateway != 0;
+         CREATE INDEX IF NOT EXISTS archived_requests_hidden ON archived_requests(via_gateway) WHERE via_gateway != 0;",
+    )?;
     Ok(db)
 }
 
@@ -493,10 +499,11 @@ pub fn sync_and_archive(state_dir: &Path, cache_dir: &Path, now: f64, force: boo
         }
 
         // Mark gateway-proxied client rows so "全部来源" doesn't double-count (`HIST-4`).
-        let has_magpie_rows = has_magpie_index
-            || count_where(&db, "requests", "source = 'magpie'") > 0
-            || count_where(&db, "archived_requests", "source = 'magpie'") > 0;
-        if has_magpie_rows && (needs_backfill || (wrote_any && max_touched_ts > 0.0)) {
+        if (needs_backfill || (wrote_any && max_touched_ts > 0.0))
+            && (has_magpie_index
+                || db.first("SELECT 1 FROM requests WHERE source='magpie' LIMIT 1", &[])?.is_some()
+                || db.first("SELECT 1 FROM archived_requests WHERE source='magpie' LIMIT 1", &[])?.is_some())
+        {
             let (win_start, win_end) = if needs_backfill {
                 (0.0, now + GATEWAY_MATCH_WINDOW_SECS)
             } else {
@@ -1183,19 +1190,23 @@ pub fn query_with_options(
     let Some(db) = open_ro(state_dir) else {
         return empty_result(time_zone);
     };
+    // Hold a single read snapshot until this connection drops. Rows may otherwise move
+    // from hot to archive between counting the two tables and fetching the actual page.
+    if db.execute("BEGIN DEFERRED").is_err() {
+        return empty_result(time_zone);
+    }
 
     let has_via_gateway =
         table_has_column(&db, "requests", "via_gateway") && table_has_column(&db, "archived_requests", "via_gateway");
     let has_effort = table_has_column(&db, "request_efforts", "effort");
     let hide_gateway_dup = q.source.is_none() && has_via_gateway;
 
-    let hot_count =
-        if hide_gateway_dup { count_where(&db, "requests", "via_gateway = 0") } else { count_table(&db, "requests") };
-    let archived_count = if hide_gateway_dup {
-        count_where(&db, "archived_requests", "via_gateway = 0")
-    } else {
-        count_table(&db, "archived_requests")
+    let visible_count = |table| {
+        let count = count_table(&db, table);
+        if hide_gateway_dup { count.saturating_sub(count_where(&db, table, "via_gateway != 0")) } else { count }
     };
+    let hot_count = visible_count("requests");
+    let archived_count = visible_count("archived_requests");
     let last_archived = meta_f64(&db, "last_archive_at");
     let sources = available_sources(&db);
 
@@ -1237,19 +1248,15 @@ pub fn query_with_options(
         }
         // Match resolved ChatGPT project/chat titles dynamically (`HIST-3`).
         let names = get_codex_names(&mut codex_names, codex_root);
-        let mut matched_markers: Vec<String> = names
+        let matched_markers: Vec<Json> = names
             .iter()
             .filter(|(_, title)| title.to_lowercase().contains(&lower))
-            .map(|(k, _)| format!("{}{k}", harness::CHAT_MARK))
+            .map(|(k, _)| Json::from(format!("{}{k}", harness::CHAT_MARK)))
             .collect();
-        matched_markers.sort();
-        matched_markers.truncate(64);
         if !matched_markers.is_empty() {
-            let placeholders = vec!["?"; matched_markers.len()].join(",");
-            or_parts.push(format!("project IN ({placeholders})"));
-            for marker in matched_markers {
-                args.push(Value::Text(marker));
-            }
+            // One bound value regardless of how many matching titles the user has.
+            or_parts.push("project IN (SELECT value FROM json_each(?))".into());
+            args.push(Value::Text(Json::Array(matched_markers).serialized()));
         }
         if "chatgpt 项目".contains(&lower) {
             or_parts.push("project LIKE ? ESCAPE '\\'".to_string());
@@ -1270,10 +1277,13 @@ pub fn query_with_options(
         _ => &[("requests", false), ("archived_requests", true)],
     };
 
-    // Fast single-table counts without UNION ALL subquery (`HIST-6`).
+    // With only gateway deduplication applied, the two badges already hold these counts.
     let total: usize = tables
         .iter()
-        .map(|(table, _)| {
+        .map(|(table, archived)| {
+            if clauses.len() == usize::from(hide_gateway_dup) {
+                return if *archived { archived_count } else { hot_count };
+            }
             db.first(&format!("SELECT COUNT(*) FROM {table}{where_sql}"), &args)
                 .ok()
                 .flatten()
@@ -1288,8 +1298,7 @@ pub fn query_with_options(
     let use_cursor = q.before_ts.is_some();
     if let Some(before_ts) = q.before_ts {
         if let Some(before_id) = &q.before_id {
-            page_clauses.push("(ts < ? OR (ts = ? AND id < ?))".to_string());
-            page_args.push(Value::Real(before_ts));
+            page_clauses.push("(ts, id) < (?, ?)".to_string());
             page_args.push(Value::Real(before_ts));
             page_args.push(Value::Text(before_id.clone()));
         } else {
@@ -1300,49 +1309,34 @@ pub fn query_with_options(
     let page_where =
         if page_clauses.is_empty() { String::new() } else { format!(" WHERE {}", page_clauses.join(" AND ")) };
 
-    // Per-table indexed `ORDER BY ts DESC, id DESC LIMIT` merged in Rust (`HIST-6`): avoids UNION ALL full-table temp sort!
-    let fetch_limit = if use_cursor { q.limit + 1 } else { q.offset + q.limit + 1 };
-    let mut merged_rows: Vec<(Vec<Value>, bool)> = Vec::new();
+    // Both branches have matching (ts, id) indexes. SQLite can merge them in order
+    // and skip directly in the query, without allocating offset + limit rows in Rust.
+    let mut branches = Vec::new();
+    let mut bindings = Vec::new();
     for &(table, is_archived) in tables {
-        let mut table_args = page_args.clone();
-        table_args.push(Value::Integer(fetch_limit as i64));
+        bindings.extend_from_slice(&page_args);
         let effort = if has_effort {
             format!("(SELECT e.effort FROM request_efforts e WHERE e.id={table}.id)")
         } else {
             "NULL".into()
         };
-        let sql = format!(
-            "SELECT id, ts, source, agent, model, requested_model, provider, account, protocol, auth, input, output, cached, writes, cost, ms, ttft_ms, status, project, {effort} FROM {table}{page_where} ORDER BY ts DESC, id DESC LIMIT ?"
-        );
-        if let Ok(rows) = db.rows(&sql, &table_args) {
-            for row in rows {
-                merged_rows.push((row, is_archived));
-            }
-        }
+        branches.push(format!(
+            "SELECT id, ts, source, agent, model, requested_model, provider, account, protocol, auth, input, output, cached, writes, cost, ms, ttft_ms, status, project, {effort}, {} FROM {table}{page_where}",
+            i64::from(is_archived)
+        ));
     }
-    merged_rows.sort_by(|(a, _), (b, _)| {
-        let ta = database::double(&a[1]).unwrap_or(0.0);
-        let tb = database::double(&b[1]).unwrap_or(0.0);
-        tb.total_cmp(&ta).then_with(|| {
-            let ia = database::text(&a[0]).unwrap_or("");
-            let ib = database::text(&b[0]).unwrap_or("");
-            ib.cmp(ia)
-        })
-    });
-    if !use_cursor && q.offset > 0 {
-        if q.offset < merged_rows.len() {
-            merged_rows.drain(..q.offset);
-        } else {
-            merged_rows.clear();
-        }
-    }
+    let sql = format!("{} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?", branches.join(" UNION ALL "));
+    let offset = if use_cursor { 0 } else { q.offset };
+    bindings.extend([Value::Integer((q.limit + 1) as i64), Value::Integer(offset.min(total) as i64)]);
+    let mut merged_rows = if offset >= total { vec![] } else { db.rows(&sql, &bindings).unwrap_or_default() };
     let has_more = merged_rows.len() > q.limit;
     if has_more {
         merged_rows.truncate(q.limit);
     }
 
     let mut items: Vec<Json> = Vec::with_capacity(merged_rows.len());
-    for (row, archived) in merged_rows {
+    for row in merged_rows {
+        let archived = database::int(&row[20]) == Some(1);
         let id = database::text(&row[0]).unwrap_or("").to_string();
         let ts = database::double(&row[1]).unwrap_or(0.0);
         let source = database::text(&row[2]).unwrap_or("").to_string();
@@ -1491,7 +1485,17 @@ fn count_where(db: &Database, table: &str, predicate: &str) -> usize {
 fn available_sources(db: &Database) -> Vec<Json> {
     let mut seen: HashMap<String, ()> = HashMap::new();
     for table in ["requests", "archived_requests"] {
-        if let Ok(rows) = db.rows(&format!("SELECT DISTINCT source FROM {table}"), &[]) {
+        // Seek to the next distinct source in the leading column of the source/ts/id
+        // index. SELECT DISTINCT walks every request even for just two active tools.
+        let sql = format!(
+            "WITH RECURSIVE tools(src) AS (
+                SELECT MIN(source) FROM {table}
+                UNION ALL
+                SELECT (SELECT MIN(source) FROM {table} WHERE source > tools.src)
+                FROM tools WHERE src IS NOT NULL
+            ) SELECT src FROM tools WHERE src IS NOT NULL"
+        );
+        if let Ok(rows) = db.rows(&sql, &[]) {
             for row in rows {
                 if let Some(src) = database::text(&row[0]) {
                     seen.insert(src.to_string(), ());
@@ -1512,6 +1516,7 @@ fn available_sources(db: &Database) -> Vec<Json> {
         "workbuddy",
     ];
     let mut list: Vec<String> = seen.into_keys().collect();
+    list.sort();
     list.sort_by_key(|src| order.iter().position(|o| o == src).unwrap_or(order.len()));
     list.into_iter()
         .map(|src| {
@@ -1890,6 +1895,65 @@ mod tests {
         assert_eq!(after.get("archivedCount").and_then(Json::integer), Some(1));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn title_search_includes_every_matching_conversation_across_archives() {
+        let root = temp_dir("many-titles");
+        let db = open_rw(&root).unwrap();
+        let mut titles = String::new();
+        for i in 0..130 {
+            let table = if i % 2 == 0 { "requests" } else { "archived_requests" };
+            let id = format!("row-{i:03}");
+            titles.push_str(&format!(r#"{{"id":"{id}","thread_name":"周报 {i}"}}"#));
+            titles.push('\n');
+            db.run(
+                &format!(
+                    "INSERT INTO {table}(id,ts,source,model,input,output,cached,writes,project,via_gateway)
+                          VALUES (?,100,'codex','m',1,2,0,0,?,?)"
+                ),
+                &[
+                    Value::Text(id.clone()),
+                    Value::Text(format!("{}{id}", harness::CHAT_MARK)),
+                    Value::Integer(i64::from(i == 1)),
+                ],
+            )
+            .unwrap();
+        }
+        drop(db);
+        std::fs::write(root.join("session_index.jsonl"), titles).unwrap();
+        let run = |query: HistoryQuery| query_with_options(&root, &query, Some(&root), None);
+        let q = HistoryQuery { q: Some("周报".into()), limit: 3, offset: 63, ..Default::default() };
+        let page = run(q.clone());
+        assert_eq!(page.get("total").and_then(Json::integer), Some(129));
+        assert_eq!(page.get("hotCount").and_then(Json::integer), Some(65));
+        assert_eq!(page.get("archivedCount").and_then(Json::integer), Some(64));
+        let ids = |page: &Object| {
+            page.get("items")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.get("id").unwrap().as_str().unwrap().to_string())
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(ids(&page), ["row-066", "row-065", "row-064"]);
+        let by_cursor = run(HistoryQuery { before_ts: Some(100.0), before_id: Some("row-067".into()), ..q.clone() });
+        assert_eq!(ids(&by_cursor), ids(&page));
+        let source = run(HistoryQuery { scope: "archived".into(), source: Some("codex".into()), ..q });
+        assert_eq!(ids(&source), ["row-003", "row-001"]);
+        assert_eq!(source.get("hasMore").and_then(Json::as_bool), Some(false));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_history_offset_beyond_the_end_always_returns_an_empty_page() {
+        let root = temp_dir("huge-offset");
+        drop(open_rw(&root).unwrap());
+        let p = query(&root, &HistoryQuery { offset: usize::MAX, ..Default::default() });
+        assert_eq!(p.get("total").and_then(Json::integer), Some(0));
+        assert!(p.get("items").and_then(Json::as_array).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
