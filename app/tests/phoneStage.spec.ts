@@ -1368,19 +1368,33 @@ test('reloaded, the first frame is the page\'s own sky, top to foot, not two hal
   for (let f = 0.03; f < 0.97; f += 0.01) expect(Math.abs(sum(row(f + 0.01)) - sum(row(f))), `at ${f.toFixed(2)}`).toBeLessThan(18);
 });
 
+// Advance on completed readings. Sleeping for 13.2s could reload right in the 15s snapshot
+// refresh on a busy worker, which WebKit reports as a network error on the outgoing page.
+async function workingPhone(page: Page, swiftbar = false) {
+  const start = Date.UTC(2026, 10, 25, 2, 0, 0);
+  let now = start;
+  const live = liveWork({ now: () => now, length: 1000, claudeEnds: 300, codexEnds: 300 });
+  await phone(page, PORTRAIT, '', { swiftbar, live: data => ({ ...live(data), interval: 1 }) });
+  return async () => {
+    for (const seconds of [3, 8, 13, 18, 23, 28]) {
+      now = start + seconds * 1000;
+      const reply = await page.waitForResponse('**/api/live');
+      expect(reply.ok()).toBe(true);
+      expect(await reply.finished()).toBeNull();
+    }
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+}
+
 test('reloaded while the work goes on, the page has the computer\'s last minutes: the speed at once, not 0; opened fresh, — until it has its own', async ({ page }) => {
-  const clock = { now: Date.UTC(2026, 10, 25, 2, 0, 0) };
-  const live = liveWork({ now: () => clock.now, length: 1000, claudeEnds: 300, codexEnds: 300 });
-  const at = (seconds: number) => { clock.now = Date.UTC(2026, 10, 25, 2, 0, 0) + seconds * 1000; };
-  await phone(page, PORTRAIT, '', { live });
+  const collectReadings = await workingPhone(page);
   const rate = page.locator('.stage .monitor [data-figure="rate"] [data-value]');
   const minute = page.locator('.stage .monitor .tick').nth(1).locator('[data-value]').first();
   // Just opened, the sessions running: no speed to say yet, and not 0.
   await expect(page.locator('.stage .monitor.working')).toBeVisible();
   await expect(rate).toHaveAttribute('data-value', '—');
   await expect(minute).toHaveAttribute('data-value', '—');
-  // Watched a while (the computer's readings kept as it goes), then reloaded.
-  for (const seconds of [3, 8, 13, 18, 23, 28]) { at(seconds); await page.waitForTimeout(2200); }
+  await collectReadings();
   await page.reload();
   await expect(page.locator('.stage .monitor.working')).toBeVisible();
   await expect.poll(async () => Number(await rate.getAttribute('data-value')), { timeout: 5000 }).toBeGreaterThan(0);
@@ -1658,11 +1672,9 @@ test('figures that change only now and then (SwiftBar\'s plugin) make a speed th
 });
 
 test('on SwiftBar\'s panel, reloaded while the work goes on, the page picks up the computer\'s last minutes', async ({ page }) => {
-  const clock = { now: Date.UTC(2026, 10, 25, 2, 0, 0) };
-  const live = liveWork({ now: () => clock.now, length: 1000, claudeEnds: 300, codexEnds: 300 });
-  await phone(page, PORTRAIT, '', { swiftbar: true, live });
+  const collectReadings = await workingPhone(page, true);
   const rate = page.locator('.stage .monitor [data-figure="rate"] [data-value]');
-  for (const seconds of [3, 8, 13, 18, 23, 28]) { clock.now = Date.UTC(2026, 10, 25, 2, 0, 0) + seconds * 1000; await page.waitForTimeout(2200); }
+  await collectReadings();
   const said = () => page.locator('.stage .feed .event').evaluateAll((list) => list.slice(0, 5).map((e) => `${e.querySelector('.who')?.textContent} ${e.querySelector('.what')?.textContent}`));
   const before = await said();
   expect(before.length).toBe(5);
