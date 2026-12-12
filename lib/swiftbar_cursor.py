@@ -182,6 +182,7 @@ def post(body, user, token, opener=None, url=EVENTS_URL):
     try:
         with opener.open(request, timeout=20) as response:raw = response.read(32 * 1024 * 1024 + 1)
     except urllib.error.HTTPError as exc:
+        if exc.fp is not None: exc.close()
         if exc.code in (301, 302, 303, 307, 308, 401):raise CursorError('Grok Build 登录已失效，请打开 Grok Build 重新登录') from None
         if exc.code == 403:raise CursorError('cursor.com 拒绝读取用量记录') from None
         if exc.code == 429:raise CursorError('cursor.com 请求过于频繁，稍后重试') from None

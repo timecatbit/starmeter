@@ -84,6 +84,7 @@ def quota(home):
             with opener.open(request, timeout=5) as answer:
                 found = windows(json.loads(answer.read(1 << 20)))
         except urllib.error.HTTPError as error:
+            if error.fp is not None: error.close()
             failure = 'Antigravity 没有给出额度（HTTP %d）' % error.code;continue
         except ValueError:
             failure = 'Antigravity 没有给出额度';continue

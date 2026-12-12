@@ -131,9 +131,11 @@ class CursorTests(unittest.TestCase):
         self.assertEqual(json.loads(request.data), {'page': 1, 'pageSize': 2, 'startDate': '10000', 'endDate': '20000'})
 
     def test_refusals_explain_themselves(self):
-        def failing(code):return Opener([urllib.error.HTTPError(cursor.EVENTS_URL, code, 'x', {}, None)])
         for code, words in ((401, '登录已失效'), (302, '登录已失效'), (403, '拒绝'), (500, 'HTTP 500')):
-            with self.assertRaisesRegex(cursor.CursorError, words):cursor.events('u', 't', 0, 1, failing(code))
+            body = io.BytesIO(b'{}')
+            failed = urllib.error.HTTPError(cursor.EVENTS_URL, code, 'x', {}, body)
+            with self.assertRaisesRegex(cursor.CursorError, words):cursor.events('u', 't', 0, 1, Opener([failed]))
+            self.assertTrue(body.closed)
         with self.assertRaisesRegex(cursor.CursorError, '无法连接'):
             cursor.events('u', 't', 0, 1, Opener([urllib.error.URLError('offline')]))
 

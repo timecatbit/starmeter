@@ -6,6 +6,7 @@ import sys
 import tempfile
 import types
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +30,12 @@ def opener(body):
 
 
 class StatusPageTests(unittest.TestCase):
+    def test_http_errors_are_closed_even_when_their_bodies_are_unused(self):
+        body = io.BytesIO(b'{}')
+        read, _ = opener(urllib.error.HTTPError('https://example.invalid', 500, 'Error', {}, body))
+        self.assertEqual(status.read('claude', '1', read), {'error': 'HTTPError'})
+        self.assertTrue(body.closed)
+
     def test_a_page_reads_as_its_indicator_and_sends_nothing_about_the_user(self):
         read, seen = opener({'page': {'name': 'Claude'}, 'status': {'indicator': 'minor', 'description': 'Partially Degraded Service'}})
         self.assertEqual(status.read('claude', '9.9.9', read), {'indicator': 'minor', 'description': 'Partially Degraded Service'})

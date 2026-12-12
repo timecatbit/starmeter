@@ -120,7 +120,11 @@ def check_key(source, key):
         return {'valid': True, 'state': '管理员 Key 有效' if url.endswith('/me') else 'Key 有效'}
     except urllib.error.HTTPError as error:
         # A personal or service key without a workspace is accepted but must name one for model calls.
-        if source == 'claude-api' and error.code == 400 and 'not scoped to a workspace' in error_message(error):
+        try:
+            message = error_message(error) if source == 'claude-api' and error.code == 400 else ''
+        finally:
+            if error.fp is not None: error.close()
+        if 'not scoped to a workspace' in message:
             return {'valid': True, 'state': 'Key 有效 · 个人 Key'}
         if error.code in (400, 401, 403):return {'valid': False, 'state': 'Key 无效或无权限'}
         return {'valid': None, 'state': '暂时限流，稍后再试' if error.code == 429 else '服务暂不可用'}
@@ -231,15 +235,17 @@ def account(source,key=None,options=None):
         if source=='claude-api':
             key=credential('ANTHROPIC_API_KEY') if key is None else key
             if not key:return {'state':'未配置 Claude API Key'}
-            try:return anthropic_cost(key)
-            except urllib.error.HTTPError as error:
-                # Spend needs Admin API access: workspace keys get 401, accounts without the admin role 403.
+            return anthropic_cost(key)
+        return {'state':'不支持的账户来源'}
+    except urllib.error.HTTPError as error:
+        try:
+            # Spend needs Admin API access: workspace keys get 401, accounts without the admin role 403.
+            if source == 'claude-api':
                 if error.code==403:return {'state':'Key 所属账户没有查看花费的权限','permission':False,'reason':'role'}
                 if error.code==401 and 'Admin API' in error_message(error):
                     return {'state':'这个 Key 绑定了 Workspace，只能调用模型','permission':False,'reason':'workspace'}
-                raise
-        return {'state':'不支持的账户来源'}
-    except urllib.error.HTTPError as error:
+        finally:
+            if error.fp is not None: error.close()
         if error.code in (401,403):return {'state':'凭据或查询权限待检查'}
         return {'error':'请求频繁，稍后重试' if error.code==429 else '服务暂不可用'}
     except (OSError,ValueError,TypeError,KeyError):

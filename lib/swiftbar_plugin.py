@@ -840,6 +840,8 @@ def request(path, method="GET", body=None, timeout=4.0, auth=True):
                     message = message.get("message") or json.dumps(message, ensure_ascii=False)
         except Exception:
             parsed = None
+        finally:
+            if error.fp is not None: error.close()
         return None, (error.code, message or str(error.reason), parsed)
     except urllib.error.URLError as error:
         return None, (0, str(getattr(error, "reason", error)), None)
@@ -874,6 +876,7 @@ def deepseek_balance_direct():
         with urllib.request.build_opener(_NoRedirect).open(req, timeout=4.0) as response:
             body = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
+        if error.fp is not None: error.close()
         return {'failed': 'DeepSeek 余额查询失败（HTTP %d）' % error.code}
     except Exception:
         return {'failed': 'DeepSeek 余额查询失败'}
@@ -1165,13 +1168,24 @@ def connection_problem(error):
     return '无法连接（检查网络或代理）'
 
 
+def open_public(request, timeout):
+    """Public downloads use only the status on failure. urlopen raises before entering the caller's with block."""
+    try:
+        return urllib.request.urlopen(request, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        # Python 3.9 can't close an HTTPError that carries no response body.
+        if error.fp is not None: error.close()
+        raise
+
+
 def release_body(url):
     host=urllib.parse.urlsplit(url).hostname or ''
     req=urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0 OpenCodex-SwiftBar/4.8','Accept':'application/json, application/xml, text/plain'})
     try:
-        with urllib.request.urlopen(req,timeout=8) as response:
+        with open_public(req, timeout=8) as response:
             body=response.read(1024*1024+1)
-    except urllib.error.HTTPError as error:raise UpdateCheckError('%s 返回 HTTP %d'%(host,error.code)) from None
+    except urllib.error.HTTPError as error:
+        raise UpdateCheckError('%s 返回 HTTP %d'%(host,error.code)) from None
     except (urllib.error.URLError,OSError) as error:raise UpdateCheckError(host+' '+connection_problem(error)) from None
     if len(body)>1024*1024:raise ValueError('release metadata too large')
     return body
@@ -1610,7 +1624,7 @@ def self_update_web():
     the release page loads names each file with the SHA-256 GitHub computed, as the API would."""
     try:
         req=urllib.request.Request(REPOSITORY+'/releases/latest',headers={'User-Agent':'Starmeter/'+VERSION})
-        with urllib.request.urlopen(req,timeout=8) as response:page=response.geturl()
+        with open_public(req, timeout=8) as response:page=response.geturl()
         match=re.fullmatch(re.escape(REPOSITORY)+r'/releases/tag/v(\d+\.\d+\.\d+)',page)
         if not match:return None
         version=match[1]
@@ -1628,11 +1642,9 @@ def self_update_load():
     or a pre-release means there is nothing to offer."""
     req=urllib.request.Request(RELEASES_API,headers={'User-Agent':'Starmeter/'+VERSION,'Accept':'application/vnd.github+json'})
     try:
-        with urllib.request.urlopen(req,timeout=8) as response:body=response.read(1024*1024+1)
+        with open_public(req, timeout=8) as response:body=response.read(1024*1024+1)
     except urllib.error.HTTPError as error:
-        # Python 3.9 can't close an HTTPError that carries no response body.
         code=error.code
-        if error.fp is not None:error.close()
         if code in (403,429):
             release=self_update_web()
             if release:return release,None
@@ -1715,7 +1727,7 @@ class SelfUpdateError(Exception):
 
 def download(url,limit):
     req=urllib.request.Request(url,headers={'User-Agent':'Starmeter/'+VERSION})
-    with urllib.request.urlopen(req,timeout=30) as response:body=response.read(limit+1)
+    with open_public(req, timeout=30) as response:body=response.read(limit+1)
     if len(body)>limit:raise SelfUpdateError('安装包大小异常')
     return body
 
@@ -1724,7 +1736,7 @@ def reachable(url):
     """A byte of the file within ten seconds: a source that can't be reached is passed over in seconds."""
     req=urllib.request.Request(url,headers={'User-Agent':'Starmeter/'+VERSION,'Range':'bytes=0-0'})
     try:
-        with urllib.request.urlopen(req,timeout=10) as response:response.read(64*1024);return True
+        with open_public(req, timeout=10) as response:response.read(64*1024);return True
     except (OSError,ValueError):return False
 
 
@@ -2708,7 +2720,7 @@ def refresh_pricing(now=None):
     for name in PRICING_TABLES:
         try:
             req=urllib.request.Request(PRICING_URL+name,headers={'User-Agent':'Starmeter/'+VERSION,'Accept':'application/json'})
-            with urllib.request.urlopen(req,timeout=10) as response:body=response.read(4*1024*1024+1)
+            with open_public(req, timeout=10) as response:body=response.read(4*1024*1024+1)
             if len(body)>4*1024*1024:continue
             data=json.loads(body.decode('utf-8'))
         except (OSError,ValueError):continue
@@ -3183,7 +3195,7 @@ def exchange_rate_load():
     """The day's ECB reference rate of the yuan to the dollar, from Frankfurter; only a User-Agent is sent."""
     req=urllib.request.Request(EXCHANGE_RATE_URL,headers={'User-Agent':'Starmeter/'+VERSION,'Accept':'application/json'})
     try:
-        with urllib.request.urlopen(req,timeout=10) as response:body=json.loads(response.read(16*1024))
+        with open_public(req, timeout=10) as response:body=json.loads(response.read(16*1024))
         rate=(body.get('rates') or {}).get('CNY')
         if not preferences.exchange_rate(rate) or not isinstance(body.get('date'),str):raise ValueError('unexpected rate')
         return {'rate':float(rate),'date':body['date'][:10]},None

@@ -5,6 +5,7 @@ incidents open now); nothing about the user is sent, no cookies, only a plain Us
 says so for itself and never hides the others.
 """
 import json
+import urllib.error
 import urllib.request
 
 # page id -> (name, status document, page for people)
@@ -37,6 +38,8 @@ def read(page, version, opener=urllib.request.urlopen):
         if len(body) > 256 * 1024:raise ValueError('too large')
         return summary(json.loads(body))
     except (OSError, ValueError, AttributeError) as exc:
+        if isinstance(exc, urllib.error.HTTPError) and exc.fp is not None:
+            exc.close()
         return {'error': type(exc).__name__}
 
 

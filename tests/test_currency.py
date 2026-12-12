@@ -44,6 +44,15 @@ class CurrencyTests(unittest.TestCase):
             self.m.run_action('set-cny-rate', [])
         error.assert_called_once(); self.assertEqual(preferences.read(self.m.STATE_DIR)['cnyRate'], 7.2)
 
+    def test_failed_rate_lookup_closes_the_http_response(self):
+        body = io.BytesIO(b'{}')
+        error = self.m.urllib.error.HTTPError(self.m.EXCHANGE_RATE_URL, 503, 'Unavailable', {}, body)
+        with patch.object(self.m.urllib.request, 'urlopen', side_effect=error):
+            rate, failure = self.m.exchange_rate_load()
+        self.assertIsNone(rate)
+        self.assertIn('HTTPError', failure[1])
+        self.assertTrue(body.closed)
+
     def test_the_day_rate_comes_from_frankfurter_with_nothing_about_the_user(self):
         seen = []
         def opener(request, timeout):
