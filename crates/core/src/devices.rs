@@ -209,8 +209,7 @@ fn take_off(usage: &mut Object, rows: &[Json]) {
         return;
     }
     let Some(mut summary) = usage.get("summary").and_then(Json::as_object).cloned() else { return };
-    let total = summary.get("totalTokens").and_then(Json::number);
-    let requests = summary.get("requests").and_then(Json::number);
+    let before = summary.clone();
     for row in rows.iter().filter_map(Json::as_object) {
         for (field, value) in row.iter() {
             if matches!(field.as_str(), "date" | "timestamp" | "coverageRatio" | "sessions") {
@@ -227,31 +226,73 @@ fn take_off(usage: &mut Object, rows: &[Json]) {
             summary.insert(field.clone(), left);
         }
     }
-    // Device files have totals by model, but no model-by-hour/day cross-tab. Once the
-    // window shrinks, only a sole model covering the whole tool can still be named.
-    // Keep the remainder in the existing unknown bucket rather than overcounting or
-    // guessing the split. This adjusts the view only; the device file stays intact.
-    let left = summary.get("totalTokens").and_then(Json::number);
-    let remaining_requests = summary.get("requests").and_then(Json::number);
-    if (left != total || remaining_requests != requests)
+    // Device files keep totals by model, but not by model and hour or day. What came off the tool comes off each model
+    // in proportion, so the models keep their names and add up to the tool again (用户：按比例扣减); each model's own
+    // figures for the shorter window are an estimate. This adjusts the view only; the device file stays intact.
+    if summary != before
         && let Some(models) = usage.get("models").and_then(Json::as_array).filter(|m| !m.is_empty())
     {
-        let mut adjusted = Vec::new();
-        if left.unwrap_or_default() > 0.0 || remaining_requests.unwrap_or_default() > 0.0 {
-            let name = match models.as_slice() {
-                [only] if only.get("totalTokens").and_then(Json::number) == total => {
-                    only.get("model").and_then(Json::as_str)
-                }
-                _ => None,
-            };
-            let mut model = summary.clone();
-            model.remove("sessions");
-            model.insert("model", name.unwrap_or("未知模型"));
-            adjusted.push(Json::Object(model));
-        }
-        usage.insert("models", Json::Array(adjusted));
+        let models = scale_models(models, &before, &summary);
+        usage.insert("models", Json::Array(models));
     }
     usage.insert("summary", Json::Object(summary));
+}
+
+/// Each model's counts scaled by how much of the tool's same count is left: a count in whole numbers shared out so the
+/// models still add up to the tool's, the largest remainders rounding up. Rows left with nothing at all are dropped.
+fn scale_models(models: &[Json], before: &Object, after: &Object) -> Vec<Json> {
+    let ratio_of = |field: &str| {
+        let was = before.get(field).and_then(Json::number)?;
+        let left = after.get(field).and_then(Json::number)?;
+        (was > 0.0).then(|| (left / was).clamp(0.0, 1.0))
+    };
+    let tokens = ratio_of("totalTokens").unwrap_or(1.0);
+    let mut rows: Vec<Object> = models.iter().filter_map(Json::as_object).cloned().collect();
+    let fields: Vec<String> = {
+        let mut seen = Vec::new();
+        for row in &rows {
+            for (field, value) in row.iter() {
+                if value.number().is_some() && !seen.contains(field) {
+                    seen.push(field.clone());
+                }
+            }
+        }
+        seen
+    };
+    for field in &fields {
+        let ratio = ratio_of(field).unwrap_or(tokens);
+        let values: Vec<Option<Json>> = rows.iter().map(|row| row.get(field).cloned()).collect();
+        if values.iter().flatten().all(|value| matches!(value, Json::Int(_))) {
+            let scaled: Vec<f64> =
+                values.iter().map(|value| value.as_ref().and_then(Json::number).unwrap_or(0.0) * ratio).collect();
+            let mut shares: Vec<i64> = scaled.iter().map(|share| share.floor() as i64).collect();
+            let mut short = scaled.iter().sum::<f64>().round() as i64 - shares.iter().sum::<i64>();
+            let mut order: Vec<usize> = (0..scaled.len()).filter(|i| values[*i].is_some()).collect();
+            order.sort_by(|a, b| (scaled[*b] - scaled[*b].floor()).total_cmp(&(scaled[*a] - scaled[*a].floor())));
+            for i in order {
+                if short <= 0 {
+                    break;
+                }
+                shares[i] += 1;
+                short -= 1;
+            }
+            for (row, (value, share)) in rows.iter_mut().zip(values.iter().zip(shares)) {
+                if value.is_some() {
+                    row.insert(field.clone(), Json::Int(share));
+                }
+            }
+        } else {
+            for row in &mut rows {
+                if let Some(value) = row.get(field).and_then(Json::number) {
+                    row.insert(field.clone(), Json::Double(value * ratio));
+                }
+            }
+        }
+    }
+    rows.into_iter()
+        .filter(|row| fields.iter().any(|field| row.get(field).and_then(Json::number).is_some_and(|n| n != 0.0)))
+        .map(Json::Object)
+        .collect()
 }
 
 /// A last-24-hours record without its hours before `cut`: their rows come off each source's summary. Its models aren't
@@ -1320,31 +1361,58 @@ mod tests {
     }
 
     #[test]
-    fn trimming_a_window_does_not_leave_more_tokens_in_models_than_in_the_tool() {
+    fn trimming_a_window_takes_off_each_model_in_proportion_and_keeps_their_names() {
         let removed = [Json::from(object! { "totalTokens" => 40, "requests" => 1, "estimatedCostUsd" => 0.5 })];
-        for (models, name) in [
-            (vec![object! { "model" => "one", "totalTokens" => 100 }.into()], "one"),
-            (
-                vec![
-                    object! { "model" => "one", "totalTokens" => 60 }.into(),
-                    object! { "model" => "two", "totalTokens" => 40 }.into(),
-                ],
-                "未知模型",
-            ),
-        ] {
-            let mut usage = object! {
-                "summary" => object! { "totalTokens" => 100, "requests" => 2, "estimatedCostUsd" => 1.5 },
-                "models" => Json::Array(models),
-            };
-            take_off(&mut usage, &removed);
-            let rows = usage.get("models").unwrap().as_array().unwrap();
-            assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].get("model").and_then(Json::as_str), Some(name));
-            assert_eq!(rows[0].get("totalTokens"), Some(&Json::Int(60)));
-            assert_eq!(rows[0].get("estimatedCostUsd").and_then(Json::number), Some(1.0));
-            take_off(&mut usage, &[object! { "totalTokens" => 60, "requests" => 1, "estimatedCostUsd" => 1.0 }.into()]);
-            assert!(usage.get("models").unwrap().as_array().unwrap().is_empty());
-        }
+        let mut usage = object! {
+            "summary" => object! { "totalTokens" => 100, "requests" => 2, "estimatedCostUsd" => 1.5 },
+            "models" => Json::Array(vec![
+                object! { "model" => "one", "totalTokens" => 60, "requests" => 1, "estimatedCostUsd" => 1.0 }.into(),
+                object! { "model" => "two", "totalTokens" => 40, "requests" => 1, "estimatedCostUsd" => 0.5 }.into(),
+            ]),
+        };
+        take_off(&mut usage, &removed);
+        let rows = usage.get("models").unwrap().as_array().unwrap().clone();
+        let field = |i: usize, name: &str| rows[i].get(name).and_then(Json::number).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].get("model").and_then(Json::as_str), Some("one"));
+        assert_eq!(rows[1].get("model").and_then(Json::as_str), Some("two"));
+        // 60 tokens left of 100: 36 and 24, in whole tokens, adding up to the tool's.
+        assert_eq!(rows[0].get("totalTokens"), Some(&Json::Int(36)));
+        assert_eq!(rows[1].get("totalTokens"), Some(&Json::Int(24)));
+        assert_eq!(field(0, "requests") + field(1, "requests"), 1.0);
+        assert!((field(0, "estimatedCostUsd") + field(1, "estimatedCostUsd") - 1.0).abs() < 1e-9);
+        assert!((field(0, "estimatedCostUsd") - 2.0 / 3.0).abs() < 1e-9);
+        // Shares of an odd number still add up: 7 of 10 tokens over 3, 3 and 4.
+        let mut odd = object! {
+            "summary" => object! { "totalTokens" => 10 },
+            "models" => Json::Array(vec![
+                object! { "model" => "a", "totalTokens" => 3 }.into(),
+                object! { "model" => "b", "totalTokens" => 3 }.into(),
+                object! { "model" => "c", "totalTokens" => 4 }.into(),
+            ]),
+        };
+        take_off(&mut odd, &[object! { "totalTokens" => 3 }.into()]);
+        let shares: Vec<f64> = odd
+            .get("models")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row.get("totalTokens").and_then(Json::number).unwrap())
+            .collect();
+        assert_eq!(shares.iter().sum::<f64>(), 7.0);
+        // Everything taken off: no model rows of nothing.
+        take_off(&mut usage, &[object! { "totalTokens" => 60, "requests" => 1, "estimatedCostUsd" => 1.0 }.into()]);
+        assert!(usage.get("models").unwrap().as_array().unwrap().is_empty());
+        // A sole model keeps its name with what is left.
+        let mut sole = object! {
+            "summary" => object! { "totalTokens" => 100 },
+            "models" => Json::Array(vec![object! { "model" => "one", "totalTokens" => 100 }.into()]),
+        };
+        take_off(&mut sole, &removed);
+        let rows = sole.get("models").unwrap().as_array().unwrap();
+        assert_eq!(rows[0].get("model").and_then(Json::as_str), Some("one"));
+        assert_eq!(rows[0].get("totalTokens"), Some(&Json::Int(60)));
     }
 
     #[test]
