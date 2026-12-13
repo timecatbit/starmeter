@@ -40,12 +40,23 @@
     color: var(--ink-2, var(--secondary));
   }
   .footer :global(.more) { margin-inline: 0; }
+  /* Kept at the bottom while the list runs on. No colour of its own: a solid band showed as a lighter box over the
+     night sky and over glass; the rows scrolling under it are blurred instead. */
   .expanded {
     position: sticky;
     bottom: 0;
     z-index: 1;
     padding: 8px 0;
-    background: linear-gradient(transparent, var(--bubble, var(--solid)) 16%);
+  }
+  .expanded::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+    -webkit-mask-image: linear-gradient(transparent, #000 55%);
+    mask-image: linear-gradient(transparent, #000 55%);
   }
   .retry { padding: 6px 12px; color: var(--star, var(--accent)); }
 </style>
