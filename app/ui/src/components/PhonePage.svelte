@@ -20,7 +20,8 @@
   import { language, t } from '../lib/i18n.svelte';
   import { style } from '../lib/style.svelte';
   import { domainOrigin, shell, type DomainCheck, type DomainSetup, type PhoneView } from '../lib/backend';
-  import { chooseVia, phone, secondsLeft, setPhone, type Via } from '../lib/phone.svelte';
+  import { chooseVia, phone, secondsLeft, setPhone, type Via, type NetworkLocation } from '../lib/phone.svelte';
+  import { entryKey } from '../lib/detail';
   import { composing, grabWindow, panel } from '../lib/ui.svelte';
   import HintButton from './HintButton.svelte';
   import Icon from './Icon.svelte';
@@ -29,7 +30,8 @@
   import QrCode from './QrCode.svelte';
   import Scroller from './Scroller.svelte';
 
-  let { devices, hub, merging = [], busy: hubBusy, onentry, onback, onheight }: {
+  let { devices, hub, merging = [], initial, busy: hubBusy, onentry, onback, onheight }: {
+    initial: NetworkLocation;
     devices?: Entry; hub?: Entry; merging?: Entry[]; busy: string[] | null; onentry: (entry: Entry) => void; onleave: () => void; onback: () => void; onheight: (height: number) => void;
   } = $props();
   const scopes = ['single', 'multi'] as const;
@@ -360,6 +362,23 @@
     if (!domainEdited) domainInput = next.domain ?? '';
     if (!portEdited) portInput = String(next.port);
   }
+  // A second search can reverse the slide out and reuse this page. Follow that
+  // new destination once, without reopening rows on subsequent status polls.
+  $effect.pre(() => {
+    const target = initial;
+    untrack(() => {
+      if (target.scope) {
+        phone.scope = target.scope;
+        phone.scopeChosen = true;
+      }
+      if (target.reach) {
+        phone.reach = target.reach;
+        if (page && target.reach === 'public') void checkTunnel();
+      }
+      const row = target.expand && rest.find(r => r.children.some(c => c.action?.[0] === target.expand));
+      restOpen = new Set(row ? ['/' + entryKey(row)] : []);
+    });
+  });
   onMount(() => {
     // Nothing starts by opening the page: each way as it was left, off until its 开始. What is set for 自有域名, unless
     // a 开始 or 停止 of it came first (its answer is newer).

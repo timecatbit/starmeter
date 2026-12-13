@@ -1322,6 +1322,74 @@ test('a Key opens in place on its guide line', async ({ page }) => {
   await expect(page.locator('.detail-row', { hasText: '删除…' })).toHaveCount(0);
 });
 
+test('UX20: module search takes me to the setting, keeps my place, and never checks a module for me', async ({ page }) => {
+  await open(page);
+  await button(page, '主页模块与设置').click();
+  const grid = page.locator('.modules');
+  const settings = grid.locator('.cell').evaluateAll((all) => all.slice(0, 4).map(c => c.getBoundingClientRect().top));
+  expect(new Set(await settings).size).toBe(1);
+  const field = grid.getByRole('searchbox');
+  await expect(field).not.toBeFocused();
+  const before = await grid.locator('.count').innerText();
+  await page.keyboard.press('Control+f');
+  await expect(field).toBeFocused();
+  await field.fill('自动检测');
+  await expect(grid.locator('.cell')).toHaveCount(1);
+  await field.press('Enter');
+  await expect(page.getByText('开始检测…', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(field).toHaveValue('自动检测');
+  await field.fill('导出');
+  await expect(grid.locator('.result')).toContainText('导出用量');
+  await button(page, '数据 › 导出用量').click();
+  await expect(page.getByText('JSON…', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await field.fill('Hub');
+  await expect(grid.locator('.result')).toContainText('多设备');
+  await field.press('Enter');
+  await expect(page.getByRole('radio', { name: '多设备' })).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
+  await expect(field).toHaveValue('Hub');
+  await field.fill('WebDAV');
+  await field.press('Enter');
+  await expect(page.getByText('配置 WebDAV 同步…', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await field.fill('任何网络');
+  await field.press('Enter');
+  await expect(page.getByRole('radio', { name: '任何网络' })).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
+  await field.fill('Summary');
+  await field.press('Enter');
+  await expect(grid.locator('.count')).toHaveText(before);
+  await field.fill('  ClAuDe  ');
+  await expect(grid.getByRole('button', { name: 'Claude', exact: true })).toBeVisible();
+  await expect(grid.getByRole('button', { name: 'ChatGPT', exact: true })).toHaveCount(0);
+  await field.fill('NoSuchModule999');
+  await expect(grid.getByRole('status')).toBeVisible();
+  await field.press('Escape');
+  await expect(field).toHaveValue('');
+  await expect(grid.locator('.count')).toHaveText(before);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.dashboard')).toBeVisible();
+});
+
+for (const [lang, word] of [['en', 'Export'], ['zh-Hant', '匯率']]) {
+  test(`UX20: settings names fit and search uses the displayed language in the standalone grid (${lang})`, async ({ page }) => {
+    await page.addInitScript(code => localStorage.setItem('starmeter.language', code), lang);
+    await page.goto('/?modules=1');
+    const grid = page.locator('.modules');
+    await expect(grid).toBeVisible();
+    expect(await grid.locator('.line').first().locator('.name').evaluateAll(names =>
+      names.filter(name => name.scrollWidth > name.clientWidth + 1).map(n => n.textContent))).toEqual([]);
+    const field = grid.getByRole('searchbox');
+    await expect(field).not.toBeFocused();
+    await field.fill(word);
+    await expect(grid.locator('.result').first()).toContainText(word);
+    await grid.locator('.search button').click();
+    await expect(field).toHaveValue('');
+  });
+}
+
 test('settings: theme segments, switches and the module grid answer at once', async ({ page }) => {
   await open(page);
   await button(page, '主页模块与设置').click();

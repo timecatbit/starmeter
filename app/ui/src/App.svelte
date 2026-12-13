@@ -15,7 +15,7 @@
   import { chooseUpdateHints, markUpdatesSeen, pendingUpdates, updateHints } from './lib/updateHints.svelte';
   import { chooseStyle, followStyle, restoreStyle, style } from './lib/style.svelte';
   import { applyStageTheme, stageLook } from './lib/stageLook.svelte';
-  import { phone, phoneStatus } from './lib/phone.svelte';
+  import { phone, phoneStatus, type NetworkLocation } from './lib/phone.svelte';
   import { PROJECT_URL } from './lib/project';
   import { keepTheme, keptTheme, paintEdges } from './lib/edges';
   import { chooseShortcut, restoreShortcut, shortcut } from './lib/shortcut.svelte';
@@ -64,6 +64,7 @@
   /** The next change's direction: 1 into a page, -1 back, 0 none (a refresh, a reopen). */
   let dir = $state(0);
   let homeScroll = $state(0), gridScroll = $state(0), pageScroll = $state(0), savedHome = 0;
+  let moduleSearch = $state('');
   let leading = $state(new Set<string>());
   const sourceChecks = new Map<string, number>();
 
@@ -735,7 +736,7 @@
     if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) field.blur();
   }
 
-  function push(entry: Entry) {
+  function push(entry: Entry, expand?: Entry) {
     leavePage();
     const check = entry.onOpenAction;
     if (check?.length === 2 && Date.now() - (sourceChecks.get(check[1]) ?? 0) >= 5000) {
@@ -747,7 +748,7 @@
     panel.hint = null;
     dir = 1;
     pagePath = [entryKey(entry)];
-    pageOpen = opening(entry);
+    pageOpen = expand?.children.length ? new Set(['/' + entryKey(expand)]) : opening(entry);
     pageScroll = 0;
   }
 
@@ -774,6 +775,7 @@
   }
 
   function openSettings() {
+    moduleSearch = '';
     panel.hint = null;
     savedHome = homeScroll;
     leading = new Set((snapshot?.moduleOptions ?? []).filter((e) => isModule(e) && e.checked).map(entryKey));
@@ -831,17 +833,26 @@
   }
 
   /** 在手机上看, from its button beside 分享用量图: its page slides in over the homepage. */
+  let networkLocation = $state<NetworkLocation>({});
   function openPhone() {
+    networkLocation = {};
     panel.hint = null;
-    savedHome = homeScroll;
+    if (!managerOnly) savedHome = homeScroll;
     dir = 1;
     phoneOpen = true;
+  }
+
+  function openNetwork(location: NetworkLocation) {
+    leavePage();
+    openPhone();
+    networkLocation = location;
   }
 
   // MARK: Opening and closing
 
   /** The page the panel opens on, without sliding: the homepage, or the module grid. */
   function startOver(modules: boolean) {
+    moduleSearch = '';
     panel.hint = null;
     phoneOpen = false;
     sharing = false;
@@ -1028,7 +1039,7 @@
     <!-- On a phone the pages keep the panel's width in the middle of the screen; 网页版 has all of it. -->
     <div class="view" class:centred={onPhone && !stageShown} style:--page-width={onPhone ? `${panelWidth}px` : null} in:pageIn={{ dir }} out:pageOut={{ dir }}>
       {#if phoneOpen}
-        <PhonePage {devices} {hub} {merging} busy={busyNow} onentry={open} onleave={leavePage} onback={back} onheight={(h) => (wanted.phone = h)} />
+        <PhonePage {devices} {hub} {merging} initial={networkLocation} busy={busyNow} onentry={open} onleave={leavePage} onback={back} onheight={(h) => (wanted.phone = h)} />
       {:else if sharing && snapshot?.dashboard}
         <SharePage dashboard={snapshot.dashboard} project={snapshot.project ?? { name: 'Starmeter', url: PROJECT_URL }}
           {rangeOptions} onrange={perform} onback={back} onheight={(h) => (wanted.share = h)} />
@@ -1039,8 +1050,8 @@
         <DetailPage page={pageEntry} open={pageOpen} busy={busyNow} bind:scrollTop={pageScroll} onback={back}
           onopen={open} onchoose={choose} ontoggled={(next) => (pageOpen = next)} onheight={setPageHeight} />
       {:else if snapshot && managerOnly}
-        <ModulesPage entries={(snapshot.moduleOptions ?? []).filter((row) => row !== devices)} {leading} fromHome={settingsFromHome} bind:scrollTop={gridScroll}
-          onback={finishModules} ondone={finishModules} onaction={perform} onopen={push} onheight={(h) => (wanted.grid = h)} />
+        <ModulesPage entries={(snapshot.moduleOptions ?? []).filter((row) => row !== devices)} {leading} fromHome={settingsFromHome} bind:scrollTop={gridScroll} bind:query={moduleSearch}
+          onback={finishModules} ondone={finishModules} onaction={perform} onopen={push} onnetwork={openNetwork} onheight={(h) => (wanted.grid = h)} />
       {:else if snapshot && stageReady}
         <!-- 网页版: the figures as they came in (held, as the panel holds them, while a range picked is read). -->
         <PhoneStage data={(waiting || groupHeld ? shown : snapshot.dashboard)!} {rangeOptions} reading={waiting} grouping={pickedGroup} {regrouping} {sessions} view={view === 'live' ? 'cards' : view}

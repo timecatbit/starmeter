@@ -269,6 +269,7 @@ export const phrases: Record<string, string> = {
   主页提示工具更新: 'Show updates on the homepage', '有新版本时在 Starmeter 旁和工具更新那一行提示；关掉后只发系统通知': 'Marks new versions beside Starmeter and on the Tool updates row; off, only the system notification tells',
   新版本的签名者与已安装的不一致: 'The new version isn\'t signed by the same developer as the installed one',
   发布中没有安装包: 'The release has no package', 发布中没有校验值: 'The release has no checksum', 校验值格式错误: 'The checksum is malformed',
+  '搜索模块和设置': 'Search modules and settings', '清空搜索': 'Clear search', '没有匹配的模块或设置': 'No matching modules or settings',
   // The settings: 外观, 通用, 提醒 and 数据
   允许折叠: 'Allow folding', '卡片折成两行，点卡片就地展开': 'Cards fold to two lines and open where they are', 展开订阅: 'Expand subscriptions', 收起订阅: 'Collapse subscriptions', '展开 API': 'Expand APIs', '收起 API': 'Collapse APIs', 展开服务: 'Expand services', 收起服务: 'Collapse services', '共 1 项': '1 item', '共 {n} 项': '{n} items', 外观: 'Appearance', 主题: 'Theme', 漂浮物: 'Floating particles', 通用: 'General', 提醒: 'Alerts', 跟随系统: 'System', 浅色: 'Light', 深色: 'Dark', 实色: 'Solid',
   磨砂: 'Frosted', 玻璃: 'Glass', 显示: 'Display', '语言 Language': 'Language', 金额显示: 'Currency', '美元（$）': 'US dollar ($)',

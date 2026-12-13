@@ -20,6 +20,14 @@ export const phone = $state({ view: null as PhoneView | null, at: 0, localStoppe
  *  一行). 任何网络: Cloudflare's link, made for an hour, or the VPNs this computer is on (Tailscale, WireGuard), the one
  *  chosen last chosen again. */
 export type Via = 'cloudflare' | 'vpn';
+
+/** A search result points into Network access without starting a service or a connection. */
+export type NetworkLocation = {
+  scope?: 'single' | 'multi';
+  reach?: 'local' | 'public';
+  expand?: 'configure-webdav' | 'choose-sync-folder';
+};
+
 // The 同时开启反代 switch's choice, once kept: no switch now.
 try { localStorage.removeItem('starmeter.phone-near'); } catch { /* nothing kept */ }
 function keptVia(): Via | null {
