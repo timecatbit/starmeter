@@ -1,3 +1,8 @@
+<script module lang="ts">
+  /** The grid's height with nothing searched, kept across its reopening (back from a setting a search led to). */
+  let fullHeight = 0;
+</script>
+
 <script lang="ts">
   // Settings are one navigation row. Modules keep their three columns and the order
   // they had on opening, so checking one never moves a different one under the pointer.
@@ -111,6 +116,12 @@
       navigate(only);
     }
   }
+  // While a search narrows the grid the panel keeps its height, so it doesn't shrink and grow with each letter typed
+  // (用户：都修); cleared, it fits the grid again.
+  function reportHeight(height: number) {
+    if (!term) fullHeight = height;
+    onheight((term ? Math.max(height, fullHeight) : height) + 16);
+  }
   const enabled = $derived(entries.filter((e) => isModule(e) && e.checked === true).length);
   // The header keeps the cells' columns: the back arrow centred on the checkboxes' (8pt in, 13pt wide), the title and
   // its count on the icons' (29pt in); opened alone, with no way back, the title takes the checkboxes' column.
@@ -119,7 +130,7 @@
 
 <svelte:window onkeydown={keydown} />
 <div class="modules">
-  <Scroller bind:scrollTop onswipeback={fromHome ? onback : undefined} onheight={(h) => onheight(h + 16)}>
+  <Scroller bind:scrollTop onswipeback={fromHome ? onback : undefined} onheight={reportHeight}>
     <div class="content">
       {#if fromHome}<span class="back"><HintButton icon="chevron.left" size={17} hint={t('返回')} label={t('返回')} onclick={onback} /></span>{/if}
       <h2 class="heading" style:left="{lead}px">{t('主页模块')}</h2>

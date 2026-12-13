@@ -1390,6 +1390,42 @@ for (const [lang, word] of [['en', 'Export'], ['zh-Hant', '匯率']]) {
   });
 }
 
+test('UX20: the four settings leave their names room in English, and a search keeps the panel as tall as the grid', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('starmeter.language', 'en'));
+  await open(page);
+  await button(page, 'Modules and settings').click();
+  const grid = page.locator('.modules');
+  await expect(grid.locator('.cell').first()).toBeVisible();
+  // A setting has no checkbox: its name starts where the checkbox column was and has a margin to spare in any font.
+  const spare = await grid.locator('.line').first().locator('.slot').evaluateAll((slots) => slots.map((slot) => {
+    const name = slot.querySelector('.name')!, cell = slot.getBoundingClientRect();
+    return { label: name.textContent, spare: cell.right - 14 - name.getBoundingClientRect().left - name.scrollWidth };
+  }));
+  expect(spare.map((s) => s.label)).toEqual(['Appearance', 'General', 'Alerts', 'Data']);
+  for (const { label, spare: room } of spare) expect(room, label).toBeGreaterThanOrEqual(15);
+  const height = () => page.locator('.window').evaluate((box) => Math.round(box.getBoundingClientRect().height));
+  const still = async () => {
+    let last = -1;
+    await expect.poll(async () => { const now = await height(); const same = now === last; last = now; return same; }).toBe(true);
+    return last;
+  };
+  const full = await still();
+  const field = grid.getByRole('searchbox');
+  for (const text of ['e', 'ex', 'exc', 'exch']) {
+    await field.fill(text);
+    await page.waitForTimeout(120);
+    expect(await height(), text).toBeGreaterThanOrEqual(full - 1);
+  }
+  // Into the one result and back, the search kept: the grid comes back as tall as it was.
+  await field.press('Enter');
+  await expect(page.locator('.title', { hasText: 'Exchange rate…' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(field).toHaveValue('exch');
+  expect(await still()).toBeGreaterThanOrEqual(full - 1);
+  await field.fill('');
+  expect(Math.abs(await still() - full)).toBeLessThanOrEqual(1);
+});
+
 test('settings: theme segments, switches and the module grid answer at once', async ({ page }) => {
   await open(page);
   await button(page, '主页模块与设置').click();
@@ -3423,10 +3459,15 @@ test('in the module grid a checkbox, an icon and a name sit on one line, in the 
   const box = (await cell.boundingBox())!, check = (await toggle.locator('.box').boundingBox())!, name = (await cell.locator('.name').boundingBox())!;
   expect(Math.abs(check.y + check.height / 2 - (box.y + box.height / 2))).toBeLessThanOrEqual(0.5);
   expect(Math.abs(name.y + name.height / 2 - (box.y + box.height / 2))).toBeLessThanOrEqual(1);
-  // The settings' names start in the modules' name column (measured once the page has slid in).
+  // A setting has no checkbox: its icon sits in the checkboxes' column and its name in the modules' icon column, the
+  // title's (measured once the page has slid in).
   const setting = page.getByRole('button', { name: '外观', exact: true }), module = page.getByRole('button', { name: 'Summary', exact: true });
+  const summaryBox = page.getByRole('checkbox', { name: '在主页显示 Summary', exact: true });
   await expect(async () => {
-    expect(Math.abs((await setting.locator('.name').boundingBox())!.x - (await module.locator('.name').boundingBox())!.x)).toBeLessThanOrEqual(0.5);
+    const icon = (await setting.locator(':scope > .icon').boundingBox())!, box = (await summaryBox.boundingBox())!;
+    expect(Math.abs(icon.x + icon.width / 2 - (box.x + box.width / 2))).toBeLessThanOrEqual(1);
+    expect(Math.abs((await setting.locator('.name').boundingBox())!.x - (await module.locator(':scope > .icon').boundingBox())!.x)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs((await setting.locator('.name').boundingBox())!.x - (await page.locator('.modules .heading').boundingBox())!.x)).toBeLessThanOrEqual(0.5);
   }).toPass();
 });
 
