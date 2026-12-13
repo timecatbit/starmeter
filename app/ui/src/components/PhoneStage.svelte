@@ -126,7 +126,9 @@
     onshare: () => void;
   } = $props();
 
-  const intro = !played;
+  // PhoneStage stays mounted on Hub navigation. A remounted KPI, trend or
+  // distribution should not restart the opening sequence on every return.
+  let intro = $state(!played);
   onMount(() => {
     played = true;
     if (sections) return;
@@ -577,6 +579,11 @@
   const fullHistory = $derived(desk && showingHistory);
   /** Show the shared totals band (STYLE-1) on Web Page, Hub Home, and Hub Device Page whenever normal stats are shown. */
   const showTotals = $derived((!sections || !!sections.statistics) && !sections?.emptyUsageOnly && !fullHistory);
+  const firstLayout = untrack(() => layout);
+  const firstRoute = untrack(() => hubRoute);
+  $effect.pre(() => {
+    if (layout !== firstLayout || hubRoute !== firstRoute || fullHistory) intro = false;
+  });
   const webTrouble = $derived(live.trouble || !!problem);
   const webTone = $derived<'ok' | 'idle' | 'bad'>(webTrouble ? 'bad' : working ? 'ok' : 'idle');
   const webShortStatus = $derived(live.trouble ? t('连不上电脑') : working ? t('实时') : lastRead);

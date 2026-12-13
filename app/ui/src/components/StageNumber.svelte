@@ -33,7 +33,7 @@
   <!-- The digits on their wheels, laid exactly over the ghost's. -->
   <span class="drawn" aria-hidden="true">
     {#if parts.sign}<span class="sign spacer">{parts.sign}</span>{/if}{#each chars as ch, i (chars.length - i)}{#if /\d/.test(ch)}<span
-          class="wheel"><span class="digits" style:transform="translateY({-(ready ? Number(ch) : 0) * 10}%)"
+          class="wheel"><span class="digits" style:transform="translateY({-(!count || ready || panel.reduceMotion ? Number(ch) : 0) * 10}%)"
             style:transition-delay="{wait(chars.length - i)}ms">{#each [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as d (d)}<span>{d}</span>{/each}</span></span>{:else}<span
           class="mark">{ch}</span>{/if}{/each}
   </span>

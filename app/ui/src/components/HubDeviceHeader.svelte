@@ -41,6 +41,7 @@
   let switcherBtn: HTMLButtonElement | undefined = $state();
   let menuWrap: HTMLDivElement | undefined = $state();
   let moreBtn: HTMLButtonElement | undefined = $state();
+  let touchOpen = false;
   // The Hub is open to everyone by default; managing its devices takes the upload key, which had to be put in the
   // address by hand as #token= (UX-10).
   let adminKey = $state('');
@@ -106,18 +107,29 @@
     menuOpen = false;
   }
 
+  // Keep the surrounding device page still. preventScroll stops the list itself
+  // from following focus too, so reveal the active row within this menu only.
+  function focusDevice(item: HTMLButtonElement | null) {
+    const list = item?.parentElement;
+    if (!item || !list) return;
+    item.focus({ preventScroll: true });
+    const row = item.getBoundingClientRect(), box = list.getBoundingClientRect();
+    if (row.top < box.top + 5) list.scrollTop += row.top - box.top - 5;
+    else if (row.bottom > box.bottom - 5) list.scrollTop += row.bottom - box.bottom + 5;
+  }
+
   $effect(() => {
     if (!switcherOpen && !menuOpen) return;
     // R13-19: focus active option / first menuitem when menu opens for keyboard navigation.
-    const frame = requestAnimationFrame(() => {
-      if (switcherOpen && switcherWrap) {
-        const active = switcherWrap.querySelector<HTMLButtonElement>('.menu-item.active, .menu-item');
-        active?.focus({ preventScroll: true });
-      } else if (menuOpen && menuWrap) {
-        menuWrap.querySelector<HTMLElement>('input, .menu-item')?.focus({ preventScroll: true });
-      }
-    });
-    const onPointerDown = (event: PointerEvent) => {
+    // The DOM has been updated. Waiting for another frame would miss the first keystroke.
+    if (switcherOpen && switcherWrap) {
+      focusDevice(switcherWrap.querySelector<HTMLButtonElement>('.menu-item.active')
+        ?? switcherWrap.querySelector<HTMLButtonElement>('.menu-item'));
+    } else if (menuOpen && menuWrap) {
+      // A touch opens the instructions; only tapping the field should raise the keyboard.
+      menuWrap.querySelector<HTMLElement>(touchOpen ? '[role=dialog], .menu-item' : 'input, .menu-item')?.focus({ preventScroll: true });
+    }
+    const outside = (event: Event) => {
       const target = event.target as Node;
       if (switcherOpen && switcherWrap && !switcherWrap.contains(target)) switcherOpen = false;
       if (menuOpen && menuWrap && !menuWrap.contains(target)) menuOpen = false;
@@ -131,6 +143,13 @@
         else if (wasMenu) moreBtn?.focus({ preventScroll: true });
         return;
       }
+      if (switcherOpen && event.key === 'Tab' && switcherWrap?.contains(document.activeElement)) {
+        // Treat the entire list as one stop, including in Safari with limited keyboard navigation.
+        event.preventDefault();
+        switcherOpen = false;
+        (event.shiftKey ? switcherBtn : moreBtn)?.focus({ preventScroll: true });
+        return;
+      }
       if (switcherOpen && switcherWrap && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
         const items = [...switcherWrap.querySelectorAll<HTMLButtonElement>('[role="option"]')];
         if (!items.length) return;
@@ -141,14 +160,15 @@
         else if (event.key === 'ArrowUp') next = cur <= 0 ? items.length - 1 : cur - 1;
         else if (event.key === 'Home') next = 0;
         else if (event.key === 'End') next = items.length - 1;
-        items[next]?.focus({ preventScroll: true });
+        focusDevice(items[next]);
       }
     };
-    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside);
     document.addEventListener('keydown', onKeyDown);
     return () => {
-      cancelAnimationFrame(frame);
-      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside);
       document.removeEventListener('keydown', onKeyDown);
     };
   });
@@ -186,10 +206,11 @@
                 <button
                   type="button"
                   role="option"
+                  tabindex="-1"
                   class="menu-item"
                   class:active
                   aria-selected={active}
-                  onclick={() => { switcherOpen = false; if (!active) onswitch(item.id); }}
+                  onclick={() => { switcherOpen = false; if (active) switcherBtn?.focus({ preventScroll: true }); else onswitch(item.id); }}
                 >
                   <span class="item-check" aria-hidden="true">{active ? '✓' : ''}</span>
                   <i class:on={item.online}></i>
@@ -207,15 +228,17 @@
           type="button"
           class="more-btn"
           bind:this={moreBtn}
-          aria-haspopup="menu"
+          aria-haspopup={admin ? 'menu' : 'dialog'}
           aria-expanded={menuOpen}
-          aria-label={t('更多操作')}
-          onclick={() => { switcherOpen = false; menuOpen = !menuOpen; }}
+          aria-label={admin ? t('更多操作') : t('管理设备')}
+          title={admin ? t('更多操作') : t('管理设备')}
+          onpointerdown={(event) => { touchOpen = event.pointerType === 'touch'; }}
+          onclick={(event) => { if (!event.detail) touchOpen = false; switcherOpen = false; menuOpen = !menuOpen; }}
         >
-          <span aria-hidden="true">⋯</span>
+          {#if admin}<span aria-hidden="true">⋯</span>{:else}<Icon name="lock" size={14} />{/if}
         </button>
         {#if menuOpen}
-          <div class="menu menu-compact" role="menu">
+          <div class="menu menu-compact" role={admin ? 'menu' : 'dialog'} aria-label={admin ? t('更多操作') : t('管理设备')} tabindex="-1">
             {#if admin}
               <button
                 type="button"
@@ -383,7 +406,9 @@
     cursor: pointer;
     transition: background-color 0.15s;
   }
-  .menu-item:hover { background: var(--glass-strong); }
+  .menu-item:hover, .menu-item:focus-visible { background: var(--glass-strong); }
+  .menu-item[role='option'] { flex: none; min-height: 34px; }
+  .menu-item[aria-selected='true'] { background: color-mix(in srgb, var(--ink) 8%, transparent); }
   .menu-item.active { font-weight: 600; }
   .menu-item.danger { color: var(--warn); font-weight: 500; }
   .admin-form { display: grid; gap: 6px; padding: 8px; min-width: 210px; }

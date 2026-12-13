@@ -1623,6 +1623,66 @@ test('HUB-TEST-1: password auth, disabled live, dark default, and look switcher 
   }
 });
 
+test('UX20: a long device picker opens on the current device, follows the keyboard and lets Tab leave', async ({ page }) => {
+  const state = await hub(page);
+  state.deviceCount = 24;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#l=zh&device=Device%2023');
+  const picker = page.locator('.switcher-btn');
+  await picker.click();
+  const menu = page.getByRole('listbox', { name: '切换设备' });
+  const selected = menu.locator('[aria-selected=true]');
+  await expect(selected).toBeFocused();
+  await expect(selected).toBeInViewport({ ratio: 0.95 });
+  for (const key of ['Home', 'End', 'ArrowDown', 'ArrowUp']) {
+    await page.keyboard.press(key);
+    await expect(menu.locator(':focus')).toBeInViewport({ ratio: 0.95 });
+  }
+  await page.keyboard.press('Escape');
+  await expect(picker).toBeFocused();
+  await picker.click();
+  await selected.click();
+  await expect(picker).toBeFocused();
+  await picker.click();
+  await page.keyboard.press('Tab');
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator('.more-btn')).toBeFocused();
+});
+
+test.describe('UX20: touch device management', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+  test('reading the management instructions does not focus the key until tapped', async ({ page }) => {
+    await hub(page);
+    await page.goto('/#l=zh&device=Desktop');
+    await page.locator('.more-btn').tap();
+    await expect(page.getByRole('dialog', { name: '管理设备' })).toBeFocused();
+    const key = page.locator('#hub-admin-key');
+    await expect(key).not.toBeFocused();
+    await key.tap();
+    await expect(key).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.more-btn')).toBeFocused();
+  });
+});
+
+test('UX20: a cached Hub total is legible on the first frame back from live', async ({ page }) => {
+  await hub(page);
+  await page.goto('/#l=zh');
+  const totals = page.locator('.hub-totals');
+  await expect(totals.locator('.amount .digits').first()).toBeVisible();
+  const nav = page.locator('.hub-nav button');
+  await nav.nth(1).click();
+  await expect(totals).toHaveCount(0);
+  await nav.first().click();
+  await expect(totals).toBeVisible();
+  const moving = await totals.locator('.digits').evaluateAll(async nodes => {
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    return nodes.filter(n => n.getAnimations().length > 0).length;
+  });
+  expect(moving).toBe(0);
+});
+
 test('HUB-ROW-1 & HUB-ROW-2: totals -> full-width table -> breakdown, first-screen visibility, column alignment across 1/3/4/10/24 devices, and collapse persistence', async ({ page }) => {
   const h = await hub(page, {
     devices: (now, todayDay) => Array.from({ length: h.deviceCount }, (_, i) => ({
