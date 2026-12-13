@@ -18,7 +18,12 @@
   const configured = $derived(reads(entry.value, '已配置') || entry.statusLight === 'ok');
   /** Opens a page: its rows. */
   const opens = $derived(entry.children.length > 0);
-  const room = $derived(cellWidth - 54 - (opens ? (settings ? 14 : 18) : 6) - (configured ? 12 : 0));
+  // A setting has no checkbox: its icon sits in the checkboxes' column and its name in the icons' (the title's), so four
+  // in a row still fit "Appearance" (in the modules' name column it had under a point to spare in WebKit, and was cut
+  // in other fonts).
+  const iconLeft = $derived(settings ? 6 : 29);
+  const nameLeft = $derived(settings ? 29 : 54);
+  const room = $derived(cellWidth - nameLeft - (opens ? (settings ? 14 : 18) : 6) - (configured ? 12 : 0));
   const nameWidth = $derived(Math.min(room, width(entry.label, font(12.5, 500)) + 1));
   const line = $derived(entry.detail === undefined ? height / 2 : 15);
   // A cell with a note under its name keeps its checkbox and icon in the cell's middle, level with its row's others.
@@ -58,11 +63,11 @@
     </span>
   {/if}
   {#if entry.image || entry.symbol}
-    <span class="icon" style:top="{middle - 8}px"><Glyph image={entry.image} template={entry.template} symbol={entry.symbol} size={16} tint={panel.dark ? 'rgb(230,230,230)' : 'rgb(46,46,46)'} /></span>
+    <span class="icon" style:left="{iconLeft}px" style:top="{middle - 8}px"><Glyph image={entry.image} template={entry.template} symbol={entry.symbol} size={16} tint={panel.dark ? 'rgb(230,230,230)' : 'rgb(46,46,46)'} /></span>
   {/if}
-  <span class="name" style:top="{line - 8}px" style:width="{nameWidth}px">{entry.label}</span>
-  {#if configured}<span class="dot" style:left="{54 + nameWidth + 6}px" style:top="{line - 3}px"></span>{/if}
-  {#if entry.detail}<span class="detail" style:top="{line + 9}px" style:width="{cellWidth - 54 - (opens ? 18 : 8)}px">{entry.detail}</span>{/if}
+  <span class="name" style:left="{nameLeft}px" style:top="{line - 8}px" style:width="{nameWidth}px">{entry.label}</span>
+  {#if configured}<span class="dot" style:left="{nameLeft + nameWidth + 6}px" style:top="{line - 3}px"></span>{/if}
+  {#if entry.detail}<span class="detail" style:left="{nameLeft}px" style:top="{line + 9}px" style:width="{cellWidth - nameLeft - (opens ? 18 : 8)}px">{entry.detail}</span>{/if}
   {#if opens}
     <svg class="arrow" style:top="{line - 4}px" width="6" height="9" viewBox="0 0 6 9" aria-hidden="true"><path d="M1 .5 5 4.5 1 8.5" fill="none" stroke="var(--secondary)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" /></svg>
   {/if}
@@ -115,9 +120,7 @@
   }
   .box.on { background: var(--accent); border-color: var(--accent); }
   .box svg { position: absolute; left: -1px; top: -1px; }
-  .icon { left: 29px; }
   .name {
-    left: 54px;
     font-size: 12.5px;
     font-weight: 500;
     line-height: 16px;
@@ -133,7 +136,6 @@
     background: var(--green);
   }
   .detail {
-    left: 54px;
     font-size: 10px;
     color: var(--secondary);
     white-space: nowrap;
