@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { closeList, listOpen, openList } from '../lib/expanded.svelte';
+  import { listPreview } from '../lib/expanded.svelte';
   import { t } from '../lib/i18n.svelte';
   import { deviceHref, fleetLayout, newestVersion, olderVersion, type Device } from '../lib/hubStatus.svelte';
   import type { Dashboard } from '../lib/types';
+  import MoreButton from './MoreButton.svelte';
   import HubDeviceRow from './HubDeviceRow.svelte';
 
   let { devices, data, now, stale = false, reading = false, choose }: {
@@ -15,15 +16,7 @@
   } = $props();
 
   let compact = $state(typeof window !== 'undefined' && window.innerWidth < 640);
-  const limit = $derived(compact ? 5 : 10);
-  const isOpen = $derived(listOpen('hub-fleet'));
-  const needsFold = $derived(devices.length > limit);
-  const visibleDevices = $derived(isOpen || !needsFold ? devices : devices.slice(0, limit));
-  const hiddenWorking = $derived(
-    !isOpen && needsFold
-      ? devices.slice(limit).filter((d) => d.online && d.state === 'working').length
-      : 0,
-  );
+  const fleet = $derived(listPreview('hub-fleet', devices, compact ? 5 : 10, device => device.online && device.state === 'working'));
 
   const byId = $derived(new Map(data?.deviceList?.map((row) => [row.id, row])));
   const rangeLabel = $derived(data?.rangeLabel || t('今天'));
@@ -73,7 +66,7 @@
     </div>
   {:else if compact}
     <div class="fleet-cards">
-      {#each visibleDevices as d (d.id)}
+      {#each fleet.shown as d (d.id)}
         {@const stats = byId.get(d.id)}
         <HubDeviceRow
           device={d}
@@ -108,7 +101,7 @@
         <span class="col-spark">{t('今天每小时')}</span>
         <span class="col-go"></span>
       </div>
-      {#each visibleDevices as d (d.id)}
+      {#each fleet.shown as d (d.id)}
         {@const stats = byId.get(d.id)}
         <HubDeviceRow
           device={d}
@@ -133,20 +126,8 @@
     </div>
   {/if}
 
-  {#if needsFold}
-    <button
-      type="button"
-      class="more fleet-more"
-      onclick={() => (isOpen ? closeList : openList)('hub-fleet')}
-    >
-      {#if isOpen}
-        {t('收起')}
-      {:else if hiddenWorking > 0}
-        {t('查看全部 {n} 台 · {w} 台在工作', { n: devices.length, w: hiddenWorking })}
-      {:else}
-        {t('查看全部 {n} 台', { n: devices.length })}
-      {/if}
-    </button>
+  {#if fleet.button}
+    <MoreButton class="fleet-more" kind="devices" {...fleet.button} />
   {/if}
 </div>
 
@@ -222,24 +203,6 @@
     color: var(--ink-2);
     line-height: 1.55;
     margin: 6px 0 0;
-  }
-
-  .fleet-more {
-    align-self: center;
-    height: 34px;
-    padding: 0 18px;
-    border-radius: 999px;
-    font: inherit;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--star);
-    background: var(--glass);
-    box-shadow: inset 0 0 0 0.5px var(--glass-edge);
-    cursor: pointer;
-    transition: background-color 0.18s ease;
-  }
-  @media (hover: hover) {
-    .fleet-more:hover { background: var(--glass-strong); }
   }
 
   @container hub-fleet (max-width: 879px) {

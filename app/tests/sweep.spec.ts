@@ -1,5 +1,5 @@
 // Everything on the panel clicked, the way a user would go through it: every homepage row, tool page, grouping tab and
-// 查看更多, every range, every settings page and module page, the share page's controls and the pin. Each opens what
+// 查看全部, every range, every settings page and module page, the share page's controls and the pin. Each opens what
 // it should and comes back, and nothing goes wrong on the page. One round here; SWEEP_ROUNDS=3 goes round three times.
 import { expect, test, type Page } from '@playwright/test';
 
@@ -41,7 +41,7 @@ test('every part of the panel opens what it should and comes back', async ({ pag
       await expect(page.locator('.dashboard')).toHaveCount(0);
       await home(page);
     }
-    // The groupings and 会话, each with its 查看更多.
+    // The groupings and 会话, each with its 查看全部.
     for (const [tab, selector] of [['模型', '.card'], ['项目', '.card'], ['会话', '.session'], ['工具', '.card']] as const) {
       await page.getByRole('radio', { name: tab }).click();
       await expect(page.getByRole('radio', { name: tab })).toHaveAttribute('aria-checked', 'true');

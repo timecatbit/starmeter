@@ -3133,7 +3133,7 @@ test('multi-account subscriptions show inline summary + per-account drawer secti
         label: 'DeepSeek API',
         module: 'deepseek',
         category: 'api',
-        value: '余额 ¥355.00 (3)',
+        value: '余额 ¥365.00 (4)',
         usageLevel: 'normal',
         asOf: now - 15,
         reportedBy: ['Charles MBA', 'Linux Box'],
@@ -3141,6 +3141,7 @@ test('multi-account subscriptions show inline summary + per-account drawer secti
           { label: '个人', value: '余额 ¥100.00', reportedBy: ['Charles MBA'], children: [] },
           { label: '共用', value: '余额 ¥55.00', reportedBy: ['Charles MBA', 'Linux Box'], children: [] },
           { label: '公司', value: '余额 ¥200.00', reportedBy: ['Linux Box'], children: [] },
+          { label: '备用', value: '余额 ¥10.00', reportedBy: ['Linux Box'], children: [] },
         ],
       },
     ],
@@ -3156,7 +3157,11 @@ test('multi-account subscriptions show inline summary + per-account drawer secti
   await expect(subCard).toContainText('公司');
   // R14-10: 公司 has stale=true, switched=false -> must NOT render 已切换 tag on the home card!
   await expect(subCard.locator('.acct-tag')).toHaveCount(0);
-  await expect(subCard.locator('.acct-more')).toContainText('还有 1 个账号');
+  await subCard.getByRole('button', { name: '查看全部 3 个账号' }).click();
+  await expect(subCard.locator('.acct-item')).toHaveCount(3);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await subCard.getByRole('button', { name: '收起' }).click();
+  await expect(subCard.locator('.acct-item')).toHaveCount(2);
 
   await subCard.click();
   const sheet = page.locator('.sheet[role="dialog"]');
@@ -3171,7 +3176,14 @@ test('multi-account subscriptions show inline summary + per-account drawer secti
   await page.keyboard.press('Escape');
   await expect(sheet).toHaveCount(0);
 
-  await page.locator('.services-band .tile').first().click();
+  const api = page.locator('.services-band .tile').first();
+  await expect(api.locator('.key-item')).toHaveCount(3);
+  await api.getByRole('button', { name: '查看全部 4 个 Key' }).click();
+  await expect(api.locator('.key-item')).toHaveCount(4);
+  await expect(sheet).toHaveCount(0);
+  await api.getByRole('button', { name: '收起' }).click();
+  await expect(api.locator('.key-item')).toHaveCount(3);
+  await api.click();
   await expect(sheet).toBeVisible();
   await expect(sheet).toContainText('上报设备 · Charles MBA、Linux Box');
   await page.keyboard.press('Escape');
@@ -3679,7 +3691,7 @@ test('HUB-UX-01, HUB-UX-03, HUB-UX-04: range/grouping scope, Device Detail order
     await page.setViewportSize(vp);
     await expect(page.locator('.device-events-list .device-event')).toHaveCount(2);
     const toggleBtn = page.locator('.device-events .events-toggle');
-    await expect(toggleBtn).toHaveText('查看全部动态');
+    await expect(toggleBtn).toHaveText('查看全部 4 条动态');
     await toggleBtn.click();
     await expect(page.locator('.device-events-list .device-event')).toHaveCount(4);
     await expect(toggleBtn).toHaveText('收起');

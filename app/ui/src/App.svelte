@@ -50,6 +50,19 @@
   // grid doesn't show it a second time.
   const devices = $derived(snapshot?.moduleOptions?.find((row) => source(row).label === 'Hub'));
   const hub = $derived(devices?.children.find((row) => row.children.some((item) => item.action?.[0] === 'configure-hub')));
+  const openHubBoard = $derived.by(() => {
+    if (!hub?.children.some(row => row.action?.[0] === 'clear-hub')) return;
+    const link = hub.children.find(row => ['打开网页看板', '以管理模式打开网页看板'].includes(source(row).label))?.href;
+    if (!link) return;
+    try {
+      const url = new URL(link);
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return;
+      const address = url.origin + url.pathname;
+      return () => void shell.openLink(address);
+    } catch {
+      return;
+    }
+  });
   // The other ways of merging computers that are on (同步文件夹, WebDAV): 多设备's dot counts them (UX-12).
   const merging = $derived(devices
     ?.children.filter((row) => row.statusLight && row.children.some((item) => ['clear-sync-folder', 'clear-webdav'].includes(item.action?.[0] ?? ''))) ?? []);
@@ -1097,7 +1110,7 @@
 {#snippet dashboardView()}
   {#if shown && snapshot}
     <Dashboard data={shown} {rangeOptions} reading={waiting} onprefetch={prefetchRanges} {updateMark} {updateSaid} onupdates={openUpdates} {reveal} {glows} {summaryGlow} live={pinned || leaving !== null ? feed : null} {leaving} onleft={() => { if (pinned) return; leaving = null; feed = null; }} {liveStamp} {pinned}
-      {pinInterval} onrange={perform} ondevice={(scope) => perform(['set-device-scope', scope])} deviceScope={pickedDevice ?? shown.deviceScope ?? null} onshare={openShare} onphone={openPhone} phoneOn={!!phone.view || hub?.statusLight === 'ok' ? true : hub?.statusLight ? 'issue' : false}
+      {pinInterval} onrange={perform} onhub={openHubBoard} ondevice={(scope) => perform(['set-device-scope', scope])} deviceScope={pickedDevice ?? shown.deviceScope ?? null} onshare={openShare} onphone={openPhone} phoneOn={!!phone.view || hub?.statusLight === 'ok' ? true : hub?.statusLight ? 'issue' : false}
       onpin={() => { panel.hint = null; setPinned(!pinned); if (pinned) perform(['refresh-live']); }} onsettings={openSettings}
       onopentool={openTool} grouping={pickedGroup} {regrouping} ongroup={(key) => perform(['set-group', key])} {sessions} {view} onview={chooseView} busy={busyNow}
       onsize={(h) => (dashboardHeight = h)} onfloor={(h) => (floorHeight = h)} ontoggle={(id, expanded) => perform(['set-expanded', id, expanded ? 'true' : 'false'])}

@@ -175,7 +175,7 @@ test('实时 opens with what happened in the last minutes, and reads only while 
   // At once, before a tick of its own: 动态 from the minutes the app kept while 实时 wasn't open (its newest twelve,
   // none folded away).
   await expect(live.locator('.event')).toHaveCount(12, { timeout: 1500 });
-  await expect(live.getByRole('button', { name: /^查看更多/ })).toHaveCount(0);
+  await expect(live.getByRole('button', { name: /^查看全部/ })).toHaveCount(0);
   await expect(live.locator('.event .what').first()).toHaveText(/^\+5(\.0)?K Token/);
   // Closed: back on the homepage's 工具 while hidden (the next opening shows it at once, with no jump from 实时), 实时
   // gone with it and nothing more asked.
@@ -207,7 +207,7 @@ test('实时\'s 动态 shows its newest twelve, none folded away; pinned, the pa
   await expect(radio(page, '实时')).toHaveAttribute('aria-checked', 'true');
   const live = page.locator('.panel-live');
   await expect(live.locator('.event')).toHaveCount(12, { timeout: 2000 });
-  await expect(live.getByRole('button', { name: /^查看更多|^收起/ })).toHaveCount(0);
+  await expect(live.getByRole('button', { name: /^查看全部|^收起/ })).toHaveCount(0);
   // The pinned panel, fitted (as it is when pinned), shows down to the third happening's foot: the third whole, the
   // fourth below what is seen.
   // (Measured once it stands still: a reading every couple of seconds slides a new one in at the top.)
@@ -326,6 +326,54 @@ test('pinned, the live line\'s end keeps its halo and ring inside the canvas, na
   }
 });
 
+test('查看全部 history stops at the viewport, ignores a late page after folding and retries a failed page', async ({ page }) => {
+  await page.setViewportSize({ width: 560, height: 740 });
+  await open(page);
+  await page.evaluate(async () => {
+    const { backend } = await import('/src/lib/backend.ts');
+    const sample = await backend.history({ limit: 1 });
+    const all = Array.from({ length: 51 }, (_, i) => ({ ...sample.items[0], id: 'item-' + i, ts: 800 - i }));
+    let first = true;
+    let tails = 0;
+    backend.history = async ({ limit, beforeTs }) => {
+      if (first) {
+        first = false;
+        throw new Error('read unavailable');
+      }
+      if (beforeTs != null) {
+        document.body.dataset.tails = String(++tails);
+        if (tails === 1) await new Promise(resolve => window.addEventListener('test-resume', resolve, { once: true }));
+        if (tails === 2) throw new Error('temporary failure');
+      }
+      const rest = beforeTs == null ? all : all.filter(row => row.ts < beforeTs);
+      return { ...sample, items: rest.slice(0, limit), total: all.length, hasMore: rest.length > limit };
+    };
+  });
+  await radio(page, '历史').click();
+  const history = page.locator('.panel-history');
+  await expect(history.getByRole('status')).toHaveText('读取失败');
+  await history.getByRole('button', { name: '重试' }).click();
+  const more = history.getByRole('button', { name: '查看全部 51 条记录' });
+  const fold = history.getByRole('button', { name: '收起' });
+  const rows = history.locator('.row');
+  await more.click();
+  await expect(page.locator('body')).toHaveAttribute('data-tails', '1');
+  await fold.click();
+  await page.evaluate(() => window.dispatchEvent(new Event('test-resume')));
+  await expect(rows).toHaveCount(5);
+  await more.click();
+  await history.getByRole('button', { name: '重试' }).click();
+  await expect(rows).toHaveCount(25);
+  await expect(fold).toBeInViewport();
+  await rows.last().scrollIntoViewIfNeeded();
+  await expect(rows).toHaveCount(45);
+  await rows.last().scrollIntoViewIfNeeded();
+  await expect(rows).toHaveCount(51);
+  await fold.click();
+  await expect(rows).toHaveCount(5);
+  await expect(more).toBeInViewport();
+});
+
 test('filtered history loads on the first click and retires a duplicate when gateway data arrives', async ({ page }) => {
   await open(page);
   await page.evaluate(async () => {
@@ -345,7 +393,7 @@ test('filtered history loads on the first click and retires a duplicate when gat
   const history = page.locator('.panel-history');
   await history.getByRole('button', { name: 'Claude', exact: true }).click();
   await expect(history.locator('.row')).toHaveCount(20);
-  await history.getByRole('button', { name: /^查看更多/ }).click();
+  await history.getByRole('button', { name: /^查看全部/ }).click();
   await expect(history.locator('.row')).toHaveCount(23);
   await history.locator('.row .head').last().click();
   await page.evaluate(() => { document.body.dataset.dedup = 'yes'; });
@@ -353,6 +401,9 @@ test('filtered history loads on the first click and retires a duplicate when gat
   await expect(history.locator('.row')).toHaveCount(22);
   await expect(history.locator('.row .model').first()).toHaveText('test-model-1');
   await expect(history.locator('.row .head').last()).toHaveAttribute('aria-expanded', 'true');
+  await history.getByRole('button', { name: '收起' }).click();
+  await expect(history.locator('.row')).toHaveCount(20);
+  await expect(history.getByRole('button', { name: '查看全部 22 条记录' })).toBeInViewport();
 });
 
 test('历史 tab in desktop panel shows 5 rows by default, expands details, filters archive, and loads more', async ({ page }) => {
@@ -367,8 +418,11 @@ test('历史 tab in desktop panel shows 5 rows by default, expands details, filt
   await history.locator('.row .head').first().click();
   await expect(history.locator('.row .detail').first()).toContainText('Google Gemini');
   await expect(history.locator('.row .detail').first()).toContainText('63 token/秒');
-  await history.getByRole('button', { name: /^查看更多/ }).click();
+  await history.getByRole('button', { name: /^查看全部/ }).click();
   await expect(history.locator('.row')).toHaveCount(7);
+  await history.getByRole('button', { name: '收起' }).click();
+  await expect(history.locator('.row')).toHaveCount(5);
+  await expect(history.getByRole('button', { name: '查看全部 7 条记录' })).toHaveAttribute('aria-expanded', 'false');
   await history.getByRole('button', { name: '已归档', exact: true }).click();
   await expect(history.locator('.row')).toHaveCount(1);
   await expect(history.locator('.row .model').first()).toHaveText('claude-sonnet-5-5');

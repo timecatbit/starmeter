@@ -314,6 +314,28 @@ test('网页版 on its side: a monitor by the desk, the live view still on the l
   await page.close();
 });
 
+test('查看全部 and 收起 for models, projects and sessions in both web layouts', async ({ page }) => {
+  await servePhone(page);
+  await page.goto('/#k=' + PHONE_KEY);
+  for (const size of [PORTRAIT, LANDSCAPE, { width: 1366, height: 780 }]) {
+    await page.setViewportSize(size);
+    for (const [tab, row, count] of [['模型', '.card', 15], ['项目', '.card', 6], ['会话', '.session', 7]] as const) {
+      await page.getByRole('radiogroup', { name: '卡片分组' }).getByRole('radio', { name: tab }).click();
+      const rows = page.locator('.stage .part.cards ' + row);
+      await expect(rows).toHaveCount(5);
+      const more = page.getByRole('button', { name: '查看全部 ' + count + ' 个' + tab });
+      await expect(more).toHaveAttribute('aria-expanded', 'false');
+      await more.click();
+      await expect(rows).toHaveCount(count);
+      const less = page.locator('.stage button.more[aria-expanded=true]');
+      await expect(less).toHaveText('收起');
+      await less.click();
+      await expect(rows).toHaveCount(5);
+      await expect(more).toBeInViewport();
+    }
+  }
+});
+
 test('网页版: the ranges and groupings are the phone\'s own, the figures read for them as the computer reads them', async ({ page }) => {
   const asked = await phone(page);
   const ranges = page.getByRole('radiogroup', { name: '统计范围' });
@@ -495,7 +517,7 @@ test('网页版 历史: full-width request log table starts with 时间, hides e
   await expect(page.locator('.stage .stats-b')).toBeVisible();
 });
 
-test('网页版 历史: 加载更多 stays working via cursor pagination when new records arrive at the top, and live ticks prepend new rows', async ({ page }) => {
+test('网页版 历史: 查看全部 stays working via cursor pagination when new records arrive at the top, and live ticks prepend new rows', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await servePhone(page);
   let extraRows: Record<string, unknown>[] = [];
@@ -538,14 +560,14 @@ test('网页版 历史: 加载更多 stays working via cursor pagination when ne
   await tabs.getByRole('radio', { name: '历史' }).click();
   await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(2);
 
-  // Two new requests land BEFORE clicking 加载更多: cursor pagination must load r2 & r1 cleanly with zero duplicate-key crash.
+  // Two new requests land BEFORE clicking 查看全部: cursor pagination must load r2 & r1 cleanly with zero duplicate-key crash.
   extraRows = [
     makeRow('r6', baseNow + 20, 'claude-live-new-2'),
     makeRow('r5', baseNow + 10, 'claude-live-new-1'),
   ];
-  await page.locator('.stage .stage-history .load-more').click();
+  await page.getByRole('button', { name: '查看全部 4 条记录' }).click();
   await expect(page.locator('.stage .history-table tbody tr')).toHaveCount(4);
-  await expect(page.locator('.stage .stage-history .load-more')).toHaveCount(0);
+  await expect(page.locator('.stage-history').getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true');
 
   // Wait for the next live poll (>2.5s throttle): newly landed requests prepend cleanly at the top while keeping loaded older pages.
   await expect(page.locator('.stage .history-table tbody tr').first()).toContainText('claude-live-new-2', { timeout: 10_000 });
@@ -1292,6 +1314,18 @@ async function snapshotAs(page: Page, change: (snapshot: Record<string, unknown>
     await route.fulfill({ response: answer, json: body });
   });
 }
+
+test('subscription cards keep the title, value and window labels visible even in narrow columns', async ({ page }) => {
+  await servePhone(page);
+  await page.goto('/#k=' + PHONE_KEY);
+  for (const width of [320, 375, 393, 414, 700, 852, 1376]) {
+    await page.setViewportSize({ width, height: width === 852 ? 393 : 820 });
+    await expect(page.locator('.plan .window-label').first()).toBeVisible();
+    await expect.poll(() => page.locator('.plan-name, .plan-value, .plan .window-label').evaluateAll(labels =>
+      labels.filter(label => label.scrollWidth > label.clientWidth + 1).map(label => label.textContent)
+    ), { message: 'Subscription text at ' + width }).toEqual([]);
+  }
+});
 
 test('a plan\'s window with a long name in a narrow column keeps its share whole, the name giving way (STAGE-8 · 4)', async ({ page }) => {
   await page.setViewportSize({ width: 667, height: 375 });
@@ -2068,7 +2102,7 @@ test('网页版\'s 动态 shows its newest twelve, none folded away, as the pane
   const activity = page.locator('.stage .activity');
   await expect.poll(() => activity.locator('.feed li').count()).toBeGreaterThan(5);
   expect(await activity.locator('.feed li').count()).toBeLessThanOrEqual(12);
-  await expect(activity.getByRole('button', { name: /^查看更多|^收起/ })).toHaveCount(0);
+  await expect(activity.getByRole('button', { name: /^查看全部|^收起/ })).toHaveCount(0);
   // The tools: every line of them starting where the title and the model start, under the turn's figures.
   const session = activity.locator('.session').first();
   await expect(session.locator('.chip').first()).toBeVisible();

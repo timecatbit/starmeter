@@ -9,6 +9,8 @@
   import { t } from '../lib/i18n.svelte';
   import { panel } from '../lib/ui.svelte';
   import type { Entry } from '../lib/types';
+  import { SvelteSet } from 'svelte/reactivity';
+  import MoreButton from './MoreButton.svelte';
   import Glyph from './Glyph.svelte';
 
   let { entries, enter = true, devicePrefix = false, sectionTitle, onselect }: {
@@ -93,8 +95,14 @@
     return parts.slice(0, 2).join(' · ');
   }
 
-  /** Named API key summary rows for direct display on the API card (up to 3 rows). */
-  function apiKeySummaries(e: Entry): { shown: { label: string; value: string }[]; extra: number } {
+  const expanded = new SvelteSet<string>();
+
+  function toggle(key: string) {
+    if (expanded.has(key)) expanded.delete(key);
+    else expanded.add(key);
+  }
+
+  function apiKeySummaries(e: Entry) {
     const children = (e.children ?? []).filter((c) => !c.separator && !c.action && !c.href && c.label);
     const keys = children.filter((c) => {
       if (!c.value) return false;
@@ -108,12 +116,11 @@
     if (keys.length === 1 && keys[0].value === e.value) {
       const status = (keys[0].children ?? []).find((s) => (s.source?.label ?? s.label) === 'Key 状态' || (s.source?.label ?? s.label) === '今天' || (s.source?.label ?? s.label) === '本月');
       if (status?.value) {
-        return { shown: [{ label: `${keys[0].label} · ${status.label}`, value: status.value }], extra: 0 };
+        return [{ label: `${keys[0].label} · ${status.label}`, value: status.value }];
       }
-      return { shown: [{ label: keys[0].label, value: keys[0].value ?? '' }], extra: 0 };
+      return [{ label: keys[0].label, value: keys[0].value ?? '' }];
     }
-    const shown = keys.slice(0, 3).map((k) => ({ label: k.label, value: k.value ?? '' }));
-    return { shown, extra: Math.max(0, keys.length - shown.length) };
+    return keys.map(key => ({ label: key.label, value: key.value ?? '' }));
   }
 
   const cols = (n: number) => (n <= 1 ? 1 : 2);
@@ -134,96 +141,98 @@
         {@const level = e.shareLevel ?? e.usageLevel}
         {@const words = split(e.value)}
         {@const hint = planHint(e)}
-        <button
-          type="button"
+        {@const key = 'subscription:' + (e.module ?? e.label)}
+        {@const open = expanded.has(key)}
+        <div
           class="plan interactive"
           class:enter={enter && !panel.reduceMotion}
           style:--order={i}
-          onclick={() => onselect?.(e)}
         >
-          <div class="dial" style:--level={barColor(level, panel.dark)}>
-            <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
-              <circle cx="28" cy="28" r={R} class="dial-track" />
-              <circle cx="28" cy="28" r={R} class="dial-fill" transform="rotate(-90 28 28)"
-                style:stroke-dasharray="{(filled ? Math.max(0.02, used) : 0) * C} {C}" style:transition-delay="{i * 60}ms" />
-            </svg>
-            <span class="dial-mark"><Glyph image={e.image} template={e.template} symbol={e.symbol} size={18} {tint} /></span>
-          </div>
-          <div class="plan-body">
-            <div class="plan-top">
-              <span class="plan-title-wrap">
-                <span class="plan-name">{e.label}</span>
-                {#if e.accounts && e.accounts.length >= 2}
-                  <span class="acct-count">{t('{n} 个账号', { n: e.accounts.length })}</span>
-                {/if}
-              </span>
-              <span class="plan-value num" style:color={usageColor(e.usageLevel) === 'var(--label)' ? 'var(--ink)' : usageColor(e.usageLevel) ?? 'var(--ink)'}>{#if words.lead}<span
-                  class="said lead">{words.lead}</span>{/if}{words.figure}{#if words.tail}<span class="said tail">{words.tail}</span>{/if}</span>
-              <svg class="detail-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          <button type="button" class="plan-main" onclick={() => onselect?.(e)}>
+            <div class="dial" style:--level={barColor(level, panel.dark)}>
+              <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
+                <circle cx="28" cy="28" r={R} class="dial-track" />
+                <circle cx="28" cy="28" r={R} class="dial-fill" transform="rotate(-90 28 28)"
+                  style:stroke-dasharray="{(filled ? Math.max(0.02, used) : 0) * C} {C}" style:transition-delay="{i * 60}ms" />
+              </svg>
+              <span class="dial-mark"><Glyph image={e.image} template={e.template} symbol={e.symbol} size={18} {tint} /></span>
             </div>
-            {#if e.accounts && e.accounts.length >= 2}
-              <div class="acct-list">
-                {#each e.accounts.slice(0, 2) as acc, ai (acc.fingerprint || acc.label + ai)}
-                  {@const accGauges = (acc.gauges ?? []).slice(0, 2)}
-                  {@const accPct = acc.percent ?? 0}
-                  <div class="acct-item" class:stale={acc.switched}>
-                    <div class="acct-head">
-                      <span class="acct-name">{acc.label}{#if acc.switched}<span class="acct-tag">{t('已切换')}</span>{/if}</span>
-                      {#if acc.value}
-                        <span class="acct-val num" style:color={usageColor(acc.usageLevel) === 'var(--label)' ? 'var(--ink)' : usageColor(acc.usageLevel) ?? 'var(--ink)'}>{acc.value}</span>
+            <div class="plan-body">
+              <div class="plan-top">
+                <span class="plan-title-wrap">
+                  <span class="plan-name">{e.label}</span>
+                  {#if e.accounts && e.accounts.length >= 2}
+                    <span class="acct-count">{t('{n} 个账号', { n: e.accounts.length })}</span>
+                  {/if}
+                </span>
+                <span class="plan-value num" style:color={usageColor(e.usageLevel) === 'var(--label)' ? 'var(--ink)' : usageColor(e.usageLevel) ?? 'var(--ink)'}>{#if words.lead}<span
+                    class="said lead">{words.lead}</span>{/if}{words.figure}{#if words.tail}<span class="said tail">{words.tail}</span>{/if}</span>
+                <svg class="detail-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
+              </div>
+              {#if e.accounts && e.accounts.length >= 2}
+                <div class="acct-list">
+                  {#each (open ? e.accounts : e.accounts.slice(0, 2)) as acc, ai (acc.fingerprint || acc.label + ai)}
+                    {@const accGauges = (acc.gauges ?? []).slice(0, 2)}
+                    {@const accPct = acc.percent ?? 0}
+                    <div class="acct-item" class:stale={acc.switched}>
+                      <div class="acct-head">
+                        <span class="acct-name">{acc.label}{#if acc.switched}<span class="acct-tag">{t('已切换')}</span>{/if}</span>
+                        {#if acc.value}
+                          <span class="acct-val num" style:color={usageColor(acc.usageLevel) === 'var(--label)' ? 'var(--ink)' : usageColor(acc.usageLevel) ?? 'var(--ink)'}>{acc.value}</span>
+                        {/if}
+                      </div>
+                      {#if accGauges.length}
+                        <div class="windows" class:single={accGauges.length === 1}>
+                          {#each accGauges as g, k (k)}
+                            <div class="window">
+                              <span class="window-bar"><span class="window-fill" style:width="{filled ? Math.max(2, g.used) : 0}%" style:background={barColor(g.level, panel.dark)}
+                                style:transition-delay="{i * 60 + (ai * 2 + k) * 45}ms"></span></span>
+                              <span class="window-name"><span class="window-label">{g.label}</span><span class="num">{g.used}%</span></span>
+                            </div>
+                          {/each}
+                        </div>
+                      {:else if acc.percent !== undefined}
+                        <div class="windows single">
+                          <div class="window">
+                            <span class="window-bar"><span class="window-fill" style:width="{filled ? Math.max(2, accPct) : 0}%" style:background={barColor(acc.shareLevel ?? acc.usageLevel, panel.dark)}
+                              style:transition-delay="{i * 60 + Math.min(ai, 1) * 60}ms"></span></span>
+                          </div>
+                        </div>
                       {/if}
                     </div>
-                    {#if accGauges.length}
-                      <div class="windows" class:single={accGauges.length === 1}>
-                        {#each accGauges as g, k (k)}
-                          <div class="window">
-                            <span class="window-bar"><span class="window-fill" style:width="{filled ? Math.max(2, g.used) : 0}%" style:background={barColor(g.level, panel.dark)}
-                              style:transition-delay="{i * 60 + (ai * 2 + k) * 45}ms"></span></span>
-                            <span class="window-name"><span class="window-label">{g.label}</span><span class="num">{g.used}%</span></span>
-                          </div>
-                        {/each}
-                      </div>
-                    {:else if acc.percent !== undefined}
-                      <div class="windows single">
-                        <div class="window">
-                          <span class="window-bar"><span class="window-fill" style:width="{filled ? Math.max(2, accPct) : 0}%" style:background={barColor(acc.shareLevel ?? acc.usageLevel, panel.dark)}
-                            style:transition-delay="{i * 60 + ai * 60}ms"></span></span>
-                        </div>
-                      </div>
+                  {/each}
+                </div>
+              {:else}
+                {#if e.gauges && e.gauges.length >= 1}
+                  {#each lines(e) as line, l (l)}
+                    {#if line.group}
+                      <div class="group">{line.group}{#each line.marks as mark, m (m)}<Glyph image={mark.image} template={mark.template} size={10} {tint} />{/each}</div>
                     {/if}
-                  </div>
-                {/each}
-                {#if e.accounts.length > 2}
-                  <div class="acct-more">{t('还有 {n} 个账号 · 点击查看全部', { n: e.accounts.length - 2 })}</div>
+                    <div class="windows" class:single={e.gauges.length === 1} class:triple={across(e) === 3} style:--across={across(e)}>
+                      {#each line.meters as g, k (k)}
+                        {#if g || e.gauges.length > 1}
+                          <div class="window">
+                            {#if g}
+                              <span class="window-bar"><span class="window-fill" style:width="{filled ? Math.max(2, g.used) : 0}%" style:background={barColor(g.level, panel.dark)}
+                                style:transition-delay="{i * 60 + (l * 2 + k) * 45}ms"></span></span>
+                              <span class="window-name"><span class="window-label">{g.label}</span><span class="num">{g.used}%</span></span>
+                            {/if}
+                          </div>
+                        {/if}
+                      {/each}
+                    </div>
+                  {/each}
                 {/if}
-              </div>
-            {:else}
-              {#if e.gauges && e.gauges.length >= 1}
-                {#each lines(e) as line, l (l)}
-                  {#if line.group}
-                    <div class="group">{line.group}{#each line.marks as mark, m (m)}<Glyph image={mark.image} template={mark.template} size={10} {tint} />{/each}</div>
-                  {/if}
-                  <div class="windows" class:single={e.gauges.length === 1} style:--across={across(e)}>
-                    {#each line.meters as g, k (k)}
-                      {#if g || e.gauges.length > 1}
-                        <div class="window">
-                          {#if g}
-                            <span class="window-bar"><span class="window-fill" style:width="{filled ? Math.max(2, g.used) : 0}%" style:background={barColor(g.level, panel.dark)}
-                              style:transition-delay="{i * 60 + (l * 2 + k) * 45}ms"></span></span>
-                            <span class="window-name"><span class="window-label">{g.label}</span><span class="num">{g.used}%</span></span>
-                          {/if}
-                        </div>
-                      {/if}
-                    {/each}
-                  </div>
-                {/each}
+                {#if hint}
+                  <div class="plan-detail">{hint}</div>
+                {/if}
               {/if}
-              {#if hint}
-                <div class="plan-detail">{hint}</div>
-              {/if}
-            {/if}
-          </div>
-        </button>
+            </div>
+          </button>
+          {#if e.accounts && e.accounts.length > 2}
+            <MoreButton class="acct-more" kind="accounts" total={e.accounts.length} {open} onclick={() => toggle(key)} />
+          {/if}
+        </div>
       {/each}
     </div>
   </section>
@@ -236,34 +245,31 @@
       {#each apis as e, i (e.module ?? e.label)}
         {@const state = configured(e.value)}
         {@const keys = apiKeySummaries(e)}
-        <button
-          type="button"
-          class="tile interactive"
-          class:enter={enter && !panel.reduceMotion}
-          class:attention={e.attention}
-          style:--order={plans.length + i}
-          onclick={() => onselect?.(e)}
-        >
-          <div class="tile-top">
-            <span class="tile-head"><Glyph image={e.image} template={e.template} symbol={e.symbol} size={16} {tint} /><span class="tile-name">{e.label}</span></span>
-            <svg class="detail-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
-          </div>
-          <span class="tile-value num" class:pill={e.attention}>{state === null ? e.value ?? '' : t(state ? '已配置' : '未配置')}</span>
-          {#if keys.shown.length}
-            <div class="key-list">
-              {#each keys.shown as k, j (j)}
-                <div class="key-item">
-                  <span class="key-name">{k.label}</span>
-                  <span class="key-val num">{k.value}</span>
-                </div>
-              {/each}
-              {#if keys.extra > 0}
-                <div class="key-more">{t('+{n} 个 Key', { n: keys.extra })}</div>
-              {/if}
+        {@const key = 'api:' + (e.module ?? e.label)}
+        {@const open = expanded.has(key)}
+        <div class="tile interactive" class:enter={enter && !panel.reduceMotion} class:attention={e.attention} style:--order={plans.length + i}>
+          <button type="button" class="tile-main" onclick={() => onselect?.(e)}>
+            <div class="tile-top">
+              <span class="tile-head"><Glyph image={e.image} template={e.template} symbol={e.symbol} size={16} {tint} /><span class="tile-name">{e.label}</span></span>
+              <svg class="detail-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
             </div>
+            <span class="tile-value num" class:pill={e.attention}>{state === null ? e.value ?? '' : t(state ? '已配置' : '未配置')}</span>
+            {#if keys.length}
+              <div class="key-list">
+                {#each (open ? keys : keys.slice(0, 3)) as k, j (j)}
+                  <div class="key-item">
+                    <span class="key-name">{k.label}</span>
+                    <span class="key-val num">{k.value}</span>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+            {#if e.asOfLabel}<small class="plan-detail">{t('截至 {time}', { time: e.asOfLabel })}</small>{/if}
+          </button>
+          {#if keys.length > 3}
+            <MoreButton class="key-more" kind="keys" total={keys.length} {open} onclick={() => toggle(key)} />
           {/if}
-          {#if e.asOfLabel}<small class="plan-detail">{t('截至 {time}', { time: e.asOfLabel })}</small>{/if}
-        </button>
+        </div>
       {/each}
     </div>
   </section>
@@ -325,11 +331,22 @@
     .plans[data-cols='2'], .tiles[data-cols='2'] { --cols: 2; }
   }
 
+  .plan-main, .tile-main {
+    display: flex;
+    width: 100%;
+    text-align: left;
+    cursor: pointer;
+  }
+  .plan-main { align-items: flex-start; gap: 14px; }
+  .tile-main { flex-direction: column; gap: 8px; }
+  .plan-main::after, .tile-main::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+  .interactive :global(.more) { position: relative; }
   .plan {
+    container-type: inline-size;
     width: 100%;
     display: flex;
-    align-items: flex-start;
-    gap: 14px;
+    flex-direction: column;
+    gap: 10px;
     padding: 14px 16px;
     border-radius: 20px;
     background: var(--glass);
@@ -350,21 +367,23 @@
     min-width: 0;
   }
   .interactive {
+    position: relative;
+    box-sizing: border-box;
     cursor: pointer;
     transition: background-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
   }
-  .interactive:hover {
+  .interactive:hover:not(:has(:global(.more):hover)) {
     background: color-mix(in srgb, var(--ink) 5%, var(--glass));
     box-shadow: inset 0 0 0 0.75px color-mix(in srgb, var(--ink) 22%, var(--glass-edge)), var(--lift);
   }
-  .interactive:active { transform: scale(0.992); }
+  .interactive:active:not(:has(:global(.more):active)) { transform: scale(0.992); }
   .detail-arrow {
     flex: none;
     color: var(--ink-3);
     opacity: 0.65;
     transition: transform 0.15s ease, opacity 0.15s ease;
   }
-  .interactive:hover .detail-arrow { opacity: 1; transform: translateX(2px); }
+  .interactive:hover:not(:has(:global(.more):hover)) .detail-arrow { opacity: 1; transform: translateX(2px); }
 
   .enter { animation: card-in 0.5s cubic-bezier(0.22, 1, 0.36, 1) calc(min(var(--order), 8) * 0.035s) backwards; }
   @keyframes card-in { from { opacity: 0; transform: translateY(14px) scale(0.985); } }
@@ -419,7 +438,6 @@
     background: var(--line-faint);
   }
   .acct-val { flex: none; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
-  .acct-more { font-size: 11px; color: var(--ink-3); }
   .plan-value { flex: none; font-family: var(--rounded); font-size: var(--fig-m, 16px); font-weight: 600; white-space: nowrap; }
   .said { font-family: var(--text-face); font-size: var(--type-small, 11px); font-weight: 500; color: var(--ink-2); }
   .said.lead { margin-right: 4px; }
@@ -435,6 +453,24 @@
   .window-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .window-name .num { flex: none; color: var(--ink); font-weight: 600; }
   .group { display: flex; align-items: center; gap: 4px; margin-bottom: -2px; font-size: 10.5px; color: var(--ink-3); }
+
+  @container (max-width: 320px) {
+    .plan-main { display: grid; grid-template-columns: 42px minmax(0, 1fr); align-items: center; gap: 10px; }
+    .dial, .dial svg { width: 42px; height: 42px; }
+    .plan-body { display: contents; }
+    .plan-body > :not(.plan-top) { grid-column: 1 / -1; }
+    .plan-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 6px; }
+    .plan-title-wrap { flex-wrap: wrap; gap: 3px 6px; }
+    .plan-name, .plan-value { white-space: normal; overflow-wrap: anywhere; }
+    .plan-value { grid-column: 1; }
+    .plan-top .detail-arrow { grid-column: 2; grid-row: 1 / 3; }
+    .windows { column-gap: 8px; }
+    .acct-val { max-width: 64%; white-space: normal; overflow-wrap: anywhere; text-align: right; }
+  }
+  @container (max-width: 400px) {
+    .windows.triple .window-name { flex-direction: column; gap: 1px; }
+    .window-label { white-space: normal; overflow-wrap: anywhere; }
+  }
 
   .tile-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .tile-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
@@ -459,5 +495,4 @@
   }
   .key-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .key-val { flex: none; color: var(--ink); font-weight: 550; white-space: nowrap; }
-  .key-more { font-size: 11px; color: var(--ink-3); }
 </style>

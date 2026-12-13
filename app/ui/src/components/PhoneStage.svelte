@@ -40,7 +40,7 @@
   import { currency, grouped, summaryPart, tokens } from '../lib/format';
   import { summaryProviders } from '../lib/chart';
   import { language, NAMES, t, type Language } from '../lib/i18n.svelte';
-  import { closeList, listOpen, openList, sessionOpen, toggleSession } from '../lib/expanded.svelte';
+  import { listPreview, PREVIEW_SIZE, sessionOpen, toggleSession } from '../lib/expanded.svelte';
   import { panel } from '../lib/ui.svelte';
   import { paintEdges } from '../lib/edges';
   import { ScreenLock } from '../lib/screenLock';
@@ -57,6 +57,7 @@
   import StageDrift from './StageDrift.svelte';
   import StageChart from './StageChart.svelte';
   import StageMonitor from './StageMonitor.svelte';
+  import MoreButton from './MoreButton.svelte';
   import StageHistory from './StageHistory.svelte';
   import StageNumber from './StageNumber.svelte';
   import StagePills from './StagePills.svelte';
@@ -664,11 +665,7 @@
   const entering = $derived(intro || changed);
 
   const cardList = $derived(data.cards ?? byUsage(data.providers));
-  const SHOWN = 5;
-  const whole = $derived(!data.cards || listOpen(data.grouping ?? ''));
-  const listed = $derived(whole ? cardList : cardList.slice(0, SHOWN));
-  const unlisted = $derived(cardList.length - listed.length);
-  const folds = $derived(!!data.cards && !unlisted && cardList.length > SHOWN);
+  const cards = $derived(listPreview(data.cards ? data.grouping ?? 'model' : null, cardList));
 
   // MARK: One grid
   /** On a computer's screen everything under the totals sits on one pair of equal columns with one gutter: the trend
@@ -721,8 +718,7 @@
   const activeSessions = $derived(sessions && data.rangeKey === 'today' && live.sessionsEntry ? live.sessionsEntry : sessions);
   const sessionRows = $derived(activeSessions?.children.filter((c) => c.statusLight !== undefined) ?? []);
   const sessionKey = (s: Entry, i: number) => s.key ?? `${s.label}\u001f${i}`;
-  const everySession = $derived(listOpen('sessions'));
-  const sessionsListed = $derived(everySession ? sessionRows : sessionRows.slice(0, SHOWN));
+  const preview = $derived(listPreview('sessions', sessionRows, PREVIEW_SIZE, session => session.statusLight === 'new'));
   const sessionNotes = $derived(activeSessions?.children.filter((c) => c.statusLight === undefined && !c.separator && c.checked === undefined && !c.action) ?? []);
 
   /** A few stars in the sky, placed the same on every phone. */
@@ -1331,12 +1327,11 @@
                   <StageHistory {desk} liveVersion={live.version} />
                 {:else if showingSessions && sessions}
                   <div class="list">
-                    {#each sessionsListed as s, i (sessionKey(s, i))}
-                      <StageSession {s} order={i} enter={entering} open={sessionOpen(sessionKey(s, i))} ontoggle={() => toggleSession(sessionKey(s, i))} />
+                    {#each preview.shown as s, i (sessionKey(s, i))}
+                      <StageSession {s} order={i} enter={entering && i < PREVIEW_SIZE} open={sessionOpen(sessionKey(s, i))} ontoggle={() => toggleSession(sessionKey(s, i))} />
                     {/each}
-                    {#if sessionRows.length > SHOWN}
-                      <button class="more" onclick={() => (everySession ? closeList : openList)('sessions')}>
-                        {everySession ? t('收起') : t('查看更多 {n} 个会话', { n: sessionRows.length - sessionsListed.length })}</button>
+                    {#if preview.button}
+                      <MoreButton kind="sessions" {...preview.button} />
                     {/if}
                     {#each sessionNotes as note, i (i)}<p class="note">{note.label}</p>{/each}
                   </div>
@@ -1359,17 +1354,13 @@
         {#snippet providerList()}
           <div class="list cards-grid" class:held={regrouping} inert={regrouping} aria-busy={regrouping}>
             {#if !cardList.length}<p class="note center">{sections?.emptyUsage ?? t('此时段暂无调用')}</p>{/if}
-            {#each listed as p, i (p.id)}
-              <StageCard {p} part={parts.get(p.id) ?? 0} order={i} enter={entering} glow={glowing.has(p.id)} />
+            {#each cards.shown as p, i (p.id)}
+              <StageCard {p} part={parts.get(p.id) ?? 0} order={i} enter={entering && (!data.cards || i < PREVIEW_SIZE)} glow={glowing.has(p.id)} />
             {/each}
-            {@render moreCards()}
+            {#if cards.button}
+              <MoreButton kind={data.grouping === 'project' ? 'project' : 'model'} {...cards.button} />
+            {/if}
           </div>
-        {/snippet}
-        {#snippet moreCards()}
-          {#if unlisted || folds}
-            <button class="more" onclick={() => (folds ? closeList : openList)(data.grouping ?? '')}>
-              {folds ? t('收起') : t(data.grouping === 'project' ? '查看更多 {n} 个项目' : '查看更多 {n} 个模型', { n: unlisted })}</button>
-          {/if}
         {/snippet}
 
         <footer class="foot">
@@ -1727,7 +1718,7 @@
   .desk .stats-a.paired { grid-template-columns: var(--columns); }
   .desk .stats-a > * { min-width: 0; }
   .desk .cards-grid { display: grid; grid-template-columns: var(--columns); gap: var(--gutter); align-items: stretch; }
-  .desk .cards-grid > :is(.more, .note) { grid-column: 1 / -1; justify-self: center; }
+  .desk .cards-grid > .note { grid-column: 1 / -1; justify-self: center; }
   .desk .stats.history-full, .desk .stats.empty-only { margin-top: 22px; }
   .services-band { display: flex; flex-direction: column; min-width: 0; margin-top: 22px; }
   .services-band.stale { opacity: 0.68; }
@@ -2438,22 +2429,10 @@
   .note.center { margin: 8px 0; }
   .list { display: flex; flex-direction: column; gap: 10px; transition: opacity 0.3s; }
   .list.held { opacity: 0.35; }
-  .more {
-    align-self: center;
-    height: 34px;
-    padding: 0 18px;
-    border-radius: 999px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--star);
-    background: var(--glass);
-    box-shadow: inset 0 0 0 0.5px var(--glass-edge);
-  }
   .plans-head { margin: 10px 2px -4px; font-size: var(--type-head); font-weight: 600; color: var(--ink-2); }
   .foot { margin-top: 18px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
   .read-only { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--ink-3); text-align: center; max-width: 34em; }
   @media (hover: hover) {
-    .more:hover { background: var(--glass-strong); }
     .stage :global(.session .head:hover) { opacity: 0.86; }
   }
 

@@ -549,7 +549,7 @@ test('LiveFeed.markStopped drops rate to 0 within 2s while preserving earlier hi
   expect(result.smooth[3]).toBeLessThan(35);
 });
 
-test('会话 sits beside the groupings: running first, what each cost in the range, five shown and the rest behind 查看更多', async ({ page }) => {
+test('会话 sits beside the groupings: running first, what each cost in the range, five shown and the rest behind 查看全部', async ({ page }) => {
   await open(page);
   // Its row leaves the other rows for the tab.
   await expect(page.locator('.row .title', { hasText: /^会话$/ })).toHaveCount(0);
@@ -571,9 +571,9 @@ test('会话 sits beside the groupings: running first, what each cost in the ran
   await expect(cards.nth(3)).toContainText('空闲 6 分钟');
   await expect(cards.nth(3)).toContainText('上一轮 640.2K Token · $0.12');
   // The rest are one click away, and then all there, to scroll to.
-  await page.getByRole('button', { name: '查看更多 2 个会话' }).click();
+  await page.getByRole('button', { name: '查看全部 7 个会话' }).click();
   await expect(cards).toHaveCount(7);
-  await expect(page.getByRole('button', { name: /查看更多/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /查看全部/ })).toHaveCount(0);
   await expect(cards.last()).toContainText('空闲 3 小时');
   // Changed today, nothing spent: the figure is there, drawn quieter than one that has spent.
   await expect(cards.last().locator('.value')).toHaveText('$0.00');
@@ -866,16 +866,16 @@ test('a new range brings its own dashboard', async ({ page }) => {
   await expect(page.locator('.date').last()).toHaveText('11/19');
 });
 
-test('grouping by model or project swaps the cards, five of them and the rest behind 查看更多', async ({ page }) => {
+test('grouping by model or project swaps the cards, five of them and the rest behind 查看全部', async ({ page }) => {
   await open(page);
   await page.getByRole('radio', { name: '模型' }).click();
   await expect(page.getByRole('radio', { name: '模型' })).toHaveAttribute('aria-checked', 'true');
   await expect(page.locator('.card .name').first()).toHaveText('Claude Opus 5.5');
   await expect(page.locator('.card .name')).toContainText(['Claude Sonnet 5.5']);
   await expect(page.locator('.card')).toHaveCount(5);
-  await page.getByRole('button', { name: '查看更多 10 个模型' }).click();
+  await page.getByRole('button', { name: '查看全部 15 个模型' }).click();
   await expect(page.locator('.card')).toHaveCount(15);
-  await expect(page.getByRole('button', { name: /查看更多/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /查看全部/ })).toHaveCount(0);
   // Nothing folded into “其他”: every model has its card, and the list ends with 收起 under the last one.
   await expect(page.locator('.card .name', { hasText: '其他' })).toHaveCount(0);
   const last = (await page.locator('.card').last().boundingBox())!;
@@ -887,7 +887,7 @@ test('grouping by model or project swaps the cards, five of them and the rest be
   await expect(page.locator('.tabs .note')).toHaveCount(0);
   await expect(page.locator('.card')).toHaveCount(5);
   await expect(page.locator('.card .name').first()).toHaveText('starmeter');
-  await page.getByRole('button', { name: '查看更多 1 个项目' }).click();
+  await page.getByRole('button', { name: '查看全部 6 个项目' }).click();
   await expect(page.locator('.card .name').last()).toHaveText('未标注项目');
   // Each grouping keeps what was opened in it: 模型 shown whole stays whole when it comes back.
   await page.getByRole('radio', { name: '模型' }).click();
@@ -1206,16 +1206,16 @@ test('a newer version shows beside Starmeter, a pill until looked at and then a 
   await expect(page.locator('.heading .update-mark')).toHaveCount(0);
 });
 
-test('what was opened stays open: 查看更多 and an opened session, across tabs, a page and a reload', async ({ page }) => {
+test('what was opened stays open: 查看全部 and an opened session, across tabs, a page and a reload', async ({ page }) => {
   await open(page);
   await page.getByRole('radio', { name: '会话' }).click();
-  await page.getByRole('button', { name: /查看更多 \d+ 个会话/ }).click();
+  await page.getByRole('button', { name: /查看全部 \d+ 个会话/ }).click();
   const sessions = await page.locator('.session').count();
   const head = page.locator('.session .head').first();
   await head.click();
   await expect(head).toHaveAttribute('aria-expanded', 'true');
   await page.getByRole('radio', { name: '项目' }).click();
-  await page.getByRole('button', { name: /查看更多 \d+ 个项目/ }).click();
+  await page.getByRole('button', { name: /查看全部 \d+ 个项目/ }).click();
   const projects = await page.locator('.card').count();
   // Another tab and back, a page and back: nothing folded up.
   await page.getByRole('radio', { name: '会话' }).click();
@@ -1226,7 +1226,7 @@ test('what was opened stays open: 查看更多 and an opened session, across tab
   await page.keyboard.press('Escape');
   await expect(page.locator('.dashboard')).toBeVisible();
   await expect(page.locator('.session')).toHaveCount(sessions);
-  await expect(page.getByRole('button', { name: /查看更多/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /查看全部/ })).toHaveCount(0);
   await expect(page.locator('.cards').getByRole('button', { name: '收起', exact: true })).toHaveAttribute('aria-expanded', 'true');
   // A reopened panel (the page loaded afresh) has them as they were.
   await page.reload();
@@ -1244,10 +1244,10 @@ test('what was opened stays open: 查看更多 and an opened session, across tab
   await expect(page.locator('.session .head').first()).toHaveAttribute('aria-expanded', 'false');
 });
 
-test('a list opened with 查看更多 folds back with 收起 at its end, the button staying under the pointer', async ({ page }) => {
+test('a list opened with 查看全部 folds back with 收起 at its end, the button staying under the pointer', async ({ page }) => {
   // 用户：展开之后就是不能再折叠回去了. Sessions, models and projects alike; folded, it stays folded.
   await open(page);
-  for (const [tab, item, more] of [['会话', '.session', /查看更多 \d+ 个会话/], ['模型', '.card', /查看更多 \d+ 个模型/], ['项目', '.card', /查看更多 \d+ 个项目/]] as const) {
+  for (const [tab, item, more] of [['会话', '.session', /查看全部 \d+ 个会话/], ['模型', '.card', /查看全部 \d+ 个模型/], ['项目', '.card', /查看全部 \d+ 个项目/]] as const) {
     await page.getByRole('radio', { name: tab }).click();
     await expect(page.locator(item)).toHaveCount(5);
     await page.getByRole('button', { name: more }).click();
@@ -1266,7 +1266,7 @@ test('a list opened with 查看更多 folds back with 收起 at its end, the but
   await settled(page);
   await page.getByRole('radio', { name: '会话' }).click();
   await expect(page.locator('.session')).toHaveCount(5);
-  await expect(page.getByRole('button', { name: /查看更多 \d+ 个会话/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /查看全部 \d+ 个会话/ })).toBeVisible();
 });
 
 test('a service in trouble: the note on its card opens the status page, the card elsewhere its page', async ({ page }) => {
@@ -1679,6 +1679,46 @@ test('网络访问: combining computers is on 多设备 alone, the settings have
   await expect(page.getByRole('region', { name: 'Starmeter Hub' }).getByText('连接自建 Hub…')).toBeVisible();
 });
 
+test('Hub dashboard shortcut keeps a reverse proxy prefix and leaves the admin key in network settings', async ({ page }) => {
+  await open(page);
+  await page.evaluate(async () => {
+    const { backend, shell } = await import('/src/lib/backend.ts');
+    const snapshot = backend.snapshot;
+    backend.snapshot = async () => {
+      const shot = await snapshot();
+      const row = shot.moduleOptions?.find(entry => entry.label === 'Hub')?.children.find(entry => entry.label === '自建 Hub');
+      row.children = [
+        { label: '修改 Hub 连接…', action: ['configure-hub'], children: [] },
+        { label: 'Hub 可更新', href: 'https://example.org/update', children: [] },
+        { label: '以管理模式打开网页看板', href: 'https://hub.example/monitor/?ignored=1#admin=fixture', children: [] },
+        { label: '断开自建 Hub', action: ['clear-hub'], children: [] },
+      ];
+      shot.dashboard.deviceList = [
+        { id: 'local', local: true, name: 'MacBook Pro' },
+        { id: 'remote', name: 'Dev workstation '.repeat(6) },
+      ];
+      shot.dashboard.deviceScope = 'remote';
+      return shot;
+    };
+    shell.openLink = async (href) => { document.body.dataset.testLink = href; };
+  });
+  await page.getByRole('radio', { name: '模型' }).click();
+  const shortcut = button(page, 'Hub 看板');
+  await expect(shortcut).toBeVisible();
+  await shortcut.click();
+  await expect(page.locator('body')).toHaveAttribute('data-test-link', 'https://hub.example/monitor/');
+  const picker = page.getByRole('button', { name: /^查看设备/ });
+  await picker.click();
+  const menu = page.getByRole('listbox', { name: '查看设备' });
+  await expect(menu.getByRole('option')).toHaveCount(3);
+  expect(await menu.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.keyboard.press('Escape');
+  await button(page, '网络访问').click();
+  await page.getByRole('radio', { name: '多设备', exact: true }).click();
+  await page.getByText('以管理模式打开网页看板', { exact: true }).click();
+  await expect(page.locator('body')).toHaveAttribute('data-test-link', 'https://hub.example/monitor/?ignored=1#admin=fixture');
+});
+
 test('网络访问: single-device sharing survives a visit to Hub and the Hub rows follow connection changes', async ({ page }) => {
   await open(page);
   await page.evaluate(async () => {
@@ -1714,6 +1754,7 @@ test('网络访问: single-device sharing survives a visit to Hub and the Hub ro
   const single = page.getByRole('radio', { name: '单设备', exact: true });
   const multi = page.getByRole('radio', { name: '多设备', exact: true });
   await expect(single).toBeChecked();
+  await expect(page.locator('.hub-link')).toHaveCount(0);
   await button(page, '开始').click();
   await expect(page.locator('.phone-page .address')).toBeVisible();
   await single.press('ArrowRight');
@@ -1731,8 +1772,15 @@ test('网络访问: single-device sharing survives a visit to Hub and the Hub ro
   await expect(hub.getByRole('button').first()).toContainText('打开网页看板');
   await hub.getByText('打开网页看板').click();
   await expect(page.locator('body')).toHaveAttribute('data-test-link', 'https://hub.example/');
+  await button(page, '返回').click();
+  await page.evaluate(() => { delete document.body.dataset.testLink; });
+  await button(page, 'Hub 看板').click();
+  await expect(page.locator('body')).toHaveAttribute('data-test-link', 'https://hub.example/');
+  await button(page, '网络访问').click();
+  await multi.click();
   await hub.getByText('断开自建 Hub').click();
   await expect(hub).toContainText('未连接');
+  await expect(page.locator('.hub-link')).toHaveCount(0);
   await multi.press('ArrowLeft');
   await expect(page.locator('.phone-page .address')).toBeVisible();
   await button(page, '停止').click();

@@ -5,38 +5,25 @@
   // segmented filter groups (范围 vs 来源), keyset cursor pagination (safe when new requests arrive), and live head updates;
   // on narrow mobile screens, renders clean expandable glass cards.
   import { untrack } from 'svelte';
-  import { backend } from '../lib/backend';
   import { toolColour } from '../lib/colors';
   import {
     historyCacheRate, historyCost, historySec, historySpeed, historyStatusKind, historyTime, historyTokens,
-    refreshedHistory, mergeHistoryTail,
   } from '../lib/historyFormat';
   import { t } from '../lib/i18n.svelte';
   import { panel } from '../lib/ui.svelte';
-  import type { HistoryItem, HistoryPage } from '../lib/types';
+  import { HistoryList } from '../lib/historyList.svelte';
+  import HistoryMore from './HistoryMore.svelte';
 
   let { desk = false, liveVersion = 0 }: { desk?: boolean; liveVersion?: number } = $props();
 
-  const PAGE = 50;
-  const HEAD_MIN_MS = 2_500;
-
-  let items = $state<HistoryItem[]>([]);
-  let total = $state(0);
-  let archivedCount = $state(0);
-  let hasMore = $state(false);
-  let timeZone = $state<string | undefined>(undefined);
-  let sources = $state<HistoryPage['sources']>([]);
-  let loading = $state(true);
-  let loadingMore = $state(false);
+  const history = new HistoryList();
+  const { items, total, archivedCount, sources, timeZone } = $derived(history.page);
   let opened = $state(new Set<string>());
 
   let query = $state('');
   let debounced = $state('');
   let source = $state('all');
   let scope = $state<'all' | 'recent' | 'archived'>('all');
-  let seq = 0;
-  let headInFlight = false;
-  let lastHeadAt = 0;
   let seenLiveVersion = 0;
 
   $effect(() => {
@@ -45,73 +32,9 @@
     return () => clearTimeout(timer);
   });
 
-  async function load(append = false) {
-    if (append && (loading || loadingMore)) return;
-    const turn = ++seq;
-    const tail = append && items.length ? items[items.length - 1] : null;
-    if (append) {
-      loadingMore = true;
-    } else {
-      loading = true;
-      loadingMore = false;
-    }
-    try {
-      const page = await backend.history({
-        limit: PAGE,
-        beforeTs: tail?.ts,
-        beforeId: tail?.id,
-        source: source === 'all' ? undefined : source,
-        q: debounced || undefined,
-        scope,
-      });
-      if (turn !== seq) return;
-      items = mergeHistoryTail(append ? items : [], page.items);
-      total = page.total;
-      archivedCount = page.archivedCount;
-      hasMore = page.hasMore;
-      sources = page.sources;
-      if (page.timeZone) timeZone = page.timeZone;
-      lastHeadAt = Date.now();
-    } catch {
-      if (turn !== seq) return;
-      if (!append) { items = []; total = 0; hasMore = false; }
-    } finally {
-      if (turn === seq) {
-        loading = false;
-        loadingMore = false;
-      }
-    }
-  }
-
-  /** Pull newly landed requests at the top without wiping loaded pages, open cards, or in-flight load-more turns. */
-  async function refreshHead() {
-    if (loading || loadingMore || headInFlight || scope === 'archived') return;
-    const now = Date.now();
-    if (now - lastHeadAt < HEAD_MIN_MS) return;
-    const snapSeq = seq;
-    headInFlight = true;
-    lastHeadAt = now;
-    try {
-      const page = await backend.history({
-        limit: PAGE,
-        source: source === 'all' ? undefined : source,
-        q: debounced || undefined,
-        scope,
-      });
-      if (snapSeq !== seq) return;
-      ({ items, hasMore } = refreshedHistory(items, page));
-      total = page.total;
-      archivedCount = page.archivedCount;
-      sources = page.sources;
-      if (page.timeZone) timeZone = page.timeZone;
-    } catch { /* keep current rows on transient poll failure */ } finally {
-      headInFlight = false;
-    }
-  }
-
   $effect(() => {
     void debounced; void source; void scope;
-    untrack(() => { void load(false); });
+    untrack(() => history.reset(source, scope, debounced));
   });
 
   $effect(() => {
@@ -123,7 +46,7 @@
     }
     if (v !== seenLiveVersion) {
       seenLiveVersion = v;
-      untrack(() => { void refreshHead(); });
+      untrack(() => { void history.refreshHead(); });
     }
   });
 
@@ -180,10 +103,10 @@
     </div>
   </div>
 
-  {#if loading && !items.length}
+  {#if history.loading && !items.length}
     <p class="empty">{t('正在读取…')}</p>
   {:else if !items.length}
-    <p class="empty">{t('暂无请求记录')}</p>
+    {#if !history.failed}<p class="empty">{t('暂无请求记录')}</p>{/if}
   {:else if desk}
     <div class="table-wrap">
       <table class="history-table">
@@ -287,11 +210,7 @@
     </div>
   {/if}
 
-  {#if hasMore}
-    <button class="load-more" disabled={loadingMore} onclick={() => void load(true)}>
-      {loadingMore ? t('正在读取…') : t('加载更多')}
-    </button>
-  {/if}
+  <HistoryMore {history} />
 </div>
 
 <style>
@@ -381,11 +300,4 @@
   .kv { display: flex; justify-content: space-between; gap: 10px; }
   .kv span:first-child { color: var(--ink-3); flex: none; }
   .kv span:last-child { color: var(--ink); text-align: right; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-  .load-more {
-    align-self: center; height: 36px; padding: 0 20px; border-radius: 999px;
-    font-size: 13px; font-weight: 600; color: var(--star);
-    background: var(--glass); box-shadow: inset 0 0 0 0.5px var(--glass-edge);
-  }
-  .load-more:disabled { opacity: 0.5; }
 </style>

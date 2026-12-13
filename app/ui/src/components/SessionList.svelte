@@ -12,7 +12,7 @@
   import DetailList from './DetailList.svelte';
   import Glyph from './Glyph.svelte';
   import MoreButton from './MoreButton.svelte';
-  import { closeList, listOpen, openList, sessionOpen, toggleSession } from '../lib/expanded.svelte';
+  import { listPreview, PREVIEW_SIZE, sessionOpen, toggleSession } from '../lib/expanded.svelte';
   import StatusLight from './StatusLight.svelte';
 
   let { entry, busy, onopen, onchoose, onfit }: {
@@ -23,9 +23,6 @@
 
   const FIT = 3;
   /** Five at first, the running ones leading; the rest one click away, then the page scrolls to them. */
-  const SHOWN = 5;
-  // 查看更多 and each opened session stay so (expanded.svelte.ts), whatever the list comes back through.
-  const everything = $derived(listOpen('sessions'));
   const sessions = $derived(entry.children.filter((c) => c.statusLight !== undefined));
   /** A session's identity: its key (two sessions can share a name), else its name and how many before it had it. */
   const keys = $derived.by(() => {
@@ -46,7 +43,7 @@
     if (!found) return null;
     return { before: found[1], sign: found[2] ?? '', digits: found[3], unit: found[4] ?? '', after: found[5] };
   }
-  const listed = $derived(everything ? sessions : sessions.slice(0, SHOWN));
+  const preview = $derived(listPreview('sessions', sessions, PREVIEW_SIZE, session => session.statusLight === 'new'));
   const notes = $derived(entry.children.filter((c) => c.statusLight === undefined && !c.separator && c.checked === undefined && !c.action));
   const settings = $derived(entry.children.filter((c) => c.checked !== undefined));
   let list: HTMLDivElement | undefined = $state();
@@ -99,7 +96,7 @@
 </script>
 
 <div class="session-list" bind:this={list}>
-  {#each listed as s (keyOf(s))}
+  {#each preview.shown as s (keyOf(s))}
     {@const more = latest(s)}
     {@const open = sessionOpen(keyOf(s))}
     {@const figure = amount(s.value ?? '')}
@@ -128,9 +125,8 @@
       {/if}
     </div>
   {/each}
-  {#if sessions.length > SHOWN}
-    <MoreButton open={everything} label={everything ? t('收起') : t('查看更多 {n} 个会话', { n: sessions.length - listed.length })}
-      onclick={() => (everything ? closeList : openList)('sessions')} />
+  {#if preview.button}
+    <MoreButton kind="sessions" {...preview.button} />
   {/if}
   {#each notes as note, i (i)}
     <div class="empty">{note.label}</div>

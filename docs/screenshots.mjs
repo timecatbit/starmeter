@@ -118,6 +118,14 @@ async function open(context, { height = PANEL_HEIGHT, query = '', style = 'stand
 async function panelShot(page, file) {
   await page.mouse.move(1, 1);
   await page.waitForTimeout(450);
+  if (/^(models|sessions)-/.test(file)) {
+    const visible = await page.locator('.dashboard button.more').evaluate(button => {
+      const viewport = button.closest('.viewport').getBoundingClientRect();
+      const bounds = button.getBoundingClientRect();
+      return bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
+    });
+    if (!visible) throw new Error(`${file} cuts off the list button`);
+  }
   await page.locator('#app').screenshot({ path: fileURLToPath(new URL(file, page.context().out)), omitBackground: true, animations: 'disabled' });
   if (page.errors.length) throw new Error(`${file}: ${page.errors.join('; ')}`);
   await page.close();
@@ -158,7 +166,7 @@ const shots = {
   // 会话, the fourth choice beside the groupings: the sessions as cards, the first one opened to its recent turns,
   // scrolled so the choices sit at the top.
   async sessions(context) {
-    const page = await open(context, { height: 620 });
+    const page = await open(context, { height: 600 });
     await page.getByRole('radio', { name: context.names.sessions }).click();
     await page.locator('.session').first().waitFor();
     await page.locator('.session .head').first().click();
@@ -185,7 +193,7 @@ const shots = {
   },
   // The cards grouped by model instead of by tool.
   async models(context) {
-    const page = await open(context);
+    const page = await open(context, { height: 796 });
     await page.getByRole('radio', { name: context.names.model }).click();
     await page.waitForTimeout(600);
     await panelShot(page, `models-${context.look}.png`);

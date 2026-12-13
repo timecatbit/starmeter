@@ -12,6 +12,7 @@
   import type { Dashboard, Entry } from '../lib/types';
   import AppIcon from './AppIcon.svelte';
   import GitHubMark from './GitHubMark.svelte';
+  import MoreButton from './MoreButton.svelte';
   import HubDevices from './HubDevices.svelte';
   import HubDeviceHeader from './HubDeviceHeader.svelte';
   import HubDeviceNow from './HubDeviceNow.svelte';
@@ -866,14 +867,8 @@
           {/each}
         </div>
         {#if ordered.length > 2}
-          <button
-            type="button"
-            class="events-toggle"
-            aria-expanded={eventsExpanded}
-            onclick={() => (eventsExpanded = !eventsExpanded)}
-          >
-            {eventsExpanded ? t('收起') : t('查看全部动态')}
-          </button>
+          <MoreButton class="events-toggle" kind="events" total={ordered.length} open={eventsExpanded}
+            onclick={() => (eventsExpanded = !eventsExpanded)} />
         {/if}
       </div>
     </div>
@@ -1217,21 +1212,7 @@
   .ev-dot.offline { background: var(--warn); }
   .device-event time { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
   .quiet-empty { margin: 0; padding: 8px 0; font-size: 13px; color: var(--ink-3); }
-  .events-toggle {
-    align-self: flex-start;
-    margin-top: 4px;
-    padding: 6px 0 4px;
-    border-top: 1px solid var(--line-faint);
-    width: 100%;
-    text-align: center;
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--ink-2);
-    cursor: pointer;
-    transition: color 0.15s;
-  }
-  .events-toggle:hover { color: var(--ink); }
+  .device-events-card :global(.events-toggle) { margin-block: 4px; }
 
   .confirm-backdrop {
     position: fixed;

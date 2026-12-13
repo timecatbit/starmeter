@@ -26,16 +26,16 @@
   import ProviderCard from './ProviderCard.svelte';
   import SessionList from './SessionList.svelte';
   import MoreButton from './MoreButton.svelte';
-  import { closeList, listOpen, openList } from '../lib/expanded.svelte';
+  import { listPreview } from '../lib/expanded.svelte';
   import SummaryChart from './SummaryChart.svelte';
 
-  let { data, rangeOptions, reveal, glows, summaryGlow, live, leaving = null, onleft, liveStamp, pinned, pinInterval, onrange, ondevice, deviceScope = null,
+  let { data, rangeOptions, reveal, glows, summaryGlow, live, leaving = null, onleft, liveStamp, pinned, pinInterval, onrange, ondevice, onhub, deviceScope = null,
     onshare, onphone, phoneOn = false, onpin, onsettings, ongroup, ontoggle, onopentool, onsize, onfloor, sessions = null, view = 'cards', onview, busy = null, onopen, onchoose,
     readonly = false, reading = false, grouping = null, regrouping = false, onprefetch, updateMark = null, updateSaid = '', onupdates }: {
     data: Dashboard; rangeOptions: Entry[]; reveal: number; glows: Record<string, number>; summaryGlow: number; live: LiveFeed | null;
     leaving?: number | null; onleft?: () => void;
     liveStamp: string | null; pinned: boolean; pinInterval: number;
-    onrange: (action: string[]) => void; ondevice?: (scope: string) => void; deviceScope?: string | null; onshare: () => void; onpin: () => void;
+    onrange: (action: string[]) => void; ondevice?: (scope: string) => void; onhub?: () => void; deviceScope?: string | null; onshare: () => void; onpin: () => void;
     /** 在手机上看, beside 分享用量图; `phoneOn`: a way of it on, a green dot on its icon. */
     onphone?: () => void; phoneOn?: boolean | 'issue';
     onsettings: () => void; ongroup: (key: string) => void; ontoggle: (id: string, expanded: boolean) => void;
@@ -71,10 +71,10 @@
   const right = $derived(inner - 12);
   const showSummary = $derived(data.showSummary !== false);
   const deviceList = $derived(data.deviceList && data.deviceList.length > 1 ? data.deviceList : []);
-  const deviceBar = $derived(deviceList.length > 1 && !readonly ? 26 : 0);
+  const deviceBar = $derived((deviceList.length > 1 || onhub) && !readonly ? 28 : 0);
   const activeDevice = $derived(deviceScope ?? data.deviceScope ?? 'all');
   const deviceOptions = $derived(deviceList.length > 1 ? [
-    { value: 'all', label: t('全部 {n} 台电脑（合并）', { n: deviceList.length }), short: t('全部 {n} 台', { n: deviceList.length }) },
+    { value: 'all', label: t('全部 {n} 台设备（合并）', { n: deviceList.length }), short: t('全部 {n} 台', { n: deviceList.length }) },
     ...deviceList.map((d) => {
       const baseName = d.local ? t('{name}（本机）', { name: d.name }) : d.name;
       const stats = d.tokens ? ` · ${tokens(d.tokens)}` : '';
@@ -98,7 +98,7 @@
   const showingHistory = $derived(view === 'history');
   const showingSessions = $derived(!showingLive && !showingHistory && !!sessions && (view === 'sessions' || !data.providers.length));
   const groupingHeight = $derived(tabOptions.length < 2 ? 0 : 30);
-  let sessionsHeight = $state(0);
+  const flowing = $derived(showingHistory || showingSessions);
   let historyHeight = $state(0);
   // 实时's height as it is drawn (its sessions and what happened come and go), taken a frame after it changes; one
   // coming in while a pointer is down waits till the click is done, so the rows under it don't move under the press.
@@ -143,22 +143,7 @@
     measure();
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   });
-  let sessionsBox: HTMLDivElement | undefined = $state();
   let historyBox: HTMLDivElement | undefined = $state();
-  // The list's height, taken a frame after it changes: set inside the observer's own callback it would resize what
-  // other observers watch in the same frame (the browser then warns of a resize loop).
-  $effect(() => {
-    const box = sessionsBox;
-    if (!box) return;
-    let frame = 0;
-    const observer = new ResizeObserver(() => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => { sessionsHeight = box.offsetHeight; });
-    });
-    observer.observe(box);
-    sessionsHeight = box.offsetHeight;
-    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
-  });
   $effect(() => {
     const box = historyBox;
     if (!box) return;
@@ -176,16 +161,12 @@
   // Models and projects: the first five, the rest one click away (then the page scrolls to them); by tool every tool,
   // the ones the user picked. Once shown whole, a grouping stays whole (expanded.svelte.ts): coming back to it, from a
   // page or another tab or a reopened panel, doesn't fold it up again.
-  const SHOWN = 5;
-  const MORE = 34;
-  const listed = $derived(!data.cards || listOpen(data.grouping ?? '') ? cardList : cardList.slice(0, SHOWN));
-  const unlisted = $derived(cardList.length - listed.length);
-  /** The whole list shown by 查看更多: 收起 at its end folds it back. */
-  const folds = $derived(!!data.cards && !unlisted && cardList.length > SHOWN);
+  const MORE = 34 + 6;
+  const cards = $derived(listPreview(data.cards ? data.grouping ?? 'model' : null, cardList));
   const collapsible = $derived(data.allowCollapse === true && !data.cards);
   const expanded = $derived(new Set(data.expandedProviders ?? []));
-  const listHeight = $derived(showingLive ? liveHeight : showingHistory ? historyHeight : showingSessions ? sessionsHeight
-    : Math.max(cardList.length === 0 && data.providers.length ? 24 : 0, listed.reduce((s, p) => s + cardHeight(p), 0) + (unlisted || folds ? MORE : 0))
+  const listHeight = $derived(showingLive ? liveHeight
+    : Math.max(cardList.length === 0 && data.providers.length ? 24 : 0, cards.shown.reduce((s, p) => s + cardHeight(p), 0) + (cards.button ? MORE : 0))
       + (data.providers.length ? 4 : 0));
   const total = $derived(summaryHeight + heatmapHeight + harnessHeader + groupingHeight + listHeight);
   // A pinned panel fits down to the end of the third card or session (the user makes it taller at its edges).
@@ -292,7 +273,7 @@
   }
 </script>
 
-<div class="dashboard" class:reading style:width="{inner}px" style:height="{total}px">
+<div class="dashboard" class:reading style:width="{inner}px" style:height={flowing ? undefined : `${total}px`}>
   <div class="summary" style:height="{summaryHeight}px">
     <!-- Pinned, the header's free space moves the window, as a title bar would. -->
     <div class="grip" class:movable={panel.pinned} onmousedown={grabWindow} aria-hidden="true"></div>
@@ -325,9 +306,22 @@
       </span>
     </div>
     {#if deviceBar > 0}
-      <div class="device-bar" style:left="{left}px" style:width="{right - left}px">
-        <Dropdown label={t('查看设备')} value={activeDevice} options={deviceOptions} onpick={(v) => { if (v !== activeDevice) ondevice?.(v); }} />
-        <span class="device-mode">{activeDevice === 'all' ? t('合并视图') : activeDevice === 'local' ? t('仅本机') : t('单机视图')}</span>
+      <div class="device-bar" style:--device-width={right - left} style:left="{left}px" style:width="{right - left}px">
+        {#if deviceList.length > 1}
+          <Dropdown align="left" label={t('查看设备')} value={activeDevice} options={deviceOptions} onpick={(v) => { if (v !== activeDevice) ondevice?.(v); }} />
+        {:else}
+          <span class="device-name">{data.deviceList?.find(device => device.local)?.name || t('仅本机')}</span>
+        {/if}
+        {#if onhub}
+          <button type="button" class="hub-link pressable" onclick={onhub}>
+            {t('Hub 看板')}
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 10 10 2M3 2h7v7" />
+            </svg>
+          </button>
+        {:else}
+          <span class="device-mode">{activeDevice === 'all' ? t('合并视图') : activeDevice === 'local' ? t('仅本机') : t('单机视图')}</span>
+        {/if}
       </div>
     {/if}
     {#if showSummary}
@@ -356,7 +350,7 @@
   {#if data.heatmap}
     <Heatmap heatmap={data.heatmap} {column} top={summaryHeight} {right} current={data.rangeKey !== 'yesterday'} max={dot} />
   {/if}
-  <div class="cards" style:top="{summaryHeight + heatmapHeight + harnessHeader}px">
+  <div class="cards" class:flowing style:top={flowing ? undefined : `${summaryHeight + heatmapHeight + harnessHeader}px`} style:padding-top={flowing ? `${heatmapHeight + harnessHeader}px` : undefined}>
     {#if groupingHeight}
       <GroupTabs options={tabOptions} chosen={showingLive ? 'live' : showingHistory ? 'history' : showingSessions ? 'sessions' : wantedGrouping}
         onchoose={(key) => { if (key === 'live' || key === 'sessions' || key === 'history') onview?.(key); else { onview?.('cards'); if (key !== wantedGrouping) ongroup(key); } }} />
@@ -366,7 +360,7 @@
     {:else if showingHistory}
       <div class="history-room" bind:this={historyBox}><PanelHistory /></div>
     {:else if showingSessions && sessions}
-      <div class="sessions" bind:this={sessionsBox}>
+      <div class="sessions">
         <SessionList entry={sessions} {busy} onopen={(e) => onopen?.(e)} onchoose={(e) => onchoose?.(e)} onfit={(h) => (sessionsFit = h)} />
       </div>
     {:else}
@@ -374,13 +368,12 @@
         {#if !cardList.length && data.providers.length}
           <div class="no-calls">{t('此时段暂无调用')}</div>
         {/if}
-        {#each listed as p (p.id)}
+        {#each cards.shown as p (p.id)}
           <ProviderCard {p} {collapsible} expanded={expanded.has(p.id)} glow={glows[p.id] ?? 0} ontoggle={() => ontoggle(p.id, !expanded.has(p.id))}
             onopen={isGrouped(p) ? undefined : () => onopentool(p.id)} />
         {/each}
-        {#if unlisted || folds}
-          <MoreButton open={folds} label={folds ? t('收起') : t(data.grouping === 'project' ? '查看更多 {n} 个项目' : '查看更多 {n} 个模型', { n: unlisted })}
-            onclick={() => (folds ? closeList : openList)(data.grouping ?? '')} />
+        {#if cards.button}
+          <MoreButton kind={data.grouping === 'project' ? 'project' : 'model'} {...cards.button} />
         {/if}
       </div>
     {/if}
@@ -485,6 +478,25 @@
     justify-content: space-between;
     gap: 8px;
   }
+  .device-bar :global(.dropdown), .device-bar :global(.trigger) { min-width: 0; }
+  .device-bar :global(.menu) { max-width: calc(var(--device-width) * 1px); }
+  .device-bar :global(.option) { height: auto; min-height: 26px; white-space: normal; overflow-wrap: anywhere; }
+  .device-bar :global(.current), .device-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .device-name { color: var(--secondary); font-size: 11px; }
+  .hub-link {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border-radius: 999px;
+    padding: 0 9px;
+    height: 23px;
+    background: var(--hover);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .hub-link:hover, .hub-link:active { background: var(--press); }
   .device-mode {
     font-size: 9.5px;
     color: var(--tertiary);
@@ -523,6 +535,7 @@
     left: 0;
     width: 100%;
   }
+  .cards.flowing { position: static; }
   .no-calls {
     padding: 4px 12px 0;
     height: 20px;

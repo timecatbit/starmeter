@@ -8,101 +8,22 @@
   import { toolColour } from '../lib/colors';
   import {
     historyCacheRate, historyCost, historySec, historySpeed, historyStatusKind, historyTime, historyTokens,
-    refreshedHistory, mergeHistoryTail,
   } from '../lib/historyFormat';
   import { t } from '../lib/i18n.svelte';
   import { panel } from '../lib/ui.svelte';
-  import type { HistoryItem, HistoryPage } from '../lib/types';
-  import MoreButton from './MoreButton.svelte';
+  import { HistoryList } from '../lib/historyList.svelte';
+  import HistoryMore from './HistoryMore.svelte';
 
-  const SHOWN = 5;
-  const PAGE = 20;
-  const HEAD_MIN_MS = 2_500;
-
-  let items = $state<HistoryItem[]>([]);
-  let total = $state(0);
-  let archivedCount = $state(0);
-  let hasMore = $state(false);
-  let timeZone = $state<string | undefined>(undefined);
-  let sources = $state<HistoryPage['sources']>([]);
-  let loading = $state(true);
-  let loadingMore = $state(false);
-  let expandedAll = $state(false);
+  const history = new HistoryList();
+  const { items, total, archivedCount, sources, timeZone } = $derived(history.page);
   let opened = $state(new Set<string>());
 
   let source = $state('all');
   let scope = $state<'all' | 'recent' | 'archived'>('all');
-  let seq = 0;
-  let headInFlight = false;
-  let lastHeadAt = 0;
-
-  async function load(append = false) {
-    if (append && (loading || loadingMore)) return;
-    const turn = ++seq;
-    const tail = append && items.length ? items[items.length - 1] : null;
-    const limit = append ? PAGE : (expandedAll || source !== 'all' || scope !== 'all' ? PAGE : SHOWN);
-    if (append) {
-      loadingMore = true;
-    } else {
-      loading = true;
-      loadingMore = false;
-    }
-    try {
-      const page = await backend.history({
-        limit,
-        beforeTs: tail?.ts,
-        beforeId: tail?.id,
-        source: source === 'all' ? undefined : source,
-        scope,
-      });
-      if (turn !== seq) return;
-      items = mergeHistoryTail(append ? items : [], page.items);
-      total = page.total;
-      archivedCount = page.archivedCount;
-      hasMore = page.hasMore;
-      sources = page.sources;
-      if (page.timeZone) timeZone = page.timeZone;
-      lastHeadAt = Date.now();
-    } catch {
-      if (turn !== seq) return;
-      if (!append) { items = []; total = 0; hasMore = false; }
-    } finally {
-      if (turn === seq) {
-        loading = false;
-        loadingMore = false;
-      }
-    }
-  }
-
-  async function refreshHead() {
-    if (loading || loadingMore || headInFlight || scope === 'archived') return;
-    if (typeof document !== 'undefined' && document.hidden) return;
-    const now = Date.now();
-    if (now - lastHeadAt < HEAD_MIN_MS) return;
-    const snapSeq = seq;
-    const limit = expandedAll || source !== 'all' || scope !== 'all' ? PAGE : SHOWN;
-    headInFlight = true;
-    lastHeadAt = now;
-    try {
-      const page = await backend.history({
-        limit,
-        source: source === 'all' ? undefined : source,
-        scope,
-      });
-      if (snapSeq !== seq) return;
-      ({ items, hasMore } = refreshedHistory(expandedAll || filtering ? items : [], page));
-      total = page.total;
-      archivedCount = page.archivedCount;
-      sources = page.sources;
-      if (page.timeZone) timeZone = page.timeZone;
-    } catch { /* ignore transient poll failure */ } finally {
-      headInFlight = false;
-    }
-  }
 
   onMount(() => {
-    const stopSnapshot = backend.onSnapshot(() => { void refreshHead(); });
-    const timer = setInterval(() => { void refreshHead(); }, 4_000);
+    const stopSnapshot = backend.onSnapshot(() => { void history.refreshHead(); });
+    const timer = setInterval(() => { void history.refreshHead(); }, 4_000);
     return () => {
       stopSnapshot();
       clearInterval(timer);
@@ -111,31 +32,13 @@
 
   $effect(() => {
     void source; void scope;
-    untrack(() => { void load(false); });
+    untrack(() => history.reset(source, scope));
   });
-
-  const shown = $derived(expandedAll || source !== 'all' || scope !== 'all' ? items : items.slice(0, SHOWN));
-  const remaining = $derived(Math.max(0, total - shown.length));
-  const filtering = $derived(Boolean(source !== 'all' || scope !== 'all'));
 
   function toggleRow(id: string) {
     const next = new Set(opened);
     if (next.has(id)) next.delete(id); else next.add(id);
     opened = next;
-  }
-
-  function showMore() {
-    if (loading || loadingMore) return;
-    if (!expandedAll && !filtering) {
-      expandedAll = true;
-      if (items.length > SHOWN) return;
-    }
-    if (hasMore) { void load(true); }
-  }
-
-  function foldBack() {
-    expandedAll = false;
-    opened = new Set();
   }
 </script>
 
@@ -173,13 +76,13 @@
     </div>
   </div>
 
-  {#if loading && !items.length}
+  {#if history.loading && !items.length}
     <p class="quiet">{t('正在读取…')}</p>
-  {:else if !shown.length}
-    <p class="quiet">{t('暂无请求记录')}</p>
+  {:else if !items.length}
+    {#if !history.failed}<p class="quiet">{t('暂无请求记录')}</p>{/if}
   {:else}
     <div class="rows">
-      {#each shown as row (row.id)}
+      {#each items as row (row.id)}
         {@const open = opened.has(row.id)}
         {@const statusKind = historyStatusKind(row.status)}
         <div class="row" class:open>
@@ -244,12 +147,8 @@
         </div>
       {/each}
     </div>
-    {#if remaining > 0 && (hasMore || shown.length < items.length)}
-      <MoreButton open={false} label={loadingMore ? t('正在读取…') : t('查看更多 {n} 条记录', { n: remaining })} onclick={showMore} />
-    {:else if expandedAll && !filtering && total > SHOWN}
-      <MoreButton open={true} label={t('收起')} onclick={foldBack} />
-    {/if}
   {/if}
+  <HistoryMore {history} />
 </div>
 
 <style>

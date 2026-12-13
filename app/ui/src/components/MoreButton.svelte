@@ -1,46 +1,75 @@
 <script lang="ts">
-  // “查看更多 N 个…”: the rest of a list that shows its first five (sessions, models, projects), one click away; the
-  // page then scrolls to them. Once the list is whole, the same button at its end says 收起 (its chevron up) and folds
-  // it back to five, staying where it was under the pointer instead of the page jumping (用户：展开之后就是不能再折叠回去了).
   import { tick } from 'svelte';
+  import { t } from '../lib/i18n.svelte';
 
-  let { label, open = false, onclick }: { label: string; open?: boolean; onclick: () => void } = $props();
-  let button: HTMLButtonElement | undefined = $state();
+  const labels = {
+    devices: '查看全部 {n} 台',
+    sessions: '查看全部 {n} 个会话',
+    model: '查看全部 {n} 个模型',
+    project: '查看全部 {n} 个项目',
+    events: '查看全部 {n} 条动态',
+    records: '查看全部 {n} 条记录',
+    accounts: '查看全部 {n} 个账号',
+    keys: '查看全部 {n} 个 Key',
+  };
 
-  async function press() {
+  let { kind, total, working = 0, open, onclick, class: extra = '' }: {
+    kind: keyof typeof labels;
+    total: number;
+    working?: number;
+    open: boolean;
+    onclick: () => void;
+    class?: string;
+  } = $props();
+  const label = $derived(working > 0 && kind === 'devices' ? '查看全部 {n} 台 · {w} 台在工作'
+    : working > 0 && kind === 'sessions' ? '查看全部 {n} 个会话 · {w} 个运行中' : labels[kind]);
+
+  async function press(event: MouseEvent) {
+    const button = event.currentTarget as HTMLButtonElement;
     const folding = open;
-    const before = button?.getBoundingClientRect().top ?? 0;
+    const before = button.getBoundingClientRect().top;
     onclick();
-    if (!folding || !button) return;
+    if (!folding) return;
     await tick();
-    const viewport = button.closest<HTMLElement>('.viewport');
+    if (!button.isConnected) return;
+    const viewport = button.closest('.viewport, .stage.side:not(.flow):not(.hub-stack) .rest, .stage:not(.flow) .scroll') ?? document.scrollingElement;
     if (viewport) viewport.scrollTop += button.getBoundingClientRect().top - before;
   }
 </script>
 
-<button class="more pressable" class:open bind:this={button} aria-expanded={open} onclick={press}>
-  <span>{label}</span>
-  <svg width="10" height="7" viewBox="0 0 10 7" aria-hidden="true"><path d="M1 1.2 5 5.2 9 1.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" /></svg>
+<button type="button" class="more pressable {extra}" aria-expanded={open} onclick={press}>
+  {open ? t('收起') : t(label, { n: total.toLocaleString('en-US'), w: working })}
 </button>
 
 <style>
   .more {
     --press-scale: 0.985;
-    width: calc(100% - 8px);
-    margin: 0 4px 6px;
-    height: 28px;
-    /* The text on the cards' logo column: 4 + 8 = 12. */
-    padding: 0 8px;
-    box-sizing: border-box;
     display: flex;
     align-items: center;
-    gap: 6px;
-    border-radius: 8px;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--accent);
+    justify-content: center;
+    align-self: center;
+    grid-column: 1 / -1;
+    flex: none;
+    width: fit-content;
+    max-width: 100%;
+    min-height: 34px;
+    margin-inline: auto;
+    padding: 4px 18px;
+    box-sizing: border-box;
+    border-radius: 999px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.25;
+    text-align: center;
+    color: var(--star, var(--accent));
+    background: var(--glass, var(--hover));
+    box-shadow: inset 0 0 0 0.5px var(--glass-edge, var(--separator));
+    cursor: pointer;
+    transition: background-color 0.18s ease;
   }
-  .more.open svg { transform: rotate(180deg); }
-  .more:hover { background: var(--hover); }
+  @media (hover: hover) {
+    .more:hover { background: var(--glass-strong, var(--press)); }
+  }
   .more:active { background: var(--press); }
 </style>

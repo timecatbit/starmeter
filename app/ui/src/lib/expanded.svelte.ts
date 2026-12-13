@@ -1,10 +1,25 @@
-// What the user opened stays open until they fold it (用户：展开之后就是不能再折叠回去了): 查看更多 on the models',
+// What the user opened stays open until they fold it (用户：展开之后就是不能再折叠回去了): 查看全部 on the models',
 // projects' and sessions' lists, each grouping by its own, folded again with 收起 at the list's end; and every session
 // opened. They used to live in the lists' components and went
 // with them, so switching tabs, opening a page and coming back, or a fresh reading folded them up again. Kept in the
 // web view's storage, so a reopened panel or a restarted app has them as they were.
 
 const KEY = 'starmeter.expanded';
+export const PREVIEW_SIZE = 5;
+
+export function listPreview<T>(name: string | null, items: T[], limit = PREVIEW_SIZE, active?: (item: T) => boolean) {
+  if (!name || items.length <= limit) return { shown: items, button: null };
+  const open = listOpen(name);
+  return {
+    shown: open ? items : items.slice(0, limit),
+    button: {
+      open,
+      total: items.length,
+      working: !open && active ? items.slice(limit).filter(active).length : 0,
+      onclick: () => (open ? closeList : openList)(name),
+    },
+  };
+}
 /** Sessions are many over a month: only the last ones opened are kept. */
 const SESSIONS_KEPT = 200;
 
@@ -39,7 +54,7 @@ function save() {
   }
 }
 
-/** A list shown whole: `model`, `project`, `sessions`, or `feed` (实时's 动态, on the panel and on 网页版). */
+/** A list shown whole: `model`, `project`, `sessions`, or `hub-fleet`. */
 export const listOpen = (name: string) => expanded.lists.includes(name);
 
 export function openList(name: string) {
@@ -48,7 +63,6 @@ export function openList(name: string) {
   save();
 }
 
-/** 收起: back to its first five. */
 export function closeList(name: string) {
   if (!listOpen(name)) return;
   expanded.lists = expanded.lists.filter((known) => known !== name);
