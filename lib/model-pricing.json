@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "ec5196c0a7ec35f40584dc910a2d6dcac0ee40b0",
-  "committedAt": "2026-12-12T09:51:28Z",
+  "commit": "9de64a03c3f44c0b606a7d91ace51636413e9b35",
+  "committedAt": "2026-12-13T16:55:16Z",
   "license": "MIT"
  },
  "models": {
@@ -980,10 +980,10 @@
    "cacheWrite": 0.121875
   },
   "glm-5.3-flash-tee": {
-   "input": 0.146775,
-   "output": 0.48925,
-   "cacheRead": 0.029355,
-   "cacheWrite": 0.183469
+   "input": 0.15,
+   "output": 0.5,
+   "cacheRead": 0.03,
+   "cacheWrite": 0.1875
   },
   "glm-5.3-flash-uncensored": {
    "input": 0.2,
@@ -2253,10 +2253,10 @@
    "cacheWrite": 0.1
   },
   "qwen3.8-27b-tee": {
-   "input": 0.194695,
-   "output": 1.46021,
-   "cacheRead": 0.019469,
-   "cacheWrite": 0.243368
+   "input": 0.199408,
+   "output": 1.49556,
+   "cacheRead": 0.019941,
+   "cacheWrite": 0.24926
   },
   "qwen3.8-27b-uncensored": {
    "input": 0.5,
