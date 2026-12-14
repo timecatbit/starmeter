@@ -77,6 +77,7 @@
         statusText: string;
         statusTone: 'ok' | 'idle' | 'bad';
         canShare: boolean;
+        sharing?: boolean;
         showCollapsedBanner: boolean;
         onlanguage: (next: string) => void;
         onhome?: () => void;
@@ -942,7 +943,7 @@
               </button>
             {/if}
             {#if hb.canShare}
-              <button class="share hub-icon-btn share-btn" type="button" onclick={onshare} aria-label={t('分享用量图')}>
+              <button class="share hub-icon-btn share-btn" type="button" disabled={hb.sharing} aria-busy={hb.sharing} onclick={onshare} aria-label={t('分享用量图')}>
                 <Icon name="square.and.arrow.up" size={18} />
               </button>
             {/if}
@@ -2184,6 +2185,7 @@
     height: 34px;
   }
   .share.hub-icon-btn { margin-right: 0; }
+  .share-btn:disabled { opacity: 0.55; cursor: progress; }
   .look-wrap { position: relative; flex: none; }
   .look-btn svg:not(.sliders-svg) { fill: none; stroke: currentColor; stroke-width: 1.5; transition: transform 0.25s ease; }
   .look-btn svg:not(.sliders-svg) path { fill: currentColor; stroke: none; }

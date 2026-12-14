@@ -718,7 +718,7 @@ export class HubReader {
     return watch && !this.livePaused;
   }
 
-  start(route: HubRoute, device: string, range: string, group: string, fresh: boolean, liveDevice = false) {
+  start(route: HubRoute, device: string, range: string, group: string, fresh: boolean, liveDevice = false, verifyShare = false) {
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let failures = 0;
@@ -767,7 +767,7 @@ export class HubReader {
     // Repeat visits can render the whole range immediately. Validate its original stamp
     // again on the status response, even when the user's last action was a very fast switch.
     const cached = wantStats ? this.lastSnapshots.get(statsRoute) : undefined;
-    const reusable = cached && this.status && cached.key === stamp(this.status);
+    const reusable = !verifyShare && cached && this.status && cached.key === stamp(this.status);
     if (cached && reusable && !fresh) {
       this.snapshot = cached.value;
       this.snapshotKey = cached.key;
@@ -878,6 +878,7 @@ export class HubReader {
       } catch (e) {
         if (abort.signal.aborted || denied(e)) return;
         this.trouble = true;
+        if (verifyShare && first) this.statsTrouble = true;
         // Nothing is on its way while the Hub is out of reach: the foot kept saying 正在获取最新数据… (UX-25).
         this.fetching = false;
         delay = [5000, 10000, 20000, 30000][Math.min(failures++, 3)];

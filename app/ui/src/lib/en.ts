@@ -569,6 +569,7 @@ export const phrases: Record<string, string> = {
   '近 1 分钟 +{n} Token · 输出 ': 'Last min +{n} · output ', '收起 {name} 明细': 'Fold {name}', '展开 {name} 明细': 'Unfold {name}',
   '{name} 详情': '{name} details', 此时段暂无模型调用: 'No model calls in this range', '全部来自 {name}': 'All from {name}',
   正在进行: 'In progress', 卡片分组: 'Card grouping', 'AI 用量面板': 'AI usage panel', '在主页显示 {name}': 'Show {name} on the homepage',
+  '统计加载失败，请重新分享': 'Could not load statistics. Try sharing again.',
   拖动调整大小: 'Drag to resize', '已知 {n}': 'Known {n}', '统计加载失败，稍后自动重试': 'Failed to load statistics, retrying automatically',
   返回主页: 'Back to Home', 这台设备的订阅: 'Subscriptions on this device', 'API 服务': 'API Services',
   '这台设备的 API 服务': 'API services on this device',

@@ -485,7 +485,7 @@
     if (!visible) return;
     const fresh = seenResume !== epoch;
     seenResume = epoch;
-    return untrack(() => reader.start(rt, dev, r, g, fresh, devLive));
+    return untrack(() => reader.start(rt, dev, r, g, fresh, devLive, shareFromLive && !reader.snapshot));
   });
 
   $effect(() => {
@@ -670,6 +670,21 @@
       || (route === 'live' && !!status) || (isDeviceLive && !!selected && selected.lastUsage > 0),
   );
   const shareFromLive = $derived(sharing && (route === 'live' || isDeviceLive));
+  // The share page freezes its first reading. A snapshot left by Overview can be minutes old by now.
+  function beginShare() {
+    if (sharing) return;
+    if (route === 'live' || isDeviceLive) {
+      reader.snapshot = null;
+      notice = null;
+    }
+    sharing = true;
+  }
+  $effect(() => {
+    if (shareFromLive && !snap && reader.statsTrouble) {
+      sharing = false;
+      showNotice(t('统计加载失败，请重新分享'));
+    }
+  });
   // Only figures of the scope shared: just after 分享 on a live page the overview's (or another device's) may still be
   // the ones read, until this scope's arrive.
   const shareDashboard = $derived(
@@ -949,6 +964,7 @@
               onleaveadmin: leaveAdmin,
               statusTone: hubStatusTone,
               canShare,
+              sharing: shareFromLive,
               showCollapsedBanner: !!status,
               onlanguage: lang,
               onhome: () => goTab('home'),
@@ -974,6 +990,7 @@
                 onleaveadmin: leaveAdmin,
                 statusTone: hubStatusTone,
                 canShare,
+                sharing: shareFromLive,
                 showCollapsedBanner: !!status,
                 onlanguage: lang,
                 onhome: () => goTab('home'),
@@ -1004,6 +1021,7 @@
                 onleaveadmin: leaveAdmin,
                 statusTone: hubStatusTone,
                 canShare,
+                sharing: shareFromLive,
                 showCollapsedBanner: !!status,
                 onlanguage: lang,
                 onhome: () => goTab('home'),
@@ -1023,7 +1041,7 @@
       onrange={(action) => setActiveRange(action[1])}
       ongroup={(key) => setActiveGroup(key)}
       onview={() => {}}
-      onshare={() => (sharing = true)}
+      onshare={beginShare}
     />
   {/if}
 

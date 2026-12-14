@@ -5578,3 +5578,31 @@ test('the Hub\'s login page is the night sky in every theme, and so are the phon
   await expect(page.locator('.device-row').first()).toBeVisible();
   await expect.poll(top).toBe('#DCE3FF');
 });
+
+test('R22: sharing from Live waits for current statistics, recovers from a failed read and keeps the live page usable', async ({ page }) => {
+  const h = await hub(page);
+  h.live = true;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#l=zh');
+  await expect(page.locator('.device-row').first()).toBeVisible();
+  h.version++;
+  await page.locator('.hub-nav button').nth(1).click();
+  await expect(page.locator('.plot h2')).toBeVisible();
+  const share = page.locator('header.bar .share-btn');
+  await page.route('**/api/v1/snapshot**', route => route.fulfill({ status: 503, body: '{}' }), { times: 1 });
+  await share.click();
+  await expect(page.locator('.hub-notice')).toContainText('统计加载失败');
+  await expect(page.locator('.share-page')).toHaveCount(0);
+  await expect.poll(() => h.calls.at(-1)?.get('watch')).toBe('1');
+  let release!: () => void;
+  const wait = new Promise<void>(res => { release = res; });
+  await page.route('**/api/v1/snapshot**', async route => { await wait; await route.fallback(); }, { times: 1 });
+  try {
+    await share.click();
+    await expect(share).toHaveAttribute('aria-busy', 'true');
+    await expect(page.locator('.share-page')).toHaveCount(0);
+  } finally { release(); }
+  await expect(page.locator('.share-page img')).toBeVisible();
+  await page.locator('.share-page .back button').click();
+  await expect(page.locator('.plot h2')).toBeVisible();
+});
