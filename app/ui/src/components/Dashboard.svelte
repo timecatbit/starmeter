@@ -71,10 +71,10 @@
   const right = $derived(inner - 12);
   const showSummary = $derived(data.showSummary !== false);
   const deviceList = $derived(data.deviceList && data.deviceList.length > 1 ? data.deviceList : []);
-  const deviceBar = $derived((deviceList.length > 1 || onhub) && !readonly ? 28 : 0);
+  const deviceBar = $derived(deviceList.length > 1 && !readonly ? 26 : 0);
   const activeDevice = $derived(deviceScope ?? data.deviceScope ?? 'all');
   const deviceOptions = $derived(deviceList.length > 1 ? [
-    { value: 'all', label: t('全部 {n} 台设备（合并）', { n: deviceList.length }), short: t('全部 {n} 台', { n: deviceList.length }) },
+    { value: 'all', label: t('全部 {n} 台设备（合并）', { n: deviceList.length }), short: t('全部 {n} 台设备', { n: deviceList.length }) },
     ...deviceList.map((d) => {
       const baseName = d.local ? t('{name}（本机）', { name: d.name }) : d.name;
       const stats = d.tokens ? ` · ${tokens(d.tokens)}` : '';
@@ -214,9 +214,16 @@
   /** The menu bar's star, drawn in the heading's colour. */
   const mark = markSvg.replace(/fill="#000000"/g, 'fill="currentColor"').replace(/width="24" height="24"/, 'width="15" height="15"');
   /** The four buttons 28pt apart, each as wide (the pin, settings, 在手机上看, share), the share 4pt before the range. */
-  const SLOT = 28;
+  /** 26 (it was 28): room beside the name for Hub, in every language and range, once a Hub is connected. */
+  const SLOT = 26;
   const firstButton = $derived(pickerX - 4 - SLOT);
   const leftmost = $derived(firstButton - 3 * SLOT);
+  /** A Hub connected, the name is Starmeter Hub and opens the Hub dashboard (用户：如果配置了hub，那么starmeter品牌这里变成
+   *  Starmeter Hub，可以点击进入hub). Hub is said when the heading has room for it, the update mark (while there is one)
+   *  taking its place first; the name opens the dashboard either way. */
+  const hubBrand = $derived(!!onhub && !readonly);
+  const hubWord = $derived(hubBrand && leftmost - 6 - 12 - (15 + 5 + width('Starmeter', font(14, 600)) + (updateMark ? 5 + 17 : 0))
+    >= 3 + width('Hub', font(14, 600)));
   const chosen = $derived(rangeOptions.find((o) => o.checked)?.action?.[1] ?? data.rangeKey);
 
 
@@ -277,7 +284,9 @@
   <div class="summary" style:height="{summaryHeight}px">
     <!-- Pinned, the header's free space moves the window, as a title bar would. -->
     <div class="grip" class:movable={panel.pinned} onmousedown={grabWindow} aria-hidden="true"></div>
-    <h1 class="heading" style:width="{(readonly ? firstButton : leftmost) - 6 - 12}px"><span class="brand" aria-hidden="true">{@html mark}</span>Starmeter{#if updateMark}<button
+    <h1 class="heading" class:linked={hubBrand} style:width="{(readonly ? firstButton : leftmost) - 6 - 12}px">{#if hubBrand}<button class="brand-link pressable"
+        onclick={onhub} aria-label={t('打开 Hub 看板')} title={t('打开 Hub 看板')}><span class="brand" aria-hidden="true">{@html mark}</span>Starmeter{#if hubWord}<span
+          class="hub-word">Hub</span>{/if}</button>{:else}<span class="brand" aria-hidden="true">{@html mark}</span>Starmeter{/if}{#if updateMark}<button
         class="update-mark pressable" class:fresh={updateMark.fresh} onclick={onupdates}
         aria-label={updateSaid} title={updateSaid}>{#if updateMark.fresh}<svg
           class="ring" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.4" /><path
@@ -307,21 +316,7 @@
     </div>
     {#if deviceBar > 0}
       <div class="device-bar" style:--device-width={right - left} style:left="{left}px" style:width="{right - left}px">
-        {#if deviceList.length > 1}
-          <Dropdown align="left" label={t('查看设备')} value={activeDevice} options={deviceOptions} onpick={(v) => { if (v !== activeDevice) ondevice?.(v); }} />
-        {:else}
-          <span class="device-name">{data.deviceList?.find(device => device.local)?.name || t('仅本机')}</span>
-        {/if}
-        {#if onhub}
-          <button type="button" class="hub-link pressable" onclick={onhub}>
-            {t('Hub 看板')}
-            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M2 10 10 2M3 2h7v7" />
-            </svg>
-          </button>
-        {:else}
-          <span class="device-mode">{activeDevice === 'all' ? t('合并视图') : activeDevice === 'local' ? t('仅本机') : t('单机视图')}</span>
-        {/if}
+        <Dropdown label={t('查看设备')} value={activeDevice} options={deviceOptions} onpick={(v) => { if (v !== activeDevice) ondevice?.(v); }} />
       </div>
     {/if}
     {#if showSummary}
@@ -448,6 +443,29 @@
   .update-mark .ring { display: block; }
   .update-mark:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
   .update-mark .dot { width: 6px; height: 6px; border-radius: 3px; background: var(--accent); }
+  /* Starmeter Hub: the star and the name a button that opens the Hub dashboard, Hub in the accent colour, a light fill
+     under it on hover. Its box reaches a little past the name, its outer edge where the name's own would be. */
+  .brand-link {
+    --press-scale: 0.97;
+    flex: none;
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    margin: -3px -6px;
+    padding: 0 6px;
+    border: none;
+    border-radius: 7px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .brand-link:hover { background: var(--hover); }
+  /* Its words always fit (Hub only when there is room); its hover fill may reach past the heading's edge. */
+  .heading.linked { overflow: visible; }
+  .hub-word { margin-left: -2px; color: var(--accent); }
   .brand {
     flex: none;
     display: flex;
@@ -475,33 +493,13 @@
     height: 24px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     gap: 8px;
   }
   .device-bar :global(.dropdown), .device-bar :global(.trigger) { min-width: 0; }
   .device-bar :global(.menu) { max-width: calc(var(--device-width) * 1px); }
   .device-bar :global(.option) { height: auto; min-height: 26px; white-space: normal; overflow-wrap: anywhere; }
-  .device-bar :global(.current), .device-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .device-name { color: var(--secondary); font-size: 11px; }
-  .hub-link {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    border-radius: 999px;
-    padding: 0 9px;
-    height: 23px;
-    background: var(--hover);
-    color: var(--accent);
-    font-size: 11px;
-    font-weight: 600;
-  }
-  .hub-link:hover, .hub-link:active { background: var(--press); }
-  .device-mode {
-    font-size: 9.5px;
-    color: var(--tertiary);
-    white-space: nowrap;
-  }
+  .device-bar :global(.current) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .figure-label {
     top: 40px;
     font-size: 10px;

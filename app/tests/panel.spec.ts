@@ -1753,11 +1753,17 @@ test('Hub dashboard shortcut keeps a reverse proxy prefix and leaves the admin k
     shell.openLink = async (href) => { document.body.dataset.testLink = href; };
   });
   await page.getByRole('radio', { name: '模型' }).click();
-  const shortcut = button(page, 'Hub 看板');
+  // A Hub connected, the name is Starmeter Hub and opens it (用户：如果配置了hub，那么starmeter品牌这里变成Starmeter Hub，可以点击进入hub).
+  const shortcut = button(page, '打开 Hub 看板');
   await expect(shortcut).toBeVisible();
+  await expect(shortcut).toContainText('Starmeter');
+  await expect(shortcut.locator('.hub-word')).toHaveText('Hub');
   await shortcut.click();
   await expect(page.locator('body')).toHaveAttribute('data-test-link', 'https://hub.example/monitor/');
   const picker = page.getByRole('button', { name: /^查看设备/ });
+  // The computers' menu under the range's, their right edges one line: two choices of what the figures count.
+  const [range, devices] = await Promise.all([page.locator('.picker').boundingBox(), picker.boundingBox()]);
+  expect(Math.abs(range!.x + range!.width - (devices!.x + devices!.width))).toBeLessThanOrEqual(1);
   await picker.click();
   const menu = page.getByRole('listbox', { name: '查看设备' });
   await expect(menu.getByRole('option')).toHaveCount(3);
@@ -1804,7 +1810,7 @@ test('网络访问: single-device sharing survives a visit to Hub and the Hub ro
   const single = page.getByRole('radio', { name: '单设备', exact: true });
   const multi = page.getByRole('radio', { name: '多设备', exact: true });
   await expect(single).toBeChecked();
-  await expect(page.locator('.hub-link')).toHaveCount(0);
+  await expect(page.locator('.brand-link')).toHaveCount(0);
   await button(page, '开始').click();
   await expect(page.locator('.phone-page .address')).toBeVisible();
   await single.press('ArrowRight');
@@ -1824,13 +1830,15 @@ test('网络访问: single-device sharing survives a visit to Hub and the Hub ro
   await expect(page.locator('body')).toHaveAttribute('data-test-link', 'https://hub.example/');
   await button(page, '返回').click();
   await page.evaluate(() => { delete document.body.dataset.testLink; });
-  await button(page, 'Hub 看板').click();
+  await button(page, '打开 Hub 看板').click();
   await expect(page.locator('body')).toHaveAttribute('data-test-link', 'https://hub.example/');
+  // One computer: no row for which computer, not a word saying it is this one.
+  await expect(page.locator('.device-bar')).toHaveCount(0);
   await button(page, '网络访问').click();
   await multi.click();
   await hub.getByText('断开自建 Hub').click();
   await expect(hub).toContainText('未连接');
-  await expect(page.locator('.hub-link')).toHaveCount(0);
+  await expect(page.locator('.brand-link')).toHaveCount(0);
   await multi.press('ArrowLeft');
   await expect(page.locator('.phone-page .address')).toBeVisible();
   await button(page, '停止').click();
