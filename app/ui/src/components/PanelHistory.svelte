@@ -55,7 +55,7 @@
           {/if}
         </div>
       </div>
-      {#if sources.length > 1}
+      {#if sources.length > 1 || source !== 'all'}
         <div class="filter-row">
           <span class="filter-label">{t('来源')}</span>
           <div class="seg" role="group" aria-label={t('来源')}>
@@ -68,8 +68,10 @@
       {/if}
     </div>
     <div class="meta num">
-      <span>{total === 1 ? t('共 1 条') : t('共 {n} 条', { n: total.toLocaleString('en-US') })}</span>
-      {#if archivedCount > 0}
+      {#if history.showTotal}
+        <span>{total === 1 ? t('共 1 条') : t('共 {n} 条', { n: total.toLocaleString('en-US') })}</span>
+      {/if}
+      {#if history.showArchiveTotal}
         <span class="dot-sep">·</span>
         <span>{t('已归档 {n} 条', { n: archivedCount.toLocaleString('en-US') })}</span>
       {/if}

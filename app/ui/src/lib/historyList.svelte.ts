@@ -18,9 +18,20 @@ export class HistoryList {
   private lastHead = 0;
   private polling = false;
 
+  get showTotal() {
+    return !this.loading && (!this.failed || this.expanded);
+  }
+
+  // The archive badge counts the whole archive, never just the results of a filter.
+  get showArchiveTotal() {
+    return this.showTotal && this.page.archivedCount > 0 && !this.filters.source && this.filters.scope === 'all' && !this.filters.q;
+  }
+
   reset(source: string, scope: HistoryQuery['scope'], query = '') {
     this.filters = { source: source === 'all' ? undefined : source, scope, q: query || undefined };
     this.preview = source === 'all' && scope === 'all' && !query ? PREVIEW_SIZE : BATCH;
+    // Keep the controls in place while a new filter loads, never the previous filter's rows.
+    this.page = { ...EMPTY, sources: this.page.sources, archivedCount: this.page.archivedCount };
     this.expanded = false;
     this.loading = true;
     this.loadingMore = false;

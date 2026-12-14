@@ -1243,8 +1243,18 @@ pub fn query_with_options(
             "LOWER(COALESCE(project,'')) LIKE ? ESCAPE '\\'".to_string(),
             "LOWER(source) LIKE ? ESCAPE '\\'".to_string(),
         ];
-        for _ in 0..7 {
+        for _ in 0..or_parts.len() {
             args.push(Value::Text(pattern.clone()));
+        }
+        // Match the same display name as the source picker, even when the request carries no agent.
+        for source in &sources {
+            if let Some(id) = source.get("id").and_then(Json::as_str)
+                && tool_name(id).to_lowercase().contains(&lower)
+                && !id.to_lowercase().contains(&lower)
+            {
+                or_parts.push("source = ?".into());
+                args.push(Value::Text(id.to_owned()));
+            }
         }
         // Match resolved ChatGPT project/chat titles dynamically (`HIST-3`).
         let names = get_codex_names(&mut codex_names, codex_root);
@@ -1943,6 +1953,30 @@ mod tests {
         let source = run(HistoryQuery { scope: "archived".into(), source: Some("codex".into()), ..q });
         assert_eq!(ids(&source), ["row-003", "row-001"]);
         assert_eq!(source.get("hasMore").and_then(Json::as_bool), Some(false));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn r22_history_finds_the_tool_name_shown_even_on_rows_without_agent_metadata() {
+        let root = temp_dir("tool-search");
+        let db = open_rw(&root).unwrap();
+        for (table, source) in [("requests", "codex"), ("archived_requests", "cursor")] {
+            db.run(
+                &format!(
+                    "INSERT INTO {table}(id,ts,source,model,input,output,cached,writes) VALUES (?,100,?,'m',1,2,0,0)"
+                ),
+                &[Value::Text(source.into()), Value::Text(source.into())],
+            )
+            .unwrap();
+        }
+        drop(db);
+        for (term, source) in [("chatgpt", "codex"), ("Grok Build", "cursor"), ("codex", "codex")] {
+            let page =
+                query_with_options(&root, &HistoryQuery { q: Some(term.into()), ..Default::default() }, None, None);
+            assert_eq!(page.get("total").and_then(Json::integer), Some(1), "{term}");
+            let item = &page.get("items").unwrap().as_array().unwrap()[0];
+            assert_eq!(item.get("source").and_then(Json::as_str), Some(source));
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 

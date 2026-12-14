@@ -3021,3 +3021,14 @@ test('R22: a long model list follows the scrolling column after resizing, then f
   await expect(cards).toHaveCount(5);
   await expect(more).toBeInViewport();
 });
+
+test('R22: a history search never reports unrelated archived rows', async ({ page }) => {
+  await phone(page, PORTRAIT);
+  await page.getByRole('radio', { name: '历史', exact: true }).click();
+  const log = page.locator('.stage-history');
+  await expect(log.locator('.summary')).toContainText('已归档 1 条');
+  await log.locator('.search').fill('no-such-model');
+  await expect(log.locator('.summary')).toHaveText('共 0 条');
+  await log.locator('.search').fill('');
+  await expect(log.locator('.summary')).toContainText('已归档 1 条');
+});

@@ -753,3 +753,32 @@ test('R13-7 & R13-8: jitter/skipped beats stay exact with conserved area, and po
   expect(res.stopRate).toBeGreaterThanOrEqual(200);
   expect(res.stopRate).toBeLessThanOrEqual(300);
 });
+
+test('R22: slow history filters do not pair the selected source with another tool’s rows or archive count', async ({ page }) => {
+  await open(page);
+  await page.evaluate(async () => {
+    const { backend } = await import('/src/lib/backend.ts');
+    const read = backend.history;
+    backend.history = async (query) => {
+      if (query.source === 'claude') await new Promise<void>(res => {
+        document.body.dataset.waiting = '1';
+        window.addEventListener('release-history', () => res(), { once: true });
+      });
+      return read(query);
+    };
+  });
+  await radio(page, '历史').click();
+  const log = page.locator('.panel-history');
+  await expect(log.locator('.row')).toHaveCount(5);
+  await log.getByRole('button', { name: 'Claude', exact: true }).click();
+  await expect(page.locator('body')).toHaveAttribute('data-waiting', '1');
+  await expect(log.locator('.row')).toHaveCount(0, {timeout: 1500});
+  await expect(log.locator('.meta')).not.toContainText('共 7 条');
+  await page.evaluate(() => window.dispatchEvent(new Event('release-history')));
+  await expect(log.locator('.row')).toHaveCount(1);
+  await expect(log.locator('.meta')).toHaveText('共 1 条');
+  await log.getByRole('button', { name: '全部来源', exact: true }).click();
+  await expect(log.locator('.meta')).toContainText('已归档 1 条');
+  await log.getByRole('button', { name: '近 30 天', exact: true }).click();
+  await expect(log.locator('.meta')).toHaveText('共 6 条');
+});
