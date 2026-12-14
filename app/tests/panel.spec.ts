@@ -879,15 +879,13 @@ test('grouping by model or project swaps the cards, five of them and the rest be
   // Nothing folded into “其他”: every model has its card, and the list ends with 收起 under the last one (scrolled to
   // the end: higher up, 收起 stays at the bottom of what is in view).
   await expect(page.locator('.card .name', { hasText: '其他' })).toHaveCount(0);
-  await page.locator('.viewport').evaluate((box) => { box.scrollTop = box.scrollHeight; });
+  // Measured again until the panel has grown to its list and been scrolled to the end.
   const foldButton = page.locator('.cards').getByRole('button', { name: '收起', exact: true });
   await expect.poll(async () => {
-    const [card, button] = await Promise.all([page.locator('.card').last().boundingBox(), foldButton.boundingBox()]);
-    return Math.abs(button!.y - (card!.y + card!.height));
+    await page.locator('.viewport').evaluate((box) => { box.scrollTop = box.scrollHeight; });
+    const [card, button, list] = await Promise.all([page.locator('.card').last().boundingBox(), foldButton.boundingBox(), page.locator('.dashboard').boundingBox()]);
+    return Math.max(Math.abs(button!.y - (card!.y + card!.height)), Math.abs(list!.y + list!.height - (button!.y + button!.height + 6 + 4)));
   }).toBeLessThan(2);
-  const fold = (await foldButton.boundingBox())!;
-  const list = (await page.locator('.dashboard').boundingBox())!;
-  expect(Math.abs(list.y + list.height - (fold.y + fold.height + 6 + 4))).toBeLessThan(2);
   await page.getByRole('radio', { name: '项目' }).click();
   await expect(page.locator('.tabs .note')).toHaveCount(0);
   await expect(page.locator('.card')).toHaveCount(5);
