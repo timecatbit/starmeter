@@ -122,6 +122,7 @@ const IMAGE_TOOL: Record<string, string> = {
   'workbuddy.svg': 'workbuddy',
   'deepseek.svg': 'deepseek_harness',
   'magpie.svg': 'magpie',
+  'opencodex.svg': 'opencodex',
 };
 
 function sessionTool(e: Entry): string | undefined {

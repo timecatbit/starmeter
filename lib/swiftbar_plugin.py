@@ -73,7 +73,7 @@ BRAND_LOGOS = {'ChatGPT': ('openai.svg', True), 'Claude': ('claude.svg', False),
                'Qoder': ('qoder.svg', True), 'Grok Build': ('cursor.svg', True)}
 # Every module's mark in the module list and on its homepage card: the tool's logo where LobeHub has one,
 # a system symbol for the rest (the Windows panel shows only the logos).
-MODULE_LOGOS = {'magpie': ('magpie.svg', True), 'claude': ('claude.svg', False), 'codex': ('openai.svg', True),
+MODULE_LOGOS = {'magpie': ('magpie.svg', True), 'opencodex': ('opencodex.svg', True), 'claude': ('claude.svg', False), 'codex': ('openai.svg', True),
                 'opencode': ('opencode.svg', True), 'workbuddy': ('workbuddy.svg', True), 'qoder': ('qoder.svg', True),
                 'gemini': ('gemini.svg', False), 'cursor': ('cursor.svg', True)}
 MODULE_SYMBOLS = {'summary': 'chart.xyaxis.line', 'heatmap': 'square.grid.3x3.fill', 'opencodex': 'network',

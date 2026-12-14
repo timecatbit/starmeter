@@ -1812,6 +1812,7 @@ fn tool_label(key: &str) -> String {
 fn attach_tool_icon(card: &mut Object, key: &str, logo_bytes: &impl Fn(&str) -> Option<&'static [u8]>) {
     let logo = match key {
         "magpie" => Some(("magpie.svg", true)),
+        "opencodex" => Some(("opencodex.svg", true)),
         "claude" => Some(("claude.svg", false)),
         "codex" => Some(("openai.svg", true)),
         "opencode" => Some(("opencode.svg", true)),
