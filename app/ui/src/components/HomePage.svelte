@@ -7,6 +7,7 @@
   import { usageColor } from '../lib/colors';
   import { entryKey, usageShare } from '../lib/detail';
   import { foldAllRows, migrateFolded, rowOpen, sectionFolded, toggleRow, toggleSection } from '../lib/expanded.svelte';
+  import { sectionOf, shortPlan, type SectionId } from '../lib/homeSections';
   import { t } from '../lib/i18n.svelte';
   import type { Entry } from '../lib/types';
   import { panel } from '../lib/ui.svelte';
@@ -26,7 +27,6 @@
     wasCollapsible = collapsible;
   });
 
-  type SectionId = 'home-plans' | 'home-apis' | 'home-services';
   type PreviewItem = { label?: string; value: string; level?: string };
   type Section = {
     id: SectionId;
@@ -38,7 +38,6 @@
     attention: number;
   };
 
-  const shortPlan = (label: string) => label.replace(/(?:\s*(?:订阅|訂閱|plan|Plan))$/i, '').trim() || label;
   const shortApi = (label: string) => label.replace(/(?:\s*API)$/i, '').trim() || label;
   const shortShare = (value: string) => {
     const pct = /(\d[\d.]*%)/.exec(value);
@@ -46,20 +45,6 @@
   };
   const shortApiValue = (value: string) =>
     value.replace(/^(?:余额|餘額|本月已用|Balance|Spent this month)\s+/i, '').replace(/\s*\(\d+\)$/, '').trim() || value;
-
-  const PLAN_MODULES = new Set(['chatgpt', 'minimax']);
-  const API_MODULES = new Set(['deepseek', 'grok']);
-
-  function sectionOf(entry: Entry): SectionId {
-    if (entry.module) {
-      if (PLAN_MODULES.has(entry.module) || entry.module.endsWith('-subscription')) return 'home-plans';
-      if (API_MODULES.has(entry.module) || entry.module.endsWith('-api')) return 'home-apis';
-      return 'home-services';
-    }
-    if (usageShare(entry) !== null || (entry.gauges?.length ?? 0) > 0) return 'home-plans';
-    if (/\bAPI\b/i.test(entry.label)) return 'home-apis';
-    return 'home-services';
-  }
 
   // Three independently collapsible sections (订阅 / API / 服务), always foldable on desktop with persistent state.
   const sections = $derived.by((): Section[] => {
@@ -217,6 +202,31 @@
     await tick();
     slots[entry.module]?.querySelector('button')?.focus();
   }
+  /** The dashboard's shortcut line points here (UX-REDESIGN-1): to one plan or API row, or to the first of their groups.
+   *  The group is opened if it was folded, the page scrolls to it, and a row is lit for a moment so the eye finds it
+   *  (the focus goes with it, for the keyboard). */
+  let located = $state<string | null>(null);
+  let locatedTimer: ReturnType<typeof setTimeout> | undefined;
+  export async function locate(module: string | null) {
+    const entry = module ? entries.find((e) => e.module === module) : undefined;
+    const id = entry ? sectionOf(entry) : (sections.find((s) => s.id !== 'home-services') ?? sections[0])?.id;
+    if (!id) return;
+    if (!onPhone && sectionFolded(id)) toggleSection(id);
+    await tick();
+    const behavior: ScrollBehavior = panel.reduceMotion ? 'auto' : 'smooth';
+    const row = entry?.module ? slots[entry.module] : undefined;
+    if (row) {
+      row.scrollIntoView({ block: 'center', behavior });
+      row.querySelector('button')?.focus({ preventScroll: true });
+      clearTimeout(locatedTimer);
+      located = null;
+      await tick();
+      located = entry!.module!;
+      locatedTimer = setTimeout(() => (located = null), 1600);
+    } else {
+      document.querySelector(`[data-section="${id}"]`)?.scrollIntoView({ block: 'start', behavior });
+    }
+  }
 </script>
 
 <!-- Caught on the way down: the panel's own Esc (back, closing it) listens on the window too and would come first. -->
@@ -259,7 +269,7 @@
           {#each section.items as entry, i (entry.module ?? entryKey(entry) + ':' + i)}
             {#if entry.module}
               {@const key = entry.module}
-              <div class="slot" class:lifted={lifted?.key === key} data-module={key} bind:this={slots[key]} style:transform="translateY({offset(key)}px)"
+              <div class="slot" class:lifted={lifted?.key === key} class:located={located === key} data-module={key} bind:this={slots[key]} style:transform="translateY({offset(key)}px)"
                 role="presentation" onpointerdown={(event) => down(event, entry)}
                 onclickcapture={(event) => { if (swallow) { event.stopPropagation(); event.preventDefault(); } }} onkeydown={(event) => keydown(event, entry)}>
                 <HomeRow {entry} {column} rowWidth={panel.width - 16} {collapsible} open={rowOpen(key)} ontoggle={() => toggleRow(key)} {onactivate} />
@@ -305,6 +315,12 @@
   .slot {
     position: relative;
     border-radius: 7px;
+  }
+  /* Reached from the dashboard's shortcut: lit, then fading back. */
+  .slot.located { animation: located 1.6s ease-out; }
+  @keyframes located {
+    0%, 30% { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+    100% { background: transparent; }
   }
   /* While a row is dragged the others glide out of its way; it follows the pointer, lifted over them. */
   .dragging .slot { transition: transform 150ms ease; }

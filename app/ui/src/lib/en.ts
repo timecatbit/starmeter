@@ -160,6 +160,12 @@ export const phrases: Record<string, string> = {
   '用量趋势': 'Usage trend',
   '{n} 个会话': '{n} sessions',
   '{n} 个会话|1': '1 session',
+  '{n} 个会话在运行': '{n} sessions running',
+  '{n} 个会话在运行|1': '1 session running',
+  '本机 {n} 个会话在运行': '{n} sessions running here',
+  '本机 {n} 个会话在运行|1': '1 session running here',
+  '{n} 项额度需留意': '{n} limits to watch',
+  '订阅与 API': 'Plans and APIs',
   '刚刚': 'Just now',
   '截至 {time}': 'As of {time}',
   // Ranges, groupings and the header
