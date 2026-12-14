@@ -193,7 +193,7 @@ const shots = {
   },
   // The cards grouped by model instead of by tool.
   async models(context) {
-    const page = await open(context, { height: 796 });
+    const page = await open(context, { height: 822 });
     await page.getByRole('radio', { name: context.names.model }).click();
     await page.waitForTimeout(600);
     await panelShot(page, `models-${context.look}.png`);
