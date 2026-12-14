@@ -36,7 +36,7 @@
 - **订阅额度与多账号** — 统一展示 ChatGPT、Claude、Gemini（Antigravity）、Grok、Grok Build、Kimi、MiniMax、Qoder 的各个时间窗口（5 小时、本周，以及 Claude Max 的 Fable、ChatGPT 的 Codex Spark 等，三个额度排一行）、储备额度、重置节奏与回本倍数；支持多把命名 API Key、本机多配置目录（`CODEX_HOME`、`CLAUDE_CONFIG_DIR`）、账号别名及多设备账号去重合并（换账号后，旧账号最后的读数标「已切换」保留 14 天），不托管登录凭证。
 - **API 余额与花费** — 支持 DeepSeek、Kimi、Grok、Claude Admin、Qoder 组织 API 的官方余额/花费查询，以及 ChatGPT、Gemini、MiniMax 的只读 Key 校验。
 - **实时监控与网页版** — 实时 Token/s 速率曲线、活跃会话列表、多种风格分享图，支持在手机或浏览器通过局域网、反代、Tailscale/WireGuard 或临时 Cloudflare 链接查看。
-- **多设备汇总与自建 Hub** — 支持通过同步文件夹、WebDAV 或自建 [Starmeter Hub](docker/hub/README.md) 汇总多台 Mac、Windows、Linux 与无界面服务器的数据，并在统一网页看板查看。连上后点主页的 **Hub 看板** 就能在浏览器里打开。
+- **多设备汇总与自建 Hub** — 支持通过同步文件夹、WebDAV 或自建 [Starmeter Hub](docker/hub/README.md) 汇总多台 Mac、Windows、Linux 与无界面服务器的数据，并在统一网页看板查看。连上后点主页左上角的 **Starmeter Hub** 就能在浏览器里打开。
 - **自动语言与主题** — 默认跟随系统或浏览器语言（支持 **English**、**简体中文**、**繁體中文**，未覆盖的语言默认显示英文），内置浅色、深色与手绘风格。打开“允许折叠”后，工具卡片和订阅、API、服务行都收起，点一下就地展开，右侧箭头进入详情页。
 
 ## 安装
