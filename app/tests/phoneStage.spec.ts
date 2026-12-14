@@ -2997,3 +2997,27 @@ test('GITHUB-1: single-device web page places GitHub icon rightmost on wide bar 
   expect(box.y + box.height).toBeLessThanOrEqual(640.5);
   expect(await cutWords(page, '.look-menu.display-menu')).toEqual([]);
 });
+
+test('R22: a long model list follows the scrolling column after resizing, then folds in place', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 810 });
+  await servePhone(page, PHONE_KEY, { edit: (data) => {
+    const sample = data.cards.today.model[0];
+    data.cards.today.model = Array.from({ length: 68 }, (_, i) => ({ ...sample, name: 'Model ' + i, id: 'model:' + i }));
+  } });
+  await page.goto('/#k=' + PHONE_KEY);
+  await page.getByRole('radio', { name: '模型', exact: true }).click();
+  const more = page.getByRole('button', { name: '查看全部 68 个模型' });
+  await more.click();
+  const cards = page.locator('.cards-grid .card');
+  await expect(cards).toHaveCount(25);
+  await page.setViewportSize(LANDSCAPE);
+  const column = page.locator('.stage.side .rest');
+  await expect(column).toBeVisible();
+  await expect.poll(async () => {
+    await column.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    return cards.count();
+  }).toBe(68);
+  await page.locator('.cards-grid').getByRole('button', { name: '收起', exact: true }).click();
+  await expect(cards).toHaveCount(5);
+  await expect(more).toBeInViewport();
+});

@@ -51,24 +51,45 @@
    *  row, or the whole table) is within 600pt of the bottom of what is in view. Not an observer on a mark at the end:
    *  a mark there would add a gap to the list, and one inside the button's row rides along with it once it stays down. */
   function nearEnd(row: HTMLElement, reveal?: () => void) {
-    const root = scroller(row);
-    const target: EventTarget = root ?? window;
+    // A resize can move scrolling from the whole page to the right column without remounting this list.
+    // Watch only while there is another batch, including a change in the panel's own height.
     let frame = 0;
+    let target: EventTarget | null = null;
+    const resize = new ResizeObserver(() => soon());
     const check = () => {
       frame = 0;
+      if (!reveal || !row.isConnected) return;
+      const root = scroller(row);
+      const next = root ?? window;
+      if (target !== next) {
+        target?.removeEventListener('scroll', soon);
+        target = next;
+        target.addEventListener('scroll', soon, { passive: true });
+        resize.disconnect();
+        if (root) resize.observe(root);
+        if (row.parentElement) resize.observe(row.parentElement);
+      }
       const last = row.previousElementSibling;
-      if (!reveal || !last || !row.isConnected) return;
       const bottom = root ? root.getBoundingClientRect().bottom : window.innerHeight;
-      if (last.getBoundingClientRect().bottom < bottom + 600) reveal();
+      if (last && last.getBoundingClientRect().bottom < bottom + 600) reveal();
     };
     const soon = () => { if (!frame) frame = requestAnimationFrame(check); };
-    target.addEventListener('scroll', soon, { passive: true });
-    soon();
-    return {
-      // Each batch drawn comes back here with a new `reveal`: look again, the end may still be near.
-      update(next?: () => void) { reveal = next; soon(); },
-      destroy() { target.removeEventListener('scroll', soon); cancelAnimationFrame(frame); },
-    };
+    function stop() {
+      target?.removeEventListener('scroll', soon);
+      target = null;
+      window.removeEventListener('resize', soon);
+      resize.disconnect();
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
+    function update(next?: () => void) {
+      reveal = next;
+      if (!reveal) { stop(); return; }
+      window.addEventListener('resize', soon);
+      soon();
+    }
+    update(reveal);
+    return { update, destroy: stop };
   }
 </script>
 
