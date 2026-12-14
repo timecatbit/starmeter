@@ -138,10 +138,34 @@ fn round6(value: f64) -> f64 {
     format!("{value:.6}").parse().unwrap_or(value)
 }
 
+const COST_FIELDS: [&str; 5] = ["estimatedCostUsd", "costUsd", "totalCostUsd", "totalCost", "cost"];
+
 pub fn summary_cost_value(summary: &Object) -> Option<&Json> {
-    ["estimatedCostUsd", "costUsd", "totalCostUsd", "totalCost", "cost"]
-        .iter()
-        .find_map(|key| summary.get(key).filter(|value| !value.is_null() && **value != Json::from("")))
+    COST_FIELDS.iter().find_map(|key| summary.get(key).filter(|value| !value.is_null() && value.as_str() != Some("")))
+}
+
+/// The tally starts at zero even for Credits-only and fully unpriced usage. Such a zero, or a
+/// tool with no usage, must not turn an otherwise unknown device cost into a known $0.00.
+pub fn known_cost_usd(row: &Object) -> Option<f64> {
+    let requests = row.get("requests").and_then(Json::number).unwrap_or(0.0);
+    let missing = row.get("unpricedRequests").and_then(Json::number).unwrap_or(0.0);
+    if missing > 0.0 && missing >= requests {
+        return None;
+    }
+    let cost = summary_cost_value(row)?.number()?;
+    let empty = requests <= 0.0 && row.get("totalTokens").and_then(Json::number).unwrap_or(0.0) <= 0.0;
+    (cost.is_finite() && cost >= 0.0 && !(empty && cost == 0.0)).then_some(cost)
+}
+
+/// Collapse old aliases before adding device rows; otherwise one spelling masks another.
+pub fn normalize_cost(row: &mut Object) {
+    let cost = known_cost_usd(row);
+    for name in COST_FIELDS {
+        row.remove(name);
+    }
+    if let Some(amount) = cost {
+        row.insert("estimatedCostUsd", amount);
+    }
 }
 
 fn refresh_failed(error: Option<&str>) -> bool {

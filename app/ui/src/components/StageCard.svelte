@@ -46,7 +46,7 @@
       {#if clients}<div class="stats">{clients}</div>{/if}
       {#each p.models as m (m.name)}
         <div class="model">
-          <span class="model-name">{modelName(m.name)}{#if m.priceNote}<span class="unpriced">{t('未定价')}</span>{/if}</span>
+          <span class="model-name">{modelName(m.name)}{#if m.priceNote}<span class="unpriced">{m.priceNote}</span>{/if}</span>
           <span class="model-bar"><span class="model-fill" style:width="{Math.max(2, m.share * 100)}%"></span></span>
           <span class="model-amount num">{modelAmount(m)}</span>
           <span class="model-share num">{share(m.share)}</span>

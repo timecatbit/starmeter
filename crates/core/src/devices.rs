@@ -1040,7 +1040,7 @@ impl Runtime {
             for part in counted.values() {
                 if let Some(summary) = part.get("usage").and_then(|u| u.get("summary")).and_then(Json::as_object) {
                     local_tokens += summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
-                    if let Some(cost) = summary.get("estimatedCostUsd").and_then(Json::number) {
+                    if let Some(cost) = crate::dashboard::known_cost_usd(summary) {
                         local_cost += cost;
                         local_has_cost = true;
                     }
@@ -1082,7 +1082,7 @@ impl Runtime {
                     }
                     if let Some(summary) = usage.get("summary").and_then(Json::as_object) {
                         dev_tokens += summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
-                        if let Some(cost) = summary.get("estimatedCostUsd").and_then(Json::number) {
+                        if let Some(cost) = crate::dashboard::known_cost_usd(summary) {
                             dev_cost += cost;
                             dev_has_cost = true;
                         }

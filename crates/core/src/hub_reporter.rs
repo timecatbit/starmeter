@@ -282,7 +282,7 @@ fn today_from_bundle(
         outputs.insert(tool, count("outputTokens"));
         tokens += count("totalTokens");
         requests += count("requests");
-        if let Some(c) = dashboard::summary_cost_value(summary).and_then(Json::number) {
+        if let Some(c) = dashboard::known_cost_usd(summary) {
             cost = Some(cost.unwrap_or(0.0) + c);
         }
     }

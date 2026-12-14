@@ -153,10 +153,7 @@ pub fn extract_usage_today_window(payload: &Object) -> Option<crate::live::Usage
             tokens += summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0).max(0.0);
             output_tokens += summary.get("outputTokens").and_then(Json::number).unwrap_or(0.0).max(0.0);
             requests += summary.get("requests").and_then(Json::number).unwrap_or(0.0).max(0.0);
-            if let Some(c) = dashboard::summary_cost_value(summary).and_then(Json::number)
-                && c.is_finite()
-                && c >= 0.0
-            {
+            if let Some(c) = dashboard::known_cost_usd(summary) {
                 cost += c;
                 has_cost = true;
             }
@@ -830,7 +827,7 @@ impl HubStore {
                     if let Some(summary) = usage_map.get("summary").and_then(Json::as_object) {
                         let tok = summary.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
                         let req = summary.get("requests").and_then(Json::number).unwrap_or(0.0);
-                        let cost = summary.get("estimatedCostUsd").and_then(Json::number).unwrap_or(0.0);
+                        let cost = dashboard::known_cost_usd(summary).unwrap_or(0.0);
                         if tok > 0.0 || req > 0.0 {
                             dev_tokens += tok;
                             dev_requests += req;
@@ -839,7 +836,7 @@ impl HubStore {
                         }
                     }
                     if include_in_agg {
-                        let normalized = normalize_usage_cache(usage_map);
+                        let normalized = normalize_usage_fields(usage_map);
                         let entry = merged_tools.entry(source.clone()).or_default();
                         merge_usage(entry, &normalized);
                     }
@@ -882,7 +879,7 @@ impl HubStore {
             let summary = merged.get("summary").and_then(Json::as_object);
             let tok = summary.and_then(|s| s.get("totalTokens")).and_then(Json::number).unwrap_or(0.0);
             let req = summary.and_then(|s| s.get("requests")).and_then(Json::number).unwrap_or(0.0);
-            let cost = summary.and_then(|s| s.get("estimatedCostUsd")).and_then(Json::number).unwrap_or(0.0);
+            let cost = summary.and_then(dashboard::known_cost_usd).unwrap_or(0.0);
             sum_tokens += tok;
             sum_requests += req;
             sum_cost += cost;
@@ -904,7 +901,7 @@ impl HubStore {
                     }
                     let mt = m.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
                     let mr = m.get("requests").and_then(Json::number).unwrap_or(0.0);
-                    let mc = m.get("estimatedCostUsd").and_then(Json::number).unwrap_or(0.0);
+                    let mc = dashboard::known_cost_usd(m).unwrap_or(0.0);
                     // One name per model, as the panel's: no date stamp or provider path (UX-8).
                     let slot =
                         model_map.entry(dashboard::model_key(Some(&Json::from(mname)))).or_insert((0.0, 0.0, 0.0));
@@ -1131,13 +1128,13 @@ impl HubStore {
                         if source_tokens > 0.0 {
                             dev_tools.push((source_tokens, source.clone()));
                         }
-                        if let Some(c) = dashboard::summary_cost_value(summary).and_then(Json::number) {
+                        if let Some(c) = dashboard::known_cost_usd(summary) {
                             dev_cost += c;
                             has_cost = true;
                         }
                     }
                     if include {
-                        let normalized = normalize_usage_cache(usage_map);
+                        let normalized = normalize_usage_fields(usage_map);
                         let entry = merged_tools.entry(source.clone()).or_default();
                         merge_usage(entry, &normalized);
                     }
@@ -1185,7 +1182,8 @@ impl HubStore {
             build_series(&merged_tools, range, hourly, now);
 
         let mut providers: Vec<Json> = Vec::new();
-        let mut model_acc: HashMap<String, ModelCardAcc> = HashMap::new();
+        // Stable tie-break for equal cost, Token and Credits across refreshes.
+        let mut model_acc = BTreeMap::<String, ModelCardAcc>::new();
 
         for source in USAGE {
             let Some(merged) = merged_tools.get(source) else { continue };
@@ -1201,71 +1199,48 @@ impl HubStore {
                 None => (None, 0.0),
             };
             let unpriced = summary.get("unpricedRequests").and_then(Json::number).unwrap_or(0.0).round() as i64;
-            let cost = dashboard::summary_cost_value(summary).and_then(Json::number);
+            let cost = dashboard::known_cost_usd(summary);
             // No Credits is no Credits, as on the panel: a tool whose upload carries 0 (Magpie, which also counts Qoder's
             // Credits when there are any) doesn't read "· 0.0 Credits".
             let credits = summary.get("credits").and_then(Json::number).filter(|credits| *credits != 0.0);
             let sessions = summary.get("sessions").and_then(Json::number).unwrap_or(0.0).round() as i64;
 
             // This tool's models by one name each, shown as the busiest spelling of it (UX-8).
-            let mut named: Vec<(String, f64, String, f64)> = Vec::new();
+            let mut named = BTreeMap::<String, Breakdown>::new();
+            let label = tool_label(source);
             if let Some(raw_models) = merged.get("models").and_then(Json::as_array) {
                 for m in raw_models.iter().filter_map(Json::as_object) {
-                    let mname = m.get("model").and_then(Json::as_str).unwrap_or("").trim();
-                    if mname.is_empty() {
+                    let name = m.get("model").and_then(Json::as_str).unwrap_or("").trim();
+                    if name.is_empty() {
                         continue;
                     }
-                    let mt = m.get("totalTokens").and_then(Json::number).unwrap_or(0.0);
-                    let mr = m.get("requests").and_then(Json::number).unwrap_or(0.0).round() as i64;
-                    let mo = m.get("outputTokens").and_then(Json::number).unwrap_or(0.0);
-                    let mc = dashboard::summary_cost_value(m).and_then(Json::number);
-                    let mcache = cache_counts(m);
-                    // Two computers on different versions of a client write the same model with and without its date:
-                    // one model card, as on the panel, not two (UX-8).
-                    let key = dashboard::model_key(Some(&Json::from(mname)));
-                    if mt > 0.0 {
-                        match named.iter_mut().find(|(known, ..)| *known == key) {
-                            Some(slot) => {
-                                slot.1 += mt;
-                                if mt > slot.3 {
-                                    slot.2 = mname.to_string();
-                                    slot.3 = mt;
-                                }
-                            }
-                            None => named.push((key.clone(), mt, mname.to_string(), mt)),
-                        }
+                    // Two clients may report the same model with and without its date (UX-8).
+                    let key = dashboard::model_key(m.get("model"));
+                    named.entry(key.clone()).or_default().add(name, m);
+                    if grouping != "model" {
+                        continue;
                     }
                     let acc = model_acc.entry(key).or_default();
-                    acc.tokens += mt;
-                    acc.output += mo;
-                    acc.requests += mr;
-                    if let Some(c) = mc {
-                        acc.cost += c;
-                        acc.has_cost = true;
+                    acc.total.add(name, m);
+                    acc.output += m.get("outputTokens").and_then(Json::number).unwrap_or(0.0);
+                    if let Some(c) = dashboard::known_cost_usd(m) {
+                        *acc.cost.get_or_insert(0.0) += c;
                     }
-                    if let Some((mcached, mcache_inputs)) = mcache {
-                        acc.cached += mcached;
-                        acc.cache_inputs += mcache_inputs;
-                        acc.has_cache = true;
+                    if let Some((cached, inputs)) = cache_counts(m) {
+                        acc.cached += cached;
+                        acc.cache_inputs += inputs;
                     }
-                    *acc.by_tool.entry(tool_label(source)).or_default() += mt;
+                    acc.by_tool.entry(source).or_default().add(&label, m);
                 }
             }
-            let mut models: Vec<(f64, Json)> = named
-                .into_iter()
-                .map(|(_, mt, name, _)| {
-                    let share = if tokens > 0.0 { (mt / tokens).min(1.0) } else { 0.0 };
-                    (mt, object! { "name" => name, "tokens" => mt, "share" => share }.into())
-                })
-                .collect();
-            models.sort_by(|a, b| b.0.total_cmp(&a.0));
             let history = histories.get(source).cloned().unwrap_or_else(|| vec![Json::Int(0); dates.len()]);
 
             let mut card = object! {
                 "id" => source,
-                "name" => tool_label(source),
+                "name" => label,
                 "subtitle" => "",
-                "status" => "",
+                "status" => cost_status(cost, credits),
+                "priceNote" => price_note(requests, unpriced, credits),
                 "available" => true,
                 "cost" => cost.map(Json::from).unwrap_or(Json::Null),
                 "credits" => credits.map(Json::from).unwrap_or(Json::Null),
@@ -1278,7 +1253,7 @@ impl HubStore {
                 "sessions" => sessions,
                 "unpriced" => unpriced,
                 "summaryIncluded" => true,
-                "models" => Json::Array(models.into_iter().map(|(_, v)| v).collect()),
+                "models" => breakdown_rows(named.into_values(), tokens),
                 "history" => Json::Array(history),
             };
             attach_tool_icon(&mut card, source, &logo_bytes);
@@ -1286,55 +1261,44 @@ impl HubStore {
         }
 
         let cards: Json = if grouping == "model" {
-            let mut list: Vec<(f64, f64, Json)> = Vec::new();
+            let mut list = Vec::new();
             for (mname, acc) in model_acc {
-                if acc.tokens <= 0.0 && acc.requests <= 0 {
+                let Breakdown { tokens, requests, unpriced, credits, .. } = acc.total;
+                if tokens <= 0.0 && requests <= 0 && credits <= 0.0 {
                     continue;
                 }
-                let mut tools_breakdown: Vec<(f64, Json)> = acc
-                    .by_tool
-                    .into_iter()
-                    .filter(|(_, t)| *t > 0.0)
-                    .map(|(tname, t)| {
-                        let share = if acc.tokens > 0.0 { (t / acc.tokens).min(1.0) } else { 0.0 };
-                        (t, object! { "name" => tname, "tokens" => t, "share" => share }.into())
-                    })
-                    .collect();
-                tools_breakdown.sort_by(|a, b| b.0.total_cmp(&a.0));
-                let cache = if acc.has_cache && acc.cache_inputs > 0.0 {
-                    Some((acc.cached / acc.cache_inputs).min(1.0))
-                } else {
-                    None
-                };
-                let model_cache_inputs = if acc.has_cache { acc.cache_inputs } else { 0.0 };
-                let accent = model_accent(&mname);
+                let credits = (credits > 0.0).then_some(credits);
+                let cache = (acc.cache_inputs > 0.0).then(|| (acc.cached / acc.cache_inputs).min(1.0));
                 let mut obj = object! {
                     "id" => format!("model:{mname}"),
                     "name" => model_title(&mname),
                     "subtitle" => "",
-                    "status" => "",
+                    "status" => cost_status(acc.cost, credits),
+                    "priceNote" => price_note(requests, unpriced, credits),
                     "available" => true,
-                    "cost" => if acc.has_cost { Json::from(acc.cost) } else { Json::Null },
-                    "credits" => Json::Null,
-                    "tokens" => acc.tokens,
-                    "requests" => acc.requests,
+                    "cost" => acc.cost,
+                    "credits" => credits,
+                    "tokens" => tokens,
+                    "requests" => requests,
                     "output" => acc.output,
-                    "cache" => cache.map(Json::from).unwrap_or(Json::Null),
-                    "cacheInputs" => model_cache_inputs,
+                    "cache" => cache,
+                    "cacheInputs" => acc.cache_inputs,
                     "coverage" => Json::Null,
                     "sessions" => 0,
-                    "unpriced" => 0,
+                    "unpriced" => unpriced,
                     "summaryIncluded" => true,
-                    "models" => Json::Array(tools_breakdown.into_iter().map(|(_, v)| v).collect()),
+                    "models" => breakdown_rows(acc.by_tool.into_values(), tokens),
                     "history" => Json::Array(vec![]),
                 };
-                if let Some(a) = accent {
+                if let Some(a) = model_accent(&mname) {
                     obj.insert("accent", a);
                 }
-                list.push((if acc.has_cost { acc.cost } else { 0.0 }, acc.tokens, obj.into()));
+                list.push((acc.cost.unwrap_or_default(), tokens, credits.unwrap_or_default(), Json::from(obj)));
             }
-            list.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
-            Json::Array(list.into_iter().map(|(_, _, v)| v).collect())
+            list.sort_by(|a, b| {
+                b.0.total_cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)).then_with(|| b.2.total_cmp(&a.2))
+            });
+            Json::Array(list.into_iter().map(|(_, _, _, v)| v).collect())
         } else {
             Json::Null
         };
@@ -1762,25 +1726,17 @@ fn normalize_cache_row(row: &mut Object) {
     }
 }
 
-fn normalize_usage_cache(usage: &Object) -> Object {
+fn normalize_usage_fields(usage: &Object) -> Object {
     let mut out = usage.clone();
-    if let Some(mut summary) = out.get("summary").and_then(Json::as_object).cloned() {
-        normalize_cache_row(&mut summary);
-        out.insert("summary", Json::Object(summary));
+    if let Some(summary) = out.get_mut("summary").and_then(Json::as_object_mut) {
+        normalize_cache_row(summary);
+        dashboard::normalize_cost(summary);
     }
-    if let Some(models) = out.get("models").and_then(Json::as_array) {
-        let normalized: Vec<Json> = models
-            .iter()
-            .map(|item| match item.as_object() {
-                Some(m) => {
-                    let mut row = m.clone();
-                    normalize_cache_row(&mut row);
-                    Json::Object(row)
-                }
-                None => item.clone(),
-            })
-            .collect();
-        out.insert("models", Json::Array(normalized));
+    if let Some(Json::Array(models)) = out.get_mut("models") {
+        for row in models.iter_mut().filter_map(Json::as_object_mut) {
+            normalize_cache_row(row);
+            dashboard::normalize_cost(row);
+        }
     }
     out
 }
@@ -1792,17 +1748,79 @@ fn cache_counts(obj: &Object) -> Option<(f64, f64)> {
     (inputs > 0.0).then_some((read.max(0.0), inputs))
 }
 
+fn cost_status(cost: Option<f64>, credits: Option<f64>) -> &'static str {
+    if cost.is_none() && credits.is_none() { "费用待定价" } else { "已同步" }
+}
+
+fn price_note(requests: i64, unpriced: i64, credits: Option<f64>) -> Option<String> {
+    (unpriced > 0 && unpriced < requests && credits.is_none()).then(|| format!("{unpriced} 次未定价"))
+}
+
+#[derive(Default)]
+struct Breakdown {
+    name: String,
+    weight: f64,
+    tokens: f64,
+    credits: f64,
+    requests: i64,
+    unpriced: i64,
+}
+
+impl Breakdown {
+    fn add(&mut self, name: &str, row: &Object) {
+        let count = |key| row.get(key).and_then(Json::number).unwrap_or(0.0).max(0.0);
+        let (tokens, credits) = (count("totalTokens"), count("credits"));
+        // Use the busiest spelling. Prefer a Token spelling to one measured only in Credits.
+        if self.name.is_empty()
+            || (tokens > 0.0 && (self.tokens == 0.0 || tokens > self.weight))
+            || (tokens == 0.0 && self.tokens == 0.0 && credits > self.weight)
+        {
+            self.name = name.to_string();
+            self.weight = if tokens > 0.0 { tokens } else { credits };
+        }
+        self.tokens += tokens;
+        self.credits += credits;
+        self.requests = self.requests.saturating_add(count("requests").round() as i64);
+        self.unpriced = self.unpriced.saturating_add(count("unpricedRequests").round() as i64);
+    }
+}
+
+/// Tools under a model and models under a tool use separate denominators for Token and Credits.
+fn breakdown_rows(rows: impl Iterator<Item = Breakdown>, tokens: f64) -> Json {
+    let mut rows: Vec<_> = rows.filter(|r| r.tokens > 0.0 || r.credits > 0.0).collect();
+    let credits = rows.iter().filter(|r| r.tokens == 0.0).map(|r| r.credits).sum::<f64>();
+    rows.sort_by(|a, b| b.tokens.total_cmp(&a.tokens).then_with(|| b.credits.total_cmp(&a.credits)));
+    Json::Array(
+        rows.into_iter()
+            .map(|r| {
+                let share = if r.tokens > 0.0 {
+                    if tokens > 0.0 { (r.tokens / tokens).min(1.0) } else { 0.0 }
+                } else {
+                    r.credits / credits
+                };
+                let mut row = object! { "name" => r.name, "tokens" => r.tokens, "share" => share };
+                if r.credits > 0.0 {
+                    row.insert("credits", r.credits);
+                } else if r.unpriced > 0 {
+                    row.insert(
+                        "priceNote",
+                        price_note(r.requests, r.unpriced, None).unwrap_or_else(|| "未定价".into()),
+                    );
+                }
+                row.into()
+            })
+            .collect(),
+    )
+}
+
 #[derive(Default)]
 struct ModelCardAcc {
-    tokens: f64,
+    total: Breakdown,
     output: f64,
-    requests: i64,
-    cost: f64,
-    has_cost: bool,
+    cost: Option<f64>,
     cached: f64,
     cache_inputs: f64,
-    has_cache: bool,
-    by_tool: HashMap<String, f64>,
+    by_tool: BTreeMap<&'static str, Breakdown>,
 }
 
 fn tool_label(key: &str) -> String {
@@ -4343,6 +4361,105 @@ mod device_tests {
             assert_eq!(account_salt(&dir).unwrap(), kept);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn r22_credits_unpriced_and_free_models_keep_their_units_across_devices() {
+        let (store, dir) = open("pricing");
+        let now = 1_800_800_000.0;
+        let tool = |model: &str, tokens: i64, credits: f64, missing: i64, cost: f64| {
+            let summary = object! {
+                "totalTokens" => tokens, "requests" => 1, "credits" => credits,
+                "unpricedRequests" => missing, "estimatedCostUsd" => cost,
+            };
+            let mut row = summary.clone();
+            row.insert("model", model);
+            object! { "summary" => summary, "models" => Json::Array(vec![row.into()]) }
+        };
+        let send = |id: &str, sources: Object| {
+            store.upsert_usage(&UsageInput {
+                device_id: id.into(), name: id.into(), os: "macos".into(), arch: "arm64".into(), version: "6.0.63".into(),
+                usage_payload: object! {
+                    "schema" => 1, "device" => id, "name" => id, "updatedAt" => now,
+                    "ranges" => object! { "all" => object! { "start" => 0, "end" => now, "sources" => sources } },
+                },
+                balances: None, subscriptions: None,
+            }, now).unwrap();
+        };
+        send(
+            "a",
+            object! {
+                "qoder" => tool("qfmodel", 0, 5.0, 1, 0.0),
+                "claude" => tool("new-model", 80, 0.0, 1, 0.0),
+            },
+        );
+        send(
+            "b",
+            object! {
+                "codex" => tool("free", 100, 0.0, 0, 0.0),
+                "claude" => tool("new-model-20261201", 120, 0.0, 0, 1.25),
+                "magpie" => tool("qfmodel", 90, 0.0, 0, 0.5),
+            },
+        );
+        fn find<'a>(snap: &'a Object, list: &str, id: &str) -> &'a Json {
+            snap.get("dashboard")
+                .unwrap()
+                .get(list)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r.get("id").and_then(Json::as_str) == Some(id))
+                .unwrap()
+        }
+        let one = store.snapshot("all", "model", Some("a"), now, None, |_| None).unwrap();
+        assert_eq!(row(&one, "a").get("costUsd"), Some(&Json::Null));
+        for (list, credit_id, unknown_id) in
+            [("providers", "qoder", "claude"), ("cards", "model:qfmodel", "model:new-model")]
+        {
+            let credit = find(&one, list, credit_id);
+            assert_eq!(credit.get("cost"), Some(&Json::Null));
+            assert_eq!(credit.get("credits").and_then(Json::number), Some(5.0));
+            let detail = &credit.get("models").unwrap().as_array().unwrap()[0];
+            assert_eq!(detail.get("credits").and_then(Json::number), Some(5.0));
+            assert_eq!(detail.get("share").and_then(Json::number), Some(1.0));
+            let unknown = find(&one, list, unknown_id);
+            assert_eq!(unknown.get("cost"), Some(&Json::Null));
+            assert_eq!(unknown.get("status").and_then(Json::as_str), Some("费用待定价"));
+        }
+        let all = store.snapshot("all", "model", None, now, None, |_| None).unwrap();
+        let free = find(&all, "cards", "model:free");
+        assert_eq!(free.get("cost").and_then(Json::number), Some(0.0));
+        for (list, id) in [("providers", "claude"), ("cards", "model:new-model")] {
+            let mixed = find(&all, list, id);
+            assert_eq!(mixed.get("cost").and_then(Json::number), Some(1.25));
+            assert_eq!(mixed.get("unpriced").and_then(Json::integer), Some(1));
+            assert_eq!(mixed.get("priceNote").and_then(Json::as_str), Some("1 次未定价"));
+        }
+        let both = find(&all, "cards", "model:qfmodel");
+        assert_eq!(both.get("credits").and_then(Json::number), Some(5.0));
+        assert_eq!(both.get("cost").and_then(Json::number), Some(0.5));
+        let rows = both.get("models").unwrap().as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].get("tokens").and_then(Json::number), Some(90.0));
+        assert_eq!(rows[1].get("credits").and_then(Json::number), Some(5.0));
+        assert!(rows.iter().all(|r| r.get("share").and_then(Json::number) == Some(1.0)));
+
+        // An older upload has no canonical estimate. Its alias must be summed once with the other
+        // devices' price even if another field on the same record also carries it.
+        let amount = object! { "totalTokens" => 20, "requests" => 1, "costUsd" => 0.75, "cost" => 0.75 };
+        let mut model = amount.clone();
+        model.insert("model", "new-model");
+        send("legacy", object! { "claude" => object! { "summary" => amount, "models" => vec![model] } });
+        let all = store.snapshot("all", "model", None, now, None, |_| None).unwrap();
+        for (list, id) in [("providers", "claude"), ("cards", "model:new-model")] {
+            let mixed = find(&all, list, id);
+            assert_eq!(mixed.get("cost").and_then(Json::number), Some(2.0));
+            let details = mixed.get("models").unwrap().as_array().unwrap();
+            assert_eq!(details.len(), 1);
+            assert_eq!(details[0].get("priceNote").and_then(Json::as_str), Some("1 次未定价"));
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A device row names its four busiest tools and says how many it used, so the board can show +N for the rest

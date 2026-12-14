@@ -80,5 +80,7 @@
     flex-direction: column;
     transition: transform 0.95s cubic-bezier(0.22, 1, 0.36, 1);
   }
+  /* Each character occupies its own flex item. Keep the space between a value and Credits. */
+  .mark { white-space: pre; }
   .digits > span, .mark { height: 1.1em; line-height: 1.1em; display: block; text-align: center; }
 </style>

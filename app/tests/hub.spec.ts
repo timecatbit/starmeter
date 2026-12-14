@@ -5606,3 +5606,22 @@ test('R22: sharing from Live waits for current statistics, recovers from a faile
   await page.locator('.share-page .back button').click();
   await expect(page.locator('.plot h2')).toBeVisible();
 });
+
+test('R22: the Credits unit is separated from its digits and partial pricing stays distinct from unknown pricing', async ({ page }) => {
+  const base = demo.dashboards.today.providers[2];
+  const credit = { ...base, id: 'qoder', name: 'Qoder', tokens: 0, cost: null, credits: 5, unpriced: 1,
+    models: [{ name: 'qfmodel', tokens: 0, credits: 5, share: 1 }] };
+  const partial = { ...base, id: 'claude', name: 'Claude', tokens: 200, cost: 1.25, unpriced: 1,
+    models: [{ name: 'Opus', tokens: 200, share: 1, priceNote: '1 次未定价' }] };
+  await hub(page, { dashboardOverride: () => ({ providers: [partial, credit], cards: [partial, credit] }) });
+  await page.goto('/#l=zh');
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: 810 });
+    const card = page.locator('[data-card="qoder"]');
+    await expect(card.locator('.head .number')).toHaveAttribute('data-value', '5.0 Credits');
+    await expect(card.locator('.model-amount')).toHaveText('5.0 Credits');
+    await expect.poll(() => card.locator('.head .drawn .mark').evaluateAll((marks) =>
+      marks.find((mark) => mark.textContent === ' ')?.getBoundingClientRect().width ?? 0)).toBeGreaterThan(1);
+    await expect(page.locator('[data-card="claude"] .unpriced')).toHaveText('1 次未定价');
+  }
+});
