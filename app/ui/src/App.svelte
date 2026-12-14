@@ -20,6 +20,7 @@
   import { keepTheme, keptTheme, paintEdges } from './lib/edges';
   import { chooseShortcut, restoreShortcut, shortcut } from './lib/shortcut.svelte';
   import { composing, grabWindow, panel, watchTyping } from './lib/ui.svelte';
+  import { pointerAway, watchPointer } from './lib/pointerAway';
   import type { Dashboard as DashboardData, Entry, ShellInfo, Snapshot } from './lib/types';
   import Dashboard from './components/Dashboard.svelte';
   import DetailPage from './components/DetailPage.svelte';
@@ -952,6 +953,7 @@
    *  flashing the previous tab/grouping or visibly jumping back. */
   function closed() {
     panel.shown = false;
+    pointerAway();
     phoneOpen = false;
     // A tour left halfway was still seen: it starts again only from 通用 → 新手指引.
     guiding = false;
@@ -1002,7 +1004,8 @@
       shell.onAsk((question) => showQuestion(question, interaction.active ?? null)),
       // Pinned and not in front, the page hears no pointer: the shell tells when it comes over the panel or leaves.
       // The shell says only in and out (not every move): in, they stay until the pointer leaves.
-      shell.onHover((inside) => { if (!pinned) return; if (inside) showChrome(null); else if (!cornerFrom) showChrome(700); })];
+      shell.onHover((inside) => { if (!pinned) return; if (inside) showChrome(null); else if (!cornerFrom) showChrome(700); }),
+      shell.onHover((inside) => { if (!inside) pointerAway(); }), watchPointer()];
     // The shell starts with no global shortcut; the one chosen is handed over again, and the language for its menu.
     void restoreShortcut();
     restoreLanguage();

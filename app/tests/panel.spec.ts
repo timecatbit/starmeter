@@ -1506,6 +1506,35 @@ test('UX-REDESIGN-1: one plan to watch is named, cut to its share when the line 
   await expect(page.locator('[data-section="home-plans"]')).toBeInViewport();
 });
 
+test('a button the pointer was over is not left lit once the pointer leaves the panel or the panel closes', async ({ page }) => {
+  await open(page);
+  await settled(page);
+  const chip = page.locator('.shortcuts .shortcut').first();
+  const fill = () => chip.evaluate((el) => getComputedStyle(el).backgroundColor);
+  // The fill eases between the two, so a reading is taken once it has stopped changing.
+  const steady = async () => {
+    let last = '';
+    await expect.poll(async () => { const now = await fill(); const same = now === last; last = now; return same; }, { intervals: [120] }).toBe(true);
+    return last;
+  };
+  const resting = await steady();
+  await chip.hover();
+  await expect.poll(fill).not.toBe(resting);
+  const lit = await steady();
+  // The host hears the pointer leave while another app is in front; the web view never does, so its hover stays.
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('panel-hover', { detail: false })));
+  await expect.poll(fill).toBe(resting);
+  // The next real move over the page brings the hover back where the pointer is.
+  await page.mouse.move(...(await chip.boundingBox().then((b) => [b!.x + 12, b!.y + 8] as const)));
+  await expect.poll(fill).toBe(lit);
+  // Closed with the pointer on it: it opens again unlit.
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('panel-closed')));
+  await expect.poll(fill).toBe(resting);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains('pointer-away'))).toBe(false);
+});
+
 test('UX20: the four settings leave their names room in English, and a search keeps the panel as tall as the grid', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('starmeter.language', 'en'));
   await open(page);
