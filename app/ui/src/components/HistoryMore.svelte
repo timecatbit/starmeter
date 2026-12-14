@@ -24,7 +24,7 @@
       <button type="button" class="retry" onclick={() => history.retry()}>{t('重试')}</button>
     {/if}
     {#if history.expanded || history.page.hasMore}
-      <MoreButton kind="records" total={history.page.total} open={history.expanded} onclick={() => history.toggle()} />
+      <MoreButton kind="records" total={history.page.total} open={history.expanded} stick={false} onclick={() => history.toggle()} />
     {/if}
   </div>
 {/if}
@@ -39,7 +39,6 @@
     font-size: 12px;
     color: var(--ink-2, var(--secondary));
   }
-  .footer :global(.more) { margin-inline: 0; }
   /* Kept at the bottom while the list runs on. No colour of its own: a solid band showed as a lighter box over the
      night sky and over glass; the rows scrolling under it are blurred instead. */
   .expanded {

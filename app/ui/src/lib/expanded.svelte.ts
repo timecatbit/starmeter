@@ -7,16 +7,32 @@
 const KEY = 'starmeter.expanded';
 export const PREVIEW_SIZE = 5;
 
+/** Opened, a long list is drawn a batch at a time (用户：我担心有时候展开太多会卡顿): its first ones and twenty more,
+ *  then twenty more each time its end comes near. Not kept: a reopened panel starts from the first batch again. */
+export const REVEAL_BATCH = 20;
+const revealed = $state<Record<string, number>>({});
+
 export function listPreview<T>(name: string | null, items: T[], limit = PREVIEW_SIZE, active?: (item: T) => boolean) {
   if (!name || items.length <= limit) return { shown: items, button: null };
   const open = listOpen(name);
+  const reach = revealed[name] ?? limit + REVEAL_BATCH;
+  const count = open ? Math.min(items.length, reach) : limit;
   return {
-    shown: open ? items : items.slice(0, limit),
+    shown: items.slice(0, count),
     button: {
       open,
       total: items.length,
       working: !open && active ? items.slice(limit).filter(active).length : 0,
-      onclick: () => (open ? closeList : openList)(name),
+      pending: items.length - count,
+      onreveal: () => { revealed[name] = reach + REVEAL_BATCH; },
+      onclick: () => {
+        if (open) {
+          delete revealed[name];
+          closeList(name);
+        } else {
+          openList(name);
+        }
+      },
     },
   };
 }

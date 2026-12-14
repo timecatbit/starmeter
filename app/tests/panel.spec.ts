@@ -876,12 +876,17 @@ test('grouping by model or project swaps the cards, five of them and the rest be
   await page.getByRole('button', { name: '查看全部 15 个模型' }).click();
   await expect(page.locator('.card')).toHaveCount(15);
   await expect(page.getByRole('button', { name: /查看全部/ })).toHaveCount(0);
-  // Nothing folded into “其他”: every model has its card, and the list ends with 收起 under the last one.
+  // Nothing folded into “其他”: every model has its card, and the list ends with 收起 under the last one (scrolled to
+  // the end: higher up, 收起 stays at the bottom of what is in view).
   await expect(page.locator('.card .name', { hasText: '其他' })).toHaveCount(0);
-  const last = (await page.locator('.card').last().boundingBox())!;
-  const fold = (await page.locator('.cards').getByRole('button', { name: '收起', exact: true }).boundingBox())!;
+  await page.locator('.viewport').evaluate((box) => { box.scrollTop = box.scrollHeight; });
+  const foldButton = page.locator('.cards').getByRole('button', { name: '收起', exact: true });
+  await expect.poll(async () => {
+    const [card, button] = await Promise.all([page.locator('.card').last().boundingBox(), foldButton.boundingBox()]);
+    return Math.abs(button!.y - (card!.y + card!.height));
+  }).toBeLessThan(2);
+  const fold = (await foldButton.boundingBox())!;
   const list = (await page.locator('.dashboard').boundingBox())!;
-  expect(Math.abs(fold.y - (last.y + last.height))).toBeLessThan(2);
   expect(Math.abs(list.y + list.height - (fold.y + fold.height + 6 + 4))).toBeLessThan(2);
   await page.getByRole('radio', { name: '项目' }).click();
   await expect(page.locator('.tabs .note')).toHaveCount(0);
@@ -1267,6 +1272,53 @@ test('a list opened with 查看全部 folds back with 收起 at its end, the but
   await page.getByRole('radio', { name: '会话' }).click();
   await expect(page.locator('.session')).toHaveCount(5);
   await expect(page.getByRole('button', { name: /查看全部 \d+ 个会话/ })).toBeVisible();
+});
+
+test('a long list opened is drawn twenty at a time as its end comes near, its 收起 kept at the bottom all the while', async ({ page }) => {
+  // 用户：查看全部和收起的时候都要用历史的方案，否则还要滑倒最下面才能收起……展开太多会卡顿，你会有逐步加载策略吗？
+  await open(page);
+  await page.evaluate(async () => {
+    const { backend } = await import('/src/lib/backend.ts');
+    const snapshot = backend.snapshot;
+    backend.snapshot = async () => {
+      const shot = await snapshot();
+      const cards = shot.dashboard?.cards;
+      if (cards?.length) {
+        shot.dashboard.cards = Array.from({ length: 80 }, (_, i) => ({ ...structuredClone(cards[i % cards.length]), id: `model-${i}`, name: `Model ${i}` }));
+      }
+      return shot;
+    };
+  });
+  await page.getByRole('radio', { name: '模型' }).click();
+  const cards = page.locator('.card');
+  await expect(cards).toHaveCount(5);
+  await page.getByRole('button', { name: '查看全部 80 个模型' }).click();
+  // The first ones and twenty more, not all eighty at once.
+  await expect(cards).toHaveCount(25);
+  const viewport = page.locator('.viewport');
+  const fold = page.locator('.cards').getByRole('button', { name: '收起', exact: true });
+  // Halfway down the list, 收起 is at the bottom of what is in view, not off at the list's end.
+  await viewport.evaluate((box) => { box.scrollTop = 600; });
+  await expect.poll(async () => {
+    const [button, view] = await Promise.all([fold.boundingBox(), viewport.boundingBox()]);
+    return Math.round(view!.y + view!.height - (button!.y + button!.height));
+  }).toBeGreaterThanOrEqual(8);
+  await expect(fold).toBeInViewport();
+  const lastInView = await cards.last().evaluate((card) => card.getBoundingClientRect().top < card.closest('.viewport')!.getBoundingClientRect().bottom);
+  expect(lastInView).toBe(false);
+  // Scrolled down, the rest come in batches until all eighty are there.
+  await expect.poll(async () => {
+    await viewport.evaluate((box) => { box.scrollTop = box.scrollHeight; });
+    return cards.count();
+  }, { timeout: 10_000 }).toBe(80);
+  // Folded from where it stays, the button is still in view; opened again, it starts from the first batch.
+  await viewport.evaluate((box) => { box.scrollTop = 600; });
+  await fold.click();
+  await expect(cards).toHaveCount(5);
+  const again = page.getByRole('button', { name: '查看全部 80 个模型' });
+  await expect(again).toBeInViewport();
+  await again.click();
+  await expect(cards).toHaveCount(25);
 });
 
 test('a service in trouble: the note on its card opens the status page, the card elsewhere its page', async ({ page }) => {
