@@ -49,14 +49,16 @@ fn allowed_shift(key: &str) -> f64 {
 }
 
 /// Adds b to a: whole numbers stay whole.
-fn add_number(a: Option<&Json>, b: &Json) -> Option<Json> {
+fn add_number(a: &Json, b: &Json) -> Option<Json> {
     match (a, b) {
-        (Some(Json::Int(x)), Json::Int(y)) => Some(Json::Int(x + y)),
-        (Some(x), y) => match (x.number(), y.number()) {
+        (Json::Int(x), Json::Int(y)) => {
+            Some(x.checked_add(*y).map_or_else(|| Json::Double(*x as f64 + *y as f64), Json::Int))
+        }
+        (Json::Null, y) => y.number().is_some().then(|| y.clone()),
+        (x, y) => match (x.number(), y.number()) {
             (Some(x), Some(y)) => Some(Json::Double(x + y)),
             _ => None,
         },
-        (None, y) => y.number().is_some().then(|| y.clone()),
     }
 }
 
@@ -67,19 +69,61 @@ fn add_numbers(into: &mut Object, from: &Object, skip: Option<&str>) {
         if name == "coverageRatio" || name == "timestamp" || skip == Some(name.as_str()) || value.as_bool().is_some() {
             continue;
         }
-        if let Some(sum) = add_number(into.get(name), value) {
-            into.insert(name.clone(), sum);
+        if let Some(previous) = into.get_mut(name) {
+            if let Some(sum) = add_number(previous, value) {
+                *previous = sum;
+            }
+        } else if value.number().is_some() {
+            into.insert(name.clone(), value.clone());
         }
     }
 }
 
-/// Rows (by day, by hour, by model) added by the field that names them.
+// Match Json equality: timestamp 10 joins 10.0, both signs of zero join, "10" is a distinct
+// string. Non-scalar keys fall back to the original comparison.
+#[derive(PartialEq, Eq, Hash)]
+enum RowKey {
+    Text(String),
+    Number(u64),
+}
+
+fn row_key(value: &Json) -> Option<RowKey> {
+    if let Json::String(s) = value {
+        return Some(RowKey::Text(s.clone()));
+    }
+    let number = match value {
+        Json::Bool(b) => f64::from(*b),
+        _ => value.number()?,
+    };
+    if number.is_nan() {
+        return None;
+    }
+    Some(RowKey::Number(if number == 0.0 { 0 } else { number.to_bits() }))
+}
+
+/// Rows (by day, by hour, by model) added in first-seen order. Index long lists once instead
+/// of walking every accumulated hour again for each hour reported by the next device.
 fn add_rows(into: &mut Vec<Json>, from: &[Json], field: &str) {
+    let indexed = from.len() > 1 && into.len() + from.len() > 32;
+    let mut positions = std::collections::HashMap::new();
+    if indexed {
+        for (i, row) in into.iter().enumerate() {
+            if let Some(key) = row.get(field).and_then(row_key) {
+                positions.entry(key).or_insert(i);
+            }
+        }
+    }
     for row in from.iter().filter_map(Json::as_object) {
         let Some(name) = row.get(field) else { continue };
-        match into.iter_mut().filter_map(Json::as_object_mut).find(|mine| mine.get(field) == Some(name)) {
-            Some(mine) => add_numbers(mine, row, Some(field)),
-            None => into.push(Json::Object(row.clone())),
+        let position = if indexed && let Some(key) = row_key(name) {
+            *positions.entry(key).or_insert(into.len())
+        } else {
+            into.iter().position(|r| r.get(field) == Some(name)).unwrap_or(into.len())
+        };
+        if let Some(mine) = into.get_mut(position).and_then(Json::as_object_mut) {
+            add_numbers(mine, row, Some(field));
+        } else {
+            into.push(Json::Object(row.clone()));
         }
     }
 }
@@ -87,15 +131,23 @@ fn add_rows(into: &mut Vec<Json>, from: &[Json], field: &str) {
 /// Another computer's counted record of a tool, added into this computer's record of it.
 pub fn merge_usage(into: &mut Object, from: &Object) {
     if let Some(summary) = from.get("summary").and_then(Json::as_object) {
-        let mut mine = into.get("summary").and_then(Json::as_object).cloned().unwrap_or_default();
-        add_numbers(&mut mine, summary, None);
-        into.insert("summary", Json::Object(mine));
+        if let Some(mine) = into.get_mut("summary").and_then(Json::as_object_mut) {
+            add_numbers(mine, summary, None);
+        } else {
+            let mut mine = Object::new();
+            add_numbers(&mut mine, summary, None);
+            into.insert("summary", mine);
+        }
     }
     for (list, field) in [("models", "model"), ("days", "date"), ("hours", "timestamp")] {
         if let Some(rows) = from.get(list).and_then(Json::as_array) {
-            let mut mine = into.get(list).and_then(Json::as_array).cloned().unwrap_or_default();
-            add_rows(&mut mine, rows, field);
-            into.insert(list, Json::Array(mine));
+            if let Some(Json::Array(mine)) = into.get_mut(list) {
+                add_rows(mine, rows, field);
+            } else {
+                let mut mine = Vec::with_capacity(rows.len());
+                add_rows(&mut mine, rows, field);
+                into.insert(list, Json::Array(mine));
+            }
         }
     }
     if let Some(first) = from.get("firstActivityAt").and_then(Json::number) {
@@ -118,15 +170,18 @@ fn add_source(mine: &mut Object, theirs: &Object) {
         mine.insert("localError", reason);
     }
     merge_usage(mine, theirs);
-    if let Some(mut counted) = mine.get("counted").and_then(Json::as_object).cloned() {
-        merge_usage(&mut counted, theirs);
-        mine.insert("counted", Json::Object(counted));
+    if let Some(counted) = mine.get_mut("counted").and_then(Json::as_object_mut) {
+        merge_usage(counted, theirs);
     }
     // The other computers' part on its own: already counted once there, it counts here whatever this computer's
     // gateways decide about its own records.
-    let mut others = mine.get("others").and_then(Json::as_object).cloned().unwrap_or_default();
-    merge_usage(&mut others, theirs);
-    mine.insert("others", Json::Object(others));
+    if let Some(others) = mine.get_mut("others").and_then(Json::as_object_mut) {
+        merge_usage(others, theirs);
+    } else {
+        let mut others = Object::new();
+        merge_usage(&mut others, theirs);
+        mine.insert("others", others);
+    }
 }
 
 /// What another computer's file says of one range, when it is the same range as this computer's: the same calendar day
@@ -1076,6 +1131,28 @@ mod tests {
 
     fn parse(text: &str) -> Object {
         Json::parse(text.as_bytes()).unwrap().as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn r22_large_merges_preserve_order_numeric_keys_duplicates_and_real_zeroes() {
+        let hour = |key: Json| Json::from(object! { "timestamp" => key, "requests" => 1 });
+        let hours: Vec<_> = (0..1000).map(|i| hour(Json::Int(i))).collect();
+        let mut mine =
+            object! { "hours" => hours, "summary" => object! { "cost" => Json::Null, "requests" => i64::MAX } };
+        let mut more: Vec<_> = (500..1500).rev().map(|i| hour(Json::Double(i as f64))).collect();
+        more.extend([hour(Json::Double(-0.0)), hour(Json::from("0")), hour(Json::Int(1499)), hour(Json::Bool(true))]);
+        merge_usage(&mut mine, &object! { "hours" => more, "summary" => object! { "cost" => 0, "requests" => 1 } });
+        let rows = mine.get("hours").unwrap().as_array().unwrap();
+        assert_eq!(rows.len(), 1501);
+        assert_eq!(rows[1000].get("timestamp"), Some(&Json::Int(1499)));
+        assert_eq!(rows[1500].get("timestamp"), Some(&Json::from("0")));
+        for (i, row) in rows.iter().enumerate() {
+            let expected = if i < 2 || (500..=1000).contains(&i) { 2 } else { 1 };
+            assert_eq!(row.get("requests"), Some(&Json::Int(expected)));
+        }
+        let summary = mine.get("summary").unwrap();
+        assert_eq!(summary.get("cost"), Some(&Json::Int(0)));
+        assert!(summary.get("requests").and_then(Json::number).unwrap() > 0.0);
     }
 
     #[test]
