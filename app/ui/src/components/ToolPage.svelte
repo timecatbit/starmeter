@@ -4,12 +4,13 @@
   import { chartPositions, paced, smoothCurves, svgPath } from '../lib/chart';
   import { shown, t } from '../lib/i18n.svelte';
   import { alpha, toolColour } from '../lib/colors';
-  import { clientLine, colourOf, headline, modelAmount, modelName, notes, share, tokens } from '../lib/format';
+  import { clientLine, colourOf, headline, modelAmount, notes, share, tokens } from '../lib/format';
   import { grabWindow, panel } from '../lib/ui.svelte';
   import type { Dashboard, Entry, ProviderUsage } from '../lib/types';
   import DetailList from './DetailList.svelte';
   import Glyph from './Glyph.svelte';
   import HintButton from './HintButton.svelte';
+  import ModelLabel from './ModelLabel.svelte';
   import Scroller from './Scroller.svelte';
 
   let { p, dashboard, busy, scrollTop = $bindable(0), onback, onopen, onchoose, onheight }: {
@@ -94,7 +95,7 @@
           <h3 class="section">{t('模型')}</h3>
           {#each p.models as m, i (m.name + i)}
             <div class="model">
-              <span class="model-name">{modelName(m.name)}{#if m.priceNote}<span class="price">{m.priceNote}</span>{/if}</span>
+              <ModelLabel model={m} panel />
               <span class="model-amount num">{modelAmount(m)}</span>
               <span class="model-share num">{share(m.share)}</span>
               <span class="track"><span class="fill" style:width="{Math.max(1.5, Math.min(1, m.share) * 100)}%" style:background={colour}></span></span>
@@ -167,14 +168,12 @@
   .ends { display: flex; justify-content: space-between; font-size: 9.5px; color: var(--secondary); margin-top: 2px; }
   .model {
     display: grid;
-    grid-template-columns: 1fr auto 40px;
+    grid-template-columns: minmax(0, 1fr) auto 40px;
     column-gap: 10px;
     align-items: baseline;
     padding: 4px 0 7px;
     position: relative;
   }
-  .model-name { font-size: 11.5px; white-space: nowrap; overflow: hidden; overflow: clip visible; text-overflow: ellipsis; }
-  .price { margin-left: 5px; font-size: 9.5px; color: var(--orange); }
   .model-amount { font-size: 11.5px; text-align: right; }
   .model-share { font-size: 10.5px; color: var(--secondary); text-align: right; }
   .track {

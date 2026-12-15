@@ -5612,7 +5612,7 @@ test('R22: the Credits unit is separated from its digits and partial pricing sta
   const credit = { ...base, id: 'qoder', name: 'Qoder', tokens: 0, cost: null, credits: 5, unpriced: 1,
     models: [{ name: 'qfmodel', tokens: 0, credits: 5, share: 1 }] };
   const partial = { ...base, id: 'claude', name: 'Claude', tokens: 200, cost: 1.25, unpriced: 1,
-    models: [{ name: 'Opus', tokens: 200, share: 1, priceNote: '1 次未定价' }] };
+    models: [{ name: 'Claude', tokens: 200, share: 1, priceNote: '1 次未定价' }] };
   await hub(page, { dashboardOverride: () => ({ providers: [partial, credit], cards: [partial, credit] }) });
   await page.goto('/#l=zh');
   for (const width of [320, 1280]) {
@@ -5622,6 +5622,14 @@ test('R22: the Credits unit is separated from its digits and partial pricing sta
     await expect(card.locator('.model-amount')).toHaveText('5.0 Credits');
     await expect.poll(() => card.locator('.head .drawn .mark').evaluateAll((marks) =>
       marks.find((mark) => mark.textContent === ' ')?.getBoundingClientRect().width ?? 0)).toBeGreaterThan(1);
-    await expect(page.locator('[data-card="claude"] .unpriced')).toHaveText('1 次未定价');
+    const note = page.locator('[data-card="claude"] .unpriced');
+    await expect(note).toHaveText('1 次未定价');
+    // Visible text, including the last character, must fit before the bar even at 320px.
+    expect(await note.evaluate(el => {
+      const box = el.closest('.model-name')!.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return [...range.getClientRects()].every(r => r.left >= box.left - 1 && r.right <= box.right + 1 && r.bottom <= box.bottom + 1);
+    })).toBe(true);
   }
 });

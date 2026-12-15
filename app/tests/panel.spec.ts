@@ -2933,6 +2933,33 @@ test('folded, a plan or API row opens where it is as a tool card does, and its a
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('starmeter.expanded') ?? '{}').lists)).toContain('row:deepseek');
 });
 
+test('a long model name in tool details leaves the missing price warning readable', async ({ page }) => {
+  await open(page);
+  await page.evaluate(async () => {
+    const { backend } = await import('/src/lib/backend.ts');
+    const snapshot = backend.snapshot;
+    backend.snapshot = async () => {
+      const shot = await snapshot();
+      const provider = shot.dashboard?.providers.find(p => p.id === 'claude');
+      if (provider) Object.assign(provider.models[0], {
+        name: 'custom-routing/extended-thinking-preview-20261201', priceNote: '12 次未定价',
+      });
+      return shot;
+    };
+  });
+  await page.getByRole('radio', { name: '模型' }).click();
+  await page.getByRole('radio', { name: '工具' }).click();
+  await button(page, 'Claude 详情').click();
+  const label = page.locator('.page .model-name').first();
+  await expect(label).toContainText('12 次未定价');
+  expect(await label.evaluate(el => {
+    const row = el.closest('.model')!.getBoundingClientRect();
+    const note = el.lastElementChild!.getBoundingClientRect();
+    const amount = el.nextElementSibling!.getBoundingClientRect();
+    return { note: note.right <= amount.left, amount: amount.right <= row.right + 1 };
+  })).toEqual({ note: true, amount: true });
+});
+
 test('a tool card opens its page: figures, its trend, every model, without settings', async ({ page }) => {
   await open(page);
   await button(page, 'Claude 详情').click();

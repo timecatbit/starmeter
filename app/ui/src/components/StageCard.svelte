@@ -3,11 +3,12 @@
   // visible immediately without clicking or shifting layout heights.
   import { untrack } from 'svelte';
   import { alpha, toolColour } from '../lib/colors';
-  import { clientLine, colourOf, headline, modelAmount, modelName, notes, share, statsForms, tokenLine } from '../lib/format';
+  import { clientLine, colourOf, headline, modelAmount, notes, share, statsForms, tokenLine } from '../lib/format';
   import { t } from '../lib/i18n.svelte';
   import { panel } from '../lib/ui.svelte';
   import type { ProviderUsage } from '../lib/types';
   import Glyph from './Glyph.svelte';
+  import ModelLabel from './ModelLabel.svelte';
   import StageNumber from './StageNumber.svelte';
 
   let { p, part, glow = false, order = 0, enter = true }:
@@ -46,7 +47,7 @@
       {#if clients}<div class="stats">{clients}</div>{/if}
       {#each p.models as m (m.name)}
         <div class="model">
-          <span class="model-name">{modelName(m.name)}{#if m.priceNote}<span class="unpriced">{m.priceNote}</span>{/if}</span>
+          <ModelLabel model={m} />
           <span class="model-bar"><span class="model-fill" style:width="{Math.max(2, m.share * 100)}%"></span></span>
           <span class="model-amount num">{modelAmount(m)}</span>
           <span class="model-share num">{share(m.share)}</span>
@@ -137,8 +138,6 @@
   @container stage-card (max-width: 380px) {
     .model { grid-template-columns: minmax(0, 1fr) 48px auto 3.3em; gap: 8px; }
   }
-  .model-name { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .unpriced { margin-left: 6px; font-size: 10.5px; color: var(--warn); }
   .model-bar { height: 4px; border-radius: 2px; background: var(--line-faint); overflow: hidden; }
   .model-fill { display: block; height: 100%; border-radius: 2px; background: var(--tint); }
   .model-amount { color: var(--ink-2); text-align: right; }
