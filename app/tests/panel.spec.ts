@@ -3881,6 +3881,38 @@ test('the page carries no inline style: in the app, under its CSP, nothing stand
   }))).toEqual({ above: 0, filters: 'absolute' });
 });
 
+test('folded plans match the most used account and keep marks with long amounts', async ({ page }) => {
+  await open(page);
+  await page.evaluate(async () => {
+    const { backend } = await import('/src/lib/backend.ts');
+    const snapshot = backend.snapshot;
+    backend.snapshot = async () => {
+      const shot = await snapshot();
+      for (const row of shot.entries) {
+        if (row.module === 'chatgpt') Object.assign(row, { value: '已用 main 12% · alt 96.5%', usageLevel: 'critical', gauges: [], share: undefined });
+        if (row.module === 'claude-subscription') Object.assign(row, { value: '额外用量剩 $150.10', share: 1 });
+        if (row.module === 'cursor-subscription') Object.assign(row, { value: '余 123,456 Credits', share: 1 });
+        if (row.module === 'deepseek') row.value = '余额 ¥9,789,934.51 · $321,072.75';
+        if (row.module === 'claude-api') row.value = '本月已用 $153,839.99';
+      }
+      return shot;
+    };
+  });
+  await page.getByRole('radio', { name: '模型' }).click();
+  await expect(page.locator('[data-module="chatgpt"]')).toContainText('96.5%');
+  const plans = page.locator('[data-section="home-plans"]');
+  await plans.click();
+  await page.locator('[data-section="home-apis"]').click();
+  await expect(plans.locator('.num').first()).toHaveText('96.5%');
+  await expect(plans.locator('.fold-icon')).toHaveCount(4);
+  for (const line of await page.locator('.fold-summary').all()) {
+    expect(await line.evaluate(el => el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('.num, .fold-icon')].every(n => {
+      const item = n.getBoundingClientRect(), box = el.getBoundingClientRect();
+      return item.left >= box.left - 1 && item.right <= box.right + 1 && item.bottom <= box.bottom + 1;
+    }))).toBe(true);
+  }
+});
+
 test('FOLD-1: 订阅, API and 服务 fold independently with persistent state, and 允许折叠 folds/unfolds all three', async ({ page }) => {
   await open(page);
   // All three sections start expanded on a fresh panel, each with its own fold toggle.

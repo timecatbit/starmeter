@@ -5,7 +5,7 @@
   import { tick, type Snippet } from 'svelte';
   import { onPhone } from '../lib/backend';
   import { usageColor } from '../lib/colors';
-  import { entryKey, usageShare } from '../lib/detail';
+  import { entryKey } from '../lib/detail';
   import { foldAllRows, migrateFolded, rowOpen, sectionFolded, toggleRow, toggleSection } from '../lib/expanded.svelte';
   import { sectionOf, shortPlan, type SectionId } from '../lib/homeSections';
   import { t } from '../lib/i18n.svelte';
@@ -42,9 +42,11 @@
   };
 
   const shortApi = (label: string) => label.replace(/(?:\s*API)$/i, '').trim() || label;
+  // ChatGPT via OpenCodex and MiniMax may list two accounts. Match the window the engine
+  // coloured, even if the less-used account comes first. Keep reserve amounts as amounts.
   const shortShare = (value: string) => {
-    const pct = /(\d[\d.]*%)/.exec(value);
-    return pct ? pct[1] : value;
+    const shares = value.match(/\d+(?:\.\d+)?%/g);
+    return shares?.reduce((a, b) => parseFloat(b) > parseFloat(a) ? b : a) ?? value;
   };
   const mark = (e: Entry) => ({ image: e.image, template: e.template, symbol: e.symbol });
   const marked = (item: PreviewItem) => item.image !== undefined || item.symbol !== undefined;
@@ -70,7 +72,7 @@
         let preview: PreviewItem[] = [];
         if (def.id === 'home-plans') {
           preview = items
-            .filter((e) => e.value && (usageShare(e) !== null || (e.gauges?.length ?? 0) > 0))
+            .filter((e) => e.value && (e.usageLevel !== undefined || (e.gauges?.length ?? 0) > 0))
             .slice(0, 4)
             .map((e) => ({ label: shortPlan(e.label), value: shortShare(e.value!), level: e.usageLevel, ...mark(e) }));
         } else if (def.id === 'home-apis') {
@@ -233,12 +235,20 @@
             <span class="fold-title">{section.title}</span>
             {#if !open}
               <span class="fold-preview">
-                <span class="fold-summary">
+                <span class="fold-summary" class:marked-summary={section.id !== 'home-services'}>
                   {#if section.preview.length}
-                    {#each section.preview as item, pIdx (pIdx)}{#if pIdx > 0}<span class={marked(item) ? 'fold-gap' : 'fold-dot'}>{marked(item) ? '' : '·'}</span>{/if}{#if marked(item)}<span
-                      class="fold-icon" title={item.label}><Glyph image={item.image} template={item.template} symbol={item.symbol} size={12}
-                      tint={panel.dark ? 'rgb(230,230,230)' : 'rgb(46,46,46)'} /></span>{:else if item.label}<span class="fold-label">{item.label}</span>{/if}<span
-                      class="num" style:color={usageColor(item.level)}>{item.value}</span>{/each}
+                    {#each section.preview as item, pIdx (pIdx)}
+                      {#if pIdx > 0 && section.id === 'home-services'}<span class="fold-dot">·</span>{/if}
+                      <span class="fold-item">
+                        {#if marked(item)}
+                          <span class="fold-icon" title={item.label}><Glyph image={item.image} template={item.template} symbol={item.symbol} size={12}
+                            tint={panel.dark ? 'rgb(230,230,230)' : 'rgb(46,46,46)'} /></span>
+                        {:else if item.label}
+                          <span class="fold-label">{item.label}</span>
+                        {/if}
+                        <span class="num" style:color={usageColor(item.level)}>{item.value}</span>
+                      </span>
+                    {/each}
                   {:else}
                     {section.items.length === 1 ? t('共 1 项') : t('共 {n} 项', { n: section.items.length })}
                   {/if}
@@ -355,8 +365,16 @@
   .fold-dot { margin: 0 4px; opacity: 0.45; }
   .fold-label { margin-right: 3px; }
   /* Folded, a plan or an API is its mark and its figure; the marks keep them apart without dots. */
-  .fold-icon { display: inline-flex; vertical-align: -2px; margin-right: 4px; }
-  .fold-gap { display: inline-block; width: 10px; }
+  .marked-summary {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .marked-summary .fold-item { display: inline-flex; align-items: center; max-width: 100%; }
+  .fold-icon { display: inline-flex; flex: none; margin-right: 4px; }
   .fold-ping {
     flex: none;
     width: 6px;
