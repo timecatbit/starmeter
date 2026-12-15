@@ -1,5 +1,4 @@
-// The homepage's rows fall into three groups under the cards: 订阅, API and 服务 (HomePage.svelte). The dashboard's
-// shortcut line points into them, so both read a row's group the same way.
+// The homepage's rows fall into three groups under the cards: 订阅, API and 服务 (HomePage.svelte).
 import { usageShare } from './detail';
 import type { Entry } from './types';
 

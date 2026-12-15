@@ -1440,25 +1440,14 @@ for (const [lang, word] of [['en', 'Export'], ['zh-Hant', '匯率']]) {
   });
 }
 
-test('UX-REDESIGN-1: under the figures, sessions running take me to 实时 and a plan that needs a look to its row', async ({ page }) => {
+test('UX-REDESIGN-1: under the figures, sessions running take me to 实时; plans to watch are left to their red rows', async ({ page }) => {
   await open(page);
+  // Grok Build and Claude are orange or red under the cards, and stay the only place that says so.
+  await expect(page.locator('.slot[data-module="cursor-subscription"]')).toBeAttached();
   const line = page.locator('.shortcuts .shortcut');
-  await expect(line).toHaveText(['3 个会话在运行›', '2 项额度需留意›']);
-  // The plans folded first: the shortcut opens them again, scrolls to the reddest (Grok Build, 91%), lights it and
-  // gives it the focus.
-  const plans = page.locator('[data-section="home-plans"]');
-  await plans.click();
-  await expect(plans).toHaveAttribute('aria-expanded', 'false');
-  await line.nth(1).click();
-  await expect(plans).toHaveAttribute('aria-expanded', 'true');
-  const row = page.locator('.slot[data-module="cursor-subscription"]');
-  await expect(row).toHaveClass(/located/);
-  await expect(row).toBeInViewport();
-  await expect(row.getByRole('button').first()).toBeFocused();
-  await expect(row).not.toHaveClass(/located/, { timeout: 3000 });
-  // Back at the top, the sessions: 实时, its tab in sight.
+  await expect(line).toHaveText(['3 个会话在运行›']);
   await page.locator('.dashboard').evaluate((box) => box.closest('.viewport')!.scrollTop = 0);
-  await line.first().click();
+  await line.click();
   await expect(page.getByRole('radio', { name: '实时' })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByRole('radio', { name: '实时' })).toBeInViewport();
   // Pinned, the line is gone: 实时 is under the chart already.
@@ -1466,18 +1455,18 @@ test('UX-REDESIGN-1: under the figures, sessions running take me to 实时 and a
   await expect(page.locator('.shortcuts')).toHaveCount(0);
 });
 
-test('UX-REDESIGN-1: one plan to watch is named, cut to its share when the line is tight, and no plan to watch is plain', async ({ page }) => {
+test('UX-REDESIGN-1: the line says this computer\'s sessions among several, and is gone with none running', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('starmeter.language', 'en'));
   await open(page);
-  const reread = async (watch: 'one' | 'none', devices: number) => {
-    await page.evaluate(async ({ watch, devices }) => {
+  const reread = async (running: boolean, devices: number) => {
+    await page.evaluate(async ({ running, devices }) => {
       const { backend } = await import('/src/lib/backend.ts');
       const original = (backend as unknown as { original?: typeof backend.snapshot }).original ?? backend.snapshot;
       (backend as unknown as { original?: typeof backend.snapshot }).original = original;
       backend.snapshot = async () => {
         const shot = await original();
-        for (const e of shot.entries) {
-          if (e.usageLevel && e.usageLevel !== 'normal' && (watch === 'none' || e.module === 'cursor-subscription')) e.usageLevel = 'normal';
+        if (!running) {
+          for (const e of shot.entries) for (const c of e.children ?? []) if (c.statusLight === 'new') c.statusLight = undefined;
         }
         if (devices > 1 && shot.dashboard) shot.dashboard.deviceList = [
           { id: 'local', local: true, name: 'MacBook Pro', tokens: 41200000 },
@@ -1486,24 +1475,20 @@ test('UX-REDESIGN-1: one plan to watch is named, cut to its share when the line 
         ] as never;
         return shot;
       };
-    }, { watch, devices });
+    }, { running, devices });
     await page.getByRole('radio', { name: 'Model', exact: true }).click();
     await page.getByRole('radio', { name: 'Tool', exact: true }).click();
   };
   const line = page.locator('.shortcuts .shortcut');
-  await reread('one', 1);
-  await expect(line).toHaveText(['3 sessions running›', 'Claude76% used this week›']);
-  // Three devices: the sessions are this computer's, and the plan's figure gives way to its share; all of it is still
-  // said to assistive technology.
-  await reread('one', 3);
-  await expect(line).toHaveText(['3 sessions running here›', 'Claude76%›']);
-  await expect(line.nth(1)).toHaveAccessibleName('Claude 76% used this week');
-  const fits = await line.evaluateAll((buttons) => buttons.every((b) => [...b.querySelectorAll('.words')].every((w) => w.scrollWidth <= w.clientWidth)));
-  expect(fits).toBe(true);
-  await reread('none', 1);
-  await expect(line).toHaveText(['3 sessions running›', 'Plans and APIs›']);
-  await line.nth(1).click();
-  await expect(page.locator('[data-section="home-plans"]')).toBeInViewport();
+  await expect(line).toHaveText(['3 sessions running›']);
+  await reread(true, 3);
+  await expect(line).toHaveText(['3 sessions running here›']);
+  const chart = page.locator('.dashboard .trend');
+  const withLine = await chart.evaluate((el) => el.getBoundingClientRect().top);
+  await reread(false, 3);
+  await expect(page.locator('.shortcuts')).toHaveCount(0);
+  // Without it the chart moves back up by the line's height.
+  await expect.poll(() => chart.evaluate((el) => el.getBoundingClientRect().top)).toBeLessThan(withLine - 20);
 });
 
 test('a button the pointer was over is not left lit once the pointer leaves the panel or the panel closes', async ({ page }) => {

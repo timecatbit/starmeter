@@ -2,14 +2,13 @@
   // The homepage's top: the heading and its buttons, Summary's three figures, the legend and trend (or the live chart
   // while pinned), the heatmap, the grouping tabs and the Harness cards, or 会话's session cards.
   import { byUsage } from '../lib/order';
-  import { blend, label as labelColour, toolColour, summaryColour, usageColor } from '../lib/colors';
+  import { blend, label as labelColour, toolColour, summaryColour } from '../lib/colors';
   import { pen } from '../lib/sketchPalette';
   import { style } from '../lib/style.svelte';
   import { t } from '../lib/i18n.svelte';
   import { chartExtra, labelColumn, legendLabels, legendLayout, summaryProviders } from '../lib/chart';
   import { isGrouped, money, tokens } from '../lib/format';
   import { blockHeight, HeatmapLayout, panelDot, rows as heatmapRows } from '../lib/heatmap';
-  import { sectionOf, shortPlan } from '../lib/homeSections';
   import type { LiveFeed } from '../lib/live';
   import { font, width } from '../lib/measure';
   import { grabWindow, panel } from '../lib/ui.svelte';
@@ -32,7 +31,7 @@
 
   let { data, rangeOptions, reveal, glows, summaryGlow, live, leaving = null, onleft, liveStamp, pinned, pinInterval, onrange, ondevice, onhub, hubAdmin = false, deviceScope = null,
     onshare, onphone, phoneOn = false, onpin, onsettings, ongroup, ontoggle, onopentool, onsize, onfloor, sessions = null, view = 'cards', onview, busy = null, onopen, onchoose,
-    readonly = false, reading = false, grouping = null, regrouping = false, onprefetch, updateMark = null, updateSaid = '', onupdates, rows = [], onlocate }: {
+    readonly = false, reading = false, grouping = null, regrouping = false, onprefetch, updateMark = null, updateSaid = '', onupdates }: {
     data: Dashboard; rangeOptions: Entry[]; reveal: number; glows: Record<string, number>; summaryGlow: number; live: LiveFeed | null;
     leaving?: number | null; onleft?: () => void;
     liveStamp: string | null; pinned: boolean; pinInterval: number;
@@ -64,9 +63,6 @@
     /** The 会话 module's row, when it is on the homepage: its sessions are the fourth choice beside the groupings. */
     sessions?: Entry | null; view?: 'cards' | 'sessions' | 'live' | 'history'; onview?: (view: 'cards' | 'sessions' | 'live' | 'history') => void;
     busy?: string[] | null; onopen?: (e: Entry) => void; onchoose?: (e: Entry) => void;
-    /** The homepage's rows under the cards (subscriptions, APIs, services), for the shortcut line; `onlocate` scrolls to
-     *  one of them (by its module) or to their first group (null). */
-    rows?: Entry[]; onlocate?: (module: string | null) => void;
   } = $props();
 
   // 344pt between the homepage's margins, more in a pinned panel made wider.
@@ -86,42 +82,15 @@
     }),
   ] : []);
   const extra = $derived(chartExtra(data, right - left));
-  // The shortcut line under the three figures (UX-REDESIGN-1): sessions running now (to 实时), and the plan or API row
-  // that needs a look (or plain 订阅与 API, to those rows under the cards). Neither follows the range picked. Gone when
-  // it has nothing to say, so the figures and the chart sit where they always did.
+  // The shortcut line under the three figures (UX-REDESIGN-1): sessions running now, to 实时. It doesn't follow the
+  // range picked, and is gone with none running, so the figures and the chart sit where they always did. Plans near
+  // their limit are not repeated here: their rows below are coloured already.
   const runningCount = $derived((sessions?.children ?? []).filter((c) => c.statusLight === 'new').length);
   const runningWords = $derived(runningCount
     ? t(deviceList.length > 1 ? '本机 {n} 个会话在运行' : '{n} 个会话在运行', { n: runningCount }) : '');
-  const severity = (e: Entry) => (e.usageLevel === 'critical' ? 0 : 1);
-  /** Rows coloured orange or red (70% and 90% of a window used, or on the reserve), the reddest first. */
-  const watched = $derived(rows.filter((e) => e.module && !e.separator && (e.usageLevel === 'critical' || e.usageLevel === 'warning'))
-    .sort((a, b) => severity(a) - severity(b)));
-  const quotaGroups = $derived(new Set(rows.filter((e) => !e.separator).map(sectionOf).filter((id) => id !== 'home-services')));
-  const quota = $derived.by((): { name: string; value: string; level?: string; target: string | null } | null => {
-    if (watched.length === 1) {
-      const e = watched[0];
-      return { name: shortPlan(e.label), value: e.value ?? '', level: e.usageLevel, target: e.module ?? null };
-    }
-    if (watched.length > 1) return { name: '', value: t('{n} 项额度需留意', { n: watched.length }), level: watched[0].usageLevel, target: watched[0].module ?? null };
-    // Plain, only when the rows are under cards to scroll past.
-    if (!quotaGroups.size || !data.providers.length) return null;
-    const both = quotaGroups.size > 1;
-    return { name: '', value: both ? t('订阅与 API') : quotaGroups.has('home-plans') ? t('订阅') : 'API', target: null };
-  });
-  // When the two don't fit side by side (English, several devices), the plan's figure is cut to its share, 76%; the
-  // whole of it is said on hover and to assistive technology.
-  const shortcutFont = font(10.5);
-  const quotaSaid = $derived(quota ? (quota.name ? `${quota.name} ${quota.value}` : quota.value) : '');
-  const quotaValue = $derived.by(() => {
-    if (!quota?.name) return quota?.value ?? '';
-    const runningRoom = runningCount ? 35 + width(runningWords, shortcutFont) : 0;
-    const quotaRoom = 29 + width(quotaSaid, shortcutFont);
-    const share = /(\d[\d.]*%)/.exec(quota.value)?.[1];
-    return share && runningRoom + quotaRoom + 8 > right - left ? share : quota.value;
-  });
   const SHORTCUTS = 26;
   // Not while pinned: 实时 is already under the chart then, and the pinned panel keeps the size it was given.
-  const shortcutBar = $derived(showSummary && !pinned && (runningCount > 0 || quota !== null) ? SHORTCUTS : 0);
+  const shortcutBar = $derived(showSummary && !pinned && runningCount > 0 ? SHORTCUTS : 0);
   const summaryHeight = $derived(showSummary ? 230 + deviceBar + shortcutBar + extra : 44 + deviceBar);
   const column = $derived(labelColumn(data));
   const dot = $derived(panelDot(panel.width));
@@ -384,15 +353,8 @@
       {/each}
       {#if shortcutBar}
         <div class="shortcuts" style:top="{88 + deviceBar}px" style:left="{left}px" style:width="{right - left}px">
-          {#if runningCount}
-            <button class="shortcut pressable" onclick={toLive}><span class="running" aria-hidden="true"></span><span class="words">{runningWords}</span><span
-              class="chevron" aria-hidden="true">›</span></button>
-          {:else}<span></span>{/if}
-          {#if quota}
-            <button class="shortcut pressable" onclick={() => onlocate?.(quota.target)} aria-label={quotaSaid}
-              title={quotaValue !== quota.value ? quotaSaid : undefined}>{#if quota.name}<span class="words name">{quota.name}</span>{/if}<span
-              class="words value" style:color={quota.level ? usageColor(quota.level) : undefined}>{quotaValue}</span><span class="chevron" aria-hidden="true">›</span></button>
-          {/if}
+          <button class="shortcut pressable" onclick={toLive}><span class="running" aria-hidden="true"></span><span class="words">{runningWords}</span><span
+            class="chevron" aria-hidden="true">›</span></button>
         </div>
       {/if}
       <div class="trend" style:transform="translateY({deviceBar + shortcutBar + extra}px)">
@@ -570,7 +532,7 @@
     overflow: clip visible;
   }
   .figure { top: 55px; }
-  /* The shortcut line: two soft pills, one at each edge, the words shortened before they cross. */
+  /* The shortcut line: one soft pill at the left edge, its words shortened before they reach the right one. */
   .shortcuts {
     position: absolute;
     height: 20px;
@@ -600,9 +562,6 @@
   }
   .shortcut:hover { background: color-mix(in srgb, var(--label) 12%, transparent); }
   .shortcut .words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  /* A long plan name gives way before its figure does. */
-  .shortcut .name { flex: 0 100 auto; }
-  .shortcut .value { flex: 0 1 auto; font-variant-numeric: tabular-nums; }
   .shortcut .chevron { flex: none; margin-left: 1px; font-size: 12px; opacity: 0.7; }
   .shortcut .running { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
   .swatch {

@@ -82,7 +82,6 @@
   /** The next change's direction: 1 into a page, -1 back, 0 none (a refresh, a reopen). */
   let dir = $state(0);
   let homeScroll = $state(0), gridScroll = $state(0), pageScroll = $state(0), savedHome = 0;
-  let home: HomePage | undefined = $state();
   let moduleSearch = $state('');
   let leading = $state(new Set<string>());
   const sourceChecks = new Map<string, number>();
@@ -1081,7 +1080,7 @@
       {:else if snapshot && onPhone}
         <StageWaiting />
       {:else if snapshot}
-        <HomePage bind:this={home} entries={shown ? without(snapshot.entries, sessions) : snapshot.entries} dashboard={shown ? dashboardView : null} collapsible={shown?.allowCollapse === true && !onPhone} bind:scrollTop={homeScroll} onactivate={activate}
+        <HomePage entries={shown ? without(snapshot.entries, sessions) : snapshot.entries} dashboard={shown ? dashboardView : null} collapsible={shown?.allowCollapse === true && !onPhone} bind:scrollTop={homeScroll} onactivate={activate}
           onmove={perform} onheight={(h) => (wanted.home = h)} />
       {/if}
     </div>
@@ -1122,7 +1121,7 @@
       onpin={() => { panel.hint = null; setPinned(!pinned); if (pinned) perform(['refresh-live']); }} onsettings={openSettings}
       onopentool={openTool} grouping={pickedGroup} {regrouping} ongroup={(key) => perform(['set-group', key])} {sessions} {view} onview={chooseView} busy={busyNow}
       onsize={(h) => (dashboardHeight = h)} onfloor={(h) => (floorHeight = h)} ontoggle={(id, expanded) => perform(['set-expanded', id, expanded ? 'true' : 'false'])}
-      onopen={open} onchoose={choose} readonly={onPhone} rows={without(snapshot.entries, sessions)} onlocate={(module) => home?.locate(module)} />
+      onopen={open} onchoose={choose} readonly={onPhone} />
   {/if}
 {/snippet}
 
