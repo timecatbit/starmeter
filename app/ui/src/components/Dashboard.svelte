@@ -30,13 +30,13 @@
   import { listPreview } from '../lib/expanded.svelte';
   import SummaryChart from './SummaryChart.svelte';
 
-  let { data, rangeOptions, reveal, glows, summaryGlow, live, leaving = null, onleft, liveStamp, pinned, pinInterval, onrange, ondevice, onhub, deviceScope = null,
+  let { data, rangeOptions, reveal, glows, summaryGlow, live, leaving = null, onleft, liveStamp, pinned, pinInterval, onrange, ondevice, onhub, hubAdmin = false, deviceScope = null,
     onshare, onphone, phoneOn = false, onpin, onsettings, ongroup, ontoggle, onopentool, onsize, onfloor, sessions = null, view = 'cards', onview, busy = null, onopen, onchoose,
     readonly = false, reading = false, grouping = null, regrouping = false, onprefetch, updateMark = null, updateSaid = '', onupdates, rows = [], onlocate }: {
     data: Dashboard; rangeOptions: Entry[]; reveal: number; glows: Record<string, number>; summaryGlow: number; live: LiveFeed | null;
     leaving?: number | null; onleft?: () => void;
     liveStamp: string | null; pinned: boolean; pinInterval: number;
-    onrange: (action: string[]) => void; ondevice?: (scope: string) => void; onhub?: () => void; deviceScope?: string | null; onshare: () => void; onpin: () => void;
+    onrange: (action: string[]) => void; ondevice?: (scope: string) => void; onhub?: () => void; hubAdmin?: boolean; deviceScope?: string | null; onshare: () => void; onpin: () => void;
     /** 在手机上看, beside 分享用量图; `phoneOn`: a way of it on, a green dot on its icon. */
     onphone?: () => void; phoneOn?: boolean | 'issue';
     onsettings: () => void; ongroup: (key: string) => void; ontoggle: (id: string, expanded: boolean) => void;
@@ -262,6 +262,7 @@
    *  Starmeter Hub，可以点击进入hub). Hub is said when the heading has room for it, the update mark (while there is one)
    *  taking its place first; the name opens the dashboard either way. */
   const hubBrand = $derived(!!onhub && !readonly);
+  const hubWords = $derived(hubAdmin ? t('以管理模式打开 Hub 看板') : t('打开 Hub 看板'));
   const hubWord = $derived(hubBrand && leftmost - 6 - 12 - (15 + 5 + width('Starmeter', font(14, 600)) + (updateMark ? 5 + 17 : 0))
     >= 3 + width('Hub', font(14, 600)));
   const chosen = $derived(rangeOptions.find((o) => o.checked)?.action?.[1] ?? data.rangeKey);
@@ -333,7 +334,7 @@
     <!-- Pinned, the header's free space moves the window, as a title bar would. -->
     <div class="grip" class:movable={panel.pinned} onmousedown={grabWindow} aria-hidden="true"></div>
     <h1 class="heading" class:linked={hubBrand} style:width="{(readonly ? firstButton : leftmost) - 6 - 12}px">{#if hubBrand}<button class="brand-link pressable"
-        onclick={onhub} aria-label={t('打开 Hub 看板')} title={t('打开 Hub 看板')}><span class="brand" aria-hidden="true">{@html mark}</span>Starmeter{#if hubWord}<span
+        onclick={onhub} aria-label={hubWords} title={hubWords}><span class="brand" aria-hidden="true">{@html mark}</span>Starmeter{#if hubWord}<span
           class="hub-word">Hub</span>{/if}</button>{:else}<span class="brand" aria-hidden="true">{@html mark}</span>Starmeter{/if}{#if updateMark}<button
         class="update-mark pressable" class:fresh={updateMark.fresh} onclick={onupdates}
         aria-label={updateSaid} title={updateSaid}>{#if updateMark.fresh}<svg

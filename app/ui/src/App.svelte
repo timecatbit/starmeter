@@ -51,15 +51,19 @@
   // grid doesn't show it a second time.
   const devices = $derived(snapshot?.moduleOptions?.find((row) => source(row).label === 'Hub'));
   const hub = $derived(devices?.children.find((row) => row.children.some((item) => item.action?.[0] === 'configure-hub')));
-  const openHubBoard = $derived.by(() => {
+  // The brand opens the dashboard as 多设备's link does: in admin mode, the upload key handed over after the address's #
+  // (never sent to the Hub; its page keeps it for that tab and takes it off the address), when the engine gave the link
+  // one, which it does only for a Hub that says its version and so knows to (HUB-IA-1).
+  const hubBoard = $derived.by(() => {
     if (!hub?.children.some(row => row.action?.[0] === 'clear-hub')) return;
     const link = hub.children.find(row => ['打开网页看板', '以管理模式打开网页看板'].includes(source(row).label))?.href;
     if (!link) return;
     try {
       const url = new URL(link);
       if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return;
-      const address = url.origin + url.pathname;
-      return () => void shell.openLink(address);
+      const key = new URLSearchParams(url.hash.slice(1)).get('admin')?.trim();
+      const address = url.origin + url.pathname + (key ? `#admin=${encodeURIComponent(key)}` : '');
+      return { open: () => void shell.openLink(address), admin: !!key };
     } catch {
       return;
     }
@@ -1114,7 +1118,7 @@
 {#snippet dashboardView()}
   {#if shown && snapshot}
     <Dashboard data={shown} {rangeOptions} reading={waiting} onprefetch={prefetchRanges} {updateMark} {updateSaid} onupdates={openUpdates} {reveal} {glows} {summaryGlow} live={pinned || leaving !== null ? feed : null} {leaving} onleft={() => { if (pinned) return; leaving = null; feed = null; }} {liveStamp} {pinned}
-      {pinInterval} onrange={perform} onhub={openHubBoard} ondevice={(scope) => perform(['set-device-scope', scope])} deviceScope={pickedDevice ?? shown.deviceScope ?? null} onshare={openShare} onphone={openPhone} phoneOn={!!phone.view || hub?.statusLight === 'ok' ? true : hub?.statusLight ? 'issue' : false}
+      {pinInterval} onrange={perform} onhub={hubBoard?.open} hubAdmin={!!hubBoard?.admin} ondevice={(scope) => perform(['set-device-scope', scope])} deviceScope={pickedDevice ?? shown.deviceScope ?? null} onshare={openShare} onphone={openPhone} phoneOn={!!phone.view || hub?.statusLight === 'ok' ? true : hub?.statusLight ? 'issue' : false}
       onpin={() => { panel.hint = null; setPinned(!pinned); if (pinned) perform(['refresh-live']); }} onsettings={openSettings}
       onopentool={openTool} grouping={pickedGroup} {regrouping} ongroup={(key) => perform(['set-group', key])} {sessions} {view} onview={chooseView} busy={busyNow}
       onsize={(h) => (dashboardHeight = h)} onfloor={(h) => (floorHeight = h)} ontoggle={(id, expanded) => perform(['set-expanded', id, expanded ? 'true' : 'false'])}

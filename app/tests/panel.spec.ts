@@ -1824,7 +1824,7 @@ test('网络访问: combining computers is on 多设备 alone, the settings have
   await expect(page.getByRole('region', { name: 'Starmeter Hub' }).getByText('连接自建 Hub…')).toBeVisible();
 });
 
-test('Hub dashboard shortcut keeps a reverse proxy prefix and leaves the admin key in network settings', async ({ page }) => {
+test('Hub dashboard shortcut keeps a reverse proxy prefix and opens in admin mode as 多设备\'s link does', async ({ page }) => {
   await open(page);
   await page.evaluate(async () => {
     const { backend, shell } = await import('/src/lib/backend.ts');
@@ -1849,12 +1849,14 @@ test('Hub dashboard shortcut keeps a reverse proxy prefix and leaves the admin k
   });
   await page.getByRole('radio', { name: '模型' }).click();
   // A Hub connected, the name is Starmeter Hub and opens it (用户：如果配置了hub，那么starmeter品牌这里变成Starmeter Hub，可以点击进入hub).
-  const shortcut = button(page, '打开 Hub 看板');
+  // With the upload key the engine put on 多设备's link, it opens in admin mode too (用户：从app的starmeter图标点进去的时候
+  // 顺便帮忙把key填上，直接进入管理模式); the query is still left behind.
+  const shortcut = button(page, '以管理模式打开 Hub 看板');
   await expect(shortcut).toBeVisible();
   await expect(shortcut).toContainText('Starmeter');
   await expect(shortcut.locator('.hub-word')).toHaveText('Hub');
   await shortcut.click();
-  await expect(page.locator('body')).toHaveAttribute('data-test-link', 'https://hub.example/monitor/');
+  await expect(page.locator('body')).toHaveAttribute('data-test-link', 'https://hub.example/monitor/#admin=fixture');
   const picker = page.getByRole('button', { name: /^查看设备/ });
   // The computers' menu under the range's, their right edges one line: two choices of what the figures count.
   const [range, devices] = await Promise.all([page.locator('.picker').boundingBox(), picker.boundingBox()]);

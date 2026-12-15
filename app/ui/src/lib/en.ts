@@ -124,6 +124,7 @@ export const phrases: Record<string, string> = {
   '会记在这台设备上，退出管理模式才忘掉；公用电脑上别勾。': 'Kept on this device until you leave admin mode; leave this unticked on a shared computer.',
   '记在这台设备上：可以移除设备，实时不会暂停；退出管理模式时一并忘掉': 'Kept on this device: can remove devices and Live doesn\'t pause; leaving admin mode forgets it',
   '打开 Hub 看板': 'Open Hub dashboard',
+  '以管理模式打开 Hub 看板': 'Open Hub dashboard in admin mode',
   '全部 {n} 台设备（合并）': 'All {n} devices (combined)',
   '全部 {n} 台设备': 'All {n} devices',
   以管理模式打开网页看板: 'Open Hub dashboard in admin mode',
