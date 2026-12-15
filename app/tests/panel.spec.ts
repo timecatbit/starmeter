@@ -3887,12 +3887,29 @@ test('FOLD-1: 订阅, API and 服务 fold independently with persistent state, a
   await apis.click();
   await expect(apis).toHaveAttribute('aria-expanded', 'false');
   await expect(apis.locator('.fold-preview')).toBeVisible();
+  // Folded, each API is its mark and its figure, its name said on hover; no dots between them.
+  await expect(apis.locator('.fold-icon')).toHaveCount(3);
+  await expect(apis.locator('.fold-icon').nth(2)).toHaveAttribute('title', 'DeepSeek');
+  await expect(apis.locator('.fold-summary')).toHaveText(/\$12\.40\s*¥229\.15$/);
+  await expect(apis.locator('.fold-dot')).toHaveCount(0);
   await expect(plans).toHaveAttribute('aria-expanded', 'true');
   await expect(page.locator('.row', { hasText: 'Kimi API' })).toHaveCount(0);
   await expect(page.locator('.row', { hasText: 'ChatGPT 订阅' })).toBeVisible();
   await page.reload();
   await expect(page.locator('.rows-fold[data-section="home-apis"]')).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('.rows-fold[data-section="home-plans"]')).toHaveAttribute('aria-expanded', 'true');
+
+  // The plans fold to their marks and shares, four of them, each mark on the line of its figure.
+  await page.locator('.rows-fold[data-section="home-plans"]').click();
+  const planLine = page.locator('.rows-fold[data-section="home-plans"] .fold-summary');
+  await expect(planLine).toHaveText(/^\s*38%\s*76%\s*91%\s*9%\s*$/);
+  const middles = await planLine.evaluate((line) => [...line.querySelectorAll('.fold-icon, .num')].map((el) => {
+    const r = el.getBoundingClientRect();
+    return r.top + r.height / 2;
+  }));
+  expect(Math.max(...middles) - Math.min(...middles)).toBeLessThan(1.5);
+  expect(await planLine.evaluate((line) => line.scrollWidth <= line.clientWidth)).toBe(true);
+  await page.locator('.rows-fold[data-section="home-plans"]').click();
 
   // Enabling 允许折叠 in 外观 folds all three sections at once; each can still be unfolded individually.
   await button(page, '主页模块与设置').click();
@@ -3901,7 +3918,7 @@ test('FOLD-1: 订阅, API and 服务 fold independently with persistent state, a
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await expect(plans).toHaveAttribute('aria-expanded', 'false');
-  await expect(plans).toContainText('ChatGPT');
+  await expect(plans.locator('.fold-icon[title="ChatGPT"]')).toHaveCount(1);
   await expect(apis).toHaveAttribute('aria-expanded', 'false');
   await expect(services).toHaveAttribute('aria-expanded', 'false');
   await apis.click();

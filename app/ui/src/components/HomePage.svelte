@@ -11,6 +11,7 @@
   import { t } from '../lib/i18n.svelte';
   import type { Entry } from '../lib/types';
   import { panel } from '../lib/ui.svelte';
+  import Glyph from './Glyph.svelte';
   import HomeRow from './HomeRow.svelte';
   import Scroller from './Scroller.svelte';
 
@@ -27,7 +28,9 @@
     wasCollapsible = collapsible;
   });
 
-  type PreviewItem = { label?: string; value: string; level?: string };
+  /** One item of a folded group's line: a plan's or an API's mark and its figure (its name said on hover), or, with
+   *  no mark, its name; a service's figure alone. */
+  type PreviewItem = { label?: string; value: string; level?: string; image?: string; template?: boolean; symbol?: string };
   type Section = {
     id: SectionId;
     title: string;
@@ -43,6 +46,8 @@
     const pct = /(\d[\d.]*%)/.exec(value);
     return pct ? pct[1] : value;
   };
+  const mark = (e: Entry) => ({ image: e.image, template: e.template, symbol: e.symbol });
+  const marked = (item: PreviewItem) => item.image !== undefined || item.symbol !== undefined;
   const shortApiValue = (value: string) =>
     value.replace(/^(?:余额|餘額|本月已用|Balance|Spent this month)\s+/i, '').replace(/\s*\(\d+\)$/, '').trim() || value;
 
@@ -66,13 +71,13 @@
         if (def.id === 'home-plans') {
           preview = items
             .filter((e) => e.value && (usageShare(e) !== null || (e.gauges?.length ?? 0) > 0))
-            .slice(0, 3)
-            .map((e) => ({ label: shortPlan(e.label), value: shortShare(e.value!), level: e.usageLevel }));
+            .slice(0, 4)
+            .map((e) => ({ label: shortPlan(e.label), value: shortShare(e.value!), level: e.usageLevel, ...mark(e) }));
         } else if (def.id === 'home-apis') {
           preview = items
             .filter((e) => e.value)
-            .slice(0, 2)
-            .map((e) => ({ label: shortApi(e.label), value: shortApiValue(e.value!), level: e.usageLevel }));
+            .slice(0, 3)
+            .map((e) => ({ label: shortApi(e.label), value: shortApiValue(e.value!), level: e.usageLevel, ...mark(e) }));
         } else {
           preview = items
             .filter((e) => e.value)
@@ -230,7 +235,10 @@
               <span class="fold-preview">
                 <span class="fold-summary">
                   {#if section.preview.length}
-                    {#each section.preview as item, pIdx (pIdx)}{#if pIdx > 0}<span class="fold-dot">·</span>{/if}{#if item.label}<span class="fold-label">{item.label}</span>{/if}<span class="num" style:color={usageColor(item.level)}>{item.value}</span>{/each}
+                    {#each section.preview as item, pIdx (pIdx)}{#if pIdx > 0}<span class={marked(item) ? 'fold-gap' : 'fold-dot'}>{marked(item) ? '' : '·'}</span>{/if}{#if marked(item)}<span
+                      class="fold-icon" title={item.label}><Glyph image={item.image} template={item.template} symbol={item.symbol} size={12}
+                      tint={panel.dark ? 'rgb(230,230,230)' : 'rgb(46,46,46)'} /></span>{:else if item.label}<span class="fold-label">{item.label}</span>{/if}<span
+                      class="num" style:color={usageColor(item.level)}>{item.value}</span>{/each}
                   {:else}
                     {section.items.length === 1 ? t('共 1 项') : t('共 {n} 项', { n: section.items.length })}
                   {/if}
@@ -346,6 +354,9 @@
   }
   .fold-dot { margin: 0 4px; opacity: 0.45; }
   .fold-label { margin-right: 3px; }
+  /* Folded, a plan or an API is its mark and its figure; the marks keep them apart without dots. */
+  .fold-icon { display: inline-flex; vertical-align: -2px; margin-right: 4px; }
+  .fold-gap { display: inline-block; width: 10px; }
   .fold-ping {
     flex: none;
     width: 6px;
