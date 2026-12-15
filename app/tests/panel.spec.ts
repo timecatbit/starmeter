@@ -1304,11 +1304,20 @@ test('a long list opened is drawn twenty at a time as its end comes near, its �
   await expect(fold).toBeInViewport();
   const lastInView = await cards.last().evaluate((card) => card.getBoundingClientRect().top < card.closest('.viewport')!.getBoundingClientRect().bottom);
   expect(lastInView).toBe(false);
+  // The cards running on under it blur there.
+  const row = page.locator('.cards .more-row');
+  const band = () => row.evaluate((el) => getComputedStyle(el, '::before').opacity);
+  await expect(row).toHaveClass(/floating/);
+  await expect.poll(band).toBe('1');
   // Scrolled down, the rest come in batches until all eighty are there.
   await expect.poll(async () => {
     await viewport.evaluate((box) => { box.scrollTop = box.scrollHeight; });
     return cards.count();
   }, { timeout: 10_000 }).toBe(80);
+  // Back in its place at the end, nothing blurs under it: what follows the list reads clearly
+  // (用户：这收起都有问题, the note under the sessions blurred).
+  await expect(row).not.toHaveClass(/floating/);
+  await expect.poll(band).toBe('0');
   // Folded from where it stays, the button is still in view; opened again, it starts from the first batch.
   await viewport.evaluate((box) => { box.scrollTop = 600; });
   await fold.click();

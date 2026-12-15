@@ -91,9 +91,53 @@
     update(reveal);
     return { update, destroy: stop };
   }
+
+  /** Marks the row `floating` while the list still runs on under it: held down at the bottom of what is in view, the
+   *  last card (or row) reaching below its top. At the list's end it is back in its place, and what follows it (the
+   *  note under the sessions, the next group) is not blurred. */
+  function floating(row: HTMLElement, on: boolean) {
+    let frame = 0;
+    let target: EventTarget | null = null;
+    const resize = new ResizeObserver(() => soon());
+    const check = () => {
+      frame = 0;
+      if (!on || !row.isConnected) return;
+      const root = scroller(row);
+      const next = root ?? window;
+      if (target !== next) {
+        target?.removeEventListener('scroll', soon);
+        target = next;
+        target.addEventListener('scroll', soon, { passive: true });
+        resize.disconnect();
+        if (root) resize.observe(root);
+        if (row.parentElement) resize.observe(row.parentElement);
+      }
+      const last = row.previousElementSibling;
+      row.classList.toggle('floating', !!last && last.getBoundingClientRect().bottom > row.getBoundingClientRect().top + 1);
+    };
+    const soon = () => { if (!frame) frame = requestAnimationFrame(check); };
+    function stop() {
+      target?.removeEventListener('scroll', soon);
+      target = null;
+      window.removeEventListener('resize', soon);
+      resize.disconnect();
+      cancelAnimationFrame(frame);
+      frame = 0;
+      row.classList.remove('floating');
+    }
+    function update(next: boolean) {
+      on = next;
+      if (!on) { stop(); return; }
+      window.addEventListener('resize', soon);
+      soon();
+    }
+    update(on);
+    return { update, destroy: stop };
+  }
 </script>
 
-<div class="more-row {extra}" class:stuck={open && stick} use:nearEnd={open && pending > 0 ? onreveal : undefined}>
+<div class="more-row {extra}" class:stuck={open && stick} use:nearEnd={open && pending > 0 ? onreveal : undefined}
+  use:floating={open && stick}>
   <button type="button" class="more pressable" aria-expanded={open} onclick={press}>
     {open ? t('收起') : t(label, { n: total.toLocaleString('en-US'), w: working })}
   </button>
@@ -115,7 +159,7 @@
     z-index: 2;
   }
   /* Under it no band of colour (it showed as a lighter box over the night sky and over glass): what scrolls under it
-     blurs, fading in from above. */
+     blurs, fading in from above; only while the list runs on under it, not once it is back at the end. */
   .stuck::before {
     content: '';
     position: absolute;
@@ -126,7 +170,10 @@
     backdrop-filter: blur(10px);
     -webkit-mask-image: linear-gradient(transparent, #000 55%);
     mask-image: linear-gradient(transparent, #000 55%);
+    opacity: 0;
+    transition: opacity 0.15s ease;
   }
+  .stuck:global(.floating)::before { opacity: 1; }
   .more {
     --press-scale: 0.985;
     display: flex;
