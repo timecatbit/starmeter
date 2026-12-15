@@ -517,6 +517,44 @@ test('网页版 历史: full-width request log table starts with 时间, hides e
   await expect(page.locator('.stage .stats-b')).toBeVisible();
 });
 
+test('网页版 历史: 查看全部 keeps the open card, 查看新记录 goes to the newest call', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await servePhone(page);
+  const base = Math.floor(Date.now() / 1000);
+  let count = 90;
+  await page.route('**/api/history**', async route => {
+    const params = new URL(route.request().url()).searchParams;
+    const limit = Number(params.get('limit'));
+    const newest = params.has('beforeTs') ? Number(params.get('beforeTs')) - base - 1 : count;
+    const items = Array.from({ length: Math.min(newest, limit) }, (_, i) => ({
+      id: 'r' + (newest - i), ts: base + newest - i, source: 'claude', toolName: 'Claude',
+      model: 'Call-' + (newest - i), input: 20, freshInput: 2, output: 3, cached: 18, writes: 0,
+      cacheRate: 90, cost: 0.025, archived: false,
+    }));
+    await route.fulfill({ json: {
+      items, total: count, hotCount: count, archivedCount: 0, hasMore: newest > limit,
+      sources: [{ id: 'claude', name: 'Claude' }],
+    } });
+  });
+  await page.goto('/#k=' + PHONE_KEY);
+  await page.getByRole('radiogroup', { name: '卡片分组' }).getByRole('radio', { name: '历史' }).click();
+  const log = page.locator('.stage-history');
+  const card = log.locator('.card-head', { hasText: 'Call-88' });
+  await card.click();
+  await card.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  count += 25;
+  const latest = log.getByRole('button', { name: /查看新记录/ });
+  await expect(latest).toBeVisible({ timeout: 10_000 });
+  await log.getByRole('button', { name: /查看全部.*条记录/ }).click();
+  await expect(log.locator('.card-head').nth(5)).toContainText('Call-85');
+  await expect(card).toHaveAttribute('aria-expanded', 'true');
+  await expect(card).toBeInViewport();
+  await latest.click();
+  await expect(log.locator('.card-head').first()).toContainText('Call-115');
+  await expect(log.locator('.card-head').first()).toBeInViewport({ ratio: 1 });
+  await expect(latest).toHaveCount(0);
+});
+
 test('网页版 历史: 查看全部 stays working via cursor pagination when new records arrive at the top, and live ticks prepend new rows', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await servePhone(page);

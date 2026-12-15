@@ -26,6 +26,7 @@ export const phrases: Record<string, string> = {
   '查看全部 {n} 个模型': 'Show all {n} models',
   '查看全部 {n} 条动态': 'Show all {n} events',
   '查看全部 {n} 条记录': 'Show all {n} records',
+  '查看新记录': 'View new records',
   '查看全部 {n} 个账号': 'Show all {n} accounts',
   '查看全部 {n} 个 Key': 'Show all {n} keys',
   '查看全部 {n} 台 · {w} 台在工作': 'Show all {n} devices · {w} working',

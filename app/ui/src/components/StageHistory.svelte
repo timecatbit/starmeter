@@ -126,7 +126,7 @@
             {#if hasStatus}<th>{t('状态')}</th>{/if}
           </tr>
         </thead>
-        <tbody>
+        <tbody use:history.trackRows>
           {#each items as row (row.id)}
             {@const statusKind = historyStatusKind(row.status)}
             <tr>
@@ -162,7 +162,7 @@
       </table>
     </div>
   {:else}
-    <div class="cards">
+    <div class="cards" use:history.trackRows>
       {#each items as row (row.id)}
         {@const open = opened.has(row.id)}
         {@const statusKind = historyStatusKind(row.status)}

@@ -83,7 +83,7 @@
   {:else if !items.length}
     {#if !history.failed}<p class="quiet">{t('暂无请求记录')}</p>{/if}
   {:else}
-    <div class="rows">
+    <div class="rows" use:history.trackRows>
       {#each items as row (row.id)}
         {@const open = opened.has(row.id)}
         {@const statusKind = historyStatusKind(row.status)}

@@ -374,6 +374,42 @@ test('查看全部 history stops at the viewport, ignores a late page after fold
   await expect(more).toBeInViewport();
 });
 
+test('reading an older request survives a full page of new arrivals until I choose to see them', async ({ page }) => {
+  await page.setViewportSize({ width: 440, height: 560 });
+  await open(page);
+  await page.evaluate(async () => {
+    const { backend } = await import('/src/lib/backend.ts');
+    const sample = await backend.history({ limit: 1 });
+    backend.history = async ({ limit, beforeTs }) => {
+      const count = 90 + Number(document.body.dataset.incoming ?? 0);
+      const rows = Array.from({ length: count }, (_, i) => ({
+        ...sample.items[0], id: 'id-' + (count - i), ts: count - i, model: 'call-' + (count - i),
+      }));
+      const older = beforeTs == null ? rows : rows.filter(row => row.ts < beforeTs);
+      return { ...sample, items: older.slice(0, limit), total: count, hasMore: older.length > limit };
+    };
+  });
+  await radio(page, '历史').click();
+  const log = page.locator('.panel-history');
+  await log.getByRole('button', { name: '查看全部 90 条记录' }).click();
+  const request = log.locator('.head').filter({ hasText: 'call-72' });
+  await request.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  await request.click();
+  const top = await request.evaluate(el => el.getBoundingClientRect().top);
+  await page.evaluate(() => { document.body.dataset.incoming = '28'; });
+  const latest = log.getByRole('button', { name: /查看新记录/ });
+  await expect(latest).toBeVisible({ timeout: 9500 });
+  await expect(latest).toBeInViewport();
+  await expect(request).toHaveAttribute('aria-expanded', 'true');
+  expect(await request.evaluate(el => el.getBoundingClientRect().top)).toBeCloseTo(top, 0);
+  await latest.click();
+  await expect(log.locator('.head').first()).toContainText('call-118');
+  await expect(log.locator('.head').first()).toBeInViewport({ ratio: 1 });
+  await expect(latest).toHaveCount(0);
+  await log.getByRole('button', { name: '收起' }).click();
+  await expect(log.locator('.head')).toHaveCount(5);
+});
+
 test('filtered history loads on the first click and retires a duplicate when gateway data arrives', async ({ page }) => {
   await open(page);
   await page.evaluate(async () => {
