@@ -49,7 +49,19 @@ export class HistoryList {
   async showNew() {
     this.takeHead();
     await tick();
-    this.rows?.closest('.panel-history, .stage-history')?.scrollIntoView({ block: 'start' });
+    const list = this.rows?.closest<HTMLElement>('.panel-history, .stage-history');
+    if (list) {
+      list.scrollIntoView({ block: 'start' });
+      // The web page's bar stays at the top as the page scrolls. Bring the list's head out from under it.
+      const bar = list.closest('.stage')?.querySelector('.bar')?.getBoundingClientRect();
+      const top = list.getBoundingClientRect();
+      const under = bar && bar.left < top.right && bar.right > top.left ? bar.bottom - top.top : 0;
+      if (under > 0) {
+        list.style.scrollMarginTop = `${under + 8}px`;
+        list.scrollIntoView({ block: 'start' });
+        list.style.scrollMarginTop = '';
+      }
+    }
     this.rows?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
   }
 

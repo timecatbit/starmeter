@@ -553,6 +553,9 @@ test('网页版 历史: 查看全部 keeps the open card, 查看新记录 goes t
   await expect(log.locator('.card-head').first()).toContainText('Call-115');
   await expect(log.locator('.card-head').first()).toBeInViewport({ ratio: 1 });
   await expect(latest).toHaveCount(0);
+  // The list's head (its filters) lands under the bar, not behind it.
+  expect(await page.evaluate(() => document.querySelector('.stage-history')!.getBoundingClientRect().top -
+    document.querySelector('.stage .bar')!.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(0);
 });
 
 test('网页版 历史: 查看全部 stays working via cursor pagination when new records arrive at the top, and live ticks prepend new rows', async ({ page }) => {
