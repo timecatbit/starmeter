@@ -19,7 +19,8 @@
     flex-wrap: wrap;
     gap: 2px 6px;
   }
-  .model-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* Clipped across only, so 手绘's taller line box never cuts the tail of a g (sketch.css). */
+  .model-title { min-width: 0; white-space: nowrap; overflow: hidden; overflow: clip visible; text-overflow: ellipsis; }
   .model-name:not(.in-panel) { color: var(--ink); }
   .unpriced { overflow-wrap: anywhere; font-size: 10.5px; color: var(--warn); }
   .in-panel { font-size: 11.5px; }
