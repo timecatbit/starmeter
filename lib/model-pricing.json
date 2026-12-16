@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "61271ec678b31137d112d03581962e820a2017fb",
-  "committedAt": "2026-12-15T03:30:21Z",
+  "commit": "7c35dbcba051ef1e7e7794a2c244e3d9b5ad130d",
+  "committedAt": "2026-12-16T11:59:52Z",
   "license": "MIT"
  },
  "models": {
@@ -96,18 +96,6 @@
    "output": 3.95,
    "cacheRead": 0.098,
    "cacheWrite": 1.225
-  },
-  "qwen3.5-27b-claude-4.6-opus-reasoning-distilled-derestricted": {
-   "input": 0.306,
-   "output": 0.306,
-   "cacheRead": 0.0306,
-   "cacheWrite": 0.3825
-  },
-  "qwen3.5-27b-claude-4.6-opus-reasoning-distilled-derestricted-lite": {
-   "input": 0.306,
-   "output": 0.306,
-   "cacheRead": 0.0306,
-   "cacheWrite": 0.3825
   },
   "deepseek-3.2": {
    "input": 0.5,
@@ -229,11 +217,23 @@
    "cacheRead": 0.014,
    "cacheWrite": 0.75
   },
-  "deepseek-v4-1-flash-1214": {
-   "input": 0.1125,
-   "output": 0.45,
-   "cacheRead": 0.00225,
-   "cacheWrite": 0.140625
+  "deepseek-v4-1-flash-1214-261214": {
+   "input": 0.14922,
+   "output": 0.59686,
+   "cacheRead": 0.00298,
+   "cacheWrite": 0.186525
+  },
+  "deepseek-v4-1-flash-1214-economy-261214": {
+   "input": 0.11937,
+   "output": 0.47749,
+   "cacheRead": 0.00239,
+   "cacheWrite": 0.149212
+  },
+  "deepseek-v4-1-flash-1214-fast": {
+   "input": 0.3611,
+   "output": 0.6667,
+   "cacheRead": 0.0106,
+   "cacheWrite": 0.451375
   },
   "deepseek-v4-1-flash-260910": {
    "input": 0.15,
@@ -379,6 +379,12 @@
    "cacheRead": 0.011,
    "cacheWrite": 0.5625
   },
+  "deepseek-v4.1-flash-1214": {
+   "input": 0.3,
+   "output": 1.2,
+   "cacheRead": 0.006,
+   "cacheWrite": 0.375
+  },
   "deepseek-v4.1-flash-552b": {
    "input": 0.280375,
    "output": 1.1215,
@@ -416,10 +422,10 @@
    "cacheWrite": 0.121875
   },
   "deepseek-v4.1-flash-latest": {
-   "input": 0.04365,
-   "output": 0.2619,
-   "cacheRead": 0.00291,
-   "cacheWrite": 0.054562
+   "input": 0.15,
+   "output": 0.6,
+   "cacheRead": 0.003,
+   "cacheWrite": 0.1875
   },
   "deepseek-v4.1-flash-original": {
    "input": 0.27,
@@ -900,6 +906,12 @@
    "output": 7.26,
    "cacheRead": 0.231,
    "cacheWrite": 2.8875
+  },
+  "glm-5.2-fast-preview": {
+   "input": 2.8,
+   "output": 8.8,
+   "cacheRead": 0.56,
+   "cacheWrite": 3.5
   },
   "glm-5.2-honey": {
    "input": 1.738325,
@@ -2331,10 +2343,10 @@
    "cacheWrite": 0.075
   },
   "qwen4-35b-a3b-uncensored": {
-   "input": 0.0917,
-   "output": 0.4722,
-   "cacheRead": 0.0186,
-   "cacheWrite": 0.114625
+   "input": 0.1833,
+   "output": 0.9444,
+   "cacheRead": 0.0372,
+   "cacheWrite": 0.229125
   },
   "qwen4-max": {
    "input": 1.413,
