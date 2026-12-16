@@ -237,18 +237,12 @@
               <span class="fold-preview">
                 <span class="fold-summary" class:marked-summary={section.id !== 'home-services'}>
                   {#if section.preview.length}
-                    {#each section.preview as item, pIdx (pIdx)}
-                      {#if pIdx > 0 && section.id === 'home-services'}<span class="fold-dot">·</span>{/if}
-                      <span class="fold-item">
-                        {#if marked(item)}
-                          <span class="fold-icon" title={item.label}><Glyph image={item.image} template={item.template} symbol={item.symbol} size={12}
-                            tint={panel.dark ? 'rgb(230,230,230)' : 'rgb(46,46,46)'} /></span>
-                        {:else if item.label}
-                          <span class="fold-label">{item.label}</span>
-                        {/if}
-                        <span class="num" style:color={usageColor(item.level)}>{item.value}</span>
-                      </span>
-                    {/each}
+                    <!-- No whitespace between the tags: 服务's line is running text, and a space would widen one side of its dots. -->
+                    {#each section.preview as item, pIdx (pIdx)}{#if pIdx > 0 && section.id === 'home-services'}<span
+                      class="fold-dot">·</span>{/if}<span class="fold-item">{#if marked(item)}<span class="fold-icon" title={item.label}><Glyph
+                      image={item.image} template={item.template} symbol={item.symbol} size={12}
+                      tint={panel.dark ? 'rgb(230,230,230)' : 'rgb(46,46,46)'} /></span>{:else if item.label}<span
+                      class="fold-label">{item.label}</span>{/if}<span class="num" style:color={usageColor(item.level)}>{item.value}</span></span>{/each}
                   {:else}
                     {section.items.length === 1 ? t('共 1 项') : t('共 {n} 项', { n: section.items.length })}
                   {/if}
