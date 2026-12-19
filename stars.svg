@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="340" viewBox="0 0 800 340" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="#E6ECFF"/><stop offset="0.55" stop-color="#F1F2FF"/><stop offset="1" stop-color="#FBFBFF"/></linearGradient>
+<radialGradient id="sheen" cx="0.2" cy="0" r="0.85"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.9"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></radialGradient>
+<linearGradient id="stroke" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#3B5BDB"/><stop offset="1" stop-color="#5B7CFA"/></linearGradient>
+<linearGradient id="area" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4C6EF5" stop-opacity="0.20"/><stop offset="1" stop-color="#4C6EF5" stop-opacity="0"/></linearGradient>
+<clipPath id="card"><rect x="1" y="1" width="798" height="338" rx="22"/></clipPath>
+</defs>
+<g clip-path="url(#card)">
+<rect width="800" height="340" fill="url(#sky)"/>
+<rect width="800" height="340" fill="url(#sheen)"/>
+<circle cx="397" cy="22" r="0.7" fill="#3B5BDB" fill-opacity="0.06"/>
+<circle cx="638" cy="27" r="0.8" fill="#3B5BDB" fill-opacity="0.10"/>
+<circle cx="623" cy="63" r="1.2" fill="#3B5BDB" fill-opacity="0.10"/>
+<circle cx="504" cy="68" r="1.4" fill="#3B5BDB" fill-opacity="0.15"/>
+<circle cx="489" cy="31" r="0.7" fill="#3B5BDB" fill-opacity="0.15"/>
+<circle cx="474" cy="68" r="1.1" fill="#3B5BDB" fill-opacity="0.14"/>
+<circle cx="355" cy="73" r="1.3" fill="#3B5BDB" fill-opacity="0.09"/>
+<circle cx="340" cy="36" r="0.7" fill="#3B5BDB" fill-opacity="0.08"/>
+<circle cx="581" cy="40" r="0.8" fill="#3B5BDB" fill-opacity="0.13"/>
+<circle cx="566" cy="77" r="1.2" fill="#3B5BDB" fill-opacity="0.13"/>
+<circle cx="551" cy="40" r="1.6" fill="#3B5BDB" fill-opacity="0.13"/>
+<circle cx="432" cy="45" r="0.8" fill="#3B5BDB" fill-opacity="0.07"/>
+<circle cx="417" cy="82" r="1.1" fill="#3B5BDB" fill-opacity="0.07"/>
+<circle cx="402" cy="45" r="1.5" fill="#3B5BDB" fill-opacity="0.06"/>
+<circle cx="643" cy="50" r="0.7" fill="#3B5BDB" fill-opacity="0.11"/>
+<circle cx="628" cy="86" r="1.1" fill="#3B5BDB" fill-opacity="0.11"/>
+<path d="M560.0 37.0 Q561.5 42.5 567.0 44.0 Q561.5 45.5 560.0 51.0 Q558.5 45.5 553.0 44.0 Q558.5 42.5 560.0 37.0Z" fill="#3B5BDB" fill-opacity="0.16"/>
+<path d="M452.0 71.5 Q453.0 75.0 456.5 76.0 Q453.0 77.0 452.0 80.5 Q451.0 77.0 447.5 76.0 Q451.0 75.0 452.0 71.5Z" fill="#3B5BDB" fill-opacity="0.11"/>
+</g>
+<rect x="1" y="1" width="798" height="338" rx="22" fill="none" stroke="rgba(31, 58, 122, 0.12)" stroke-width="1.2"/>
+<svg x="30" y="26" width="56" height="56" viewBox="100 100 824 824"><defs><linearGradient id="icon-bg" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="#1F3A7A"/><stop offset="0.55" stop-color="#0E1D4C"/><stop offset="1" stop-color="#050A24"/></linearGradient><radialGradient id="icon-sheen" cx="0.28" cy="0.1" r="0.8"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.22"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/></radialGradient><radialGradient id="icon-glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#C4D8FF" stop-opacity="0.5"/><stop offset="1" stop-color="#C4D8FF" stop-opacity="0"/></radialGradient></defs><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#icon-bg)"/><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#icon-sheen)"/><rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.13" stroke-width="3"/><circle cx="512" cy="512" r="296.64" fill="url(#icon-glow)"/><circle cx="512" cy="295.7" r="22.58" fill="#CBDBFB"/><circle cx="512" cy="367.8" r="30.81" fill="#EEF3FE"/><circle cx="439.9" cy="439.9" r="26.99" fill="#DEE8FC"/><circle cx="512" cy="439.9" r="34.61" fill="#FFFFFF"/><circle cx="584.1" cy="439.9" r="26.99" fill="#DEE8FC"/><circle cx="295.7" cy="512" r="22.58" fill="#CBDBFB"/><circle cx="367.8" cy="512" r="30.81" fill="#EEF3FE"/><circle cx="439.9" cy="512" r="34.61" fill="#FFFFFF"/><circle cx="512" cy="512" r="34.61" fill="#FFFFFF"/><circle cx="584.1" cy="512" r="34.61" fill="#FFFFFF"/><circle cx="656.2" cy="512" r="30.81" fill="#EEF3FE"/><circle cx="728.3" cy="512" r="22.58" fill="#CBDBFB"/><circle cx="439.9" cy="584.1" r="26.99" fill="#DEE8FC"/><circle cx="512" cy="584.1" r="34.61" fill="#FFFFFF"/><circle cx="584.1" cy="584.1" r="26.99" fill="#DEE8FC"/><circle cx="512" cy="656.2" r="30.81" fill="#EEF3FE"/><circle cx="512" cy="728.3" r="22.58" fill="#CBDBFB"/></svg>
+<text x="100" y="52" font-size="22" font-weight="700" fill="#14204A" letter-spacing="-0.01em">Starmeter</text>
+<text x="100" y="75" font-size="14" font-weight="500" fill="rgba(20, 32, 74, 0.56)">GitHub stars</text>
+<text x="760" y="58" text-anchor="end" font-size="36" font-weight="700" fill="#14204A" style="font-variant-numeric:tabular-nums">21</text>
+<text x="760" y="80" text-anchor="end" font-size="13" fill="rgba(20, 32, 74, 0.56)" style="font-variant-numeric:tabular-nums">2026-12-19</text>
+<line x1="60" x2="760" y1="282.0" y2="282.0" stroke="rgba(31, 58, 122, 0.11)" stroke-width="1"/>
+<text x="46" y="286.5" text-anchor="end" font-size="13" fill="rgba(20, 32, 74, 0.56)" style="font-variant-numeric:tabular-nums">0</text>
+<line x1="60" x2="760" y1="249.2" y2="249.2" stroke="rgba(31, 58, 122, 0.11)" stroke-width="1" stroke-dasharray="2 6"/>
+<text x="46" y="253.7" text-anchor="end" font-size="13" fill="rgba(20, 32, 74, 0.56)" style="font-variant-numeric:tabular-nums">5</text>
+<line x1="60" x2="760" y1="216.4" y2="216.4" stroke="rgba(31, 58, 122, 0.11)" stroke-width="1" stroke-dasharray="2 6"/>
+<text x="46" y="220.9" text-anchor="end" font-size="13" fill="rgba(20, 32, 74, 0.56)" style="font-variant-numeric:tabular-nums">10</text>
+<line x1="60" x2="760" y1="183.6" y2="183.6" stroke="rgba(31, 58, 122, 0.11)" stroke-width="1" stroke-dasharray="2 6"/>
+<text x="46" y="188.1" text-anchor="end" font-size="13" fill="rgba(20, 32, 74, 0.56)" style="font-variant-numeric:tabular-nums">15</text>
+<line x1="60" x2="760" y1="150.8" y2="150.8" stroke="rgba(31, 58, 122, 0.11)" stroke-width="1" stroke-dasharray="2 6"/>
+<text x="46" y="155.3" text-anchor="end" font-size="13" fill="rgba(20, 32, 74, 0.56)" style="font-variant-numeric:tabular-nums">20</text>
+<line x1="60" x2="760" y1="118.0" y2="118.0" stroke="rgba(31, 58, 122, 0.11)" stroke-width="1" stroke-dasharray="2 6"/>
+<text x="46" y="122.5" text-anchor="end" font-size="13" fill="rgba(20, 32, 74, 0.56)" style="font-variant-numeric:tabular-nums">25</text>
+<text x="60.0" y="312" text-anchor="start" font-size="13" fill="rgba(20, 32, 74, 0.56)" style="font-variant-numeric:tabular-nums">11-05</text>
+<text x="235.0" y="312" text-anchor="middle" font-size="13" fill="rgba(20, 32, 74, 0.56)" style="font-variant-numeric:tabular-nums">11-16</text>
+<text x="410.0" y="312" text-anchor="middle" font-size="13" fill="rgba(20, 32, 74, 0.56)" style="font-variant-numeric:tabular-nums">11-27</text>
+<text x="585.0" y="312" text-anchor="middle" font-size="13" fill="rgba(20, 32, 74, 0.56)" style="font-variant-numeric:tabular-nums">12-08</text>
+<text x="760.0" y="312" text-anchor="end" font-size="13" fill="rgba(20, 32, 74, 0.56)" style="font-variant-numeric:tabular-nums">12-19</text>
+<path d="M60.0,282.0 C65.3,279.8 70.6,276.6 75.9,275.4 C97.1,270.8 118.3,273.5 139.5,268.9 C144.8,267.7 150.2,264.0 155.5,262.3 C166.1,259.0 176.7,257.5 187.3,255.8 C224.4,249.7 261.5,253.8 298.6,242.6 C330.5,233.1 362.3,224.1 394.1,196.7 C399.4,192.2 404.7,178.4 410.0,177.0 C505.5,152.5 600.9,160.1 696.4,150.8 C701.7,150.3 707.0,144.2 712.3,144.2 C728.2,144.2 744.1,144.2 760.0,144.2 L760.0,282.0 L60.0,282.0Z" fill="url(#area)"/>
+<path d="M60.0,282.0 C65.3,279.8 70.6,276.6 75.9,275.4 C97.1,270.8 118.3,273.5 139.5,268.9 C144.8,267.7 150.2,264.0 155.5,262.3 C166.1,259.0 176.7,257.5 187.3,255.8 C224.4,249.7 261.5,253.8 298.6,242.6 C330.5,233.1 362.3,224.1 394.1,196.7 C399.4,192.2 404.7,178.4 410.0,177.0 C505.5,152.5 600.9,160.1 696.4,150.8 C701.7,150.3 707.0,144.2 712.3,144.2 C728.2,144.2 744.1,144.2 760.0,144.2" fill="none" stroke="url(#stroke)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="760.0" cy="144.2" r="10" fill="#3B5BDB" fill-opacity="0.16"/>
+<circle cx="760.0" cy="144.2" r="5" fill="#3B5BDB" stroke="#FFFFFF" stroke-width="2.2"/>
+</svg>
