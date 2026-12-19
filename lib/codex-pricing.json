@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "685468ded22bd53da38513919be1cadc31dd676f",
-  "committedAt": "2026-12-18T06:35:23Z",
+  "commit": "d5c342d7ea2d021d113cd1da82bd22c909f7cd2d",
+  "committedAt": "2026-12-19T06:42:21Z",
   "license": "MIT"
  },
  "aliases": {
@@ -769,10 +769,10 @@
    "cacheWrite": 15.625
   },
   "gpt-oss-120b": {
-   "input": 0.15,
-   "output": 0.6,
-   "cacheRead": 0.015,
-   "cacheWrite": 0.1875
+   "input": 0.03885,
+   "output": 0.292425,
+   "cacheRead": 0.040793,
+   "cacheWrite": 0.048563
   },
   "gpt-oss-20b": {
    "input": 0.009,
