@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "aa09b217e83f050fab75941192c3cb85d087ae62",
-  "committedAt": "2026-12-20T03:25:14Z",
+  "commit": "4972d970e1016d9608fb3d0ffcf2afa3a727570e",
+  "committedAt": "2026-12-21T03:26:03Z",
   "license": "MIT"
  },
  "models": {
@@ -11,6 +11,12 @@
    "output": 1.5,
    "cacheRead": 0.2,
    "cacheWrite": 0.5
+  },
+  "kimi-k3.1-pro-us": {
+   "input": 1.8,
+   "output": 8.1,
+   "cacheRead": 0.18,
+   "cacheWrite": 2.25
   },
   "minimax-m1": {
    "input": 0.132,
@@ -170,10 +176,10 @@
    "cacheWrite": 0.7
   },
   "deepseek-tng-r1t2-chimera": {
-   "input": 0.3,
-   "output": 1.2,
-   "cacheRead": 0.03,
-   "cacheWrite": 0.375
+   "input": 1.07,
+   "output": 3.211,
+   "cacheRead": 0.214,
+   "cacheWrite": 1.3375
   },
   "deepseek-v3": {
    "input": 0.56,
@@ -396,6 +402,12 @@
    "output": 1.4,
    "cacheRead": 0.049,
    "cacheWrite": 0.4375
+  },
+  "deepseek-v4.1-flash-1214-uncensored": {
+   "input": 0.43,
+   "output": 1.485,
+   "cacheRead": 0.072,
+   "cacheWrite": 0.5375
   },
   "deepseek-v4.1-flash-552b": {
    "input": 0.280375,
@@ -2325,10 +2337,10 @@
    "cacheWrite": 0.39655
   },
   "qwen3.8-27b-uncensored": {
-   "input": 0.5,
-   "output": 1,
-   "cacheRead": 0.05,
-   "cacheWrite": 0.625
+   "input": 0.05,
+   "output": 0.16,
+   "cacheRead": 0.01,
+   "cacheWrite": 0.0625
   },
   "qwen3.8-flash": {
    "input": 0.113,
