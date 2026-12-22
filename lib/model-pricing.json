@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "4972d970e1016d9608fb3d0ffcf2afa3a727570e",
-  "committedAt": "2026-12-21T03:26:03Z",
+  "commit": "1d5e8a8c5b27160a1cbe1e4e4e16aa8524424411",
+  "committedAt": "2026-12-22T03:24:55Z",
   "license": "MIT"
  },
  "models": {
@@ -763,6 +763,12 @@
    "cacheRead": 0.01,
    "cacheWrite": 0.125
   },
+  "glm-4-6v-flashx": {
+   "input": 0.04,
+   "output": 0.4,
+   "cacheRead": 0.036,
+   "cacheWrite": 0.05
+  },
   "glm-4.5": {
    "input": 0.6,
    "output": 2.2,
@@ -825,12 +831,6 @@
     "cacheWrite": 0,
     "threshold": 32000
    }
-  },
-  "glm-4.6v-flashx": {
-   "input": 0.04,
-   "output": 0.4,
-   "cacheRead": 0.004,
-   "cacheWrite": 0.05
   },
   "glm-4.7": {
    "input": 0.44819,
@@ -1504,10 +1504,10 @@
    "cacheWrite": 5.625
   },
   "kimi-k3-tee": {
-   "input": 2.9355,
-   "output": 14.6775,
-   "cacheRead": 0.29355,
-   "cacheWrite": 3.669375
+   "input": 3,
+   "output": 15,
+   "cacheRead": 0.3,
+   "cacheWrite": 3.75
   },
   "kimi-k3.1-pro": {
    "input": 2,
@@ -1607,15 +1607,15 @@
    "cacheWrite": 0.75
   },
   "qwen-3-6-plus": {
-   "input": 0.625,
-   "output": 3.75,
-   "cacheRead": 0.0625,
-   "cacheWrite": 0.78,
+   "input": 0.3125,
+   "output": 1.875,
+   "cacheRead": 0.03125,
+   "cacheWrite": 0.39,
    "longContext": {
-    "input": 2.5,
-    "output": 7.5,
-    "cacheRead": 0.0625,
-    "cacheWrite": 0.78,
+    "input": 1.25,
+    "output": 3.75,
+    "cacheRead": 0.03125,
+    "cacheWrite": 0.39,
     "threshold": 256000
    }
   },
@@ -1679,6 +1679,12 @@
    "output": 5.625,
    "cacheRead": 0.09375,
    "cacheWrite": 2.34375
+  },
+  "qwen-audio-3-1-understanding": {
+   "input": 1.06,
+   "output": 0.48,
+   "cacheRead": 0.106,
+   "cacheWrite": 1.325
   },
   "qwen-deep-research": {
    "input": 7.742,
