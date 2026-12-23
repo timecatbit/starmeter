@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "1d5e8a8c5b27160a1cbe1e4e4e16aa8524424411",
-  "committedAt": "2026-12-22T03:24:55Z",
+  "commit": "604665151c24143c16f0905899d3428fd97ddd6a",
+  "committedAt": "2026-12-23T10:34:52Z",
   "license": "MIT"
  },
  "aliases": {
@@ -52,7 +52,13 @@
    "gpt-6-luna": 2.0,
    "gpt-6-sol": 2.0,
    "gpt-6.1-sol": 2.0,
-   "gpt-6.1-terra": 2.0
+   "gpt-6.1-terra": 2.0,
+   "gpt-6.2-astra": 2.0,
+   "gpt-6.2-astra-healthcare": 2.0,
+   "gpt-6.2-sol": 2.0,
+   "gpt-6.2-sol-healthcare": 2.0,
+   "gpt-6.3-astra": 2.0,
+   "gpt-6.3-astra-healthcare": 2.0
   },
   "flex": {
    "gpt-5": 0.5,

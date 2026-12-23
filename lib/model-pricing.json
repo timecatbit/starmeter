@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "1d5e8a8c5b27160a1cbe1e4e4e16aa8524424411",
-  "committedAt": "2026-12-22T03:24:55Z",
+  "commit": "604665151c24143c16f0905899d3428fd97ddd6a",
+  "committedAt": "2026-12-23T10:34:52Z",
   "license": "MIT"
  },
  "models": {
@@ -229,6 +229,12 @@
    "cacheRead": 0.0106,
    "cacheWrite": 0.451375
   },
+  "deepseek-v4-1-flash-1214-unrestricted": {
+   "input": 0.075,
+   "output": 0.3,
+   "cacheRead": 0.00375,
+   "cacheWrite": 0.09375
+  },
   "deepseek-v4-1-flash-260910": {
    "input": 0.15,
    "output": 0.6,
@@ -392,10 +398,22 @@
    "cacheWrite": 0.375
   },
   "deepseek-v4.1-flash-1214-abliterated": {
-   "input": 0.3,
-   "output": 1.2,
-   "cacheRead": 0.03,
-   "cacheWrite": 0.375
+   "input": 0.25,
+   "output": 0.65,
+   "cacheRead": 0.002,
+   "cacheWrite": 0.3125
+  },
+  "deepseek-v4.1-flash-1214-economy": {
+   "input": 0.2,
+   "output": 0.75,
+   "cacheRead": 0.004,
+   "cacheWrite": 0.25
+  },
+  "deepseek-v4.1-flash-1214-honey": {
+   "input": 0.363936,
+   "output": 1.434336,
+   "cacheRead": 0.074928,
+   "cacheWrite": 0.45492
   },
   "deepseek-v4.1-flash-1214-tee": {
    "input": 0.35,
@@ -408,6 +426,12 @@
    "output": 1.485,
    "cacheRead": 0.072,
    "cacheWrite": 0.5375
+  },
+  "deepseek-v4.1-flash-1214-uncensored-tee": {
+   "input": 0.55,
+   "output": 1.4,
+   "cacheRead": 0.077,
+   "cacheWrite": 0.6875
   },
   "deepseek-v4.1-flash-552b": {
    "input": 0.280375,
@@ -638,7 +662,7 @@
   },
   "gemini-3.5-flash": {
    "input": 1.5,
-   "output": 9,
+   "output": 7.5,
    "cacheRead": 0.15,
    "cacheWrite": 1.875
   },
@@ -1045,6 +1069,12 @@
    "cacheRead": 0.0195,
    "cacheWrite": 0.121875
   },
+  "glm-5.3-flash-honey": {
+   "input": 0.117744,
+   "output": 0.470976,
+   "cacheRead": 0.023549,
+   "cacheWrite": 0.14718
+  },
   "glm-5.3-flash-tee": {
    "input": 0.146775,
    "output": 0.48925,
@@ -1056,6 +1086,12 @@
    "output": 0.65,
    "cacheRead": 0.04,
    "cacheWrite": 0.25
+  },
+  "glm-5.3-flash-uncensored-tee": {
+   "input": 0.165,
+   "output": 0.55,
+   "cacheRead": 0.076065,
+   "cacheWrite": 0.20625
   },
   "glm-5.3-flashx": {
    "input": 0.37,
@@ -1075,6 +1111,12 @@
    "cacheRead": 0.09425,
    "cacheWrite": 1.178125
   },
+  "glm-5.3-honey": {
+   "input": 1.17744,
+   "output": 4.70976,
+   "cacheRead": 0.29436,
+   "cacheWrite": 1.4718
+  },
   "glm-5.3-prime": {
    "input": 2.8,
    "output": 8.8,
@@ -1086,6 +1128,12 @@
    "output": 4.4,
    "cacheRead": 0.26,
    "cacheWrite": 0
+  },
+  "glm-5.4-economy": {
+   "input": 1.1,
+   "output": 3.6,
+   "cacheRead": 0.24,
+   "cacheWrite": 1.375
   },
   "glm-5v-turbo": {
    "input": 0.74698,
@@ -1504,10 +1552,10 @@
    "cacheWrite": 5.625
   },
   "kimi-k3-tee": {
-   "input": 3,
-   "output": 15,
-   "cacheRead": 0.3,
-   "cacheWrite": 3.75
+   "input": 2.9355,
+   "output": 14.6775,
+   "cacheRead": 0.29355,
+   "cacheWrite": 3.669375
   },
   "kimi-k3.1-pro": {
    "input": 2,
@@ -1545,11 +1593,23 @@
    "cacheRead": 0.2,
    "cacheWrite": 4
   },
+  "kimi-k3.1-pro-honey": {
+   "input": 2.312064,
+   "output": 11.56032,
+   "cacheRead": 0.256896,
+   "cacheWrite": 2.89008
+  },
   "kimi-k3.1-pro-prime": {
    "input": 4,
    "output": 20,
    "cacheRead": 0.2,
    "cacheWrite": 5.0
+  },
+  "kimi-k3.2-flash": {
+   "input": 0.3,
+   "output": 1.2,
+   "cacheRead": 0.006,
+   "cacheWrite": 0.3
   },
   "minimax-m-3-0": {
    "input": 0.315275,
@@ -2337,16 +2397,22 @@
    "cacheWrite": 0.167344
   },
   "qwen3.8-27b-tee": {
-   "input": 0.31724,
-   "output": 2.3793,
-   "cacheRead": 0.031724,
-   "cacheWrite": 0.39655
+   "input": 0.194695,
+   "output": 1.46021,
+   "cacheRead": 0.019469,
+   "cacheWrite": 0.243368
   },
   "qwen3.8-27b-uncensored": {
    "input": 0.05,
    "output": 0.16,
    "cacheRead": 0.01,
    "cacheWrite": 0.0625
+  },
+  "qwen3.8-27b-uncensored-tee": {
+   "input": 0.5,
+   "output": 3,
+   "cacheRead": 0.1,
+   "cacheWrite": 0.625
   },
   "qwen3.8-flash": {
    "input": 0.113,
