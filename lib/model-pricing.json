@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "604665151c24143c16f0905899d3428fd97ddd6a",
-  "committedAt": "2026-12-23T10:34:52Z",
+  "commit": "5256990d8f64380d70f9650f3a87268ad7bb3c05",
+  "committedAt": "2026-12-24T03:26:03Z",
   "license": "MIT"
  },
  "models": {
@@ -422,10 +422,10 @@
    "cacheWrite": 0.4375
   },
   "deepseek-v4.1-flash-1214-uncensored": {
-   "input": 0.43,
-   "output": 1.485,
-   "cacheRead": 0.072,
-   "cacheWrite": 0.5375
+   "input": 0.25,
+   "output": 0.65,
+   "cacheRead": 0.002,
+   "cacheWrite": 0.3125
   },
   "deepseek-v4.1-flash-1214-uncensored-tee": {
    "input": 0.55,
@@ -1558,10 +1558,10 @@
    "cacheWrite": 3.669375
   },
   "kimi-k3.1-pro": {
-   "input": 2,
-   "output": 10,
-   "cacheRead": 0.2,
-   "cacheWrite": 2
+   "input": 1.837,
+   "output": 9.611,
+   "cacheRead": 0.184,
+   "cacheWrite": 1.837
   },
   "kimi-k3.1-pro-cyber": {
    "input": 2,
