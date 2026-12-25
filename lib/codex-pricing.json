@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "5256990d8f64380d70f9650f3a87268ad7bb3c05",
-  "committedAt": "2026-12-24T03:26:03Z",
+  "commit": "d6db5476afbb9ebd7cc90aa53ed8859fae342b18",
+  "committedAt": "2026-12-25T11:14:16Z",
   "license": "MIT"
  },
  "aliases": {
@@ -733,6 +733,19 @@
     "output": 60,
     "cacheRead": 0.8,
     "cacheWrite": 20,
+    "threshold": 272000
+   }
+  },
+  "gpt-6.3-astra-fast": {
+   "input": 16,
+   "output": 80,
+   "cacheRead": 0.8,
+   "cacheWrite": 20,
+   "longContext": {
+    "input": 32,
+    "output": 120,
+    "cacheRead": 1.6,
+    "cacheWrite": 40,
     "threshold": 272000
    }
   },
