@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "23d3b948907fcd8ecd6c540ab37fae1b68e13124",
-  "committedAt": "2026-12-27T10:51:39Z",
+  "commit": "15e3ea4a9a0a80d7fbac01dd7115e0c3d4e4ff3d",
+  "committedAt": "2026-12-28T13:27:05Z",
   "license": "MIT"
  },
  "models": {
@@ -230,10 +230,10 @@
    "cacheWrite": 0.451375
   },
   "deepseek-v4-1-flash-1214-unrestricted": {
-   "input": 0.075,
-   "output": 0.3,
-   "cacheRead": 0.00375,
-   "cacheWrite": 0.09375
+   "input": 0.15,
+   "output": 0.6,
+   "cacheRead": 0.0075,
+   "cacheWrite": 0.1875
   },
   "deepseek-v4-1-flash-260910": {
    "input": 0.15,
@@ -476,10 +476,10 @@
    "cacheWrite": 0.121875
   },
   "deepseek-v4.1-flash-latest": {
-   "input": 0.1,
-   "output": 0.4,
-   "cacheRead": 0.0025,
-   "cacheWrite": 0.125
+   "input": 0.09,
+   "output": 0.35,
+   "cacheRead": 0.002,
+   "cacheWrite": 0.1125
   },
   "deepseek-v4.1-flash-original": {
    "input": 0.27,
@@ -917,6 +917,12 @@
    "output": 4.4,
    "cacheRead": 0.26,
    "cacheWrite": 1.75
+  },
+  "glm-5-4-abliterated": {
+   "input": 1.56,
+   "output": 4.67,
+   "cacheRead": 0.2139,
+   "cacheWrite": 1.95
   },
   "glm-5-turbo": {
    "input": 1.2,
@@ -1546,10 +1552,10 @@
    "cacheWrite": 2.432888
   },
   "kimi-k3-1-pro-abliterated": {
-   "input": 1.67,
-   "output": 5.56,
-   "cacheRead": 0.1667,
-   "cacheWrite": 2.0875
+   "input": 2.33,
+   "output": 7.78,
+   "cacheRead": 0.2333,
+   "cacheWrite": 2.9125
   },
   "kimi-k3-fast": {
    "input": 4.05,
@@ -1679,15 +1685,15 @@
    "cacheWrite": 0.75
   },
   "qwen-3-6-plus": {
-   "input": 0.3125,
-   "output": 1.875,
-   "cacheRead": 0.03125,
-   "cacheWrite": 0.39,
+   "input": 0.625,
+   "output": 3.75,
+   "cacheRead": 0.0625,
+   "cacheWrite": 0.78,
    "longContext": {
-    "input": 1.25,
-    "output": 3.75,
-    "cacheRead": 0.03125,
-    "cacheWrite": 0.39,
+    "input": 2.5,
+    "output": 7.5,
+    "cacheRead": 0.0625,
+    "cacheWrite": 0.78,
     "threshold": 256000
    }
   },
