@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "8947d3d331cd83876a48946a0431df11ceea434e",
-  "committedAt": "2026-12-30T05:24:24Z",
+  "commit": "4b93fdfbc5d416511a4c26d81f2dcd49a9d89037",
+  "committedAt": "2026-12-31T03:27:26Z",
   "license": "MIT"
  },
  "aliases": {
@@ -95,12 +95,6 @@
    "cacheRead": 2.5,
    "cacheWrite": 6.25
   },
-  "gpt-3.5-turbo": {
-   "input": 0.5,
-   "output": 1.5,
-   "cacheRead": 0.05,
-   "cacheWrite": 0.625
-  },
   "gpt-3.5-turbo-0125": {
    "input": 0.5,
    "output": 1.5,
@@ -118,12 +112,6 @@
    "output": 2,
    "cacheRead": 0.15,
    "cacheWrite": 1.875
-  },
-  "gpt-4": {
-   "input": 30,
-   "output": 60,
-   "cacheRead": 3.0,
-   "cacheWrite": 37.5
   },
   "gpt-4-turbo": {
    "input": 10,
