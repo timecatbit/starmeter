@@ -1,8 +1,8 @@
 {
  "source": {
   "project": "ccusage",
-  "commit": "d1325d44159b5cc37efd3a17fa1566e74db6afb4",
-  "committedAt": "2027-01-01T06:53:36Z",
+  "commit": "f6ce9d1d2ab1c52539c9386fcc6deda612c39f95",
+  "committedAt": "2027-01-02T11:01:30Z",
   "license": "MIT"
  },
  "models": {
@@ -494,10 +494,10 @@
    "cacheWrite": 0.149576
   },
   "deepseek-v4.1-flash-fast": {
-   "input": 0.325,
-   "output": 1.3,
-   "cacheRead": 0.0065,
-   "cacheWrite": 0.325
+   "input": 0.22,
+   "output": 0.9,
+   "cacheRead": 0.0045,
+   "cacheWrite": 0.22
   },
   "deepseek-v4.1-flash-flex": {
    "input": 0.0975,
@@ -536,10 +536,10 @@
    "cacheWrite": 0.225
   },
   "deepseek-v4.1-flash-value": {
-   "input": 0.005,
-   "output": 0.22,
-   "cacheRead": 0.00225,
-   "cacheWrite": 0.005
+   "input": 0.0037,
+   "output": 0.1615,
+   "cacheRead": 0.00165,
+   "cacheWrite": 0.0037
   },
   "deepseek.v3.2": {
    "input": 0.62,
